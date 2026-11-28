@@ -99,6 +99,24 @@ try {
   await owner.reload();
   await owner.getByPlaceholder('已配置，输入新密码以更新').waitFor();
   assert.equal(await owner.getByLabel('SMTP 密码').inputValue(), '');
+  const updatedSMTP = { ...smtp, port: ports.smtp + 1, encryption: 'tls' };
+  await owner.getByLabel('端口').fill(String(updatedSMTP.port));
+  await owner.getByLabel('加密方式').selectOption(updatedSMTP.encryption);
+  const saving = owner.waitForResponse(response => new URL(response.url()).pathname === '/v1/admin/mail-settings'
+    && response.request().method() === 'PUT');
+  await owner.getByRole('button', { name: '保存设置' }).click();
+  const saved = await saving;
+  assert.equal(saved.status(), 200, 'SMTP transport update ' + await saved.text());
+  await owner.getByText('发件邮箱已保存。').waitFor();
+  assert.deepEqual(await api('/v1/admin/mail-settings', 200, undefined, ownerToken),
+    { settings: updatedSMTP, hasPassword: true });
+  assert.equal(await owner.getByLabel('SMTP 密码').inputValue(), '');
+  for (const change of [{ host: 'smtp.example.test' }, { username: 'another-user' }]) {
+    const rejected = await api('/v1/admin/mail-settings', 400, { ...updatedSMTP, ...change }, ownerToken, 'PUT');
+    assert.equal(rejected.error.message, '请提供 SMTP 密码');
+  }
+  assert.deepEqual(await api('/v1/admin/mail-settings', 200, { ...smtp, from: 'updated@example.test' }, ownerToken, 'PUT'),
+    { settings: { ...smtp, from: 'updated@example.test' }, hasPassword: true });
   await owner.getByLabel('SMTP 主机').fill('127.0.0.1');
   await owner.getByLabel('端口').fill(String(ports.smtp));
   await owner.getByLabel('加密方式').selectOption('none');

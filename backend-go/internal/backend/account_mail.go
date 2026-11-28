@@ -143,6 +143,13 @@ func (s *selfService) saveMailSettings(r *request) error {
 		if err != nil {
 			return false, err
 		}
+		if password == "" && ref != "" && m.Username != "" &&
+			previous.Host == m.Host && previous.Username == m.Username && previous.binding() != m.binding() {
+			password, err = s.credentials.resolve(ctx, previous.binding(), ref)
+			if err != nil {
+				return false, err
+			}
+		}
 		if previous.binding() != m.binding() || m.Username == "" {
 			ref = ""
 		}
