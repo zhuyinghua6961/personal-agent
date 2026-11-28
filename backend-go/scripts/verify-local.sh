@@ -3,26 +3,29 @@ set -eu
 
 go_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$go_dir"
-owned_profiles=""
+owned=false
 cleanup() {
-  for profile in $owned_profiles; do
-    node scripts/stack.mjs stop "$profile"
-  done
+  if "$owned"; then node scripts/stack.mjs stop auth-test; fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-for profile in go-test ts-test; do
-  if ! node scripts/stack.mjs status "$profile" >/dev/null; then
-    owned_profiles="$owned_profiles $profile"
-  fi
-  node scripts/stack.mjs start "$profile"
-done
-node scripts/parity.test.mjs
-node scripts/verify-existing.mjs
-TEST_DATABASE_URL=$(node --input-type=module -e "import { localConfig } from './scripts/local-config.mjs'; console.log(localConfig('go-test').dsn)")
-export TEST_DATABASE_URL
-go test -race -count=1 -v ./...
-go vet ./...
-go build ./...
+if ! node scripts/stack.mjs status auth-test >/dev/null; then
+  owned=true
+  SESSION_IDLE_TTL=6s SESSION_ABSOLUTE_TTL=24s node scripts/stack.mjs start auth-test
+fi
+if [ "${1:-}" != "--browser-only" ]; then
+  TEST_DATABASE_URL=$(node --input-type=module -e "import { localConfig } from './scripts/local-config.mjs'; console.log(localConfig('auth-test').dsn)")
+  export TEST_DATABASE_URL
+  go test -race -count=1 ./...
+  go vet ./...
+  go build ./...
+  admin_dir=$(node --input-type=module -e "import { workspace } from './scripts/local-config.mjs'; console.log(workspace('frontend/admin-vue'))")
+  user_dir=$(node --input-type=module -e "import { workspace } from './scripts/local-config.mjs'; console.log(workspace('frontend/user'))")
+  npm run typecheck --prefix "$admin_dir"
+  npm run build --prefix "$admin_dir"
+  npm run build --prefix "$user_dir"
+fi
+node scripts/verify-app-login.mjs
+node scripts/verify-provider-credentials.mjs

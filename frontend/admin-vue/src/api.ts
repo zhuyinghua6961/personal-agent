@@ -7,13 +7,12 @@ export class ApiError extends Error {
   }
 }
 
-export async function adminRequest<T>(token: string, path: string, options: RequestInit = {}): Promise<T> {
+export async function adminRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const url = new URL(path, location.origin);
   if (!path.startsWith('/v1/admin/') || url.origin !== location.origin || !url.pathname.startsWith('/v1/admin/')) {
     throw new Error('Invalid admin API path');
   }
   const headers = new Headers(options.headers);
-  headers.set('Authorization', `Bearer ${token}`);
   if (options.body) headers.set('Content-Type', 'application/json');
   const response = await fetch(url, { ...options, headers, redirect: 'error', cache: 'no-store' });
   const body = await response.json().catch(() => undefined);

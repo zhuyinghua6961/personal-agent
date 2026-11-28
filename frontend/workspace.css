@@ -1,0 +1,25 @@
+:root {
+  --workspace-font: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --ink: #192422;
+  --secondary: #52615d;
+  --accent: #126653;
+  --accent-hover: #0d5142;
+  --accent-soft: #e6f1ed;
+  --paper: #fff;
+  --rail: #f3f6f5;
+  --divider: #dce4e1;
+  --control-border: #adbcb6;
+  --focus-ring: #087d72;
+  --control-radius: 6px;
+}
+
+.workspace-mark {
+  display: inline-grid;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border-radius: var(--control-radius);
+  color: white;
+  background: var(--accent);
+}

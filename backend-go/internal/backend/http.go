@@ -36,7 +36,7 @@ func problem(status int, code, message string) *apiError {
 func invalid(message string) *apiError { return problem(400, "INVALID_REQUEST", message) }
 
 var (
-	unauthenticated = problem(401, "UNAUTHENTICATED", "A valid access token is required")
+	unauthenticated = problem(401, "UNAUTHENTICATED", "登录已过期，请重新登录")
 	forbidden       = problem(403, "FORBIDDEN", "This account lacks the required role")
 	notFound        = problem(404, "NOT_FOUND", "Route not found")
 	internalError   = problem(500, "INTERNAL_ERROR", "Internal server error")
@@ -50,10 +50,11 @@ var (
 type request struct {
 	http.ResponseWriter
 	*http.Request
-	id      string
-	account account
-	head    bool
-	rawBody []byte
+	id         string
+	account    account
+	sessionKey string
+	head       bool
+	rawBody    []byte
 }
 
 func (r *request) json(status int, value any) error {
@@ -68,9 +69,6 @@ func (r *request) fail(err error) {
 	if !errors.As(err, &issue) {
 		log.Printf("request %s failed (%T)", r.id, err)
 		issue = internalError
-	}
-	if issue.Status == 401 {
-		r.ResponseWriter.Header().Set("WWW-Authenticate", "Bearer")
 	}
 	_ = r.json(issue.Status, object{"error": object{
 		"code": issue.Code, "message": issue.Message, "requestId": r.id,
@@ -304,7 +302,7 @@ func (s *Service) Handler() http.Handler {
 	router.MethodNotAllowed(missing)
 	handle("GET", "/healthz", func(r *request) error { return r.json(200, object{"status": "ok"}) })
 	handle("GET", "/v1/me", func(r *request) error { return r.json(200, object{"id": r.account.ID}) })
-	handle("GET", "/v1/session/destination", sessionDestination)
+	s.auth.loginRoutes(handle)
 	s.accountRoutes(handle)
 	if s.self != nil {
 		s.self.routes(handle)
@@ -319,15 +317,21 @@ func (s *Service) Handler() http.Handler {
 		path := req.URL.EscapedPath()
 		if path == "/v1" || strings.HasPrefix(path, "/v1/") {
 			w.Header().Set("Cache-Control", "no-store")
-		}
-		if (path == "/v1" || strings.HasPrefix(path, "/v1/")) && !publicAccountRoute(path, req.Method) {
-			admin := path == "/v1/admin" || strings.HasPrefix(path, "/v1/admin/")
-			account, err := s.auth.authenticate(req.Context(), req.Header.Get("Authorization"), admin)
-			if err != nil {
+			if err := s.auth.checkOrigin(req); err != nil {
 				r.fail(err)
 				return
 			}
-			r.account = account
+			public := req.Method == http.MethodPost && oneOf(path,
+				"/v1/session/challenge", "/v1/session/login", "/v1/session/logout")
+			if !public && !publicAccountRoute(path, req.Method) {
+				admin := path == "/v1/admin" || strings.HasPrefix(path, "/v1/admin/")
+				account, key, err := s.auth.authenticate(req, admin)
+				if err != nil {
+					r.fail(err)
+					return
+				}
+				r.account, r.sessionKey = account, key
+			}
 		}
 		// Hono routes HEAD through GET.
 		if req.Method == http.MethodHead {

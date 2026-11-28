@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, useId } from 'vue';
 import { Eye, Pencil, Save, Send } from 'lucide-vue-next';
 import Feedback from '../../components/Feedback.vue';
 import Modal from '../../components/Modal.vue';
@@ -18,6 +18,7 @@ const start = ref('');
 const end = ref('');
 const reason = ref('');
 const dateError = ref('');
+const formId = useId();
 const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const dirty = computed(() => title.value.trim() !== props.item?.title || body.value !== props.item?.body);
 const heading = computed(() => !props.item ? '新建公告' : props.item.status === 'draft' ? '编辑草稿' : '撤回公告');
@@ -68,12 +69,11 @@ function withdraw() {
       <article v-if="preview" class="draft-preview">
         <h3>{{ title.trim() || '无标题' }}</h3><div class="announcement-body">{{ body || '暂无正文' }}</div>
       </article>
-      <form v-else class="stack-form" @submit.prevent="save">
+      <form v-else :id="formId + '-save'" class="stack-form" @submit.prevent="save">
         <label>标题<input v-model="title" required maxlength="200" :disabled="busy" /></label>
         <label>正文<textarea v-model="body" required maxlength="20000" rows="6" :disabled="busy" /></label>
-        <div class="form-actions"><button :class="{ primary: !item }" :disabled="busy || !dirty || !title.trim() || !body.trim()"><Save :size="16" />保存草稿</button></div>
       </form>
-      <form v-if="item" class="stack-form separated" @submit.prevent="publish" @input="dateError = ''">
+      <form v-if="item" :id="formId + '-publish'" class="stack-form separated" @submit.prevent="publish" @input="dateError = ''">
         <h3>发布设置</h3>
         <label>生效方式<select v-model="mode" :disabled="busy"><option value="now">立即发布</option><option value="schedule">定时发布</option></select></label>
         <div class="form-grid">
@@ -82,18 +82,27 @@ function withdraw() {
         </div>
         <small class="muted">设备时区 {{ timezone }}</small>
         <Feedback :error="dateError" />
-        <div class="form-actions">
-          <small v-if="dirty" class="muted">请先保存正文修改。</small>
-          <button class="primary" :disabled="busy || dirty"><Send :size="16" />{{ mode === 'schedule' ? '安排发布' : '立即发布' }}</button>
-        </div>
       </form>
     </template>
-    <form v-else-if="item.status === 'published'" class="stack-form" @submit.prevent="withdraw">
+    <form v-else-if="item.status === 'published'" :id="formId + '-withdraw'" class="stack-form" @submit.prevent="withdraw">
       <p class="muted">{{ item.title }}</p>
       <label>撤回原因<textarea v-model="reason" required maxlength="500" rows="3" :disabled="busy" /></label>
-      <div class="form-actions"><button type="button" :disabled="busy" @click="emit('close')">取消</button>
-        <button class="danger" :disabled="busy || !reason.trim()">确认撤回</button>
-      </div>
     </form>
+    <template #footer>
+      <div v-if="!item || item.status === 'draft'" class="form-actions">
+        <button v-if="!preview" :form="formId + '-save'" :class="{ primary: !item }"
+          :disabled="busy || !dirty || !title.trim() || !body.trim()"><Save :size="16" />保存草稿</button>
+        <template v-if="item">
+          <small v-if="dirty" class="muted">请先保存正文修改。</small>
+          <button class="primary" :form="formId + '-publish'" :disabled="busy || dirty">
+            <Send :size="16" />{{ mode === 'schedule' ? '安排发布' : '立即发布' }}
+          </button>
+        </template>
+      </div>
+      <div v-else-if="item.status === 'published'" class="form-actions">
+        <button type="button" :disabled="busy" @click="emit('close')">取消</button>
+        <button class="danger" :form="formId + '-withdraw'" :disabled="busy || !reason.trim()">确认撤回</button>
+      </div>
+    </template>
   </Modal>
 </template>

@@ -4,8 +4,8 @@ export const selfServiceEnabled = import.meta.env.VITE_ACCOUNT_SELF_SERVICE === 
 export const passwordUpdated = '密码已更新，请重新登录';
 const titles = { register: '注册账号', reset: '找回密码', change: '修改密码' } as const;
 
-export function AccountForm({ purpose, token, finished, close }: {
-  purpose: keyof typeof titles; token?: string; finished: (message: string) => void; close?: () => void;
+export function AccountForm({ purpose, finished, close }: {
+  purpose: keyof typeof titles; finished: (message: string) => void; close?: () => void;
 }) {
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
@@ -21,9 +21,9 @@ export function AccountForm({ purpose, token, finished, close }: {
   const root = '/v1/account/' + purpose;
 
   useEffect(() => {
-    if (!token) return;
+    if (!change) return;
     const controller = new AbortController();
-    void fetch(root + '/email', { signal: controller.signal, headers: { Authorization: 'Bearer ' + token } })
+    void fetch(root + '/email', { signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error(response.status === 400 ? '当前账号需要已验证的邮箱。' : '无法读取已验证邮箱，请重试。');
         setEmail((await response.json()).email);
@@ -31,7 +31,7 @@ export function AccountForm({ purpose, token, finished, close }: {
         if (!controller.signal.aborted) setError(failure.message);
       });
     return () => controller.abort();
-  }, [root, token]);
+  }, [root, change]);
 
   useEffect(() => {
     if (!remaining) return;
@@ -45,7 +45,7 @@ export function AccountForm({ purpose, token, finished, close }: {
     setNotice('');
     try {
       const response = await fetch(root + (send ? '/code' : '/confirm'), {
-        method: 'POST', headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }) },
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...(!change && { email }), ...(!send && { code, password, ...(register && { username }) }) }),
       });
       const data = await response.json().catch(() => ({}));
@@ -81,7 +81,7 @@ export function AccountForm({ purpose, token, finished, close }: {
   }
 
   return <section aria-label={titles[purpose]} className="account-section">
-    <h2>{titles[purpose]}</h2>
+    <h1>{titles[purpose]}</h1>
     <form className="account-form" onSubmit={confirm}>
       {register && <label>用户名<input autoComplete="username" value={username}
         onChange={(event) => setUsername(event.target.value)} minLength={3} maxLength={64} required /></label>}
@@ -96,9 +96,9 @@ export function AccountForm({ purpose, token, finished, close }: {
         </button>
       </div>
       <label>{register ? '密码' : '新密码'}<input type="password" autoComplete="new-password" value={password}
-        minLength={12} maxLength={128} required onChange={(event) => setPassword(event.target.value)} /></label>
-      <small>密码长度为 12–128 个字符。</small>
-      {notice && <p role="status">{notice}</p>}
+        aria-describedby="account-password-length" minLength={12} maxLength={128} required onChange={(event) => setPassword(event.target.value)} /></label>
+      <small id="account-password-length">密码长度为 12–128 个字符。</small>
+      {notice && <p role="status" className="account-notice">{notice}</p>}
       {error && <p role="alert" className="error">{error}</p>}
       <div className="account-actions">
         <button className="primary" disabled={busy || !email}>{register ? '注册账号' : '更新密码'}</button>

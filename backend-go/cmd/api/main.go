@@ -31,6 +31,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	defer service.Close()
 	server := &http.Server{
 		Addr: address, Handler: service.Handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute,
 	}

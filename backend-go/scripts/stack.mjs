@@ -1,5 +1,6 @@
 import { spawn, execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { openSync, closeSync, existsSync } from 'node:fs';
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
@@ -8,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { until } from '../../deploy/local/support.mjs';
 import { accessToken } from './oidc.mjs';
-import { goRoot, localConfig, pgBin, root, workspace } from './local-config.mjs';
+import { goRoot, localConfig, localPassword, pgBin, root, workspace } from './local-config.mjs';
 import { bootstrapKeycloak, issuerFor, localKeycloakCredentials } from './local-keycloak.mjs';
 
 const [command, profile = 'go'] = process.argv.slice(2);
@@ -37,9 +38,10 @@ function control(message) {
   });
 }
 
-function run(bin, args, options = {}) {
+function run(bin, args, options = {}, input) {
   return new Promise((done, reject) => {
-    const child = spawn(bin, args, { stdio: 'inherit', ...options });
+    const child = spawn(bin, args, { stdio: [input === undefined ? 'inherit' : 'pipe', 'inherit', 'inherit'], ...options });
+    if (input !== undefined) child.stdin.end(input + '\n');
     child.once('error', reject);
     child.once('exit', (code, signal) => {
       if (code === 0) done();
@@ -91,6 +93,7 @@ async function supervise() {
   const data = join(state, 'postgres');
   const yaml = join(state, 'providers.yaml');
   const runtimeToken = randomUUID(), readToken = randomUUID();
+  const cert = join(state, 'local-tls.pem'), key = join(state, 'local-tls-key.pem');
   const env = {
     ...process.env, NODE_ENV: 'development', HOST: '127.0.0.1', PORT: String(ports.backend),
     DATABASE_URL: target.dsn, BOOTSTRAP_OWNER_SUB: target.owner,
@@ -129,6 +132,21 @@ async function supervise() {
   };
 
   try {
+    if (target.go) {
+      if (!existsSync(cert) || !existsSync(key)) {
+        await run('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '365',
+          '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1', '-keyout', key, '-out', cert]);
+      }
+      setDefaultCACertificates([...getCACertificates('default'), await readFile(cert, 'utf8')]);
+      Object.assign(env, {
+        REDIS_URL: 'redis://127.0.0.1:' + ports.redis,
+        PUBLIC_USER_ORIGIN: origins.user,
+        ACCOUNT_SELF_SERVICE: 'true', ACCOUNT_CODE_HMAC_KEY: randomBytes(32).toString('base64'),
+        ACCOUNT_TRUST_PROXY: 'true',
+      });
+      service('Redis', process.env.LOCAL_REDIS_BIN || 'redis-server', ['--bind', '127.0.0.1', '--port', String(ports.redis),
+        '--save', '', '--appendonly', 'no'], state);
+    }
     const pg = pgBin();
     pgCtl = join(pg, 'pg_ctl');
     if (!existsSync(join(data, 'PG_VERSION'))) {
@@ -138,6 +156,10 @@ async function supervise() {
     await run(pgCtl, ['-D', data, '-l', join(state, 'postgres.log'), '-o',
       `-h 127.0.0.1 -p ${ports.pg} -c unix_socket_directories=''`, '-w', 'start']);
     started = true;
+    if (profile === 'auth-test') {
+      service('Mailpit', process.env.LOCAL_MAILPIT_BIN || 'mailpit',
+        ['--listen', '127.0.0.1:' + ports.mail, '--smtp', '127.0.0.1:' + ports.smtp], root);
+    }
     if (realIdentity) {
       const home = process.env.LOCAL_KEYCLOAK_HOME;
       const mailpit = process.env.LOCAL_MAILPIT_BIN || 'mailpit';
@@ -179,20 +201,34 @@ async function supervise() {
       await run(join(pg, 'psql'), [target.dsn, '-v', 'ON_ERROR_STOP=1', '-c',
         "INSERT INTO accounts (id, email, role) VALUES ('" + (target.operator ?? 'local-operator') +
         "', 'operator@example.test', 'operator') ON CONFLICT (id) DO NOTHING"]);
+      if (realIdentity) {
+        await run(bin('db'), ['import-keycloak', '--apply'], { env: { ...env,
+          KEYCLOAK_COPY_DATABASE_URL: target.dsn.replace(/postgres$/, 'keycloak'), KEYCLOAK_COPY_REALM: 'personal-agent',
+        } });
+      } else {
+        await run(join(pg, 'psql'), [target.dsn, '-v', 'ON_ERROR_STOP=1', '-c',
+          "INSERT INTO accounts (id,email,email_verified) VALUES ('local-user','user@example.test',true) ON CONFLICT (id) DO NOTHING"]);
+        for (const name of ['owner', 'operator', 'user']) {
+          const id = 'local-' + name;
+          const configured = execFileSync(join(pg, 'psql'), [target.dsn, '-Atc',
+            "SELECT 1 FROM accounts WHERE id='" + id + "' AND login_name IS NOT NULL"], { encoding: 'utf8' }).trim();
+          if (!configured) await run(bin('db'), ['set-password', id, name], { env }, localPassword);
+        }
+      }
     }
     const template = await readFile(resolve(root, 'deploy/local/providers.yaml'), 'utf8');
     await writeFile(yaml, template.replaceAll('http://127.0.0.1:4010', origins.mock));
     await writeFile(join(state, 'service-tokens.json'), JSON.stringify({ runtimeToken, readToken }), { mode: 0o600 });
-    if (!realIdentity) service('development OIDC', node, ['--import', 'tsx', 'src/features/admin-accounts/dev-identity.ts'], workspace('backend'));
+    if (!target.go) service('development OIDC', node, ['--import', 'tsx', 'src/features/admin-accounts/dev-identity.ts'], workspace('backend'));
     service('mock provider', node, ['--import', 'tsx', 'scripts/dev-mock-provider.ts'], workspace('backend'));
     await health(origins.mock + '/healthz', shutdown);
-    if (!realIdentity) await health(origins.identity + '/.well-known/openid-configuration', shutdown);
+    if (!target.go) await health(origins.identity + '/.well-known/openid-configuration', shutdown);
     service('TypeScript Runtime', node, ['--import', 'tsx', 'src/index.ts'], workspace('agent-runtime'));
     await health(origins.runtime + '/internal/v1/models', shutdown, runtimeToken);
     if (target.go) service('Go API', bin('api'), [], goRoot);
     else service('TS API', node, ['--import', 'tsx', 'src/server.ts'], workspace('backend'));
     await health(origins.backend + '/healthz', shutdown);
-    if (!realIdentity) await health(origins.backend + '/v1/models', shutdown, await accessToken(target, 'user', 'owner'));
+    if (!target.go) await health(origins.backend + '/v1/models', shutdown, await accessToken(target, 'user', 'owner'));
     const conversation = target.go
       ? service('Go conversation worker', bin('conversation-worker'), [], goRoot)
       : service('TS conversation worker', node, ['--import', 'tsx', 'src/features/conversations/worker-main.ts'], workspace('backend'));
@@ -203,12 +239,15 @@ async function supervise() {
         VITE_OIDC_AUTHORITY: env.OIDC_ISSUER, VITE_OIDC_CLIENT_ID: clients[group].id, VITE_OIDC_AUDIENCE: clients[group].audience,
         VITE_OIDC_AUDIENCE_PARAMETER: 'audience', VITE_OIDC_SCOPE: 'openid profile email',
         ADMIN_BACKEND_URL: origins.backend, USER_BACKEND_URL: origins.backend,
-        VITE_ACCOUNT_SELF_SERVICE: String(realIdentity),
-        ...(target.go ? { VITE_UNIFIED_ADMIN_ORIGIN: origins.admin, VITE_UNIFIED_USER_ORIGIN: origins.user } : {}),
+        VITE_ACCOUNT_SELF_SERVICE: String(target.go),
+        ...(target.go ? {
+          LOCAL_ADMIN_UI: 'http://127.0.0.1:' + ports.admin,
+          ...(group === 'user' ? { LOCAL_TLS_CERT: cert, LOCAL_TLS_KEY: key, LOCAL_TLS_ORIGIN: origins.user } : {}),
+        } : {}),
       });
     }
-    await Promise.all([health(origins.admin, shutdown), health(origins.user, shutdown)]);
-    console.log(`Ready. API ${origins.backend}  Admin ${origins.admin}  User ${origins.user}`);
+    await Promise.all([health(origins.admin + (target.go ? '/admin/' : '/'), shutdown), health(origins.user, shutdown)]);
+    console.log(`Ready. API ${origins.backend}  Admin ${origins.admin}${target.go ? '/admin/' : ''}  User ${origins.user}`);
     status = 'ready';
     if (!shutdown.signal.aborted) await new Promise(done => shutdown.signal.addEventListener('abort', done, { once: true }));
   } catch (error) {
@@ -245,7 +284,7 @@ async function main() {
     console.log(`${profile} stopped.`);
     return;
   }
-  if (command !== 'start') throw new Error('Usage: node backend-go/scripts/stack.mjs start | status | stop [go | go-test | ts-test | keycloak]');
+  if (command !== 'start') throw new Error('Usage: node backend-go/scripts/stack.mjs start | status | stop [go | go-test | ts-test | keycloak | auth-test | preview]');
   for (const dir of ['backend', 'agent-runtime', 'frontend/admin', 'frontend/user']) {
     if (!existsSync(resolve(workspace(dir), 'node_modules'))) throw new Error('Run sh backend-go/scripts/install-local.sh first.');
   }
@@ -271,7 +310,7 @@ async function main() {
   } else {
     await until('local stack readiness', async () => await control('status') === 'ready', { timeout: 120000 });
   }
-  console.log(`API ${origins.backend}  Admin ${origins.admin}  User ${origins.user}\nLogs ${log}`);
+  console.log(`API ${origins.backend}  Admin ${origins.admin}${target.go ? '/admin/' : ''}  User ${origins.user}\nLogs ${log}`);
 }
 
 main().catch(error => {

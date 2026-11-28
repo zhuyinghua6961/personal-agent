@@ -139,10 +139,6 @@ func ListenAddress() (string, error) {
 }
 
 func NewService(db *pgxpool.Pool) (*Service, error) {
-	auth, err := newAuthenticator(db)
-	if err != nil {
-		return nil, err
-	}
 	runtime, err := newRuntimeClient()
 	if err != nil {
 		return nil, err
@@ -151,9 +147,15 @@ func NewService(db *pgxpool.Pool) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	self, err := newSelfService(db, auth.issuer)
+	self, err := newSelfService(db)
+	if err != nil {
+		return nil, err
+	}
+	auth, err := newAuthenticator(db)
 	if err != nil {
 		return nil, err
 	}
 	return &Service{db: db, auth: auth, runtime: runtime, models: models, self: self}, nil
 }
+
+func (s *Service) Close() { _ = s.auth.redis.Close() }

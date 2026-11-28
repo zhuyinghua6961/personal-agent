@@ -2,232 +2,243 @@ package backend
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/rsa"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"net"
 	"net/http"
+	"os"
 	"regexp"
-	"strings"
-	"sync"
 	"time"
 
-	"github.com/go-jose/go-jose/v4"
-	"github.com/golang-jwt/jwt/v5"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 )
 
 var (
-	bearerHeader    = regexp.MustCompile(`(?i)^Bearer[ \t]+([^\s]+)$`)
 	bearerToken     = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
-	authUnavailable = problem(503, "AUTH_UNAVAILABLE", "Identity verification is temporarily unavailable")
+	authUnavailable = problem(503, "AUTH_UNAVAILABLE", "登录服务暂不可用，请稍后重试")
+	badOrigin       = problem(403, "INVALID_ORIGIN", "请求来源无效")
 )
 
+const sessionCookie = "__Host-personal_agent"
+
 type authenticator struct {
-	db                                                           *pgxpool.Pool
-	issuer, userAudience, adminAudience, adminClient, adminClaim string
-	keys                                                         jwks
+	db             *pgxpool.Pool
+	redis          *redis.Client
+	origin         string
+	idle, absolute time.Duration
+	proxy          bool
+}
+
+type deviceSession struct {
+	Account  string `json:"account"`
+	Epoch    int64  `json:"epoch"`
+	Deadline int64  `json:"deadline"`
 }
 
 func newAuthenticator(db *pgxpool.Pool) (*authenticator, error) {
-	a := &authenticator{db: db}
-	for _, setting := range []struct {
-		name   string
-		target *string
-	}{
-		{"OIDC_ISSUER", &a.issuer}, {"OIDC_JWKS_URL", &a.keys.url}, {"OIDC_USER_AUDIENCE", &a.userAudience},
-		{"OIDC_ADMIN_AUDIENCE", &a.adminAudience}, {"OIDC_ADMIN_CLIENT_ID", &a.adminClient},
-	} {
-		s, err := required(setting.name)
-		if err != nil {
-			return nil, err
-		}
-		*setting.target = s
+	a := &authenticator{db: db, proxy: os.Getenv("ACCOUNT_TRUST_PROXY") == "true"}
+	a.origin = os.Getenv("PUBLIC_USER_ORIGIN")
+	u, err := trustedURL(a.origin, "127.0.0.1", "localhost", "::1")
+	if err != nil || a.origin != u.Scheme+"://"+u.Host {
+		return nil, fmt.Errorf("PUBLIC_USER_ORIGIN must be an origin without a trailing slash")
 	}
-	issuer, err := trustedURL(a.issuer, "127.0.0.1", "localhost", "::1")
-	if err != nil || issuer.RawQuery != "" || issuer.ForceQuery {
-		return nil, fmt.Errorf("invalid OIDC_ISSUER")
+	a.idle, err = time.ParseDuration(envDefault("SESSION_IDLE_TTL", "30m"))
+	if err != nil || a.idle < time.Second {
+		return nil, fmt.Errorf("invalid SESSION_IDLE_TTL")
 	}
-	if _, err := trustedURL(a.keys.url, "127.0.0.1", "localhost", "::1"); err != nil {
-		return nil, fmt.Errorf("invalid OIDC_JWKS_URL")
+	a.absolute, err = time.ParseDuration(envDefault("SESSION_ABSOLUTE_TTL", "24h"))
+	if err != nil || a.absolute < a.idle || a.absolute > 365*24*time.Hour {
+		return nil, fmt.Errorf("invalid SESSION_ABSOLUTE_TTL")
 	}
-	a.adminClaim = envDefault("OIDC_ADMIN_CLIENT_CLAIM", "client_id")
-	if !oneOf(a.adminClaim, "client_id", "azp") {
-		return nil, fmt.Errorf("OIDC_ADMIN_CLIENT_CLAIM must be client_id or azp")
+	options, err := redis.ParseURL(os.Getenv("REDIS_URL"))
+	if err != nil {
+		return nil, fmt.Errorf("invalid REDIS_URL")
 	}
-	if a.userAudience == a.adminAudience || oneOf(a.adminClient, a.userAudience, a.adminAudience) {
-		return nil, fmt.Errorf("OIDC audiences and admin client must be distinct")
+	options.DialTimeout, options.ReadTimeout, options.WriteTimeout = 2*time.Second, 2*time.Second, 2*time.Second
+	options.MaxRetries = -1
+	a.redis = redis.NewClient(options)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := a.redis.Ping(ctx).Err(); err != nil {
+		a.redis.Close()
+		return nil, authUnavailable
 	}
 	return a, nil
 }
 
-func (a *authenticator) authenticate(ctx context.Context, header string, admin bool) (account, error) {
-	match := bearerHeader.FindStringSubmatch(header)
-	if match == nil {
-		return account{}, unauthenticated
+func (a *authenticator) requestOrigin(req *http.Request) string {
+	scheme := "http"
+	if req.TLS != nil || (a.proxy && req.Header.Get("X-Forwarded-Proto") == "https") {
+		scheme = "https"
 	}
-	audience, other := a.userAudience, a.adminAudience
-	if admin {
-		audience, other = other, audience
-	}
-	claims := jwt.MapClaims{}
-	_, err := jwt.ParseWithClaims(match[1], claims, func(token *jwt.Token) (any, error) {
-		return a.keys.key(ctx, token.Header)
-	}, jwt.WithIssuer(a.issuer), jwt.WithAudience(audience), jwt.WithExpirationRequired(),
-		jwt.WithValidMethods([]string{"RS256", "ES256"}))
-	if err != nil {
-		if errors.Is(err, authUnavailable) {
-			return account{}, authUnavailable
-		}
-		return account{}, unauthenticated
-	}
-	aud, err := claims.GetAudience()
-	subject := textValue(claims["sub"])
-	// encoding/json replaces unpaired UTF-16 escapes. Check the verified claim as sent.
-	raw, decodeErr := base64.RawURLEncoding.DecodeString(strings.Split(match[1], ".")[1])
-	if err != nil || decodeErr != nil || !validText(subject, int(^uint(0)>>1)) ||
-		!wellFormedField(raw, "sub") || (admin && claims[a.adminClaim] != a.adminClient) {
-		return account{}, unauthenticated
-	}
-	for _, value := range aud {
-		if oneOf(value, other, a.adminClient) {
-			return account{}, unauthenticated
-		}
-	}
-	var issuedAt *int64
-	if issued, _ := claims.GetIssuedAt(); issued != nil {
-		seconds := issued.Unix()
-		issuedAt = &seconds
-	}
-	var revoked bool
-	err = a.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM account_session_revocations
-		WHERE subject=$1 AND (logout_pending OR $2::bigint IS NULL OR issued_through >= $2))`, subject, issuedAt).Scan(&revoked)
-	if err != nil {
-		return account{}, err
-	}
-	if revoked {
-		return account{}, unauthenticated
-	}
-	var email *string
-	if s := trim(textValue(claims["email"])); s != "" && !strings.ContainsRune(s, 0) && wellFormedField(raw, "email") {
-		email = &s
-	}
-	found, err := provisionAccount(ctx, a.db, subject, email)
-	if err != nil {
-		return account{}, err
-	}
-	if found.Status == "suspended" {
-		return account{}, problem(403, "ACCOUNT_SUSPENDED", "This account is suspended")
-	}
-	if admin && !oneOf(found.Role, "owner", "operator") {
-		return account{}, forbidden
-	}
-	return found, nil
+	return scheme + "://" + req.Host
 }
 
-type jwks struct {
-	url     string
-	mu      sync.Mutex
-	fetched time.Time
-	keys    []json.RawMessage
-}
-
-func (j *jwks) refresh(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "GET", j.url, nil)
-	if err != nil {
-		return authUnavailable
+func (a *authenticator) checkOrigin(req *http.Request) error {
+	target := a.requestOrigin(req)
+	if target != a.origin {
+		return badOrigin
 	}
-	client := http.Client{CheckRedirect: noRedirect}
-	res, err := client.Do(req)
-	if err != nil {
-		return authUnavailable
+	if oneOf(req.Method, http.MethodGet, http.MethodHead) {
+		return nil
 	}
-	defer res.Body.Close()
-	var set struct{ Keys []json.RawMessage }
-	data, err := io.ReadAll(io.LimitReader(res.Body, (1<<20)+1))
-	if err != nil || res.StatusCode != 200 || len(data) > 1<<20 || json.Unmarshal(data, &set) != nil || set.Keys == nil {
-		return authUnavailable
+	values := req.Header.Values("Origin")
+	if len(values) != 1 || values[0] != target {
+		return badOrigin
 	}
-	for _, key := range set.Keys {
-		var fields object
-		if json.Unmarshal(key, &fields) != nil || fields == nil {
-			return authUnavailable
-		}
-	}
-	j.keys, j.fetched = set.Keys, time.Now()
 	return nil
 }
 
-func (j *jwks) match(header map[string]any) (any, error) {
-	algorithm := textValue(header["alg"])
-	kid, checkID := header["kid"].(string)
-	var selected json.RawMessage
-	for _, raw := range j.keys {
-		var meta struct {
-			Type       string   `json:"kty"`
-			ID         string   `json:"kid"`
-			Algorithm  string   `json:"alg"`
-			Use        string   `json:"use"`
-			Curve      string   `json:"crv"`
-			Operations []string `json:"key_ops"`
-		}
-		if json.Unmarshal(raw, &meta) != nil {
-			continue
-		}
-		if (checkID && kid != meta.ID) || (meta.Algorithm != "" && meta.Algorithm != algorithm) ||
-			(meta.Use != "" && meta.Use != "sig") || (meta.Operations != nil && !oneOf("verify", meta.Operations...)) {
-			continue
-		}
-		if !(algorithm == "RS256" && meta.Type == "RSA" || algorithm == "ES256" && meta.Type == "EC" && meta.Curve == "P-256") {
-			continue
-		}
-		if selected != nil {
-			return nil, authUnavailable
-		}
-		selected = raw
+func randomToken() (string, error) {
+	var bytes [32]byte
+	if _, err := rand.Read(bytes[:]); err != nil {
+		return "", err
 	}
-	if selected == nil {
-		return nil, nil
-	}
-	var key jose.JSONWebKey
-	if json.Unmarshal(selected, &key) != nil {
-		return nil, authUnavailable
-	}
-	switch public := key.Key.(type) {
-	case *rsa.PublicKey:
-		if public.N.BitLen() < 2048 {
-			return nil, authUnavailable
-		}
-		return public, nil
-	case *ecdsa.PublicKey:
-		return public, nil
-	default:
-		return nil, authUnavailable
-	}
+	return base64.RawURLEncoding.EncodeToString(bytes[:]), nil
 }
 
-func (j *jwks) key(ctx context.Context, header map[string]any) (any, error) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if time.Since(j.fetched) >= 10*time.Minute {
-		if err := j.refresh(ctx); err != nil {
-			return nil, err
+func validToken(value string) bool {
+	return len(value) == 43 && base64url.MatchString(value)
+}
+
+func redisKey(scope, token string) string {
+	hash := sha256.Sum256([]byte(token))
+	return "personal-agent:" + scope + ":" + hex.EncodeToString(hash[:])
+}
+
+func (a *authenticator) loadAccount(ctx context.Context, session deviceSession) (account, error) {
+	var epoch int64
+	var current account
+	row := a.db.QueryRow(ctx, "SELECT "+accountColumns+", session_epoch FROM accounts WHERE id=$1", session.Account)
+	current, err := scanAccountWith(row, &epoch)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return account{}, unauthenticated
+	}
+	if err != nil {
+		return account{}, err
+	}
+	if current.Status != "active" {
+		return account{}, problem(403, "ACCOUNT_SUSPENDED", "当前账号已停用")
+	}
+	if epoch != session.Epoch {
+		return account{}, unauthenticated
+	}
+	current.sessionEpoch = epoch
+	return current, nil
+}
+
+func (a *authenticator) authenticate(req *http.Request, admin bool) (account, string, error) {
+	cookie, err := req.Cookie(sessionCookie)
+	if err != nil || !validToken(cookie.Value) {
+		return account{}, "", unauthenticated
+	}
+	key := redisKey("session", cookie.Value)
+	raw, err := a.redis.Get(req.Context(), key).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return account{}, "", unauthenticated
+	}
+	if err != nil {
+		return account{}, "", authUnavailable
+	}
+	var session deviceSession
+	if json.Unmarshal(raw, &session) != nil || session.Deadline <= time.Now().UnixMilli() {
+		return account{}, "", unauthenticated
+	}
+	current, err := a.loadAccount(req.Context(), session)
+	if err == nil && admin && !oneOf(current.Role, "owner", "operator") {
+		return account{}, "", forbidden
+	}
+	return current, key, err
+}
+
+func (a *authenticator) monitorStream(r *request) func() {
+	ctx, cancel := context.WithCancel(r.Context())
+	req := r.Request.WithContext(ctx)
+	r.Request = req
+	go func() {
+		defer cancel()
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if _, _, err := a.authenticate(req, false); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	return cancel
+}
+
+func (a *authenticator) createSession(r *request, session deviceSession) error {
+	token, err := randomToken()
+	if err != nil {
+		return err
+	}
+	session.Deadline = time.Now().Add(a.absolute).UnixMilli()
+	raw, err := json.Marshal(session)
+	if err != nil {
+		return err
+	}
+	if err := a.redis.Set(r.Context(), redisKey("session", token), raw, a.idle).Err(); err != nil {
+		return authUnavailable
+	}
+	writeSessionCookie(r, token, int(a.absolute.Seconds()))
+	return nil
+}
+
+func writeSessionCookie(r *request, value string, lifetime int) {
+	http.SetCookie(r.ResponseWriter, &http.Cookie{Name: sessionCookie, Value: value, Path: "/", MaxAge: lifetime,
+		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+}
+
+var touchSession = redis.NewScript(`
+	local session = redis.call('GET', KEYS[1])
+	if not session then return 0 end
+	local ttl = math.min(tonumber(ARGV[1]), cjson.decode(session).deadline - tonumber(ARGV[2]))
+	if ttl <= 0 then return 0 end
+	return redis.call('PEXPIRE', KEYS[1], ttl)
+`)
+
+func (a *authenticator) activity(r *request) error {
+	ok, err := touchSession.Run(r.Context(), a.redis, []string{r.sessionKey}, a.idle.Milliseconds(), time.Now().UnixMilli()).Int()
+	if err != nil {
+		return authUnavailable
+	}
+	if ok != 1 {
+		return unauthenticated
+	}
+	r.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (a *authenticator) logout(r *request) error {
+	if cookie, err := r.Cookie(sessionCookie); err == nil && validToken(cookie.Value) {
+		if err := a.redis.Del(r.Context(), redisKey("session", cookie.Value)).Err(); err != nil {
+			return authUnavailable
 		}
 	}
-	key, err := j.match(header)
-	if key == nil && err == nil && time.Since(j.fetched) >= 30*time.Second {
-		if err := j.refresh(ctx); err != nil {
-			return nil, err
+	writeSessionCookie(r, "", -1)
+	r.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func clientIP(r *request, proxy bool) string {
+	if proxy {
+		if ip := net.ParseIP(r.Request.Header.Get("X-Real-IP")); ip != nil {
+			return ip.String()
 		}
-		key, err = j.match(header)
 	}
-	if key == nil && err == nil {
-		err = unauthenticated
-	}
-	return key, err
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	return host
 }

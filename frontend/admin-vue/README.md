@@ -13,7 +13,7 @@ sh backend-go/scripts/install-local.sh
 npm --prefix frontend/admin-vue run local
 ~~~
 
-打开 [统一登录](http://127.0.0.1:16481) 或 [Vue 管理后台](http://127.0.0.1:16480)。本地用户为 `owner@example.test`、`operator@example.test` 和 `user@example.test`，共用开发密码 `LocalAgent-2026!`，可用 `LOCAL_LOGIN_PASSWORD` 覆盖。验证码为身份服务生成的四位数字。端口、日志和停止方式见 [Go 后端说明](../../backend-go/README.md)。
+打开 [统一登录](https://127.0.0.1:16481/) 或 [Vue 管理后台](https://127.0.0.1:16481/admin/)。本地用户名为 `owner`、`operator` 和 `user`，共用开发密码 `Personal-agent-local-42!`。输入页面显示的六位验证码。端口、日志和停止方式见 [Go 后端说明](../../backend-go/README.md)。
 
 在「模型配置 → 草稿」可以添加供应商、获取模型、搜索和勾选。模拟供应商的 Base URL 为 `http://127.0.0.1:15310/a/v1`，测试 API Key 为 `local-mock-key`。保存草稿后可发布，发布历史提供回滚操作。
 

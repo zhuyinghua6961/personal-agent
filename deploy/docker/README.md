@@ -1,35 +1,41 @@
 # Docker 和 Nginx 部署
 
-该配置面向 Linux 主机上的 Docker Compose v2 或更新版本。用户端与 Vue 管理端由同一个 Nginx 容器以独立域名提供。Go API、对话 worker、TypeScript Agent Runtime 和 PostgreSQL 各自运行。数据库迁移先于业务进程执行。只有 Nginx 的 HTTP 和 HTTPS 端口映射到主机，可以用 `GATEWAY_BIND_IP` 绑定内网地址，已有服务占用 80 时用 `GATEWAY_HTTP_PORT` 调整 HTTP 重定向端口。
-
-业务请求走同源 HTTPS。用户域名开放普通 `/v1/*`，管理员域名开放 `/v1/admin/*`。两个站点都支持 `/auth/callback` 和前端路由刷新。Nginx 对 SSE 关闭代理缓冲和压缩，允许上游在 180 秒内开始或继续发送响应。两个站点都拒绝转发 `/internal/*`。
+Nginx 用同一个 HTTPS 地址提供用户端（`/`）和 Vue 管理端（`/admin/`）。Go API、对话 worker、TypeScript Agent Runtime、PostgreSQL 和 Redis 在容器网络内运行。网关对外映射 HTTP 和 HTTPS，`GATEWAY_BIND_IP` 可限定监听地址。Redis 只接入 API 专用内部网络，无主机端口映射，AOF 保存在 `redis-data` 卷。
 
 ## 目标主机配置
 
-- 以 [环境变量样例](.env.example) 为基准，在部署目录配置 `.env`。设置两个域名和 DNS，填写 PostgreSQL 密码，生成独立的 Runtime 调用令牌与配置读取令牌。已有数据库的首次导入和切换流程见 [Go 后端说明](../../backend-go/README.md#切换与回滚)。
-- 在 Keycloak 中为两个客户端分别注册 `https://<域名>/auth/callback`，配置各自 API audience、允许的浏览器来源和退出回调。管理客户端启用 MFA。邮箱自助按 [Keycloak 升级步骤](../keycloak/README.md#升级已有部署) 安装认证 SPI、配置服务账号并停用旧邀请进程。前端登录参数在构建时注入，修改这些值后需重建 gateway 镜像。
-- 在 `tls/` 提供下表中的文件。公网证书需覆盖两个域名，续期后重载 Nginx。服务间请求使用 `https://gateway:8443`，由私网 Nginx 监听终止 TLS，经容器网络转发到各自的 HTTP 上游。私有 CA 的签名私钥应保存在部署目录之外。
-- 在 `config/providers.yaml` 提供首版目录。可使用 [空目录样例](providers.example.yaml) 启动，之后由所有者在后台配置并发布模型。首次模型目录或模型管理请求触发导入。导入使用 `BOOTSTRAP_OWNER_SUB` 作为操作人。
-- 提供写入器 `config/backend/write` 和解析器 `config/runtime/resolve.mjs`。写入器是镜像内可执行的 Linux 程序或脚本，运行 UID 为 10001，实现 Go 文档中的 `write` 和 `exists` 协议。Node 解析器由 UID 1000 运行，默认导出异步函数 `(binding, reference, signal) => Promise<string | undefined>`，其中 `binding` 含 `providerId` 和 `origin`。两端接入同一生产密钥存储并使用相同引用。配置目录挂载为只读，适配器的依赖和所需凭证需由部署环境提供。
+- 从 [环境变量样例](.env.example) 在目标环境填入配置值。设置 DNS、PostgreSQL 密码、两个不同的服务令牌以及 `ACCOUNT_CODE_HMAC_KEY`。使用 `openssl rand -base64 32` 生成邮件验证码 HMAC 密钥。
+- 在 `tls/` 提供下表的证书文件。站点证书应覆盖访问的主机名或 IP。续期后重载 Nginx。私有 CA 签名私钥保存在部署目录之外。
+- 在 `config/providers.yaml` 提供首版模型目录。[空目录样例](providers.example.yaml) 可用于初始化，后续由所有者发布模型。首次模型请求触发导入，操作人使用 `BOOTSTRAP_OWNER_SUB`。
+- 提供可执行写入器 `config/backend/write` 和 Runtime 解析器 `config/runtime/resolve.mjs`。写入器由 UID 10001 运行，处理 `write`、`exists`，启用邮件时还要处理 `resolve`。解析器由 UID 1000 运行，默认导出异步函数 `(binding, reference, signal) => Promise<string | undefined>`。两端使用同一生产密钥存储和版本化引用。适配器、凭证和服务专用配置由目标环境提供。
 
 | 路径 | 用途 |
 | --- | --- |
 | `tls/public-fullchain.pem`、`tls/public-key.pem` | 公网证书链和私钥 |
-| `tls/internal-fullchain.pem`、`tls/internal-key.pem` | 私网服务器证书链和私钥，证书须有 `DNS:gateway` SAN |
-| `tls/internal-ca.pem` | 供 Go 与 Node.js 校验私网服务器证书的 CA 证书 |
+| `tls/internal-fullchain.pem`、`tls/internal-key.pem` | 私网证书链和私钥，证书须包含 `DNS:gateway` SAN |
+| `tls/internal-ca.pem` | Go 与 Node.js 校验 `https://gateway:8443` 使用的 CA 证书 |
 
-## 部署命令
+## Cookie 与同源规则
 
-在目标主机的仓库根目录执行。首次初始化空库时先启动 PostgreSQL、执行迁移并写入已验证的首位所有者 `sub`。已有库按现有账号和迁移状态接入。
+用户端和管理端共用主机级 `__Host-personal_agent` Cookie，属性为 `Path=/; Secure; HttpOnly; SameSite=Lax`。Go 签发会话并按数据库角色决定登录去向。每次访问管理 API 都检查管理员角色。Nginx 在对外入口屏蔽 `/internal/*`。
+
+浏览器的写请求必须携带与配置站点完全匹配的 `Origin`。网关覆盖转发来源和客户端地址头，API 通过容器网络访问。Nginx 对 SSE 禁用代理缓冲和压缩。
+
+`SESSION_IDLE_TTL` 默认 `30m`，`SESSION_ABSOLUTE_TTL` 默认 `24h`。页面内点击、键盘或滚动触发同源续期，续期受每次登录的绝对时间限制。后台请求和 SSE 只校验。Redis 中每次登录均有独立记录。账号停用、角色变更、密码重置或修改会递增 PostgreSQL 会话版本。旧会话立即失去 API 权限，活跃 SSE 连接在下一次校验时关闭。
+
+## 初始化与切换
+
+已有账号的演练、切换和回滚见 [账号迁移说明](../../backend-go/README.md#账号迁移与回滚)。空库可按以下命令初始化。将 `BOOTSTRAP_OWNER_SUB` 设为该站点永久使用的首位所有者账号 ID。
 
 ```sh
 cd deploy/docker
 docker compose config --quiet
-docker compose up -d --wait db
+docker compose up -d --wait db redis
 docker compose run --rm --build db-migrate
 docker compose run --rm db-migrate /usr/local/bin/db bootstrap-owner
+docker compose run --rm db-migrate /usr/local/bin/db set-password "$BOOTSTRAP_OWNER_SUB" "$OWNER_USERNAME"
 docker compose up -d --build
 docker compose ps
 ```
 
-在两个域名分别验证登录、页面刷新和公告。使用后台验证发件邮箱、模型发布和操作日志，再用两个同账号会话验证对话 SSE 和重连。PostgreSQL 数据在 `postgres-data` 卷中，常规停止可用 `docker compose stop`。
+在管理端配置并测试 SMTP，再通过统一入口验证角色跳转、邮件流程和两台设备的独立会话。常规停止使用 `docker compose stop`。

@@ -4,12 +4,12 @@
   "type": "module",
   "engines": { "node": ">=24" },
   "scripts": {
-    "local:install": "npm ci && npm ci --prefix backend && npm ci --prefix agent-runtime && npm ci --prefix frontend/admin && npm ci --prefix frontend/user",
-    "local:start": "node deploy/local/stack.mjs start",
-    "local:stop": "node deploy/local/stack.mjs stop",
-    "local:status": "node deploy/local/stack.mjs status",
-    "local:smoke": "node deploy/local/smoke.mjs",
-    "local:verify": "node deploy/local/verify.mjs"
+    "local:install": "npm ci && sh backend-go/scripts/install-local.sh",
+    "local:start": "node backend-go/scripts/stack.mjs start",
+    "local:stop": "node backend-go/scripts/stack.mjs stop",
+    "local:status": "node backend-go/scripts/stack.mjs status",
+    "local:smoke": "sh backend-go/scripts/verify-local.sh --browser-only",
+    "local:verify": "sh backend-go/scripts/verify-local.sh"
   },
   "devDependencies": { "playwright": "^1.56.1" }
 }

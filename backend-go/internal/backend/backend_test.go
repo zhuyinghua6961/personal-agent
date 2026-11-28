@@ -112,7 +112,7 @@ func integrationDB(t *testing.T) *pgxpool.Pool {
 	}
 	t.Cleanup(db.Close)
 	applied, err := migrations.Apply(ctx, db)
-	if err != nil || len(applied) != 6 || applied[5] != "0050_account_self_service.sql" {
+	if err != nil || len(applied) != 7 || applied[6] != "0060_app_login.sql" {
 		t.Fatalf("empty migration: %v %v", applied, err)
 	}
 	applied, err = migrations.Apply(ctx, db)

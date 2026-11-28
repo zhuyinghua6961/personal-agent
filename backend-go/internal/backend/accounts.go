@@ -15,43 +15,26 @@ const accountColumns = "id, email, role, status, created_at, last_login_at, revi
 const ownerLock = "SELECT pg_advisory_xact_lock(1789031572, 2)"
 
 type account struct {
-	ID          string  `json:"id"`
-	Email       *string `json:"email"`
-	Role        string  `json:"role"`
-	Status      string  `json:"status"`
-	CreatedAt   string  `json:"createdAt"`
-	LastLoginAt *string `json:"lastLoginAt"`
-	Revision    int64   `json:"revision"`
+	ID           string  `json:"id"`
+	Email        *string `json:"email"`
+	Role         string  `json:"role"`
+	Status       string  `json:"status"`
+	CreatedAt    string  `json:"createdAt"`
+	LastLoginAt  *string `json:"lastLoginAt"`
+	Revision     int64   `json:"revision"`
+	sessionEpoch int64
 }
 
 func scanAccount(row rowScanner) (account, error) {
+	return scanAccountWith(row)
+}
+
+func scanAccountWith(row rowScanner, extra ...any) (account, error) {
 	var a account
 	var created time.Time
 	var login *time.Time
-	err := row.Scan(&a.ID, &a.Email, &a.Role, &a.Status, &created, &login, &a.Revision)
+	err := row.Scan(append([]any{&a.ID, &a.Email, &a.Role, &a.Status, &created, &login, &a.Revision}, extra...)...)
 	a.CreatedAt, a.LastLoginAt = isoTime(created), nullableTime(login)
-	return a, err
-}
-
-func provisionAccount(ctx context.Context, db database, id string, email *string) (account, error) {
-	find := func() (account, error) {
-		return scanAccount(db.QueryRow(ctx, "SELECT "+accountColumns+" FROM accounts WHERE id = $1", id))
-	}
-	a, err := find()
-	if err == nil && (a.Status == "suspended" || email == nil || a.Email != nil) {
-		return a, nil
-	}
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return a, err
-	}
-	a, err = scanAccount(db.QueryRow(ctx, `
-		INSERT INTO accounts (id, email) VALUES ($1, $2)
-		ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email, updated_at = now(), revision = accounts.revision + 1
-		WHERE accounts.status = 'active' AND EXCLUDED.email IS NOT NULL AND accounts.email IS NULL
-		RETURNING `+accountColumns, id, email))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return find()
-	}
 	return a, err
 }
 
@@ -259,6 +242,7 @@ func (s *Service) updateAccount(r *request) error {
 			changes["status"] = object{"before": a.Status, "after": status}
 		}
 		updated, err := scanAccount(tx.QueryRow(ctx, `UPDATE accounts SET role = $2, status = $3,
+			session_epoch = session_epoch + 1,
 			revision = revision + 1, updated_at = now() WHERE id = $1 RETURNING `+accountColumns, id, role, status))
 		if err != nil {
 			return a, err

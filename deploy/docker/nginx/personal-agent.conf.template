@@ -31,60 +31,49 @@ server {
 
 server {
     listen 80;
-    server_name ${PUBLIC_USER_HOST} ${PUBLIC_ADMIN_HOST};
+    server_name ${PUBLIC_USER_HOST};
     access_log /var/log/nginx/access.log agent_access;
     return 308 https://$host$request_uri;
 }
 
 server {
     listen 443 ssl default_server;
-    server_name _;
-    access_log /var/log/nginx/access.log agent_access;
-    ssl_reject_handshake on;
-    return 444;
-}
-
-server {
-    listen 443 ssl;
     server_name ${PUBLIC_USER_HOST};
     http2 on;
     access_log /var/log/nginx/access.log agent_access;
     ssl_certificate /etc/nginx/tls/public-fullchain.pem;
     ssl_certificate_key /etc/nginx/tls/public-key.pem;
     root /usr/share/nginx/user;
+    if ($host != ${PUBLIC_USER_HOST}) { return 444; }
 
     client_max_body_size 128k;
     location = /internal { return 404; }
     location ^~ /internal/ { return 404; }
-    location = /v1/admin { return 404; }
-    location ^~ /v1/admin/ { return 404; }
     location = /v1 { return 404; }
+    location ^~ /v1/admin/ {
+        client_max_body_size 1m;
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://go_api;
+    }
     location ^~ /v1/ {
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://go_api;
     }
 
-    include /etc/nginx/snippets/spa.conf;
-}
-
-server {
-    listen 443 ssl;
-    server_name ${PUBLIC_ADMIN_HOST};
-    http2 on;
-    access_log /var/log/nginx/access.log agent_access;
-    ssl_certificate /etc/nginx/tls/public-fullchain.pem;
-    ssl_certificate_key /etc/nginx/tls/public-key.pem;
-    root /usr/share/nginx/admin;
-
-    client_max_body_size 1m;
-    location = /internal { return 404; }
-    location ^~ /internal/ { return 404; }
-    location = /v1 { return 404; }
-    location ^~ /v1/admin/ {
-        include /etc/nginx/snippets/proxy.conf;
-        proxy_pass http://go_api;
+    location = /admin { return 308 /admin/; }
+    location = /admin/index.html {
+        root /usr/share/nginx;
+        add_header Cache-Control "no-cache";
     }
-    location ^~ /v1/ { return 404; }
+    location ^~ /admin/assets/ {
+        root /usr/share/nginx;
+        try_files $uri =404;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+    location ^~ /admin/ {
+        root /usr/share/nginx;
+        try_files $uri /admin/index.html;
+    }
 
     include /etc/nginx/snippets/spa.conf;
 }
@@ -98,10 +87,6 @@ server {
     client_max_body_size 129k;
 
     location ^~ /internal/v1/model-config/versions/ {
-        include /etc/nginx/snippets/proxy.conf;
-        proxy_pass http://go_api;
-    }
-    location ^~ /internal/v1/account/login/ {
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://go_api;
     }

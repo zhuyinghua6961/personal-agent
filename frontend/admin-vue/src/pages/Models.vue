@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
-import { Ellipsis, FlaskConical, Plus, RefreshCw, RotateCcw, Save, Search, Send } from 'lucide-vue-next';
+import { ChevronsUpDown, FlaskConical, Pencil, Plus, RefreshCw, RotateCcw, Save, Search, Send, Settings2 } from 'lucide-vue-next';
 import { ApiError, dateLabel, errorMessage, payload } from '../api';
 import { usePage } from '../paging';
 import { account, api } from '../session';
@@ -19,6 +19,7 @@ const data = shallowRef<ConfigState>();
 const providers = ref<Provider[]>([]);
 const selectedProvider = ref({ active: '', draft: '' });
 const search = ref('');
+const connectionOpen = ref(false);
 const directories = ref(new Map<string, { baseUrl: string; models: string[] }>());
 const pendingKeys = ref(new Map<string, { origin: string; key: string }>());
 const removed = ref(new Map<string, Model[]>());
@@ -79,7 +80,12 @@ const providerId = computed({
   },
 });
 const provider = computed(() => renderedProviders.value.find((entry) => entry.id === providerId.value));
-watch(providerId, () => { search.value = ''; selectionError.value = ''; });
+watch([view, providerId], () => {
+  search.value = '';
+  selectionError.value = '';
+  connectionOpen.value = false;
+  testResult.value = undefined;
+});
 const editable = computed(() => view.value === 'draft' && owner.value);
 const dirty = computed(() => !!data.value && (pendingKeys.value.size > 0 ||
   JSON.stringify(providers.value) !== JSON.stringify(data.value.draft.providers)));
@@ -115,6 +121,7 @@ function changeKey(entry: Provider, key: string) {
 }
 
 const selectedCount = computed(() => provider.value?.models.length ?? 0);
+const directoryLoaded = computed(() => provider.value && directories.value.get(provider.value.id)?.baseUrl === provider.value.baseUrl);
 const directoryRows = computed(() => {
   const current = provider.value;
   if (!current) return [];
@@ -197,11 +204,13 @@ function discover(entry: Provider) {
   const current = data.value;
   if (!current || !editable.value) return;
   if (!originOf(entry.baseUrl)) {
+    connectionOpen.value = true;
     error.value = '请输入有效的供应商 Base URL。';
     return;
   }
   const key = pendingKeys.value.get(entry.id)?.key;
   if (!key && !hasKey(entry)) {
+    connectionOpen.value = true;
     error.value = '请输入 API Key 后获取模型，或手动添加模型。';
     return;
   }
@@ -370,19 +379,33 @@ function shortVersion(id: string) {
 
     <template v-if="data && view !== 'history'">
       <p v-if="view === 'active' && activeVersion" class="published-time muted">发布于 {{ dateLabel(activeVersion.publishedAt) }}</p>
-      <section class="model-panel">
+      <section class="model-panel provider-panel">
         <header class="section-heading"><h2>供应商</h2>
           <button v-if="editable" :disabled="locked" @click="addingProvider = true"><Plus :size="16" />添加供应商</button>
         </header>
-        <div v-if="provider" class="provider-fields">
-          <div class="provider-row">
-            <label for="provider-selection">供应商 ID</label>
-            <div class="control-row">
-              <select id="provider-selection" v-model="providerId">
-                <option v-for="entry in renderedProviders" :key="entry.id" :value="entry.id">{{ entry.name || entry.id }}</option>
+        <template v-if="provider">
+          <div class="provider-controls">
+            <div class="provider-switch">
+              <label class="visually-hidden" for="provider-selection">切换供应商</label>
+              <select id="provider-selection" v-model="providerId" :disabled="busy">
+                <option v-for="entry in renderedProviders" :key="entry.id" :value="entry.id">{{ entry.name === entry.id || !entry.name ? entry.id : entry.name + ' · ' + entry.id }}</option>
               </select>
-              <span class="muted mono">{{ provider.id }}</span>
-              <span class="status" :class="{ published: provider.enabled !== false }">{{ provider.enabled === false ? '已停用' : '已启用' }}</span>
+              <ChevronsUpDown :size="15" aria-hidden="true" />
+            </div>
+            <span class="status provider-state" :class="{ published: provider.enabled !== false }">{{ provider.enabled === false ? '已停用' : '已启用' }}</span>
+            <div class="provider-actions">
+              <button type="button" aria-controls="provider-connection" :aria-expanded="connectionOpen" @click="connectionOpen = !connectionOpen">
+                <Settings2 :size="15" />连接设置
+              </button>
+              <button v-if="editable" :disabled="locked" @click="discover(provider)">
+                <RefreshCw :size="15" />{{ directoryLoaded ? '刷新目录' : '获取模型' }}
+              </button>
+            </div>
+          </div>
+          <div v-show="connectionOpen" id="provider-connection" class="provider-fields">
+          <div v-if="editable" class="provider-row">
+            <span>状态</span>
+            <div class="control-row">
               <button v-if="editable" class="text-button" :disabled="locked"
                 @click="provider.enabled = provider.enabled === false">{{ provider.enabled === false ? '启用供应商' : '停用供应商' }}</button>
               <button v-if="editable" class="text-button danger-text" :disabled="locked" @click="open({ kind: 'remove-provider', id: provider.id })">移除</button>
@@ -407,16 +430,14 @@ function shortVersion(id: string) {
                 @input="changeKey(provider, ($event.target as HTMLInputElement).value)" />
               <span v-if="editable && pendingKeys.has(provider.id)" class="status pending">待保存</span>
               <span v-else class="status" :class="{ published: hasKey(provider) }">{{ hasKey(provider) ? '已配置' : '未配置' }}</span>
-              <button v-if="editable" :disabled="locked" @click="discover(provider)">
-                <RefreshCw :size="15" />{{ directories.get(provider.id)?.baseUrl === provider.baseUrl ? '刷新目录' : '获取模型' }}
-              </button>
             </div>
           </div>
-        </div>
+          </div>
+        </template>
         <p v-else class="list-state">暂无供应商</p>
       </section>
 
-      <section class="model-panel">
+      <section class="model-panel catalog-panel">
         <header class="section-heading"><h2>{{ editable ? '模型目录' : '已发布模型' }}</h2>
           <button v-if="editable" :disabled="locked || !providers.length" @click="modelEditor = { providerId }"><Plus :size="16" />手动添加</button>
         </header>
@@ -434,24 +455,24 @@ function shortVersion(id: string) {
               <th class="select-cell"><input type="checkbox" aria-label="选择筛选结果" :checked="allVisibleSelected"
                 :indeterminate.prop="someVisibleSelected" :disabled="locked"
                 @change="setSelection(visibleRows, ($event.target as HTMLInputElement).checked)" /></th>
-              <th>模型 ID</th><th>配置状态</th><th>操作</th>
+              <th scope="col">模型 ID</th><th scope="col">配置状态</th><th scope="col">操作</th>
             </tr></thead>
-            <tbody><tr v-for="row in visibleRows" :key="row.id">
+            <tbody><tr v-for="row in visibleRows" :key="row.id" :class="{ selected: row.selected.length }">
               <td class="select-cell"><input type="checkbox" :aria-label="'选择 ' + row.id" :checked="!!row.selected.length" :disabled="locked"
                 @change="setSelection([row], ($event.target as HTMLInputElement).checked)" /></td>
-              <td><strong class="table-model-id">{{ row.id }}</strong>
-                <small v-for="model in row.selected" :key="model.id">{{ provider.id }}/{{ model.id }}{{ model.enabled ? '' : ' · 已停用' }}</small></td>
+              <td><strong class="table-model-id mono">{{ row.id }}</strong>
+                <small v-for="model in row.selected" :key="model.id" class="mono">{{ provider.id }}/{{ model.id }}{{ model.enabled ? '' : ' · 已停用' }}</small></td>
               <td><span class="status" :class="{ published: rowStatus(row) === '已发布', pending: rowStatus(row) === '待移除' }">{{ rowStatus(row) }}</span></td>
               <td><div v-for="model in row.selected" :key="model.id" class="row-links">
                 <button class="icon-button" :disabled="locked" :aria-label="'编辑 ' + model.id" title="编辑模型"
-                  @click="modelEditor = { providerId, model }"><Ellipsis :size="18" /></button>
+                  @click="modelEditor = { providerId, model }"><Pencil :size="15" /></button>
                 <button class="compact" :disabled="locked || dirty || !model.enabled || provider.enabled === false"
                   @click="test(provider.id + '/' + model.id)"><FlaskConical :size="14" />测试连接</button>
               </div></td>
             </tr></tbody>
           </table>
         </div>
-        <p v-else-if="editable" class="list-state">{{ search.trim() ? '没有匹配的模型' : '暂无模型' }}</p>
+        <p v-else-if="editable" class="list-state catalog-empty">{{ search.trim() ? '没有匹配的模型' : '暂无模型' }}</p>
         <div v-else-if="allModels.length" class="table-scroll model-table" tabindex="0" role="region" aria-label="模型列表">
           <table>
             <thead><tr><th>模型标识</th><th>供应商</th><th>状态</th></tr></thead>
@@ -466,7 +487,7 @@ function shortVersion(id: string) {
         <p v-else class="list-state">暂无模型</p>
       </section>
       <footer v-if="editable" class="draft-toolbar">
-        <div class="draft-status">草稿修订 {{ data.draft.revision }}<span v-if="dirty" class="status pending">未保存</span></div>
+        <div class="draft-status" aria-live="polite">草稿修订 {{ data.draft.revision }}<span v-if="dirty" class="status pending">· 未保存</span></div>
         <div class="heading-actions">
           <button v-if="dirty" type="button" :disabled="locked" aria-label="放弃更改" title="放弃更改" @click="adopt(data)"><RotateCcw :size="15" /></button>
           <button type="button" :disabled="locked || !dirty" :class="{ primary: dirty }" @click="saveDraft"><Save :size="15" />保存草稿</button>

@@ -5,68 +5,57 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"log"
 	"math/big"
-	"net"
 	"os"
 	"regexp"
 	"strings"
 	"time"
-	"unicode/utf8"
+
+	"github.com/google/uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const selfRoot = "/v1/account/"
-const loginRoot = "/internal/v1/account/login/"
 
 var (
 	usernameRule     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{2,63}$`)
 	codeRule         = regexp.MustCompile(`^[0-9]{6}$`)
-	passwordRule     = problem(400, "PASSWORD_POLICY", "密码需满足 12–128 个字符及身份服务的密码规则")
+	passwordRule     = problem(400, "PASSWORD_POLICY", "密码需为 12–128 个字符")
 	accountDuplicate = problem(409, "ACCOUNT_DUPLICATE", "用户名或邮箱已被使用")
-	invalidCode      = problem(400, "INVALID_CODE", "验证码错误或已过期")
+	invalidCode      = problem(400, "INVALID_CODE", "邮箱验证码错误或已过期")
 	codeLimited      = problem(429, "CODE_RATE_LIMITED", "操作过于频繁，请稍后重试")
 	noVerifiedEmail  = problem(400, "VERIFIED_EMAIL_REQUIRED", "账号需要已验证的邮箱")
 )
 
 type selfService struct {
 	db          *pgxpool.Pool
-	identity    *keycloakAdmin
 	credentials credentialStore
 	codeKey     []byte
-	bridgeHash  [32]byte
 	proxy       bool
 	mailSlots   chan struct{}
 }
 
-func newSelfService(db *pgxpool.Pool, issuer string) (*selfService, error) {
-	if !accountFeatureEnabled() {
+func newSelfService(db *pgxpool.Pool) (*selfService, error) {
+	if os.Getenv("ACCOUNT_SELF_SERVICE") != "true" {
 		return nil, nil
 	}
 	key, err := base64.StdEncoding.DecodeString(os.Getenv("ACCOUNT_CODE_HMAC_KEY"))
 	if err != nil || len(key) < 32 {
 		return nil, fmt.Errorf("ACCOUNT_CODE_HMAC_KEY must contain at least 32 base64-encoded bytes")
 	}
-	token, err := required("ACCOUNT_KEYCLOAK_BRIDGE_TOKEN")
-	if err != nil || len(token) < 32 || !bearerToken.MatchString(token) {
-		return nil, fmt.Errorf("invalid ACCOUNT_KEYCLOAK_BRIDGE_TOKEN")
-	}
-	identity, err := newKeycloakAdmin(issuer)
-	if err != nil {
-		return nil, err
-	}
 	credentials, err := configuredCredentials()
 	if err != nil {
 		return nil, err
 	}
-	return &selfService{db: db, credentials: credentials, identity: identity, codeKey: key,
-		bridgeHash: sha256.Sum256([]byte(token)), proxy: os.Getenv("ACCOUNT_TRUST_PROXY") == "true",
+	return &selfService{db: db, credentials: credentials, codeKey: key,
+		proxy:     os.Getenv("ACCOUNT_TRUST_PROXY") == "true",
 		mailSlots: make(chan struct{}, 16)}, nil
 }
 
@@ -81,32 +70,15 @@ func (s *selfService) routes(handle func(string, string, endpoint)) {
 		handle("POST", selfRoot+purpose+"/confirm", s.confirm(purpose))
 	}
 	handle("GET", selfRoot+"change/email", func(r *request) error {
-		user, err := s.identity.userByID(r.Context(), r.account.ID)
+		email, _, err := s.recipient(r, "change", nil)
 		if err != nil {
 			return err
 		}
-		if !user.Enabled || !user.EmailVerified || normalizeEmail(user.Email) == "" {
-			return noVerifiedEmail
-		}
-		return r.json(200, object{"email": user.Email})
+		return r.json(200, object{"email": email})
 	})
-	handle("POST", loginRoot+"code", s.bridge(s.issue("login")))
-	handle("POST", loginRoot+"confirm", s.bridge(s.confirm("login")))
 	handle("GET", "/v1/admin/mail-settings", ownerOnly(s.getMailSettings))
 	handle("PUT", "/v1/admin/mail-settings", ownerOnly(s.saveMailSettings))
 	handle("POST", "/v1/admin/mail-settings/test", ownerOnly(s.testMail))
-}
-
-func (s *selfService) bridge(next endpoint) endpoint {
-	return func(r *request) error {
-		r.ResponseWriter.Header().Set("Cache-Control", "no-store")
-		value, _ := strings.CutPrefix(r.Request.Header.Get("Authorization"), "Bearer ")
-		digest := sha256.Sum256([]byte(value))
-		if subtle.ConstantTimeCompare(digest[:], s.bridgeHash[:]) != 1 {
-			return unauthenticated
-		}
-		return next(r)
-	}
 }
 
 func selfBody(r *request, fields ...string) (object, error) {
@@ -130,20 +102,6 @@ func (s *selfService) digest(fields ...string) []byte {
 	return mac.Sum(nil)
 }
 
-func (s *selfService) clientIP(r *request, purpose string) string {
-	if purpose == "login" {
-		if ip := net.ParseIP(r.Request.Header.Get("X-Account-Client-IP")); ip != nil {
-			return ip.String()
-		}
-	} else if s.proxy {
-		if ip := net.ParseIP(r.Request.Header.Get("X-Real-IP")); ip != nil {
-			return ip.String()
-		}
-	}
-	host, _, _ := net.SplitHostPort(r.RemoteAddr)
-	return host
-}
-
 func useLimit(ctx context.Context, db database, scope string, key []byte, seconds, max int) error {
 	var used int
 	err := db.QueryRow(ctx, `INSERT INTO account_email_limits (scope,identifier,expires_at,used)
@@ -159,41 +117,30 @@ func useLimit(ctx context.Context, db database, scope string, key []byte, second
 	return err
 }
 
-func (s *selfService) activeUser(ctx context.Context, user keycloakUser) (bool, error) {
-	if user.ID == "" || !user.Enabled || !user.EmailVerified {
-		return false, nil
-	}
-	var blocked bool
-	err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM accounts WHERE id=$1 AND status='suspended')
-		OR EXISTS (SELECT 1 FROM account_session_revocations WHERE subject=$1 AND logout_pending)`, user.ID).Scan(&blocked)
-	return !blocked, err
-}
-
-func (s *selfService) recipient(r *request, purpose string, body object) (string, keycloakUser, error) {
+func (s *selfService) recipient(r *request, purpose string, body object) (string, string, error) {
 	ctx := r.Context()
 	if purpose == "change" {
-		user, err := s.identity.userByID(ctx, r.account.ID)
-		if err != nil {
-			return "", keycloakUser{}, err
+		var email string
+		err := s.db.QueryRow(ctx, "SELECT email FROM accounts WHERE id=$1 AND email_verified AND status='active'", r.account.ID).Scan(&email)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && normalizeEmail(email) == "" {
+			return "", "", noVerifiedEmail
 		}
-		email := normalizeEmail(user.Email)
-		if !user.Enabled || !user.EmailVerified || email == "" {
-			return "", keycloakUser{}, noVerifiedEmail
-		}
-		return email, user, nil
+		return normalizeEmail(email), r.account.ID, err
 	}
 	email := normalizeEmail(textValue(body["email"]))
 	if email == "" {
-		return "", keycloakUser{}, invalid("请输入有效的邮箱地址")
+		return "", "", invalid("请输入有效的邮箱地址")
 	}
 	if purpose == "register" {
-		return email, keycloakUser{}, nil
+		return email, "", nil
 	}
-	user, err := s.identity.userBy(ctx, "email", email)
-	if err != nil {
-		return "", keycloakUser{}, err
+	var subject string
+	err := s.db.QueryRow(ctx, `SELECT id FROM accounts WHERE lower(btrim(email))=$1 AND email_verified
+		AND status='active' AND login_name IS NOT NULL`, email).Scan(&subject)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
 	}
-	return email, user, nil
+	return email, subject, err
 }
 
 func (s *selfService) issue(purpose string) endpoint {
@@ -207,10 +154,10 @@ func (s *selfService) issue(purpose string) endpoint {
 			return err
 		}
 		ctx := r.Context()
-		if err := useLimit(ctx, s.db, "send-ip", s.digest(s.clientIP(r, purpose)), 3600, 30); err != nil {
+		if err := useLimit(ctx, s.db, "send-ip", s.digest(clientIP(r, s.proxy)), 3600, 30); err != nil {
 			return err
 		}
-		email, user, err := s.recipient(r, purpose, body)
+		email, subject, err := s.recipient(r, purpose, body)
 		if err != nil {
 			return err
 		}
@@ -226,24 +173,17 @@ func (s *selfService) issue(purpose string) endpoint {
 		if err != nil {
 			return err
 		}
-		eligible := purpose == "register"
-		if !eligible {
-			eligible, err = s.activeUser(ctx, user)
-			if err != nil {
-				return err
-			}
-		}
+		eligible := purpose == "register" || subject != ""
 		n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
 		if err != nil {
 			return err
 		}
 		code := fmt.Sprintf("%06d", n.Int64())
-		digest := s.digest("code", purpose, email, user.ID, code)
-		subject := user.ID
+		digest := s.digest("code", purpose, email, subject, code)
 		if !eligible {
 			subject = "-"
 		}
-		masked := oneOf(purpose, "login", "reset")
+		masked := purpose == "reset"
 		select {
 		case s.mailSlots <- struct{}{}:
 		default:
@@ -266,7 +206,7 @@ func (s *selfService) issue(purpose string) endpoint {
 			if !eligible {
 				return nil
 			}
-			labels := map[string]string{"register": "注册账号", "login": "登录", "change": "修改密码", "reset": "重置密码"}
+			labels := map[string]string{"register": "注册账号", "change": "修改密码", "reset": "重置密码"}
 			return mail.send(ctx, password, email, "Personal Agent "+labels[purpose]+"验证码",
 				"验证码："+code+"\n验证码 5 分钟内有效，仅可使用一次。")
 		}
@@ -328,9 +268,7 @@ func (s *selfService) confirm(purpose string) endpoint {
 			return invalidCode
 		}
 		password := textValue(body["password"])
-		if purpose != "login" && (!wellFormedField(r.rawBody, "password") ||
-			utf8.RuneCountInString(password) < 12 || utf8.RuneCountInString(password) > 128 ||
-			strings.TrimSpace(password) == "" || strings.ContainsAny(password, "\x00\r\n")) {
+		if !wellFormedField(r.rawBody, "password") || !validNewPassword(password) {
 			return passwordRule
 		}
 		username := strings.ToLower(trim(textValue(body["username"])))
@@ -338,68 +276,46 @@ func (s *selfService) confirm(purpose string) endpoint {
 			return invalid("用户名需为 3–64 位字母、数字、点、下划线或连字符，并以字母或数字开头")
 		}
 		ctx := r.Context()
-		if err := useLimit(ctx, s.db, "verify-ip", s.digest(s.clientIP(r, purpose)), 900, 90); err != nil {
+		if err := useLimit(ctx, s.db, "verify-ip", s.digest(clientIP(r, s.proxy)), 900, 90); err != nil {
 			return err
 		}
-		email, user, err := s.recipient(r, purpose, body)
+		email, subject, err := s.recipient(r, purpose, body)
 		if err != nil {
 			return err
 		}
-		if err := s.consumeCode(ctx, purpose, email, user.ID, code); err != nil {
+		if err := s.consumeCode(ctx, purpose, email, subject, code); err != nil {
+			return err
+		}
+		credential, err := newPassword(password)
+		if err != nil {
 			return err
 		}
 		if purpose == "register" {
-			if err := s.identity.create(ctx, username, email, password); err != nil {
+			_, err := s.db.Exec(ctx, `INSERT INTO accounts (id,email,email_verified,login_name,password_credential)
+				VALUES ($1,$2,true,$3,$4)`, uuid.NewString(), email, username, credential)
+			var conflict *pgconn.PgError
+			if errors.As(err, &conflict) && conflict.Code == "23505" {
+				return accountDuplicate
+			}
+			if err != nil {
 				return err
 			}
 			return r.json(201, object{"registered": true})
 		}
-		active, err := s.activeUser(ctx, user)
+		tag, err := s.db.Exec(ctx, `UPDATE accounts SET password_credential=$3, session_epoch=session_epoch+1
+			WHERE id=$1 AND lower(btrim(email))=$2 AND email_verified AND status='active'
+			AND ($4='reset' OR session_epoch=$5)`, subject, email, credential, purpose, r.account.sessionEpoch)
 		if err != nil {
 			return err
 		}
-		if !active {
+		if tag.RowsAffected() != 1 {
 			return invalidCode
 		}
-		if purpose == "login" {
-			return r.json(200, object{"subject": user.ID})
-		}
-		if err := s.updatePassword(ctx, user.ID, password); err != nil {
-			return err
+		if purpose == "change" {
+			writeSessionCookie(r, "", -1)
 		}
 		return r.json(200, object{"updated": true})
 	}
-}
-
-func (s *selfService) updatePassword(ctx context.Context, subject, password string) error {
-	tag, err := s.db.Exec(ctx, `INSERT INTO account_session_revocations (subject,issued_through,logout_pending,retry_at)
-		VALUES ($1,0,true,now()+interval '1 minute') ON CONFLICT (subject) DO UPDATE
-		SET logout_pending=true,retry_at=excluded.retry_at WHERE NOT account_session_revocations.logout_pending`, subject)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return authUnavailable
-	}
-	// Finish even if the browser closes after the code has been consumed.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
-	defer cancel()
-	if err := s.identity.setPassword(ctx, subject, password); err != nil {
-		if errors.Is(err, passwordRule) {
-			_, _ = s.db.Exec(ctx, "UPDATE account_session_revocations SET logout_pending=false WHERE subject=$1", subject)
-		}
-		return err
-	}
-	return s.finishLogout(ctx, s.db, subject)
-}
-
-func (s *selfService) finishLogout(ctx context.Context, db database, subject string) error {
-	if err := s.identity.logout(ctx, subject); err != nil {
-		return err
-	}
-	_, err := db.Exec(ctx, `UPDATE account_session_revocations SET logout_pending=false,
-		issued_through=GREATEST(issued_through,floor(extract(epoch from clock_timestamp()))::bigint) WHERE subject=$1`, subject)
-	return err
 }
 
 func (s *Service) MaintainAccountSelfService(ctx context.Context) {
@@ -423,24 +339,4 @@ func (s *selfService) maintain(ctx context.Context) {
 	defer cancel()
 	_, _ = s.db.Exec(ctx, "DELETE FROM account_email_codes WHERE expires_at<=now()")
 	_, _ = s.db.Exec(ctx, "DELETE FROM account_email_limits WHERE expires_at<=now()")
-	_, err := transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (bool, error) {
-		var subject string
-		err := tx.QueryRow(ctx, `SELECT subject FROM account_session_revocations
-			WHERE logout_pending AND retry_at<=now() ORDER BY retry_at LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&subject)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		if err := s.finishLogout(ctx, tx, subject); errors.Is(err, authUnavailable) {
-			_, err = tx.Exec(ctx, "UPDATE account_session_revocations SET retry_at=now()+interval '1 minute' WHERE subject=$1", subject)
-			return false, err
-		} else {
-			return err == nil, err
-		}
-	})
-	if err != nil && ctx.Err() == nil {
-		log.Print("account session maintenance failed")
-	}
 }

@@ -38,6 +38,19 @@ services:
       timeout: 3s
       retries: 12
 
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    networks: [sessions]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
   db-migrate:
     <<: *backend-image
     command: ["/usr/local/bin/db", "migrate"]
@@ -57,17 +70,11 @@ services:
       NODE_ENV: production
       HOST: 0.0.0.0
       PORT: "3000"
-      OIDC_ISSUER: ${OIDC_ISSUER:?set OIDC_ISSUER}
-      OIDC_JWKS_URL: ${OIDC_JWKS_URL:?set OIDC_JWKS_URL}
-      OIDC_ADMIN_CLIENT_ID: ${OIDC_ADMIN_CLIENT_ID:?set OIDC_ADMIN_CLIENT_ID}
-      OIDC_ADMIN_CLIENT_CLAIM: ${OIDC_ADMIN_CLIENT_CLAIM:-client_id}
-      OIDC_ADMIN_AUDIENCE: ${OIDC_ADMIN_AUDIENCE:?set OIDC_ADMIN_AUDIENCE}
-      OIDC_USER_AUDIENCE: ${OIDC_USER_AUDIENCE:?set OIDC_USER_AUDIENCE}
-      ACCOUNT_SELF_SERVICE: ${ACCOUNT_SELF_SERVICE:-false}
-      ACCOUNT_KEYCLOAK_URL: ${ACCOUNT_KEYCLOAK_URL:-${OIDC_ISSUER}}
-      ACCOUNT_KEYCLOAK_CLIENT_ID: ${ACCOUNT_KEYCLOAK_CLIENT_ID:-}
-      ACCOUNT_KEYCLOAK_CLIENT_SECRET: ${ACCOUNT_KEYCLOAK_CLIENT_SECRET:-}
-      ACCOUNT_KEYCLOAK_BRIDGE_TOKEN: ${ACCOUNT_KEYCLOAK_BRIDGE_TOKEN:-}
+      PUBLIC_USER_ORIGIN: https://${PUBLIC_USER_HOST:?set PUBLIC_USER_HOST}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      SESSION_IDLE_TTL: ${SESSION_IDLE_TTL:-30m}
+      SESSION_ABSOLUTE_TTL: ${SESSION_ABSOLUTE_TTL:-24h}
+      ACCOUNT_SELF_SERVICE: ${ACCOUNT_SELF_SERVICE:-true}
       ACCOUNT_CODE_HMAC_KEY: ${ACCOUNT_CODE_HMAC_KEY:-}
       ACCOUNT_TRUST_PROXY: "true"
       MODEL_CONFIG_READ_TOKEN: ${MODEL_CONFIG_READ_TOKEN:?set MODEL_CONFIG_READ_TOKEN}
@@ -88,10 +95,12 @@ services:
         read_only: true
         bind:
           create_host_path: false
-    networks: [app, data]
+    networks: [app, data, sessions]
     depends_on:
       db-migrate:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
       gateway:
         condition: service_healthy
       runtime:
@@ -158,21 +167,11 @@ services:
       context: ../..
       dockerfile: deploy/docker/gateway.Dockerfile
       args:
-        OIDC_ISSUER: ${OIDC_ISSUER:?set OIDC_ISSUER}
-        OIDC_ADMIN_CLIENT_ID: ${OIDC_ADMIN_CLIENT_ID:?set OIDC_ADMIN_CLIENT_ID}
-        OIDC_ADMIN_AUDIENCE: ${OIDC_ADMIN_AUDIENCE:?set OIDC_ADMIN_AUDIENCE}
-        OIDC_ADMIN_AUDIENCE_PARAMETER: ${OIDC_ADMIN_AUDIENCE_PARAMETER:-audience}
-        OIDC_USER_CLIENT_ID: ${OIDC_USER_CLIENT_ID:?set OIDC_USER_CLIENT_ID}
-        OIDC_USER_AUDIENCE: ${OIDC_USER_AUDIENCE:?set OIDC_USER_AUDIENCE}
-        OIDC_USER_AUDIENCE_PARAMETER: ${OIDC_USER_AUDIENCE_PARAMETER:-audience}
-        UNIFIED_USER_ORIGIN: ${UNIFIED_USER_ORIGIN:-https://${PUBLIC_USER_HOST}}
-        UNIFIED_ADMIN_ORIGIN: ${UNIFIED_ADMIN_ORIGIN:-https://${PUBLIC_ADMIN_HOST}}
-        ACCOUNT_SELF_SERVICE: ${ACCOUNT_SELF_SERVICE:-false}
+        ACCOUNT_SELF_SERVICE: ${ACCOUNT_SELF_SERVICE:-true}
     restart: unless-stopped
     environment:
       PUBLIC_USER_HOST: ${PUBLIC_USER_HOST:?set PUBLIC_USER_HOST}
-      PUBLIC_ADMIN_HOST: ${PUBLIC_ADMIN_HOST:?set PUBLIC_ADMIN_HOST}
-      NGINX_ENVSUBST_FILTER: "^PUBLIC_(USER|ADMIN)_HOST$"
+      NGINX_ENVSUBST_FILTER: "^PUBLIC_USER_HOST$"
     ports:
       - "${GATEWAY_BIND_IP:-0.0.0.0}:${GATEWAY_HTTP_PORT:-80}:80"
       - "${GATEWAY_BIND_IP:-0.0.0.0}:443:443"
@@ -194,6 +193,9 @@ networks:
   app: {}
   data:
     internal: true
+  sessions:
+    internal: true
 
 volumes:
   postgres-data: {}
+  redis-data: {}

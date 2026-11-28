@@ -248,6 +248,7 @@ func (s *Service) streamChat(r *request) error {
 	if s.runtime == nil {
 		return upstreamError
 	}
+	defer s.auth.monitorStream(r)()
 	input.Version, err = s.models.active(r.Context())
 	if err != nil {
 		return upstreamError

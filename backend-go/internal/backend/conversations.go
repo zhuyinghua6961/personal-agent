@@ -329,6 +329,7 @@ func (s *Service) eventPage(ctx context.Context, accountID string, after int64) 
 }
 
 func (s *Service) events(r *request) error {
+	defer s.auth.monitorStream(r)()
 	cursor := "0"
 	if h, ok := r.Request.Header["Last-Event-Id"]; ok {
 		cursor = strings.Join(h, ", ")
