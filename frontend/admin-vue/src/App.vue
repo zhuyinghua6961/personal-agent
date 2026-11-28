@@ -57,7 +57,7 @@ onMounted(async () => {
     <div class="work-area">
       <main ref="content" class="content">
         <section v-if="route.meta.ownerOnly && account.role !== 'owner'" class="forbidden">
-          <h1>操作日志</h1>
+          <h1>{{ route.meta.label }}</h1>
           <p role="alert" class="feedback error"><ShieldAlert :size="18" />此页面仅所有者可访问。</p>
           <RouterLink class="button" to="/accounts">返回账号管理</RouterLink>
         </section>

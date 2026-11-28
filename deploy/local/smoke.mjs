@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { readEvents } from '../../frontend/user/src/sse.mjs';
 import { localAccessToken } from './oidc-client.mjs';
 import { submitLogin } from './login-form.mjs';
-import { oidc, origins, state } from './settings.mjs';
+import { oidc, origins } from './settings.mjs';
 import { until } from './support.mjs';
 
 const run = randomUUID().slice(0, 8);
@@ -19,7 +17,6 @@ const v2Reply = `Mock A / ${v2Upstream} | first | second | third | complete`;
 const announcements = '/v1/admin/announcements';
 const title = `Smoke ${run}`;
 const conversationPath = (id) => `/v1/conversations/${id}`;
-const bridgeToken = (await readFile(join(state, 'bridge-token'), 'utf8')).trim();
 
 function request(token, path, { method = 'GET', body, headers, expected = 200, origin = origins.backend } = {}) {
   return fetch(origin + path, {
@@ -121,17 +118,10 @@ try {
   await admin.getByRole('heading', { name: '账号', exact: true }).waitFor();
   console.log('OIDC browser login, separate audiences, database roles and accounts page passed');
 
-  const invitationPath = '/v1/admin/account-invitations';
-  await admin.getByRole('button', { name: '邀请账号' }).click();
   const dialog = admin.getByRole('dialog');
-  await dialog.getByLabel('邮箱', { exact: true }).fill(`smoke-${run}@example.test`);
-  const invite = await jsonAfter(admin, invitationPath, 'POST', () => dialog.getByRole('button', { name: '发送邀请' }).click(), 202);
-  assert.equal(invite.status, 'pending');
-  await waitText(dialog, '已发送');
-  await json(bridgeToken, `/bridge/invitations/${invite.id}/accept`, { method: 'POST', origin: origins.identity });
-  await waitText(dialog, '已接受');
-  await dialog.getByRole('button', { name: '关闭', exact: true }).click();
-  console.log('Invitation worker moved pending → sent → accepted');
+  assert.equal(await admin.getByRole('button', { name: '邀请账号' }).count(), 0);
+  assert.equal((await json(owner.token, '/v1/admin/account-invitations', { method: 'POST', body: {}, expected: 410 }))
+    .error.code, 'INVITATIONS_RETIRED');
 
   const { id: suspendedConversation } = await json(a.token, '/v1/conversations', { method: 'POST', body: { title }, expected: 201 });
   const accountPath = '/v1/admin/accounts/local-user';
@@ -307,7 +297,7 @@ try {
   }
   await admin.getByRole('link', { name: '操作日志' }).click();
   await admin.getByRole('heading', { name: '操作日志', exact: true }).waitFor();
-  for (const action of ['创建邀请', '账号变更', '发布模型配置', '回滚模型配置', '测试模型', '发布公告', '撤回公告']) {
+  for (const action of ['账号变更', '发布模型配置', '回滚模型配置', '测试模型', '发布公告', '撤回公告']) {
     await admin.getByRole('cell', { name: action, exact: true }).first().waitFor();
   }
   console.log('Announcement preview, publish, read state across devices, withdrawal and audit page passed');

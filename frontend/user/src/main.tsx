@@ -5,20 +5,27 @@ import type { User } from 'oidc-client-ts';
 import { ApiError, requireOk, useConversations, type Api, type Request } from './conversations';
 import { createAnnouncementsClient, type Announcement } from './features/announcements/index.mts';
 import { adminOrigin, callbackPath, logoutMarker, manager, signIn } from './session';
+import { AccountForm, selfServiceEnabled } from './account';
 import './styles.css';
 
 type Model = { id: string; name: string; providerName: string };
 const statusLabel = { queued: '排队中', generating: '生成中', completed: '已完成', failed: '生成失败' };
 const errorText = (error: unknown) => error instanceof Error ? error.message : '请求失败';
 
+const publicAccountPurpose = selfServiceEnabled && ({ '/register': 'register', '/forgot-password': 'reset' } as const)
+  [location.pathname as '/register' | '/forgot-password'];
+
 function App() {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [redirecting, setRedirecting] = useState(false);
   const [error, setError] = useState('');
+  const [accountNotice, setAccountNotice] = useState(sessionStorage.getItem('personal-agent:account-notice') ?? '');
   const query = new URLSearchParams(location.search);
   const adminPath = query.get('adminPath');
   useEffect(() => {
+    sessionStorage.removeItem('personal-agent:account-notice');
+    if (publicAccountPurpose) return;
     const session = manager;
     if (!session) {
       setError('缺少身份服务配置。');
@@ -89,7 +96,18 @@ function App() {
     setError(message);
     await manager?.removeUser();
   }, []);
-  if (user) return <Workspace token={user.access_token} authFailed={clearSession} signOut={async () => {
+  async function passwordChanged(message: string) {
+    await clearSession();
+    history.replaceState(null, '', '/?signedOut=1');
+    setAccountNotice(message);
+  }
+  if (publicAccountPurpose) return <main className="login"><h1>Personal Agent</h1>
+    <AccountForm purpose={publicAccountPurpose} finished={(message) => {
+      sessionStorage.setItem('personal-agent:account-notice', message);
+      location.replace('/?signedOut=1');
+    }} />
+  </main>;
+  if (user) return <Workspace token={user.access_token} authFailed={clearSession} passwordChanged={passwordChanged} signOut={async () => {
     await clearSession();
     if (adminOrigin && manager) {
       history.replaceState(null, '', '/?signedOut=1');
@@ -107,11 +125,16 @@ function App() {
       <LogIn size={17} /> 通过身份服务登录
     </button>}
     {error && <p role="alert" className="error"><CircleAlert size={17} /> {error}</p>}
+    {!loading && !redirecting && accountNotice && <p role="status">{accountNotice}</p>}
+    {selfServiceEnabled && !loading && !redirecting && <nav className="account-actions" aria-label="账号">
+      <a href="/register">注册账号</a><a href="/forgot-password">忘记密码</a>
+    </nav>}
   </main>;
 }
 
-function Workspace({ token, signOut, authFailed }: {
+function Workspace({ token, signOut, authFailed, passwordChanged }: {
   token: string; signOut: () => Promise<void>; authFailed: (message: string) => Promise<void>;
+  passwordChanged: (message: string) => Promise<void>;
 }) {
   const { request, api, announcements } = useMemo(() => {
     const request: Request = async (path, options) => {
@@ -137,6 +160,7 @@ function Workspace({ token, signOut, authFailed }: {
   const [creating, setCreating] = useState(false);
   const [failure, setFailure] = useState('');
   const [showAnnouncements, setShowAnnouncements] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const { list, detail, connection, error } = useConversations(api, request, selected);
   const generating = detail?.messages.some(({ status }) => status === 'queued' || status === 'generating');
 
@@ -181,9 +205,14 @@ function Workspace({ token, signOut, authFailed }: {
     }
   }
 
+  if (showPassword) return <main className="login"><h1>Personal Agent</h1>
+    <AccountForm purpose="change" token={token} close={() => setShowPassword(false)} finished={(message) => void passwordChanged(message)} />
+  </main>;
+
   return <div className="workspace">
     <header className="top"><h1>Personal Agent</h1>
       <div className="tools">
+        {selfServiceEnabled && <button onClick={() => setShowPassword(true)}>修改密码</button>}
         <button aria-pressed={showAnnouncements} onClick={() => setShowAnnouncements((value) => !value)}>
           <Megaphone size={17} /> 公告
         </button>

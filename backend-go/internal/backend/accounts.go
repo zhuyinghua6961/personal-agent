@@ -5,10 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -146,7 +144,9 @@ func (s *Service) accountRoutes(handle func(string, string, endpoint)) {
 		return r.json(200, a)
 	})
 	handle("PATCH", "/v1/admin/accounts/{id}", ownerOnly(s.updateAccount))
-	handle("POST", "/v1/admin/account-invitations", ownerOnly(s.createInvitation))
+	handle("POST", "/v1/admin/account-invitations", ownerOnly(func(r *request) error {
+		return problem(410, "INVITATIONS_RETIRED", "账号邀请已停用，请使用邮箱注册")
+	}))
 	handle("GET", "/v1/admin/account-invitations/{id}", ownerOnly(s.getInvitation))
 	handle("GET", "/v1/admin/audit-events", ownerOnly(s.listAudit))
 }
@@ -272,37 +272,6 @@ func (s *Service) updateAccount(r *request) error {
 }
 
 var emailPattern = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
-
-func (s *Service) createInvitation(r *request) error {
-	body, err := accountsBody(r)
-	if err != nil {
-		return err
-	}
-	email := trim(textValue(body["email"]))
-	if !validText(body["email"], 254) || !emailPattern.MatchString(email) || strings.ContainsAny(email, jsWhitespace) {
-		return invalid("Invalid email")
-	}
-	email = strings.ToLower(email)
-	ctx := r.Context()
-	response, err := asOwner(r, s.db, func(tx pgx.Tx) (object, error) {
-		var id, status string
-		err := tx.QueryRow(ctx, `SELECT id, status FROM account_invitations
-			WHERE lower(email) = $1 AND status IN ('pending', 'sent') FOR UPDATE`, email).Scan(&id, &status)
-		if errors.Is(err, pgx.ErrNoRows) {
-			id = uuid.NewString()
-			err = tx.QueryRow(ctx, `INSERT INTO account_invitations (id, email) VALUES ($1, $2)
-				RETURNING status`, id, email).Scan(&status)
-			if err == nil {
-				err = audit(ctx, tx, r.account.ID, r.id, "account.invite", id, "success", nil, nil)
-			}
-		}
-		return object{"id": id, "status": status}, err
-	})
-	if err != nil {
-		return err
-	}
-	return r.json(202, response)
-}
 
 func (s *Service) getInvitation(r *request) error {
 	id := r.param("id")

@@ -17,7 +17,7 @@ const tabs = { active: '当前配置', draft: '草稿', history: '发布历史' 
 const view = ref<keyof typeof tabs>(owner.value ? 'draft' : 'active');
 const data = shallowRef<ConfigState>();
 const providers = ref<Provider[]>([]);
-const providerId = ref('');
+const selectedProvider = ref({ active: '', draft: '' });
 const search = ref('');
 const directories = ref(new Map<string, { baseUrl: string; models: string[] }>());
 const pendingKeys = ref(new Map<string, { origin: string; key: string }>());
@@ -69,8 +69,14 @@ onMounted(reload);
 onUnmounted(() => controller.abort());
 
 const renderedProviders = computed(() => view.value === 'draft' ? providers.value : data.value?.activeConfig.providers ?? []);
-watch(renderedProviders, (entries) => {
-  if (!entries.some((entry) => entry.id === providerId.value)) providerId.value = entries[0]?.id ?? '';
+const providerId = computed({
+  get: () => {
+    const key = view.value === 'draft' ? selectedProvider.value.draft : selectedProvider.value.active;
+    return renderedProviders.value.some((entry) => entry.id === key) ? key : renderedProviders.value[0]?.id ?? '';
+  },
+  set: (id) => {
+    selectedProvider.value[view.value === 'draft' ? 'draft' : 'active'] = id;
+  },
 });
 const provider = computed(() => renderedProviders.value.find((entry) => entry.id === providerId.value));
 watch(providerId, () => { search.value = ''; selectionError.value = ''; });
@@ -92,9 +98,10 @@ function originOf(baseUrl: string) {
 }
 
 function hasKey(entry: Provider) {
-  const stored = data.value?.draft.providers.find((item) => item.id === entry.id);
-  if (!editable.value || !stored) return entry.hasApiKey;
-  return entry.hasApiKey && Boolean(originOf(entry.baseUrl)) && originOf(entry.baseUrl) === originOf(stored.baseUrl);
+  if (!editable.value) return entry.hasApiKey;
+  const origin = originOf(entry.baseUrl);
+  return !!origin && [data.value?.draft.providers, data.value?.activeConfig.providers].some((entries) =>
+    entries?.some((item) => item.id === entry.id && item.hasApiKey && originOf(item.baseUrl) === origin));
 }
 
 function changeBase(entry: Provider, value: string) {
@@ -263,6 +270,10 @@ async function perform(work: () => Promise<void>, success = '') {
     if (failure instanceof ApiError && failure.code === 'REVISION_CONFLICT') {
       stale.value = true;
       operation.value = undefined;
+      if (dirty.value) {
+        error.value = '服务器上的草稿已更新。本页的修改仍保留，刷新配置会载入服务器草稿。';
+        return;
+      }
       try {
         await load();
         versions.reset();
@@ -371,6 +382,9 @@ function shortVersion(id: string) {
                 <option v-for="entry in renderedProviders" :key="entry.id" :value="entry.id">{{ entry.name || entry.id }}</option>
               </select>
               <span class="muted mono">{{ provider.id }}</span>
+              <span class="status" :class="{ published: provider.enabled !== false }">{{ provider.enabled === false ? '已停用' : '已启用' }}</span>
+              <button v-if="editable" class="text-button" :disabled="locked"
+                @click="provider.enabled = provider.enabled === false">{{ provider.enabled === false ? '启用供应商' : '停用供应商' }}</button>
               <button v-if="editable" class="text-button danger-text" :disabled="locked" @click="open({ kind: 'remove-provider', id: provider.id })">移除</button>
             </div>
           </div>
@@ -431,7 +445,7 @@ function shortVersion(id: string) {
               <td><div v-for="model in row.selected" :key="model.id" class="row-links">
                 <button class="icon-button" :disabled="locked" :aria-label="'编辑 ' + model.id" title="编辑模型"
                   @click="modelEditor = { providerId, model }"><Ellipsis :size="18" /></button>
-                <button class="compact" :disabled="locked || dirty || !model.enabled"
+                <button class="compact" :disabled="locked || dirty || !model.enabled || provider.enabled === false"
                   @click="test(provider.id + '/' + model.id)"><FlaskConical :size="14" />测试连接</button>
               </div></td>
             </tr></tbody>
@@ -444,7 +458,7 @@ function shortVersion(id: string) {
             <tbody>
               <tr v-for="row in allModels" :key="row.id">
                 <td><strong class="table-model-id">{{ row.id }}</strong><small>{{ row.model.name }} · {{ row.model.upstreamModel }}</small></td>
-                <td>{{ row.provider.name }}</td><td><span class="status" :class="{ published: row.model.enabled }">{{ row.model.enabled ? '已启用' : '已停用' }}</span></td>
+                <td>{{ row.provider.name }}</td><td><span class="status" :class="{ published: row.model.enabled && row.provider.enabled !== false }">{{ row.model.enabled && row.provider.enabled !== false ? '已启用' : '已停用' }}</span></td>
               </tr>
             </tbody>
           </table>

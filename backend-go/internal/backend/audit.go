@@ -9,6 +9,8 @@ import (
 var auditFields = map[string][]string{
 	"account.update":                 {"role", "status"},
 	"account.invite":                 {},
+	"account.smtp.update":            {"hasPassword"},
+	"account.smtp.test":              {},
 	"model_config.publish":           {"versionId", "previousVersionId"},
 	"model_config.rollback":          {"versionId", "previousVersionId", "targetVersionId"},
 	"model_config.test":              {"providerId", "modelId", "latencyMs", "errorCode"},

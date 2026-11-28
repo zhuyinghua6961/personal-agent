@@ -1,7 +1,7 @@
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { openSync, closeSync, existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { until } from '../../deploy/local/support.mjs';
 import { accessToken } from './oidc.mjs';
 import { goRoot, localConfig, pgBin, root, workspace } from './local-config.mjs';
+import { bootstrapKeycloak, issuerFor, localKeycloakCredentials } from './local-keycloak.mjs';
 
 const [command, profile = 'go'] = process.argv.slice(2);
 const target = localConfig(profile);
@@ -19,6 +20,7 @@ const socket = '.local/' + profile + '/control.sock';
 const log = join(state, 'stack.log');
 const script = fileURLToPath(import.meta.url);
 const node = process.execPath;
+const realIdentity = profile === 'keycloak';
 
 function control(message) {
   return new Promise((resolveResult, reject) => {
@@ -88,7 +90,7 @@ async function supervise() {
   const children = [];
   const data = join(state, 'postgres');
   const yaml = join(state, 'providers.yaml');
-  const runtimeToken = randomUUID(), readToken = randomUUID(), bridgeToken = randomUUID();
+  const runtimeToken = randomUUID(), readToken = randomUUID();
   const env = {
     ...process.env, NODE_ENV: 'development', HOST: '127.0.0.1', PORT: String(ports.backend),
     DATABASE_URL: target.dsn, BOOTSTRAP_OWNER_SUB: target.owner,
@@ -96,7 +98,6 @@ async function supervise() {
     OIDC_ADMIN_CLIENT_ID: clients.admin.id, OIDC_ADMIN_AUDIENCE: clients.admin.audience, OIDC_ADMIN_CLIENT_CLAIM: 'client_id',
     OIDC_USER_AUDIENCE: clients.user.audience, LOCAL_ADMIN_ORIGIN: origins.admin, LOCAL_USER_ORIGIN: origins.user,
     LOCAL_USER_CLIENT_ID: clients.user.id, LOCAL_MOCK_PORT: String(ports.mock), LOCAL_MODEL_KEY: 'local-mock-key',
-    INVITATION_BRIDGE_URL: origins.identity + '/bridge', INVITATION_BRIDGE_TOKEN: bridgeToken,
     LLM_RUNTIME_URL: origins.runtime, RUNTIME_SERVICE_TOKEN: runtimeToken, LLM_RUNTIME_TIMEOUT_MS: '130000',
     RUNTIME_HOST: '127.0.0.1', RUNTIME_PORT: String(ports.runtime), RUNTIME_CONFIG_PATH: undefined,
     RUNTIME_UPSTREAM_TIMEOUT_MS: '120000', RUNTIME_PRIVATE_PROVIDER_ORIGINS: origins.mock,
@@ -137,6 +138,34 @@ async function supervise() {
     await run(pgCtl, ['-D', data, '-l', join(state, 'postgres.log'), '-o',
       `-h 127.0.0.1 -p ${ports.pg} -c unix_socket_directories=''`, '-w', 'start']);
     started = true;
+    if (realIdentity) {
+      const home = process.env.LOCAL_KEYCLOAK_HOME;
+      const mailpit = process.env.LOCAL_MAILPIT_BIN || 'mailpit';
+      if (!home) throw new Error('Set LOCAL_KEYCLOAK_HOME to the extracted Keycloak distribution.');
+      const credentials = await localKeycloakCredentials(state);
+      Object.assign(env, {
+        OIDC_ISSUER: issuerFor(target), OIDC_JWKS_URL: issuerFor(target) + '/protocol/openid-connect/certs',
+        OIDC_ADMIN_CLIENT_CLAIM: 'azp', ACCOUNT_SELF_SERVICE: 'true',
+        ACCOUNT_KEYCLOAK_CLIENT_ID: 'personal-agent-accounts', ACCOUNT_KEYCLOAK_CLIENT_SECRET: credentials.clientSecret,
+        ACCOUNT_KEYCLOAK_BRIDGE_TOKEN: credentials.bridge, ACCOUNT_CODE_HMAC_KEY: credentials.hmac,
+      });
+      await copyFile(join(root, 'deploy/keycloak/target/personal-agent-keycloak-1.0.0.jar'),
+        join(home, 'providers/personal-agent-keycloak.jar'));
+      const keycloakDB = execFileSync(join(pg, 'psql'), [target.dsn, '-Atc',
+        "SELECT 1 FROM pg_database WHERE datname='keycloak'"], { encoding: 'utf8' }).trim();
+      if (!keycloakDB) await run(join(pg, 'createdb'), ['--maintenance-db=' + target.dsn, 'keycloak']);
+      service('Mailpit', mailpit, ['--listen', '127.0.0.1:' + ports.mail, '--smtp', '127.0.0.1:' + ports.smtp], root);
+      service('Keycloak', join(home, 'bin/kc.sh'), ['start-dev', '--http-host=127.0.0.1', '--http-port=' + ports.identity,
+        '--db=postgres', '--db-username=personal_agent', '--db-url=jdbc:postgresql://127.0.0.1:' + ports.pg + '/keycloak',
+        '--spi-theme--cache-templates=false', '--spi-theme--cache-themes=false'], root, {
+        KC_BOOTSTRAP_ADMIN_USERNAME: 'local-bootstrap', KC_BOOTSTRAP_ADMIN_PASSWORD: credentials.admin,
+        PERSONAL_AGENT_USER_ORIGIN: origins.user, PERSONAL_AGENT_ACCOUNT_API: origins.backend,
+        PERSONAL_AGENT_ACCOUNT_BRIDGE_TOKEN: credentials.bridge,
+      });
+      const members = await bootstrapKeycloak(target, credentials, shutdown.signal);
+      env.BOOTSTRAP_OWNER_SUB = env.MODEL_CONFIG_BOOTSTRAP_ACTOR_ID = members.owner;
+      target.operator = members.operator;
+    }
     if (target.go) {
       await mkdir(join(state, 'bin'), { recursive: true });
       await run('go', ['build', '-o', join(state, 'bin') + '/', './cmd/...'], { cwd: goRoot });
@@ -148,34 +177,33 @@ async function supervise() {
     }
     if (target.go) {
       await run(join(pg, 'psql'), [target.dsn, '-v', 'ON_ERROR_STOP=1', '-c',
-        "INSERT INTO accounts (id, email, role) VALUES ('local-operator', 'operator@example.test', 'operator') ON CONFLICT (id) DO NOTHING"]);
+        "INSERT INTO accounts (id, email, role) VALUES ('" + (target.operator ?? 'local-operator') +
+        "', 'operator@example.test', 'operator') ON CONFLICT (id) DO NOTHING"]);
     }
     const template = await readFile(resolve(root, 'deploy/local/providers.yaml'), 'utf8');
     await writeFile(yaml, template.replaceAll('http://127.0.0.1:4010', origins.mock));
-    await writeFile(join(state, 'service-tokens.json'), JSON.stringify({ runtimeToken, readToken, bridgeToken }), { mode: 0o600 });
-    service('OIDC and invitation bridge', node, ['--import', 'tsx', 'src/features/admin-accounts/dev-identity.ts'], workspace('backend'));
+    await writeFile(join(state, 'service-tokens.json'), JSON.stringify({ runtimeToken, readToken }), { mode: 0o600 });
+    if (!realIdentity) service('development OIDC', node, ['--import', 'tsx', 'src/features/admin-accounts/dev-identity.ts'], workspace('backend'));
     service('mock provider', node, ['--import', 'tsx', 'scripts/dev-mock-provider.ts'], workspace('backend'));
-    await Promise.all([health(origins.identity + '/.well-known/openid-configuration', shutdown), health(origins.mock + '/healthz', shutdown)]);
+    await health(origins.mock + '/healthz', shutdown);
+    if (!realIdentity) await health(origins.identity + '/.well-known/openid-configuration', shutdown);
     service('TypeScript Runtime', node, ['--import', 'tsx', 'src/index.ts'], workspace('agent-runtime'));
     await health(origins.runtime + '/internal/v1/models', shutdown, runtimeToken);
     if (target.go) service('Go API', bin('api'), [], goRoot);
     else service('TS API', node, ['--import', 'tsx', 'src/server.ts'], workspace('backend'));
     await health(origins.backend + '/healthz', shutdown);
-    await health(origins.backend + '/v1/models', shutdown, await accessToken(target, 'user', 'owner'));
+    if (!realIdentity) await health(origins.backend + '/v1/models', shutdown, await accessToken(target, 'user', 'owner'));
     const conversation = target.go
       ? service('Go conversation worker', bin('conversation-worker'), [], goRoot)
       : service('TS conversation worker', node, ['--import', 'tsx', 'src/features/conversations/worker-main.ts'], workspace('backend'));
-    const invitation = target.go
-      ? service('Go invitation worker', bin('invitation-worker'), [], goRoot)
-      : service('TS invitation worker', node, ['--import', 'tsx', 'src/features/admin-accounts/worker.ts'], workspace('backend'));
-    await until('both workers', () => conversation().includes('Conversation worker started') &&
-      invitation().includes('Invitation worker started'), { signal: shutdown.signal });
+    await until('conversation worker', () => conversation().includes('Conversation worker started'), { signal: shutdown.signal });
     for (const group of ['admin', 'user']) {
       const frontend = target.go && group === 'admin' ? 'admin-vue' : group;
       service(group + ' UI', node, [join(goRoot, 'scripts/vite.mjs'), String(ports[group]), join(state, 'vite-' + group)], workspace('frontend/' + frontend), {
-        VITE_OIDC_AUTHORITY: origins.identity, VITE_OIDC_CLIENT_ID: clients[group].id, VITE_OIDC_AUDIENCE: clients[group].audience,
+        VITE_OIDC_AUTHORITY: env.OIDC_ISSUER, VITE_OIDC_CLIENT_ID: clients[group].id, VITE_OIDC_AUDIENCE: clients[group].audience,
         VITE_OIDC_AUDIENCE_PARAMETER: 'audience', VITE_OIDC_SCOPE: 'openid profile email',
         ADMIN_BACKEND_URL: origins.backend, USER_BACKEND_URL: origins.backend,
+        VITE_ACCOUNT_SELF_SERVICE: String(realIdentity),
         ...(target.go ? { VITE_UNIFIED_ADMIN_ORIGIN: origins.admin, VITE_UNIFIED_USER_ORIGIN: origins.user } : {}),
       });
     }
@@ -217,7 +245,7 @@ async function main() {
     console.log(`${profile} stopped.`);
     return;
   }
-  if (command !== 'start') throw new Error('Usage: node backend-go/scripts/stack.mjs start | status | stop [go | go-test | ts-test]');
+  if (command !== 'start') throw new Error('Usage: node backend-go/scripts/stack.mjs start | status | stop [go | go-test | ts-test | keycloak]');
   for (const dir of ['backend', 'agent-runtime', 'frontend/admin', 'frontend/user']) {
     if (!existsSync(resolve(workspace(dir), 'node_modules'))) throw new Error('Run sh backend-go/scripts/install-local.sh first.');
   }

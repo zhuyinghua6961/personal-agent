@@ -250,6 +250,24 @@ func modelVersion(ctx context.Context, db database, id string) ([]provider, erro
 	return providers, err
 }
 
+func draftCredentialRefs(ctx context.Context, db database, draft []provider) (map[binding]string, error) {
+	var active []provider
+	err := db.QueryRow(ctx, `SELECT v.providers FROM model_config_active a
+		JOIN model_config_versions v ON v.id=a.version_id WHERE a.singleton`).Scan(&active)
+	if err != nil {
+		return nil, err
+	}
+	refs := make(map[binding]string, len(active)+len(draft))
+	for _, entries := range [][]provider{active, draft} {
+		for _, p := range entries {
+			if p.CredentialRef != "" {
+				refs[p.binding()] = p.CredentialRef
+			}
+		}
+	}
+	return refs, nil
+}
+
 func replaceDraft(ctx context.Context, db database, providers []provider) (int64, error) {
 	var revision int64
 	err := db.QueryRow(ctx, "UPDATE model_config_draft SET revision=revision+1, providers=$1 WHERE singleton RETURNING revision", providers).Scan(&revision)
@@ -411,9 +429,9 @@ func (m *modelConfig) saveDraft(r *request) error {
 		if actual != want {
 			return 0, modelRevisionConflict
 		}
-		refs := make(map[binding]string, len(old))
-		for _, p := range old {
-			refs[p.binding()] = p.CredentialRef
+		refs, err := draftCredentialRefs(ctx, tx, old)
+		if err != nil {
+			return 0, err
 		}
 		for i := range providers {
 			providers[i].CredentialRef = refs[providers[i].binding()]
@@ -522,6 +540,9 @@ func (m *modelConfig) test(r *request) error {
 	for _, p := range providers {
 		if p.ID != providerID {
 			continue
+		}
+		if !p.enabled() {
+			break
 		}
 		for _, model := range p.Models {
 			if model.ID != modelID || !model.Enabled {

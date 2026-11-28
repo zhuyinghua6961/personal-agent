@@ -306,6 +306,9 @@ func (s *Service) Handler() http.Handler {
 	handle("GET", "/v1/me", func(r *request) error { return r.json(200, object{"id": r.account.ID}) })
 	handle("GET", "/v1/session/destination", sessionDestination)
 	s.accountRoutes(handle)
+	if s.self != nil {
+		s.self.routes(handle)
+	}
 	s.announcementRoutes(handle)
 	s.modelRoutes(handle)
 	s.llmRoutes(handle)
@@ -316,6 +319,8 @@ func (s *Service) Handler() http.Handler {
 		path := req.URL.EscapedPath()
 		if path == "/v1" || strings.HasPrefix(path, "/v1/") {
 			w.Header().Set("Cache-Control", "no-store")
+		}
+		if (path == "/v1" || strings.HasPrefix(path, "/v1/")) && !publicAccountRoute(path, req.Method) {
 			admin := path == "/v1/admin" || strings.HasPrefix(path, "/v1/admin/")
 			account, err := s.auth.authenticate(req.Context(), req.Header.Get("Authorization"), admin)
 			if err != nil {

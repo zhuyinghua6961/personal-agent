@@ -41,11 +41,15 @@ type provider struct {
 	Protocol      string          `json:"protocol"`
 	BaseURL       string          `json:"baseUrl"`
 	IncludeUsage  *bool           `json:"includeUsage,omitempty"`
+	Enabled       *bool           `json:"enabled,omitempty"`
 	Models        []providerModel `json:"models"`
 	CredentialRef string          `json:"credentialRef,omitempty"`
 }
 
 func (p provider) enabled() bool {
+	if p.Enabled != nil && !*p.Enabled {
+		return false
+	}
 	for _, m := range p.Models {
 		if m.Enabled {
 			return true
@@ -59,6 +63,9 @@ func (p provider) public() object {
 		"models": p.Models, "hasApiKey": p.CredentialRef != ""}
 	if p.IncludeUsage != nil {
 		body["includeUsage"] = *p.IncludeUsage
+	}
+	if p.Enabled != nil {
+		body["enabled"] = *p.Enabled
 	}
 	return body
 }
@@ -130,7 +137,7 @@ func parseProviders(value any, fromYAML bool) ([]provider, []string, error) {
 	out := make([]provider, 0, len(raw))
 	keys := make([]string, 0, len(raw))
 	seen := map[string]bool{}
-	fields := []string{"id", "name", "protocol", "baseUrl", "models", "includeUsage"}
+	fields := []string{"id", "name", "protocol", "baseUrl", "models", "includeUsage", "enabled"}
 	if fromYAML {
 		fields = append(fields, "apiKey")
 	}
@@ -153,6 +160,14 @@ func parseProviders(value any, fromYAML bool) ([]provider, []string, error) {
 			}
 			usage = &b
 		}
+		var enabled *bool
+		if value, found := body["enabled"]; found {
+			b, ok := value.(bool)
+			if !ok {
+				return nil, nil, modelInvalid
+			}
+			enabled = &b
+		}
 		models, err := parseProviderModels(body["models"])
 		if err != nil {
 			return nil, nil, err
@@ -169,7 +184,7 @@ func parseProviders(value any, fromYAML bool) ([]provider, []string, error) {
 				return nil, nil, modelInvalid
 			}
 		}
-		out = append(out, provider{ID: id, Name: name, Protocol: protocol, BaseURL: base, IncludeUsage: usage, Models: models})
+		out = append(out, provider{ID: id, Name: name, Protocol: protocol, BaseURL: base, IncludeUsage: usage, Enabled: enabled, Models: models})
 		keys = append(keys, key)
 	}
 	return out, keys, nil
@@ -241,6 +256,7 @@ type credentialInput struct {
 type credentialOutput struct {
 	Reference string
 	Exists    *bool
+	APIKey    string
 }
 
 func (c credentialStore) call(ctx context.Context, input credentialInput) (credentialOutput, error) {
@@ -291,17 +307,29 @@ func (c credentialStore) exists(ctx context.Context, b binding, ref string) (boo
 		}
 		return *out.Exists, nil
 	}
+	key, err := c.resolve(ctx, b, ref)
+	return key != "", err
+}
+
+func (c credentialStore) resolve(ctx context.Context, b binding, ref string) (string, error) {
+	if c.dir == "" {
+		out, err := c.call(ctx, credentialInput{binding: b, Operation: "resolve", Reference: ref})
+		return out.APIKey, err
+	}
 	id, ok := strings.CutPrefix(ref, "dev:")
 	if !ok || modelVersionID(id) == "" {
-		return false, nil
+		return "", nil
 	}
 	raw, err := os.ReadFile(filepath.Join(c.dir, id))
 	if os.IsNotExist(err) {
-		return false, nil
+		return "", nil
 	}
 	var data credentialInput
 	if err != nil || json.Unmarshal(raw, &data) != nil {
-		return false, credentialUnavailable
+		return "", credentialUnavailable
 	}
-	return data.binding == b && data.APIKey != "", nil
+	if data.binding != b {
+		return "", nil
+	}
+	return data.APIKey, nil
 }

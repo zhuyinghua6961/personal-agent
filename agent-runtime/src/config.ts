@@ -13,6 +13,7 @@ const providerSchema = z.strictObject({
   baseUrl: z.string().min(1),
   apiKey: z.string().optional(),
   includeUsage: z.boolean().optional(),
+  enabled: z.boolean().optional(),
   models: z.array(z.strictObject({
     id: identifier,
     upstreamModel: name,
@@ -48,6 +49,7 @@ export function compileModelCatalog(input: unknown, policy: OutboundPolicy): Mod
   for (const provider of config.data.providers) {
     if (providerIds.has(provider.id)) throw new Error(`Duplicate provider ID: ${provider.id}.`);
     providerIds.add(provider.id);
+    if (provider.enabled === false) continue;
     try {
       provider.baseUrl = policy.validateBaseUrl(provider.baseUrl).href.replace(/\/+$/, '');
     } catch {

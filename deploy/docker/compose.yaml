@@ -63,6 +63,13 @@ services:
       OIDC_ADMIN_CLIENT_CLAIM: ${OIDC_ADMIN_CLIENT_CLAIM:-client_id}
       OIDC_ADMIN_AUDIENCE: ${OIDC_ADMIN_AUDIENCE:?set OIDC_ADMIN_AUDIENCE}
       OIDC_USER_AUDIENCE: ${OIDC_USER_AUDIENCE:?set OIDC_USER_AUDIENCE}
+      ACCOUNT_SELF_SERVICE: ${ACCOUNT_SELF_SERVICE:-false}
+      ACCOUNT_KEYCLOAK_URL: ${ACCOUNT_KEYCLOAK_URL:-${OIDC_ISSUER}}
+      ACCOUNT_KEYCLOAK_CLIENT_ID: ${ACCOUNT_KEYCLOAK_CLIENT_ID:-}
+      ACCOUNT_KEYCLOAK_CLIENT_SECRET: ${ACCOUNT_KEYCLOAK_CLIENT_SECRET:-}
+      ACCOUNT_KEYCLOAK_BRIDGE_TOKEN: ${ACCOUNT_KEYCLOAK_BRIDGE_TOKEN:-}
+      ACCOUNT_CODE_HMAC_KEY: ${ACCOUNT_CODE_HMAC_KEY:-}
+      ACCOUNT_TRUST_PROXY: "true"
       MODEL_CONFIG_READ_TOKEN: ${MODEL_CONFIG_READ_TOKEN:?set MODEL_CONFIG_READ_TOKEN}
       MODEL_CONFIG_BOOTSTRAP_ACTOR_ID: ${BOOTSTRAP_OWNER_SUB:?set BOOTSTRAP_OWNER_SUB}
       MODEL_CONFIG_YAML_PATH: /etc/agent/providers.yaml
@@ -110,20 +117,6 @@ services:
         condition: service_healthy
       runtime:
         condition: service_healthy
-
-  invitation-worker:
-    <<: *backend-image
-    command: ["/usr/local/bin/invitation-worker"]
-    restart: unless-stopped
-    environment:
-      <<: *database-env
-      NODE_ENV: production
-      INVITATION_BRIDGE_URL: ${INVITATION_BRIDGE_URL:?set INVITATION_BRIDGE_URL}
-      INVITATION_BRIDGE_TOKEN: ${INVITATION_BRIDGE_TOKEN:?set INVITATION_BRIDGE_TOKEN}
-    networks: [app, data]
-    depends_on:
-      db-migrate:
-        condition: service_completed_successfully
 
   runtime:
     build:
@@ -174,6 +167,7 @@ services:
         OIDC_USER_AUDIENCE_PARAMETER: ${OIDC_USER_AUDIENCE_PARAMETER:-audience}
         UNIFIED_USER_ORIGIN: ${UNIFIED_USER_ORIGIN:-https://${PUBLIC_USER_HOST}}
         UNIFIED_ADMIN_ORIGIN: ${UNIFIED_ADMIN_ORIGIN:-https://${PUBLIC_ADMIN_HOST}}
+        ACCOUNT_SELF_SERVICE: ${ACCOUNT_SELF_SERVICE:-false}
     restart: unless-stopped
     environment:
       PUBLIC_USER_HOST: ${PUBLIC_USER_HOST:?set PUBLIC_USER_HOST}

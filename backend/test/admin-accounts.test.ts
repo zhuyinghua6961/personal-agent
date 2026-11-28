@@ -5,12 +5,11 @@ import { startLocalJwks } from '../scripts/local-identity.js';
 import { bootstrapOwner } from '../src/accounts.js';
 import { createApp } from '../src/app.js';
 import { createPool, withTransaction } from '../src/db.js';
-import { registerRoutes, writeAdminAuditEvent, type AuditEventInput, type InvitationProvider } from '../src/features/admin-accounts/index.js';
-import { processInvitation } from '../src/features/admin-accounts/invitations.js';
+import { registerRoutes, writeAdminAuditEvent, type AuditEventInput } from '../src/features/admin-accounts/index.js';
 import { runMigrations } from '../src/migrate.js';
 
 const dbUrl = process.env.TEST_DATABASE_URL ?? process.env.DATABASE_URL;
-test('admin accounts, invitation worker and audit against PostgreSQL', { skip: !dbUrl }, async (t) => {
+test('admin accounts, historical invitations and audit against PostgreSQL', { skip: !dbUrl }, async (t) => {
   const main = createPool(dbUrl!);
   t.after(() => main.end());
   const schema = 'test_admin_' + randomUUID().replaceAll('-', '');
@@ -85,39 +84,17 @@ test('admin accounts, invitation worker and audit against PostgreSQL', { skip: !
     await status(await call('/me', user), 200);
   });
 
-  await t.test('deduplicates open invitations and records all provider terminal states', async () => {
-    const invite = (email: string) => call('/admin/account-invitations', owner, 'POST', { email });
-    const [a, b] = await Promise.all([invite(' Guest@Example.Test '), invite('guest@example.test')]);
-    const first = await status(a, 202);
-    assert.deepEqual(first, await status(b, 202));
-    const path = '/admin/account-invitations/' + first.id;
-    assert.equal((await status(await call(path, owner), 200)).status, 'pending');
-    await status(await call(path, operator), 403, 'FORBIDDEN');
-    let sends = 0;
-    const provider: InvitationProvider = {
-      async send({ invitationId, email }) {
-        sends++;
-        return email === 'fail@example.test' ? { status: 'failed' } : { status: 'sent', providerInvitationId: invitationId };
-      },
-      async getStatus() { return 'accepted'; },
-    };
-    await Promise.all([processInvitation(db, provider), processInvitation(db, provider)]);
-    assert.equal(sends, 1);
-    assert.equal((await status(await call(path, owner), 200)).status, 'sent');
-    await db.query('UPDATE account_invitations SET next_attempt_at = now() WHERE id = $1', [first.id]);
-    await processInvitation(db, provider);
+  await t.test('rejects new invitations and keeps historical lookups owner-only', async () => {
+    await status(await call('/admin/account-invitations', owner, 'POST', { email: 'guest@example.test' }),
+      410, 'INVITATIONS_RETIRED');
+    const id = 'a843711a-af1f-4a70-8d9b-9ef3b950a7eb';
+    await db.query("INSERT INTO account_invitations (id, email, status) VALUES ($1, 'guest@example.test', 'accepted')", [id]);
+    const path = '/admin/account-invitations/' + id;
     assert.equal((await status(await call(path, owner), 200)).status, 'accepted');
+    await status(await call(path, operator), 403, 'FORBIDDEN');
     const guest = await token('guest', false);
     await status(await call('/me', guest), 200);
     assert.equal((await status(await call('/admin/accounts/guest', owner), 200)).role, 'user');
-    const failed = await status(await invite('fail@example.test'), 202);
-    await processInvitation(db, provider);
-    assert.equal((await status(await call('/admin/account-invitations/' + failed.id, owner), 200)).status, 'failed');
-    const expired = await status(await invite('expired@example.test'), 202);
-    await db.query("UPDATE account_invitations SET expires_at = now() - interval '1 second' WHERE id = $1", [expired.id]);
-    await processInvitation(db, provider);
-    assert.equal((await status(await call('/admin/account-invitations/' + expired.id, owner), 200)).status, 'expired');
-    assert.equal(sends, 2);
   });
 
   await t.test('protects the last owner across concurrent suspension and demotion', async () => {

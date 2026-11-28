@@ -81,7 +81,6 @@ async function supervise() {
   const yaml = join(state, 'providers.yaml');
   const runtimeToken = randomUUID();
   const readToken = randomUUID();
-  const bridgeToken = randomUUID();
   const env = {
     ...process.env, NODE_ENV: 'development', HOST: '127.0.0.1', PORT: String(ports.backend),
     DATABASE_URL: databaseUrl, BOOTSTRAP_OWNER_SUB: oidc.owner,
@@ -90,7 +89,6 @@ async function supervise() {
     OIDC_USER_AUDIENCE: oidc.user.audience, OIDC_ADMIN_CLIENT_CLAIM: 'client_id',
     LOCAL_ADMIN_ORIGIN: origins.admin, LOCAL_USER_ORIGIN: origins.user, LOCAL_USER_CLIENT_ID: oidc.user.clientId,
     LOCAL_MOCK_PORT: String(ports.mock), LOCAL_MODEL_KEY: 'local-mock-key',
-    INVITATION_BRIDGE_URL: oidc.issuer + '/bridge', INVITATION_BRIDGE_TOKEN: bridgeToken,
     LLM_RUNTIME_URL: origins.runtime, RUNTIME_SERVICE_TOKEN: runtimeToken,
     RUNTIME_HOST: '127.0.0.1', RUNTIME_PORT: String(ports.runtime), RUNTIME_CONFIG_PATH: undefined,
     RUNTIME_PRIVATE_PROVIDER_ORIGINS: origins.mock,
@@ -153,9 +151,7 @@ async function supervise() {
     }
     const template = await readFile(resolve(root, 'deploy/local/providers.yaml'), 'utf8');
     await writeFile(yaml, template.replaceAll('http://127.0.0.1:4010', origins.mock));
-    await writeFile(join(state, 'bridge-token'), bridgeToken, { mode: 0o600 });
-
-    service('OIDC and invitation bridge', 'backend', ['--import', 'tsx', 'src/features/admin-accounts/dev-identity.ts']);
+    service('development OIDC', 'backend', ['--import', 'tsx', 'src/features/admin-accounts/dev-identity.ts']);
     await waitHttp(oidc.issuer + '/.well-known/openid-configuration', signal);
     service('mock model provider', 'backend', ['--import', 'tsx', 'scripts/dev-mock-provider.ts']);
     await waitHttp(origins.mock + '/healthz', signal);
@@ -179,9 +175,7 @@ async function supervise() {
     if (!Array.isArray((await response.json()).models)) throw new Error('Invalid versioned model catalog.');
 
     const conversation = service('conversation worker', 'backend', ['--import', 'tsx', 'src/features/conversations/worker-main.ts']);
-    const invitation = service('invitation worker', 'backend', ['--import', 'tsx', 'src/features/admin-accounts/worker.ts']);
-    await until('both workers', () => conversation.output.includes('Conversation worker started') &&
-      invitation.output.includes('Invitation worker started'), { signal });
+    await until('conversation worker', () => conversation.output.includes('Conversation worker started'), { signal });
     const admin = vite('admin', oidc.admin, ports.admin);
     const user = vite('user', oidc.user, ports.user);
     await until('both Vite listeners', () => admin.output.includes(origins.admin) && user.output.includes(origins.user), { signal });

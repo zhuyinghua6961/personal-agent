@@ -5,8 +5,8 @@ import { existsSync } from 'node:fs';
 
 export const root = fileURLToPath(new URL('../../', import.meta.url));
 export const goRoot = resolve(root, 'backend-go');
-const offsets = { go: 11300, 'go-test': 7300, 'ts-test': 3300 };
-const pgPorts = { go: 56732, 'go-test': 57732, 'ts-test': 58732 };
+const offsets = { go: 11300, 'go-test': 7300, 'ts-test': 3300, keycloak: 13300 };
+const pgPorts = { go: 56732, 'go-test': 57732, 'ts-test': 58732, keycloak: 59732 };
 const defaults = { backend: 3000, runtime: 3001, identity: 4001, mock: 4010, admin: 5180, user: 5181 };
 const allPorts = Object.entries(offsets).flatMap(([profile, offset]) => [
   pgPorts[profile], ...Object.values(defaults).map(port => port + offset),
@@ -14,9 +14,13 @@ const allPorts = Object.entries(offsets).flatMap(([profile, offset]) => [
 if (new Set(allPorts).size !== allPorts.length) throw new Error('Local stack ports must be distinct.');
 
 export function localConfig(profile) {
-  if (!Object.hasOwn(offsets, profile)) throw new Error('Use profile go, go-test or ts-test.');
+  if (!Object.hasOwn(offsets, profile)) throw new Error('Use profile go, go-test, ts-test or keycloak.');
   const ports = Object.fromEntries(Object.entries(defaults).map(([name, base]) => [name, base + offsets[profile]]));
   ports.pg = pgPorts[profile];
+  if (profile === 'keycloak') {
+    ports.mail = 18025;
+    ports.smtp = 11025;
+  }
   const origins = Object.fromEntries(Object.entries(ports).map(([name, port]) => [name, 'http://127.0.0.1:' + port]));
   const clients = Object.fromEntries(['admin', 'user'].map(group => [group, {
     id: 'personal-agent-' + group + '-web', audience: 'personal-agent-' + group + '-api', origin: origins[group],

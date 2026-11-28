@@ -3,11 +3,10 @@ import { requireRole } from '../../auth.js';
 import { AppError } from '../../errors.js';
 import type { RegisterRoutes } from '../../routes.js';
 import {
-  AdminAccountsError, createInvitation, getAccount, getInvitation, invalid, listAccounts, listAuditEvents, updateAccount,
+  AdminAccountsError, getAccount, getInvitation, invalid, listAccounts, listAuditEvents, updateAccount,
 } from './queries.js';
 
 export { writeAdminAuditEvent, type AuditEventInput } from './audit.js';
-export { startInvitationWorker, type InvitationProvider } from './invitations.js';
 
 const limitBody = bodyLimit({
   maxSize: 8_192,
@@ -39,9 +38,9 @@ export const registerRoutes: RegisterRoutes = ({ admin, db }) => {
   admin.patch('/accounts/:id', requireRole('owner'), limitBody, async (c) => c.json(await handle(async () =>
     updateAccount(db, c.get('account').id, c.get('requestId'), c.req.param('id'), await bodyOf(c.req.raw)),
   )));
-  admin.post('/account-invitations', requireRole('owner'), limitBody, async (c) => c.json(await handle(async () =>
-    createInvitation(db, c.get('account').id, c.get('requestId'), await bodyOf(c.req.raw)),
-  ), 202));
+  admin.post('/account-invitations', requireRole('owner'), () => {
+    throw new AppError(410, 'INVITATIONS_RETIRED', '账号邀请已停用，请使用邮箱注册');
+  });
   admin.get('/account-invitations/:id', requireRole('owner'), async (c) =>
     c.json(await handle(() => getInvitation(db, c.req.param('id')))));
   admin.get('/audit-events', requireRole('owner'), async (c) =>

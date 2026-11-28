@@ -19,7 +19,7 @@ export interface RuntimeOptions {
   yamlCatalog: ModelCatalog;
   outbound: OutboundPolicy;
   timeoutMs?: number;
-  resolveConfigVersion?: (versionId: string, signal: AbortSignal) => Promise<unknown>;
+  resolveConfigVersion?: (versionId: string, signal: AbortSignal, modelId?: string) => Promise<unknown>;
   registerModelConfigRoutes?: (
     internal: Hono<RuntimeEnv>,
     tools: {
@@ -43,10 +43,10 @@ export function createRuntimeApp(options: RuntimeOptions) {
   const internal = new Hono<RuntimeEnv>();
   const compileCatalog = (input: unknown) => compileModelCatalog(input, options.outbound);
 
-  async function catalogFor(version: string | undefined, signal: AbortSignal) {
+  async function catalogFor(version: string | undefined, signal: AbortSignal, modelId?: string) {
     if (version === undefined) return options.yamlCatalog;
     if (!options.resolveConfigVersion) throw new Error('Versioned model configuration is unavailable.');
-    return compileCatalog(await options.resolveConfigVersion(version, signal));
+    return compileCatalog(await options.resolveConfigVersion(version, signal, modelId));
   }
 
   app.use('*', async (c, next) => {
@@ -106,7 +106,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
       options.log?.({ ...outcome, requestId, modelId, durationMs: Date.now() - started });
     };
     try {
-      const catalog = await catalogFor(version, signal);
+      const catalog = await catalogFor(version, signal, modelId);
       signal.throwIfAborted();
       const model = catalog.get(modelId);
       if (!model) return errorResponse('MODEL_NOT_FOUND', requestId);

@@ -10,11 +10,12 @@ if (process.env.NODE_ENV === 'production' || !key || !Number.isInteger(port) || 
 }
 
 const app = new Hono();
+const keyFor = (provider: string) => provider === 'paired-b' ? key + '-b' : key;
 app.get('/healthz', (c) => c.json({ status: 'ok' }));
 app.get('/:provider/v1/models', async (c) => {
   const provider = c.req.param('provider');
-  if (!['a', 'b', 'long', 'slow', 'empty'].includes(provider)) return c.notFound();
-  if (c.req.header('Authorization') !== 'Bearer ' + key) return c.json({ error: { message: 'Invalid mock credential' } }, 401);
+  if (!['a', 'b', 'paired-b', 'long', 'slow', 'empty'].includes(provider)) return c.notFound();
+  if (c.req.header('Authorization') !== 'Bearer ' + keyFor(provider)) return c.json({ error: { message: 'Invalid mock credential' } }, 401);
   if (provider === 'slow') await delay(12_000);
   const models = provider === 'long' ? Array.from({ length: 80 }, (_, i) => 'mock-catalog-' + (i + 1))
     : provider === 'empty' ? [] : ['mock-chat-v1', 'mock-chat-v2', 'mock-family/chat-v3'];
@@ -26,8 +27,8 @@ app.get('/:provider/v1/models', async (c) => {
 });
 app.post('/:provider/v1/chat/completions', async (c) => {
   const provider = c.req.param('provider');
-  if (provider !== 'a' && provider !== 'b') return c.notFound();
-  if (c.req.header('Authorization') !== 'Bearer ' + key) {
+  if (!['a', 'b', 'paired-b'].includes(provider)) return c.notFound();
+  if (c.req.header('Authorization') !== 'Bearer ' + keyFor(provider)) {
     return c.json({ error: { message: 'Invalid mock credential' } }, 401);
   }
   const request = await c.req.json();

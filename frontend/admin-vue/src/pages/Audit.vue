@@ -11,6 +11,7 @@ import { roleLabels, statusLabels } from './accounts/contracts';
 
 const actions: Record<string, string> = {
   'account.update': '账号变更', 'account.invite': '创建邀请', 'model_config.publish': '发布模型配置',
+  'account.invitation.cancelled': '取消待发送邀请', 'account.smtp.update': '更新发件邮箱', 'account.smtp.test': '测试发件邮箱',
   'model_config.rollback': '回滚模型配置', 'model_config.test': '测试模型',
   'model_config.credential_update': '更新模型密钥', 'announcement.publish': '发布公告', 'announcement.withdraw': '撤回公告',
 };
@@ -18,6 +19,7 @@ const fieldLabels: Record<string, string> = {
   role: '角色', status: '状态', versionId: '新版本', previousVersionId: '原版本', targetVersionId: '回滚目标版本',
   providerId: '供应商 ID', modelId: '模型 ID', latencyMs: '耗时', errorCode: '错误码',
   hasApiKey: '密钥状态', startsAt: '生效时间', endsAt: '到期时间',
+  hasPassword: 'SMTP 密码状态', from: '原状态', to: '新状态',
 };
 interface AuditEvent {
   id: string; createdAt: string; actorId: string; action: string; targetId: string;

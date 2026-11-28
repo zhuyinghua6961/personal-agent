@@ -78,6 +78,7 @@ type Service struct {
 	auth    *authenticator
 	runtime *runtimeClient
 	models  *modelConfig
+	self    *selfService
 }
 
 func envDefault(name, fallback string) string {
@@ -150,5 +151,9 @@ func NewService(db *pgxpool.Pool) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Service{db: db, auth: auth, runtime: runtime, models: models}, nil
+	self, err := newSelfService(db, auth.issuer)
+	if err != nil {
+		return nil, err
+	}
+	return &Service{db: db, auth: auth, runtime: runtime, models: models, self: self}, nil
 }

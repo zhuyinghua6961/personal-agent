@@ -34,7 +34,7 @@ const user = shallowRef<User | null>(null);
 function adminPath(value?: string | null): string {
   if (!value || value.length > 2048 || !value.startsWith('/') || value.startsWith('//') || /[\\#]/.test(value)) return '/accounts';
   const url = new URL(value, location.origin);
-  return ['/accounts', '/models', '/announcements', '/audit'].includes(url.pathname) ? url.pathname + url.search : '/accounts';
+  return ['/accounts', '/models', '/announcements', '/audit', '/mail'].includes(url.pathname) ? url.pathname + url.search : '/accounts';
 }
 
 function clearSession(message = '') {

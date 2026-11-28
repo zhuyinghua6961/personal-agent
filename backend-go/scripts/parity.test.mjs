@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { until } from '../../deploy/local/support.mjs';
 import { accessToken } from './oidc.mjs';
-import { localConfig } from './local-config.mjs';
+import { localConfig, pgBin } from './local-config.mjs';
 
 const profiles = process.argv.slice(2);
 
@@ -78,7 +79,7 @@ for (const profile of profiles.length ? profiles : ['go-test', 'ts-test']) {
     const [owner, tokenA, tokenB] = await Promise.all([
       accessToken(target, 'admin', 'owner'), accessToken(target, 'user', 'user'), accessToken(target, 'user', 'user'),
     ]);
-    const { bridgeToken, runtimeToken, readToken } = JSON.parse(await readFile(join(target.state, 'service-tokens.json'), 'utf8'));
+    const { runtimeToken, readToken } = JSON.parse(await readFile(join(target.state, 'service-tokens.json'), 'utf8'));
     const admin = api(target.origins.admin, owner);
     const a = api(target.origins.user, tokenA);
     const b = api(target.origins.user, tokenB);
@@ -123,20 +124,15 @@ for (const profile of profiles.length ? profiles : ['go-test', 'ts-test']) {
       assert.notEqual(accounts.items[0].id, next.items[0].id);
     });
 
-    await t.test('invitation deduplication, send, accept and provider rejection', async () => {
+    await t.test('invitation creation is retired and historical records remain readable', async () => {
       const path = '/v1/admin/account-invitations';
-      const body = { email: `Invited-${label}@example.test` };
-      const create = email => admin(path, 202, { method: 'POST', body: { email } });
-      const invitation = await create(body.email);
-      assert.equal((await create(body.email.toLowerCase())).id, invitation.id);
-      const details = () => admin(path + '/' + invitation.id, 200);
-      await until('invitation sent', async () => (await details()).status === 'sent');
-      const result = await fetch(target.origins.identity + '/bridge/invitations/' + invitation.id + '/accept',
-        { method: 'POST', headers: { Authorization: 'Bearer ' + bridgeToken }, signal: AbortSignal.timeout(3000) });
-      assert.equal(result.status, 200);
-      await until('invitation accepted', async () => (await details()).status === 'accepted');
-      const rejected = await create(`${label}@reject.example.test`);
-      await until('invitation rejected', async () => (await admin(path + '/' + rejected.id, 200)).status === 'failed');
+      await admin(path, 410, { method: 'POST', body: {}, code: 'INVITATIONS_RETIRED' });
+      const id = randomUUID();
+      execFileSync(join(pgBin(), 'psql'), [target.dsn, '-v', 'ON_ERROR_STOP=1', '-c',
+        `INSERT INTO account_invitations (id,email,status) VALUES ('${id}','historical@example.test','accepted');
+         INSERT INTO admin_audit_events (actor_id,action,target_id,result,request_id)
+           VALUES ('local-owner','account.invite','${id}','success','historical-fixture')`]);
+      assert.equal((await admin(path + '/' + id, 200)).status, 'accepted');
     });
 
     await t.test('model draft, credential, smoke test, publish, rollback and service tokens', async () => {

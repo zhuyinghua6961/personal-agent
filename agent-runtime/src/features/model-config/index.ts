@@ -13,6 +13,7 @@ const storedProvider = z.strictObject({
   protocol: z.literal('openai-compatible'),
   baseUrl: z.string().min(1),
   includeUsage: z.boolean().optional(),
+  enabled: z.boolean().optional(),
   credentialRef: z.string().min(1).optional(),
   models: z.array(z.strictObject({
     id: z.string().regex(modelIdSegment),
@@ -87,7 +88,7 @@ export async function modelConfigRuntimeOptions(
   }
 
   return {
-    async resolveConfigVersion(versionId, callerSignal) {
+    async resolveConfigVersion(versionId, callerSignal, modelId) {
       const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(5_000)]);
       const response = await fetch(new URL(`/internal/v1/model-config/versions/${encodeURIComponent(versionId)}`, url), {
         headers: { Authorization: `Bearer ${token}` }, redirect: 'error', signal,
@@ -95,12 +96,11 @@ export async function modelConfigRuntimeOptions(
       if (!response.ok) throw new Error('Model configuration lookup failed.');
       const version = storedVersion.parse(await response.json());
       if (version.versionId !== versionId) throw new Error('Unexpected model configuration version.');
-      const providers = await Promise.all(version.providers.filter((entry) => entry.models.some((model) => model.enabled))
-        .map(async (entry) => {
-          const provider = await resolveProvider(entry, signal);
-          if (!provider) throw new Error('Model configuration credential is unavailable.');
-          return provider;
-        }));
+      const candidates = version.providers.filter((entry) => entry.enabled !== false && entry.models.some((model) =>
+        model.enabled && (!modelId || modelId === entry.id + '/' + model.id)));
+      const resolved = await Promise.allSettled(candidates.map((entry) => resolveProvider(entry, signal)));
+      const providers = resolved.flatMap((entry) => entry.status === 'fulfilled' && entry.value ? [entry.value] : []);
+      if (candidates.length && !providers.length) throw new Error('Model configuration credential is unavailable.');
       return { providers };
     },
     registerModelConfigRoutes(internal, { compileCatalog, probeModel, outbound }) {

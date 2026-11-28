@@ -11,6 +11,7 @@ export interface Provider {
   protocol: 'openai-compatible';
   models: Model[];
   includeUsage?: boolean;
+  enabled?: boolean;
   hasApiKey: boolean;
 }
 export interface Draft { revision: number; providers: Provider[] }

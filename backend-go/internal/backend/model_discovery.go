@@ -39,11 +39,12 @@ func (m *modelConfig) discover(r *request) error {
 		return modelRevisionConflict
 	}
 	p := provider{ID: id, BaseURL: base}
-	for _, existing := range providers {
-		if p.binding() == existing.binding() {
-			p.CredentialRef = existing.CredentialRef
-			break
+	if !supplied {
+		refs, err := draftCredentialRefs(ctx, m.db, providers)
+		if err != nil {
+			return err
 		}
+		p.CredentialRef = refs[p.binding()]
 	}
 	if !supplied && p.CredentialRef == "" {
 		return credentialRequired

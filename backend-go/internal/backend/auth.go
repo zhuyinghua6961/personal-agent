@@ -97,6 +97,20 @@ func (a *authenticator) authenticate(ctx context.Context, header string, admin b
 			return account{}, unauthenticated
 		}
 	}
+	var issuedAt *int64
+	if issued, _ := claims.GetIssuedAt(); issued != nil {
+		seconds := issued.Unix()
+		issuedAt = &seconds
+	}
+	var revoked bool
+	err = a.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM account_session_revocations
+		WHERE subject=$1 AND (logout_pending OR $2::bigint IS NULL OR issued_through >= $2))`, subject, issuedAt).Scan(&revoked)
+	if err != nil {
+		return account{}, err
+	}
+	if revoked {
+		return account{}, unauthenticated
+	}
 	var email *string
 	if s := trim(textValue(claims["email"])); s != "" && !strings.ContainsRune(s, 0) && wellFormedField(raw, "email") {
 		email = &s

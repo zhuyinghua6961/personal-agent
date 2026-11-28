@@ -1,9 +1,7 @@
-import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { lockOwnerChanges, type Account, type AccountRole, type AccountStatus } from '../../accounts.js';
 import { withTransaction } from '../../db.js';
 import { roles, statuses, writeAdminAuditEvent } from './audit.js';
-import type { InvitationStatus } from './invitations.js';
 
 export class AdminAccountsError extends Error {
   constructor(readonly status: 400 | 403 | 404 | 409, readonly code: string, message: string) {
@@ -18,7 +16,7 @@ export function invalid(message: string): never {
 type AccountSummary = Omit<Account, 'updatedAt'>;
 
 const accountFields = 'id, email, role, status, created_at AS "createdAt", last_login_at AS "lastLoginAt", revision';
-type Invitation = { id: string; email: string; status: InvitationStatus; createdAt: Date };
+type Invitation = { id: string; email: string; status: string; createdAt: Date };
 const invitationFields = 'id, email, status, created_at AS "createdAt"';
 export const isUuid = (value: string) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
 const validText = (value: unknown, max: number): value is string =>
@@ -119,26 +117,6 @@ export async function updateAccount(db: Pool, actorId: string, requestId: string
       },
     });
     return updated;
-  });
-}
-
-export async function createInvitation(db: Pool, actorId: string, requestId: string, body: Record<string, unknown>) {
-  if (!validText(body.email, 254) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email.trim())) invalid('Invalid email');
-  const email = body.email.trim().toLowerCase();
-  return asOwner(db, actorId, async (tx) => {
-    const { rows: [existing] } = await tx.query<Invitation>(
-      `SELECT ${invitationFields} FROM account_invitations
-       WHERE lower(email) = $1 AND status IN ('pending', 'sent') FOR UPDATE`,
-      [email],
-    );
-    if (existing) return { id: existing.id, status: existing.status };
-    const { rows: [invitation] } = await tx.query<Invitation>(
-      "INSERT INTO account_invitations (id, email) VALUES ($1, $2) RETURNING id, status", [randomUUID(), email],
-    );
-    await writeAdminAuditEvent(tx, {
-      actorId, requestId, action: 'account.invite', targetId: invitation.id, result: 'success',
-    });
-    return { id: invitation.id, status: invitation.status };
   });
 }
 

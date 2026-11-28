@@ -35,6 +35,7 @@ func run() error {
 		Addr: address, Handler: service.Handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute,
 	}
 	done := make(chan error, 1)
+	go service.MaintainAccountSelfService(ctx)
 	go func() { done <- server.ListenAndServe() }()
 	log.Printf("Backend listening at %s", address)
 	select {

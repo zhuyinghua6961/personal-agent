@@ -16,11 +16,6 @@ node --env-file-if-exists=.env --import tsx src/features/admin-accounts/dev-iden
 npm run dev
 ```
 
-```sh
-INVITATION_BRIDGE_URL=http://127.0.0.1:4001/bridge/ INVITATION_BRIDGE_TOKEN=local-invitation-bridge \
-  node --env-file-if-exists=.env --import tsx src/features/admin-accounts/worker.ts
-```
-
 在 `frontend/admin/` 中安装并启动客户端。
 
 ```sh
@@ -29,11 +24,6 @@ cp .env.example .env.local
 npm run dev
 ```
 
-打开 [本地管理后台](http://127.0.0.1:5180)，在身份替身页面选择所有者。普通账号第一次尝试进入管理后台时会建档，所有者随后可在账号页为其授予运营管理员角色。在邀请窗口中可观察待发送和已发送状态。拿到邀请 ID 后，调用下列本地接口模拟接受。
-
-```sh
-curl -X POST -H 'Authorization: Bearer local-invitation-bridge' \
-  "http://127.0.0.1:4001/bridge/invitations/${INVITATION_ID}/accept"
-```
+打开 [本地管理后台](http://127.0.0.1:5180)，在身份替身页面以所有者登录。普通账号第一次尝试进入管理后台时会建档，所有者随后可在账号页为其授予运营管理员角色。邮箱自助和发件邮箱使用 [Go 和 Vue 的 Keycloak 本地栈](../../deploy/keycloak/README.md#本地联调)。
 
 生产环境同源托管后台静态资源和 `/v1` API，并将前端页面路由（含 `/auth/callback`）回退到 `index.html`。构建时配置 `VITE_OIDC_*`，在身份服务注册管理员客户端、回调地址、管理 API audience 和 MFA。若身份服务使用 `resource` 参数申请受众，将 `VITE_OIDC_AUDIENCE_PARAMETER` 设为 `resource`。

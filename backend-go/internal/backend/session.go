@@ -13,8 +13,8 @@ func sessionDestination(r *request) error {
 			u, err := url.ParseRequestURI(*target)
 			if err == nil && strings.HasPrefix(*target, "/") && !strings.HasPrefix(*target, "//") &&
 				!strings.ContainsAny(*target, "\\#") && !u.IsAbs() && u.Host == "" &&
-				oneOf(u.EscapedPath(), "/accounts", "/models", "/announcements", "/audit") &&
-				(u.Path != "/audit" || r.account.Role == "owner") {
+				oneOf(u.EscapedPath(), "/accounts", "/models", "/announcements", "/audit", "/mail") &&
+				(!oneOf(u.Path, "/audit", "/mail") || r.account.Role == "owner") {
 				path = u.RequestURI()
 			}
 		}

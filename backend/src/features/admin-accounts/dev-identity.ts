@@ -25,7 +25,6 @@ const clients = new Map([
   [oidc.adminClientId, { audience: oidc.adminAudience, callback: adminOrigin + '/auth/callback' }],
   [userClientId, { audience: oidc.userAudience, callback: userOrigin + '/auth/callback' }],
 ]);
-const bridgeToken = process.env.INVITATION_BRIDGE_TOKEN ?? 'local-invitation-bridge';
 const { publicKey, privateKey } = await generateKeyPair('RS256');
 const key = { ...await exportJWK(publicKey), kid: randomUUID(), alg: 'RS256', use: 'sig' };
 const app = new Hono();
@@ -170,33 +169,6 @@ app.post('/token', async (c) => {
   const id_token = await sign(grant.clientId, grant.nonce ? { nonce: grant.nonce } : {});
   c.header('Cache-Control', 'no-store');
   return c.json({ access_token, id_token, expires_in: 900, token_type: 'Bearer' });
-});
-
-const invitations = new Map<string, { status: 'sent' | 'accepted' | 'expired'; expires: number }>();
-app.use('/bridge/*', async (c, next) => {
-  if (c.req.header('Authorization') !== 'Bearer ' + bridgeToken) return c.json({ error: 'forbidden' }, 403);
-  await next();
-});
-app.post('/bridge/invitations', async (c) => {
-  const { invitationId, email, expiresAt } = await c.req.json();
-  if (typeof invitationId !== 'string' || typeof email !== 'string' || !Number.isFinite(Date.parse(expiresAt))) {
-    return c.json({ error: 'invalid_invitation' }, 400);
-  }
-  if (email.endsWith('@reject.example.test')) return c.json({ status: 'failed' });
-  if (!invitations.has(invitationId)) invitations.set(invitationId, { status: 'sent', expires: Date.parse(expiresAt) });
-  return c.json({ status: 'sent', providerInvitationId: invitationId });
-});
-app.get('/bridge/invitations/:id', (c) => {
-  // A restarted local stub may have lost its in-memory state. Existing jobs can still expire in PostgreSQL.
-  const invitation = invitations.get(c.req.param('id'));
-  const status = invitation?.status === 'sent' && invitation.expires <= Date.now() ? 'expired' : invitation?.status ?? 'sent';
-  return c.json({ status });
-});
-app.post('/bridge/invitations/:id/accept', (c) => {
-  const invitation = invitations.get(c.req.param('id'));
-  if (!invitation || invitation.expires <= Date.now()) return c.json({ error: 'invitation_unavailable' }, 404);
-  invitation.status = 'accepted';
-  return c.json({ status: invitation.status });
 });
 
 serve({ fetch: app.fetch, hostname: issuer.hostname, port: Number(issuer.port) }, () => {

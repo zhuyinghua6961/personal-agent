@@ -29,17 +29,11 @@ Supported actions and `changes` fields:
 
 Use `result: 'success'` or `'failure'`. `reason` is optional human-entered operation metadata for account updates, model publish/rollback and announcement withdrawal. Keep credentials, secret references, tokens, announcement content and raw provider errors out of the arguments. Audit queries support `actorId`, `action`, `targetId`, `from` (inclusive) and `to` (exclusive), plus `cursor` and `limit`. Timestamps use ISO 8601.
 
-## Invitation worker
+## Invitation records
 
-Run this worker alongside the API after applying `0010_admin_accounts.sql`. Each instance claims work with a PostgreSQL lease. Retries reuse the invitation ID so the identity service can deduplicate sends. An invitation expires after seven days. The worker checks sent invitations for provider-confirmed acceptance.
+Migration `0050_account_self_service.sql` cancels pending invitations and keeps historical rows and audit events. Owners can read a historical record at `GET /v1/admin/account-invitations/{id}`. Email registration is handled by the Go API and Keycloak.
 
-```sh
-node --env-file-if-exists=.env dist/features/admin-accounts/worker.js
-```
-
-Set `DATABASE_URL`, `INVITATION_BRIDGE_URL` and `INVITATION_BRIDGE_TOKEN`. The HTTPS bridge authenticates requests with that Bearer token. Its POST `invitations` endpoint accepts `{invitationId,email,expiresAt}` and returns `{status:"sent",providerInvitationId}` or `{status:"failed"}`. GET `invitations/{providerInvitationId}` returns `{status}`, with a value of `sent`, `accepted`, `expired` or `failed`. Return the same provider ID for repeated POSTs with the same invitation ID. Transport errors are retried. An integration can alternatively supply its own `InvitationProvider` to `startInvitationWorker`.
-
-Identity-provider login records populate `accounts.last_login_at`. The account API returns `null` until a record is imported. Account creation remains in the normal OIDC flow using the authenticated `sub`. Accepting an invitation grants the default user role on first login.
+Identity-provider login records populate `accounts.last_login_at`. The account API returns `null` until a record is imported. The app provisions an account with the default user role on the first authenticated request using the OIDC `sub`.
 
 Run the PostgreSQL integration suite from `backend/` with a role allowed to create schemas.
 

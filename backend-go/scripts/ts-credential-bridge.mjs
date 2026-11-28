@@ -11,6 +11,8 @@ try {
     result = { reference: await store.write(binding, apiKey) };
   } else if (operation === 'exists') {
     result = { exists: await store.exists(binding, reference) };
+  } else if (operation === 'resolve') {
+    result = { apiKey: await store.resolve(binding, reference) };
   } else {
     throw new Error('Unknown operation');
   }

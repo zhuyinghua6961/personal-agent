@@ -1,20 +1,18 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { Ellipsis, Search, UserPlus } from 'lucide-vue-next';
+import { Ellipsis, Search } from 'lucide-vue-next';
 import { dateLabel } from '../api';
 import { usePage } from '../paging';
 import { account } from '../session';
 import ListState from '../components/ListState.vue';
 import Pager from '../components/Pager.vue';
 import AccountDetail from './accounts/AccountDetail.vue';
-import Invitation from './accounts/Invitation.vue';
 import { accountPath, roleLabels, statusLabels, type Account } from './accounts/contracts';
 
 const q = ref('');
 const role = ref('');
 const status = ref('');
 const selected = ref<string>();
-const inviting = ref(false);
 const owner = computed(() => account.value?.role === 'owner');
 const { items, loading, error, number, hasPrevious, hasNext, previous, next, refresh, reset } = usePage<Account>(accountPath);
 
@@ -30,7 +28,6 @@ function filter() {
 <template>
   <section>
     <header class="page-heading"><h1>账号管理</h1>
-      <button v-if="owner" class="primary" @click="inviting = true"><UserPlus :size="16" />邀请账号</button>
     </header>
     <form class="filters account-filters" @submit.prevent="filter">
       <label class="search-field"><Search :size="18" />
@@ -66,6 +63,5 @@ function filter() {
       <Pager :number="number" :has-previous="hasPrevious" :has-next="hasNext" :loading="loading" @previous="previous" @next="next" />
     </div>
     <AccountDetail v-if="selected" :key="selected" :id="selected" :owner="owner" @close="selected = undefined" @updated="refresh" />
-    <Invitation v-if="inviting && owner" @close="inviting = false" />
   </section>
 </template>
