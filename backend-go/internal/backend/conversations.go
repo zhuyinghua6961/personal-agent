@@ -1,0 +1,393 @@
+package backend
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+var (
+	conversationMissing  = problem(404, "CONVERSATION_NOT_FOUND", "Conversation not found")
+	conversationInvalid  = invalid("Invalid request")
+	conversationTooLarge = problem(413, "PAYLOAD_TOO_LARGE", "Request body is too large")
+	cursorExpired        = problem(410, "CURSOR_EXPIRED", "Event cursor has expired")
+)
+
+type conversation struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	UpdatedAt string `json:"updatedAt"`
+}
+
+type turnIDs struct {
+	TurnID      string `json:"turnId"`
+	UserID      string `json:"userMessageId"`
+	AssistantID string `json:"assistantMessageId"`
+}
+
+type turn struct {
+	turnIDs
+	conversationID, accountID, modelID, requestID string
+	version                                       *string
+}
+
+func (t turn) event() object {
+	return object{"conversationId": t.conversationID, "turnId": t.TurnID, "assistantMessageId": t.AssistantID}
+}
+
+func scanConversation(row rowScanner) (conversation, error) {
+	var c conversation
+	var at time.Time
+	err := row.Scan(&c.ID, &c.Title, &at)
+	c.UpdatedAt = isoTime(at)
+	return c, err
+}
+
+func ownedConversation(ctx context.Context, db database, accountID, id string, lock bool) (conversation, error) {
+	sql := "SELECT id,title,updated_at FROM conversations WHERE id=$1 AND account_id=$2"
+	if lock {
+		sql += " FOR UPDATE"
+	}
+	c, err := scanConversation(db.QueryRow(ctx, sql, id, accountID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = conversationMissing
+	}
+	return c, err
+}
+
+func touchConversation(ctx context.Context, db database, id string) (string, error) {
+	var at time.Time
+	err := db.QueryRow(ctx, "UPDATE conversations SET updated_at=clock_timestamp() WHERE id=$1 RETURNING updated_at", id).Scan(&at)
+	return isoTime(at), err
+}
+
+func appendEvent(ctx context.Context, tx pgx.Tx, accountID, event string, data object) error {
+	var latest, retained int64
+	err := tx.QueryRow(ctx, `INSERT INTO conversation_event_cursors (account_id,last_event_id,retained_through)
+		VALUES ($1,1,0) ON CONFLICT (account_id) DO UPDATE SET
+		last_event_id=conversation_event_cursors.last_event_id+1,
+		retained_through=GREATEST(conversation_event_cursors.retained_through,conversation_event_cursors.last_event_id+1-10000)
+		RETURNING last_event_id,retained_through`, accountID).Scan(&latest, &retained)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "INSERT INTO conversation_account_events (account_id,id,event_type,payload) VALUES ($1,$2,$3,$4)", accountID, latest, event, data); err != nil {
+		return err
+	}
+	if retained != 0 {
+		_, err = tx.Exec(ctx, "DELETE FROM conversation_account_events WHERE account_id=$1 AND id<=$2", accountID, retained)
+	}
+	return err
+}
+
+func eventCursor(ctx context.Context, db database, accountID string) (latest, retained int64, err error) {
+	err = db.QueryRow(ctx, "SELECT last_event_id,retained_through FROM conversation_event_cursors WHERE account_id=$1", accountID).
+		Scan(&latest, &retained)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return
+}
+
+func (s *Service) conversationRoutes(handle func(string, string, endpoint)) {
+	handle("POST", "/v1/conversations", s.createConversation)
+	handle("GET", "/v1/conversations", s.listConversations)
+	handle("GET", "/v1/conversations/{id}", s.conversationDetail)
+	handle("POST", "/v1/conversations/{id}/turns", s.enqueueTurn)
+	handle("GET", "/v1/events", s.events)
+}
+
+func (s *Service) createConversation(r *request) error {
+	input, err := r.body(runtimeBodyLimit, true, conversationInvalid, llmTooLarge)
+	if err != nil {
+		return err
+	}
+	title := "New conversation"
+	if raw, ok := input["title"]; ok {
+		if !validText(raw, 200) || !wellFormedField(r.rawBody, "title") {
+			return conversationInvalid
+		}
+		title = textValue(raw)
+	}
+	if !allowedFields(input, "title") {
+		return conversationInvalid
+	}
+	ctx := r.Context()
+	c, err := transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (conversation, error) {
+		c, err := scanConversation(tx.QueryRow(ctx, `INSERT INTO conversations (id,account_id,title) VALUES ($1,$2,$3)
+			RETURNING id,title,updated_at`, uuid.NewString(), r.account.ID, title))
+		if err != nil {
+			return c, err
+		}
+		return c, appendEvent(ctx, tx, r.account.ID, "conversation.created", object{"conversation": c})
+	})
+	if err != nil {
+		return err
+	}
+	return r.json(201, object{"id": c.ID, "title": c.Title})
+}
+
+func (s *Service) listConversations(r *request) error {
+	ctx := r.Context()
+	out, err := transaction(ctx, s.db, snapshot, func(tx pgx.Tx) (object, error) {
+		items, err := queryRows(ctx, tx, "SELECT id,title,updated_at FROM conversations WHERE account_id=$1 ORDER BY updated_at DESC,id",
+			scanConversation, r.account.ID)
+		if err != nil {
+			return nil, err
+		}
+		latest, _, err := eventCursor(ctx, tx, r.account.ID)
+		return object{"conversations": items, "lastEventId": strconv.FormatInt(latest, 10)}, err
+	})
+	if err != nil {
+		return err
+	}
+	return r.json(200, out)
+}
+
+func (s *Service) conversationDetail(r *request) error {
+	ctx, id := r.Context(), r.param("id")
+	if !uuidPattern.MatchString(id) {
+		return conversationMissing
+	}
+	out, err := transaction(ctx, s.db, snapshot, func(tx pgx.Tx) (object, error) {
+		c, err := ownedConversation(ctx, tx, r.account.ID, id, false)
+		if err != nil {
+			return nil, err
+		}
+		messages, err := queryRows(ctx, tx, `SELECT m.id,m.turn_id,m.role,m.content,t.model_id,t.status
+			FROM conversation_messages m JOIN conversation_turns t ON t.id=m.turn_id
+			WHERE m.conversation_id=$1 ORDER BY m.position`, func(row rowScanner) (object, error) {
+			var id, turnID, role, content, model, status string
+			err := row.Scan(&id, &turnID, &role, &content, &model, &status)
+			out := object{"id": id, "turnId": turnID, "role": role, "content": content}
+			if role == "assistant" {
+				out["modelId"], out["status"] = model, status
+			}
+			return out, err
+		}, id)
+		if err != nil {
+			return nil, err
+		}
+		latest, _, err := eventCursor(ctx, tx, r.account.ID)
+		return object{"conversation": c, "messages": messages, "lastEventId": strconv.FormatInt(latest, 10)}, err
+	})
+	if err != nil {
+		return err
+	}
+	return r.json(200, out)
+}
+
+func checkSubmission(ctx context.Context, db database, id, key, model, content string) (*turnIDs, error) {
+	var ids turnIDs
+	var savedModel, savedContent string
+	err := db.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.model_id,m.content
+		FROM conversation_turns t JOIN conversation_messages m ON m.id=t.user_message_id
+		WHERE t.conversation_id=$1 AND t.idempotency_key=$2`, id, key).
+		Scan(&ids.TurnID, &ids.UserID, &ids.AssistantID, &savedModel, &savedContent)
+	if err == nil {
+		if savedModel != model || savedContent != content {
+			return nil, problem(409, "IDEMPOTENCY_CONFLICT", "Idempotency key was used with different input")
+		}
+		return &ids, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	var active bool
+	err = db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_turns
+		WHERE conversation_id=$1 AND status IN ('queued','generating'))`, id).Scan(&active)
+	if active {
+		return nil, problem(409, "TURN_IN_PROGRESS", "A turn is already in progress")
+	}
+	return nil, err
+}
+
+func (s *Service) prepareTurn(ctx context.Context, model, requestID string) (*string, error) {
+	if s.runtime == nil {
+		return nil, upstreamError
+	}
+	version, err := s.models.active(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	models, err := s.runtime.list(ctx, requestID, version)
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range models {
+		if item.ID == model {
+			return version, nil
+		}
+	}
+	return nil, modelMissing
+}
+
+func (s *Service) enqueueTurn(r *request) error {
+	ctx, id, key := r.Context(), strings.ToLower(r.param("id")), r.Request.Header.Get("Idempotency-Key")
+	// The size middleware runs before route parameter and body validation.
+	if r.ContentLength > runtimeBodyLimit {
+		return llmTooLarge
+	}
+	if !uuidPattern.MatchString(id) {
+		return conversationMissing
+	}
+	input, err := r.body(runtimeBodyLimit, true, conversationInvalid, llmTooLarge)
+	if err != nil {
+		return err
+	}
+	model, content := textValue(input["modelId"]), textValue(input["content"])
+	if key == "" || textLength(key) > 200 || strings.ContainsRune(key, 0) || !allowedFields(input, "content", "modelId") ||
+		!modelIDPattern.MatchString(model) || !validText(content, runtimeBodyLimit) || !wellFormedField(r.rawBody, "content") {
+		return conversationInvalid
+	}
+	accountID := r.account.ID
+	check := func(tx pgx.Tx, lock bool) (*turnIDs, error) {
+		if _, err := ownedConversation(ctx, tx, accountID, id, lock); err != nil {
+			return nil, err
+		}
+		return checkSubmission(ctx, tx, id, key, model, content)
+	}
+	ids, err := transaction(ctx, s.db, snapshot, func(tx pgx.Tx) (*turnIDs, error) { return check(tx, false) })
+	if err != nil {
+		return err
+	}
+	if ids != nil {
+		return r.json(202, ids)
+	}
+	// Runtime may fetch the pinned version from this API before responding.
+	version, prepareErr := s.prepareTurn(ctx, model, r.id)
+	ids, err = transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (*turnIDs, error) {
+		existing, err := check(tx, true)
+		if err != nil || existing != nil {
+			return existing, err
+		}
+		if prepareErr != nil {
+			return nil, prepareErr
+		}
+		data, _ := marshalJSON(chatInput{model, []message{{"user", content}}, version})
+		if len(data) > runtimeBodyLimit {
+			return nil, conversationTooLarge
+		}
+		ids := &turnIDs{uuid.NewString(), uuid.NewString(), uuid.NewString()}
+		if _, err := tx.Exec(ctx, `INSERT INTO conversation_turns
+			(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,status)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'queued')`, ids.TurnID, id, key, ids.UserID, ids.AssistantID, model, version, r.id); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO conversation_messages (id,conversation_id,turn_id,role,content)
+			VALUES ($1,$2,$3,'user',$4),($5,$2,$3,'assistant','')`, ids.UserID, id, ids.TurnID, content, ids.AssistantID); err != nil {
+			return nil, err
+		}
+		at, err := touchConversation(ctx, tx, id)
+		if err != nil {
+			return nil, err
+		}
+		dataEvent := object{"conversationId": id, "turnId": ids.TurnID, "userMessageId": ids.UserID,
+			"assistantMessageId": ids.AssistantID, "content": content, "modelId": model, "updatedAt": at}
+		return ids, appendEvent(ctx, tx, accountID, "turn.queued", dataEvent)
+	})
+	if err != nil {
+		return err
+	}
+	return r.json(202, ids)
+}
+
+type accountEvent struct {
+	id   int64
+	name string
+	data json.RawMessage
+}
+
+func (s *Service) eventPage(ctx context.Context, accountID string, after int64) ([]accountEvent, error) {
+	return transaction(ctx, s.db, snapshot, func(tx pgx.Tx) ([]accountEvent, error) {
+		latest, retained, err := eventCursor(ctx, tx, accountID)
+		if err != nil {
+			return nil, err
+		}
+		if after < retained {
+			return nil, cursorExpired
+		}
+		if after > latest {
+			return nil, invalid("Event cursor is ahead of this account")
+		}
+		return queryRows(ctx, tx, `SELECT id,event_type,payload FROM conversation_account_events
+			WHERE account_id=$1 AND id>$2 ORDER BY id LIMIT 100`, func(row rowScanner) (accountEvent, error) {
+			var e accountEvent
+			err := row.Scan(&e.id, &e.name, &e.data)
+			return e, err
+		}, accountID, after)
+	})
+}
+
+func (s *Service) events(r *request) error {
+	cursor := "0"
+	if h, ok := r.Request.Header["Last-Event-Id"]; ok {
+		cursor = strings.Join(h, ", ")
+	} else if q := r.query("after"); q != nil {
+		cursor = *q
+	}
+	after, err := strconv.ParseInt(cursor, 10, 64)
+	if err != nil || len(cursor) > 19 || !digits.MatchString(cursor) {
+		return conversationInvalid
+	}
+	ctx := r.Context()
+	events, err := s.eventPage(ctx, r.account.ID, after)
+	if err != nil {
+		return err
+	}
+	controller := r.startSSE()
+	if r.writeSSE(controller, ": connected\n\n") != nil || r.head {
+		return nil
+	}
+	heartbeat := time.Now().Add(15 * time.Second)
+	for ctx.Err() == nil {
+		for _, e := range events {
+			if r.writeSSE(controller, fmt.Sprintf("id: %d\nevent: %s\ndata: %s\n\n", e.id, e.name, e.data)) != nil {
+				return nil
+			}
+			after = e.id
+		}
+		if len(events) < 100 && !pause(ctx, 250*time.Millisecond) {
+			return nil
+		}
+		if time.Now().After(heartbeat) {
+			if r.writeSSE(controller, ": heartbeat\n\n") != nil {
+				return nil
+			}
+			heartbeat = time.Now().Add(15 * time.Second)
+		}
+		events, err = s.eventPage(ctx, r.account.ID, after)
+		if err != nil {
+			if ctx.Err() == nil {
+				var issue *apiError
+				if !errors.As(err, &issue) {
+					issue = internalError
+				}
+				body, _ := marshalJSON(issue)
+				_ = r.writeSSE(controller, fmt.Sprintf("event: error\ndata: %s\n\n", body))
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
+func pause(ctx context.Context, duration time.Duration) bool {
+	t := time.NewTimer(duration)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}

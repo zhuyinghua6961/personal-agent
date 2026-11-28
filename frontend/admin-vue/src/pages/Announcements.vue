@@ -1,0 +1,131 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
+import { Plus, RefreshCw } from 'lucide-vue-next';
+import { ApiError, dateLabel, errorMessage, payload } from '../api';
+import { usePage } from '../paging';
+import { api } from '../session';
+import Feedback from '../components/Feedback.vue';
+import ListState from '../components/ListState.vue';
+import Pager from '../components/Pager.vue';
+import SidePanel from '../components/SidePanel.vue';
+import AnnouncementEditor from './announcements/AnnouncementEditor.vue';
+import { collection, labels, tones, type Announcement, type DisplayStatus } from './announcements/contracts';
+
+const status = ref('');
+const selected = shallowRef<Announcement>();
+const editor = shallowRef<{ item?: Announcement }>();
+const error = ref('');
+const notice = ref('');
+const now = ref(Date.now());
+const { items, loading, error: listError, number, hasPrevious, hasNext, previous, next, refresh, reset } =
+  usePage<Announcement>(collection);
+
+function display(item: Announcement): DisplayStatus {
+  if (item.status !== 'published') return item.status;
+  if (item.startsAt && Date.parse(item.startsAt) > now.value) return 'scheduled';
+  if (item.endsAt && Date.parse(item.endsAt) <= now.value) return 'expired';
+  return 'live';
+}
+const previewStatus = computed(() => selected.value && display(selected.value));
+let clock: ReturnType<typeof setInterval>;
+onMounted(() => {
+  clock = setInterval(() => {
+    const time = Date.now();
+    if (status.value && ['scheduled', 'live', 'expired'].includes(status.value) && items.value.some(
+      (item) => [item.startsAt, item.endsAt].some((value) => {
+        const boundary = value ? Date.parse(value) : NaN;
+        return boundary > now.value && boundary <= time;
+      }),
+    )) reset();
+    now.value = time;
+  }, 5000);
+});
+onUnmounted(() => clearInterval(clock));
+watch(status, () => reset(status.value ? new URLSearchParams({ status: status.value }).toString() : ''));
+
+function edit(item?: Announcement) {
+  error.value = '';
+  notice.value = '';
+  editor.value = { item };
+}
+const working = ref(false);
+async function update(suffix: string, method: 'POST' | 'PATCH', input: object, message: string) {
+  if (working.value) return;
+  working.value = true;
+  error.value = '';
+  notice.value = '';
+  try {
+    const updated = await api<Announcement>(collection + suffix, payload(method, input));
+    now.value = Date.now();
+    selected.value = updated;
+    editor.value = updated.status === 'draft' ? { item: updated } : undefined;
+    reset();
+    notice.value = message;
+  } catch (failure) {
+    if (failure instanceof ApiError && ['REVISION_CONFLICT', 'INVALID_STATUS_TRANSITION'].includes(failure.code)) {
+      editor.value = undefined;
+      selected.value = undefined;
+      reset();
+    }
+    error.value = errorMessage(failure);
+  } finally {
+    working.value = false;
+  }
+}
+</script>
+
+<template>
+  <section class="split-page" :class="{ 'with-side': selected }">
+    <div class="split-main">
+      <header class="page-heading"><h1>站内公告</h1>
+        <button class="primary" @click="edit()"><Plus :size="16" />新建公告</button>
+      </header>
+      <div class="filters">
+        <select v-model="status" aria-label="公告状态">
+          <option value="">全部状态</option>
+          <option v-for="(label, value) in labels" :key="value" :value="value">{{ label }}</option>
+        </select>
+        <button class="icon-button bordered" type="button" aria-label="刷新列表" title="刷新列表" :disabled="loading" @click="refresh"><RefreshCw :size="16" /></button>
+      </div>
+      <Feedback v-if="!editor" :error="error" :notice="notice" />
+      <div class="surface" :aria-busy="loading">
+        <div class="table-scroll" tabindex="0" role="region" aria-label="公告列表">
+          <table class="announcement-table">
+            <thead><tr><th>标题</th><th>状态</th><th>生效时间</th><th>到期时间</th><th>操作</th></tr></thead>
+            <tbody>
+              <tr v-for="item in items" :key="item.id" :class="{ selected: selected?.id === item.id }">
+                <td><button class="text-button row-title" @click="selected = item">{{ item.title }}</button></td>
+                <td><span class="badge" :class="tones[display(item)]">{{ labels[display(item)] }}</span></td>
+                <td class="date-cell">{{ dateLabel(item.startsAt) }}</td><td class="date-cell">{{ dateLabel(item.endsAt) }}</td>
+                <td><div class="row-links">
+                  <button class="text-button link" @click="selected = item">{{ item.status === 'draft' ? '预览' : '查看' }}</button>
+                  <button v-if="item.status === 'draft'" class="text-button link" @click="edit(item)">编辑</button>
+                  <button v-else-if="item.status === 'published'" class="text-button link" @click="edit(item)">撤回</button>
+                </div></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <ListState :loading="loading" :error="listError" :empty="!items.length" empty-text="没有匹配的公告" @retry="refresh" />
+        <Pager :number="number" :has-previous="hasPrevious" :has-next="hasNext" :loading="loading" @previous="previous" @next="next" />
+      </div>
+    </div>
+
+    <SidePanel v-if="selected && previewStatus" title="预览" @close="selected = undefined">
+      <article class="announcement-preview">
+        <h3>{{ selected.title }}</h3>
+        <span class="badge" :class="tones[previewStatus]">{{ labels[previewStatus] }}</span>
+        <div v-if="selected.startsAt || selected.endsAt" class="preview-dates">
+          <div>生效时间 {{ dateLabel(selected.startsAt) }}</div>
+          <div>到期时间 {{ dateLabel(selected.endsAt) }}</div>
+        </div>
+        <div class="announcement-body">{{ selected.body }}</div>
+        <button v-if="selected.status === 'draft'" class="outline" @click="edit(selected)">编辑草稿</button>
+        <button v-if="selected.status === 'published'" class="danger" @click="edit(selected)">撤回公告</button>
+      </article>
+    </SidePanel>
+    <AnnouncementEditor v-if="editor" :key="editor.item ? editor.item.id + ':' + editor.item.revision : 'new'"
+      :item="editor.item" :busy="working" :error="error" :notice="notice"
+      @close="editor = undefined; error = ''; notice = ''" @update="update" />
+  </section>
+</template>

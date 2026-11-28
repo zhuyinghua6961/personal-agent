@@ -1,0 +1,22 @@
+providers:
+  - id: openai
+    name: OpenAI
+    protocol: openai-compatible
+    baseUrl: https://api.openai.com/v1
+    apiKey: "${OPENAI_API_KEY}"
+    models:
+      - id: gpt-4.1-mini
+        upstreamModel: gpt-4.1-mini
+        name: GPT-4.1 mini
+        enabled: true
+
+  - id: qwen
+    name: Qwen
+    protocol: openai-compatible
+    baseUrl: https://dashscope.aliyuncs.com/compatible-mode/v1
+    apiKey: "${DASHSCOPE_API_KEY}"
+    models:
+      - id: qwen-plus
+        upstreamModel: qwen-plus
+        name: Qwen Plus
+        enabled: true

@@ -1,0 +1,21 @@
+providers:
+  - id: mock-a
+    name: Mock A
+    protocol: openai-compatible
+    baseUrl: http://127.0.0.1:4010/a/v1
+    apiKey: "${LOCAL_MODEL_KEY}"
+    models:
+      - id: chat
+        upstreamModel: mock-chat-v1
+        name: Mock A Chat
+        enabled: true
+  - id: mock-b
+    name: Mock B
+    protocol: openai-compatible
+    baseUrl: http://127.0.0.1:4010/b/v1
+    apiKey: "${LOCAL_MODEL_KEY}"
+    models:
+      - id: chat
+        upstreamModel: mock-chat-v1
+        name: Mock B Chat
+        enabled: true

@@ -1,0 +1,134 @@
+import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
+import type { ConfiguredModel } from './config.js';
+import { apiError, upstreamErrorCode } from './contracts.js';
+import type { ChatMessage, Usage, UpstreamErrorCode } from './contracts.js';
+import type { OutboundPolicy } from './outbound.js';
+
+function adapter(model: ConfiguredModel, policy: OutboundPolicy, streaming = false) {
+  const { provider } = model;
+  const providerFetch = policy.fetchFor(provider.baseUrl);
+  return createOpenAICompatible({
+    name: provider.id,
+    baseURL: provider.baseUrl,
+    apiKey: provider.apiKey,
+    includeUsage: provider.includeUsage ?? true,
+    fetch: async (input, init) => {
+      const response = await providerFetch(input, init);
+      if (streaming && response.ok &&
+          response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase() !== 'text/event-stream') {
+        void response.body?.cancel().catch(() => {});
+        throw new Error('Provider returned an invalid streaming response.');
+      }
+      return response;
+    },
+  }).chatModel(model.upstreamModel);
+}
+
+export function createModelProbe(policy: OutboundPolicy, timeoutMs: number) {
+  return async (model: ConfiguredModel, callerSignal: AbortSignal) => {
+    const started = Date.now();
+    const deadline = AbortSignal.timeout(timeoutMs);
+    const abortSignal = AbortSignal.any([callerSignal, deadline]);
+    try {
+      const result = await adapter(model, policy).doGenerate({
+        prompt: [{ role: 'user', content: [{ type: 'text', text: 'Reply with OK.' }] }],
+        maxOutputTokens: 8,
+        abortSignal,
+      });
+      if (result.finishReason.unified === 'error') throw new Error('Provider probe failed.');
+      return { ok: true as const, latencyMs: Date.now() - started };
+    } catch (error) {
+      callerSignal.throwIfAborted();
+      return {
+        ok: false as const,
+        latencyMs: Date.now() - started,
+        errorCode: upstreamErrorCode(error, deadline),
+      };
+    }
+  };
+}
+
+type StreamOutcome =
+  | { status: 'done'; usage: Usage | null }
+  | { status: 'error'; code: UpstreamErrorCode }
+  | { status: 'cancelled' };
+
+interface ModelStreamOptions {
+  model: ConfiguredModel;
+  policy: OutboundPolicy;
+  messages: ChatMessage[];
+  requestId: string;
+  callerSignal: AbortSignal;
+  deadline: AbortSignal;
+  onEnd: (outcome: StreamOutcome) => void;
+}
+
+export async function openModelStream(options: ModelStreamOptions) {
+  const { model, policy, messages, requestId, callerSignal, deadline, onEnd } = options;
+  const cancel = new AbortController();
+  const abortSignal = AbortSignal.any([callerSignal, deadline, cancel.signal]);
+  const upstream = await adapter(model, policy, true).doStream({
+    prompt: messages.map(({ role, content }) => ({ role, content: [{ type: 'text', text: content }] })),
+    abortSignal,
+  });
+  const reader = upstream.stream.getReader();
+  const encoder = new TextEncoder();
+  let ended = false;
+
+  function end(outcome: StreamOutcome) {
+    if (ended) return;
+    ended = true;
+    cancel.abort();
+    void reader.cancel().catch(() => {});
+    onEnd(outcome);
+  }
+
+  function event(name: 'delta' | 'done' | 'error', data: object) {
+    return encoder.encode(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
+  }
+
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        while (!ended) {
+          abortSignal.throwIfAborted();
+          const { done, value } = await reader.read();
+          if (ended) return;
+          abortSignal.throwIfAborted();
+          if (done) throw new Error('Provider stream closed prematurely.');
+          if (value.type === 'error') throw value.error;
+          if (value.type === 'text-delta' && value.delta.length > 0) {
+            controller.enqueue(event('delta', { text: value.delta }));
+            return;
+          }
+          if (value.type === 'finish') {
+            if (value.finishReason.unified === 'error') throw new Error('Provider stream failed.');
+            const inputTokens = value.usage.inputTokens.total;
+            const outputTokens = value.usage.outputTokens.total;
+            const usage = typeof inputTokens === 'number' && typeof outputTokens === 'number'
+              ? { inputTokens, outputTokens }
+              : null;
+            controller.enqueue(event('done', { usage }));
+            controller.close();
+            end({ status: 'done', usage });
+            return;
+          }
+        }
+      } catch (error) {
+        if (ended) return;
+        if (callerSignal.aborted) {
+          controller.close();
+          end({ status: 'cancelled' });
+          return;
+        }
+        const code = upstreamErrorCode(error, deadline);
+        controller.enqueue(event('error', apiError(code, requestId)));
+        controller.close();
+        end({ status: 'error', code });
+      }
+    },
+    cancel() {
+      end({ status: 'cancelled' });
+    },
+  });
+}

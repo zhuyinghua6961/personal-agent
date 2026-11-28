@@ -1,0 +1,54 @@
+import { z } from 'zod';
+
+export const modelIdSegment = /^[A-Za-z0-9._-]{1,128}$/;
+export const modelId = z.string().regex(/^[A-Za-z0-9._-]{1,128}\/[A-Za-z0-9._-]{1,128}$/);
+export const configVersionId = z.string().regex(/^[A-Za-z0-9._-]{1,128}$/);
+
+export const streamRequest = z.strictObject({
+  modelId,
+  configVersionId: configVersionId.optional(),
+  messages: z.array(z.strictObject({
+    role: z.enum(['user', 'assistant']),
+    content: z.string().refine((text) => text.trim().length > 0),
+  })).min(1).max(50).refine((messages) => messages.at(-1)?.role === 'user'),
+});
+
+export type ChatMessage = z.infer<typeof streamRequest>['messages'][number];
+export type Usage = { inputTokens: number; outputTokens: number };
+
+const errors = {
+  INVALID_REQUEST: [400, '请求格式无效'],
+  UNAUTHENTICATED: [401, '身份验证失败'],
+  MODEL_NOT_FOUND: [404, '模型不可用'],
+  PAYLOAD_TOO_LARGE: [413, '请求体超过大小限制'],
+  UPSTREAM_ERROR: [502, '模型暂时不可用'],
+  UPSTREAM_TIMEOUT: [504, '模型调用超时'],
+} as const;
+
+export type ErrorCode = keyof typeof errors;
+export type UpstreamErrorCode = Extract<ErrorCode, 'UPSTREAM_ERROR' | 'UPSTREAM_TIMEOUT'>;
+
+export function apiError(code: ErrorCode, requestId: string) {
+  return { code, message: errors[code][1], requestId };
+}
+
+export function errorResponse(code: ErrorCode, requestId: string) {
+  return Response.json({ error: apiError(code, requestId) }, {
+    status: errors[code][0],
+    headers: { 'X-Request-Id': requestId, 'Cache-Control': 'no-store' },
+  });
+}
+
+export function upstreamErrorCode(error: unknown, deadline: AbortSignal): UpstreamErrorCode {
+  if (deadline.aborted) return 'UPSTREAM_TIMEOUT';
+  const timeoutCodes = new Set(['UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']);
+  const seen = new Set<Error>();
+  while (error instanceof Error && !seen.has(error)) {
+    if (error.name === 'TimeoutError' || timeoutCodes.has(String(Reflect.get(error, 'code')))) {
+      return 'UPSTREAM_TIMEOUT';
+    }
+    seen.add(error);
+    error = error.cause;
+  }
+  return 'UPSTREAM_ERROR';
+}

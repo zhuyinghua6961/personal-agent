@@ -1,0 +1,27 @@
+export interface Model {
+  id: string;
+  name: string;
+  upstreamModel: string;
+  enabled: boolean;
+}
+export interface Provider {
+  id: string;
+  name: string;
+  baseUrl: string;
+  protocol: 'openai-compatible';
+  models: Model[];
+  includeUsage?: boolean;
+  hasApiKey: boolean;
+}
+export interface Draft { revision: number; providers: Provider[] }
+export interface ConfigState { activeVersionId: string; activeConfig: { providers: Provider[] }; draft: Draft }
+export interface Version {
+  versionId: string;
+  publishedAt: string;
+  publishedBy: string;
+  reason: string;
+  rollbackOf: string | null;
+}
+export interface TestResult { ok: boolean; latencyMs: number; errorCode?: string }
+export const root = '/v1/admin/model-config';
+export const stableIdPattern = '[A-Za-z0-9._\\-]+';

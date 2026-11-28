@@ -1,0 +1,32 @@
+{
+  "name": "@personal-agent/backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env --import tsx --watch src/server.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "start": "node --env-file-if-exists=.env dist/server.js",
+    "db:migrate": "node --env-file-if-exists=.env --import tsx src/cli.ts migrate",
+    "db:bootstrap-owner": "node --env-file-if-exists=.env --import tsx src/cli.ts bootstrap-owner",
+    "dev:jwks": "node --env-file-if-exists=.env --import tsx scripts/dev-jwks.ts",
+    "test:auth": "node --env-file-if-exists=.env --import tsx --test test/auth.test.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "hono": "^4.13.23",
+    "jose": "^6.2.18",
+    "pg": "^8.23.1",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.15",
+    "typescript": "~5.9.3"
+  }
+}

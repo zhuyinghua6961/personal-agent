@@ -1,0 +1,125 @@
+import { useEffect, useState } from 'react';
+import { readEvents } from './sse.mjs';
+
+export class ApiError extends Error {
+  constructor(readonly status: number, readonly code: string, message: string) { super(message); }
+}
+
+export async function requireOk(response: Response) {
+  if (response.ok) return response;
+  const data = await response.json().catch(() => null);
+  throw new ApiError(response.status, data?.error?.code, data?.error?.message ?? `HTTP ${response.status}`);
+}
+
+export type Request = (path: string, options?: RequestInit) => Promise<Response>;
+export type Api = <T>(path: string, options?: RequestInit) => Promise<T>;
+type Summary = { id: string; title: string; updatedAt: string };
+type Status = 'queued' | 'generating' | 'completed' | 'failed';
+type Message = { id: string; turnId: string; role: 'user' | 'assistant'; content: string; modelId?: string; status?: Status };
+type Detail = { conversation: Summary; messages: Message[]; lastEventId: string };
+type List = { conversations: Summary[]; lastEventId: string };
+type TurnEvent = { conversationId: string; turnId: string; assistantMessageId: string };
+type Event =
+  | { type: 'conversation.created'; data: { conversation: Summary } }
+  | { type: 'turn.queued'; data: TurnEvent & { userMessageId: string; content: string; modelId: string; updatedAt: string } }
+  | { type: 'turn.started'; data: TurnEvent }
+  | { type: 'message.delta'; data: TurnEvent & { text: string } }
+  | { type: 'turn.completed' | 'turn.failed'; data: TurnEvent & { updatedAt: string } };
+
+function updateList(list: Summary[], event: Event) {
+  if (event.type === 'conversation.created') {
+    return [event.data.conversation, ...list.filter(({ id }) => id !== event.data.conversation.id)];
+  }
+  if ('updatedAt' in event.data) {
+    const { conversationId, updatedAt } = event.data;
+    return list.map((item) => item.id === conversationId ? { ...item, updatedAt } : item)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+  return list;
+}
+
+function updateDetail(detail: Detail | null, id: string, event: Event): Detail | null {
+  if (!detail || BigInt(id) <= BigInt(detail.lastEventId) || event.type === 'conversation.created' ||
+      event.data.conversationId !== detail.conversation.id) return detail;
+  const { data } = event;
+  if (event.type === 'turn.queued') {
+    const { userMessageId, assistantMessageId, turnId, content, modelId } = event.data;
+    return { ...detail, messages: [...detail.messages,
+      { id: userMessageId, turnId, role: 'user', content },
+      { id: assistantMessageId, turnId, role: 'assistant', content: '', modelId, status: 'queued' }] };
+  }
+  return { ...detail, messages: detail.messages.map((message) => {
+    if (message.id !== data.assistantMessageId) return message;
+    if (event.type === 'message.delta') return { ...message, content: message.content + event.data.text };
+    const status = { 'turn.started': 'generating', 'turn.completed': 'completed', 'turn.failed': 'failed' } as const;
+    return { ...message, status: status[event.type] };
+  }) };
+}
+
+const knownEvents = new Set(['conversation.created', 'turn.queued', 'turn.started', 'message.delta', 'turn.completed', 'turn.failed']);
+
+export function useConversations(api: Api, request: Request, selected: string) {
+  const [list, setList] = useState<Summary[]>([]);
+  const [detail, setDetail] = useState<Detail | null>(null);
+  const [connection, setConnection] = useState('正在同步…');
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const options = { signal };
+    let cursor: string | undefined;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    setDetail(null);
+    setError('');
+
+    async function connect() {
+      setConnection('正在同步…');
+      try {
+        if (cursor === undefined) {
+          const snapshot = await api<List>('/v1/conversations', options);
+          const current = selected ? await api<Detail>(`/v1/conversations/${selected}`, options) : null;
+          signal.throwIfAborted();
+          setList(snapshot.conversations);
+          setDetail(current);
+          cursor = snapshot.lastEventId;
+        }
+        const response = await requireOk(await request(`/v1/events?after=${cursor}`, options));
+        signal.throwIfAborted();
+        if (!response.body) throw new Error('无法读取同步事件');
+        setConnection('实时同步');
+        setError('');
+        for await (const frame of readEvents(response.body)) {
+          if (signal.aborted) return;
+          if (frame.event === 'error') {
+            const { code, message } = JSON.parse(frame.data);
+            throw new ApiError(code === 'CURSOR_EXPIRED' ? 410 : 0, code, message);
+          }
+          if (!frame.id || BigInt(frame.id) <= BigInt(cursor)) continue;
+          if (knownEvents.has(frame.event)) {
+            const event = { type: frame.event, data: JSON.parse(frame.data) } as Event;
+            setList((current) => updateList(current, event));
+            setDetail((current) => updateDetail(current, frame.id, event));
+          }
+          cursor = frame.id;
+        }
+      } catch (failure) {
+        if (signal.aborted) return;
+        if (failure instanceof ApiError && failure.status === 410) cursor = undefined;
+        else if (failure instanceof ApiError && [401, 403, 404].includes(failure.status)) {
+          setError(failure.message);
+          setConnection('同步已停止');
+          return;
+        }
+      }
+      if (!signal.aborted) {
+        setConnection('正在重连…');
+        retry = setTimeout(() => void connect(), 700);
+      }
+    }
+
+    void connect();
+    return () => { controller.abort(); clearTimeout(retry); };
+  }, [api, request, selected]);
+
+  return { list, detail: detail?.conversation.id === selected ? detail : null, connection, error };
+}

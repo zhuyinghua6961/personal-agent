@@ -1,0 +1,277 @@
+package backend
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const runtimeBodyLimit = 128 * 1024
+
+var (
+	llmInvalid      = invalid("请求格式无效")
+	modelMissing    = problem(404, "MODEL_NOT_FOUND", "模型不可用")
+	llmTooLarge     = problem(413, "PAYLOAD_TOO_LARGE", "请求体超过大小限制")
+	upstreamError   = problem(502, "UPSTREAM_ERROR", "模型暂时不可用")
+	upstreamTimeout = problem(504, "UPSTREAM_TIMEOUT", "模型调用超时")
+)
+
+type runtimeClient struct {
+	base, token string
+	timeout     time.Duration
+	client      http.Client
+}
+
+func newRuntimeClient() (*runtimeClient, error) {
+	raw, token := os.Getenv("LLM_RUNTIME_URL"), os.Getenv("RUNTIME_SERVICE_TOKEN")
+	if raw == "" && token == "" {
+		return nil, nil
+	}
+	u, err := trustedURL(raw, "127.0.0.1", "localhost", "::1")
+	if err != nil || u.RawQuery != "" || u.ForceQuery || (u.EscapedPath() != "" && u.EscapedPath() != "/") {
+		return nil, fmt.Errorf("LLM_RUNTIME_URL must be an HTTPS origin or a local HTTP origin")
+	}
+	if !bearerToken.MatchString(token) {
+		return nil, fmt.Errorf("RUNTIME_SERVICE_TOKEN must be a non-empty Bearer token")
+	}
+	ms, err := strconv.ParseInt(envDefault("LLM_RUNTIME_TIMEOUT_MS", "130000"), 10, 32)
+	if err != nil || ms < 1 {
+		return nil, fmt.Errorf("invalid LLM_RUNTIME_TIMEOUT_MS")
+	}
+	return &runtimeClient{strings.TrimRight(u.String(), "/"), token, time.Duration(ms) * time.Millisecond,
+		http.Client{CheckRedirect: noRedirect}}, nil
+}
+
+type message struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type modelSummary struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	ProviderID   string `json:"providerId"`
+	ProviderName string `json:"providerName"`
+}
+
+type chatInput struct {
+	ModelID  string    `json:"modelId"`
+	Messages []message `json:"messages"`
+	Version  *string   `json:"configVersionId,omitempty"`
+}
+
+func (c *runtimeClient) call(ctx context.Context, path, id string, body any) (*http.Response, error) {
+	var reader io.Reader
+	method := "GET"
+	if body != nil {
+		data, err := marshalJSON(body)
+		if err != nil {
+			return nil, err
+		}
+		method, reader = "POST", bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, reader)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if id != "" {
+		req.Header.Set("X-Request-Id", id)
+	}
+	return c.client.Do(req)
+}
+
+func readRuntimeJSON(reader io.Reader, dest any) error {
+	data, err := io.ReadAll(io.LimitReader(reader, (8<<20)+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > 8<<20 {
+		return upstreamError
+	}
+	return json.Unmarshal(data, dest)
+}
+
+func runtimeStatus(res *http.Response) error {
+	if res.StatusCode == 200 {
+		return nil
+	}
+	if res.StatusCode == 504 {
+		return upstreamTimeout
+	}
+	if res.StatusCode == 404 {
+		var payload struct{ Error apiError }
+		if readRuntimeJSON(res.Body, &payload) == nil && payload.Error.Code == "MODEL_NOT_FOUND" {
+			return modelMissing
+		}
+	}
+	return upstreamError
+}
+
+func mappedRuntimeError(ctx context.Context, err error) error {
+	if errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+		return upstreamTimeout
+	}
+	var known *apiError
+	if errors.As(err, &known) {
+		return known
+	}
+	return upstreamError
+}
+
+func (c *runtimeClient) list(ctx context.Context, requestID string, version *string) ([]modelSummary, error) {
+	if c == nil {
+		return nil, upstreamError
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	path := "/internal/v1/models"
+	if version != nil {
+		path += "?configVersionId=" + url.QueryEscape(*version)
+	}
+	res, err := c.call(ctx, path, requestID, nil)
+	if err != nil {
+		return nil, mappedRuntimeError(ctx, err)
+	}
+	defer res.Body.Close()
+	if err := runtimeStatus(res); err != nil {
+		return nil, mappedRuntimeError(ctx, err)
+	}
+	var payload struct{ Models []object }
+	if err := readRuntimeJSON(res.Body, &payload); err != nil || payload.Models == nil {
+		return nil, mappedRuntimeError(ctx, err)
+	}
+	models := make([]modelSummary, 0, len(payload.Models))
+	for _, item := range payload.Models {
+		id, hasID := item["id"].(string)
+		name, hasName := item["name"].(string)
+		providerID, hasProvider := item["providerId"].(string)
+		providerName, hasProviderName := item["providerName"].(string)
+		if !hasID || !hasName || !hasProvider || !hasProviderName {
+			return nil, upstreamError
+		}
+		models = append(models, modelSummary{id, name, providerID, providerName})
+	}
+	return models, nil
+}
+
+type runtimeStream struct {
+	io.ReadCloser
+	cancel context.CancelCauseFunc
+}
+
+func (s runtimeStream) Close() error {
+	defer s.cancel(nil)
+	return s.ReadCloser.Close()
+}
+
+func (c *runtimeClient) stream(ctx context.Context, id string, input chatInput) (io.ReadCloser, error) {
+	if c == nil {
+		return nil, upstreamError
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	timer := time.AfterFunc(c.timeout, func() { cancel(context.DeadlineExceeded) })
+	defer timer.Stop()
+	res, err := c.call(ctx, "/internal/v1/llm/stream", id, input)
+	if err == nil {
+		err = runtimeStatus(res)
+		if err == nil && mediaType(res.Header.Get("Content-Type")) != "text/event-stream" {
+			err = upstreamError
+		}
+	}
+	timer.Stop()
+	if err != nil {
+		mapped := mappedRuntimeError(ctx, err)
+		cancel(nil)
+		if res != nil {
+			res.Body.Close()
+		}
+		return nil, mapped
+	}
+	return runtimeStream{res.Body, cancel}, nil
+}
+
+func (s *Service) llmRoutes(handle func(string, string, endpoint)) {
+	handle("GET", "/v1/models", func(r *request) error {
+		if s.runtime == nil {
+			return upstreamError
+		}
+		version, err := s.models.active(r.Context())
+		if err != nil {
+			return upstreamError
+		}
+		models, err := s.runtime.list(r.Context(), r.id, version)
+		if err != nil {
+			return err
+		}
+		return r.json(200, object{"models": models})
+	})
+	handle("POST", "/v1/chat/stream", s.streamChat)
+}
+
+func (s *Service) streamChat(r *request) error {
+	body, err := r.body(runtimeBodyLimit, true, llmInvalid, llmTooLarge)
+	if err != nil {
+		if err == llmTooLarge {
+			r.ResponseWriter.Header().Set("Connection", "close")
+		}
+		return err
+	}
+	input := chatInput{ModelID: textValue(body["modelId"])}
+	raw, ok := body["messages"].([]any)
+	if len(body) != 2 || !modelIDPattern.MatchString(input.ModelID) || !ok || len(raw) < 1 || len(raw) > 50 {
+		return llmInvalid
+	}
+	for _, entry := range raw {
+		item, ok := entry.(map[string]any)
+		role, content := textValue(item["role"]), textValue(item["content"])
+		if !ok || len(item) != 2 || !oneOf(role, "user", "assistant") || trim(content) == "" {
+			return llmInvalid
+		}
+		input.Messages = append(input.Messages, message{role, content})
+	}
+	if input.Messages[len(raw)-1].Role != "user" {
+		return llmInvalid
+	}
+	if s.runtime == nil {
+		return upstreamError
+	}
+	input.Version, err = s.models.active(r.Context())
+	if err != nil {
+		return upstreamError
+	}
+	stream, err := s.runtime.stream(r.Context(), r.id, input)
+	if err != nil {
+		return err
+	}
+	defer stream.Close()
+	controller := r.startSSE()
+	if controller.Flush() != nil {
+		return nil
+	}
+	buf := make([]byte, 8192)
+	for {
+		n, err := stream.Read(buf)
+		if n > 0 && r.writeSSE(controller, string(buf[:n])) != nil {
+			return nil
+		}
+		if err != nil {
+			if err != io.EOF && r.Context().Err() == nil {
+				return http.ErrAbortHandler
+			}
+			return nil
+		}
+	}
+}

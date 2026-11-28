@@ -1,0 +1,25 @@
+{
+  "name": "@personal-agent/admin-vue",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "vue-tsc --noEmit",
+    "build": "vite build",
+    "local": "node scripts/local.mjs"
+  },
+  "dependencies": {
+    "lucide-vue-next": "^0.575.0",
+    "oidc-client-ts": "^3.4.1",
+    "vue": "^3.5.0",
+    "vue-router": "^4.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@vitejs/plugin-vue": "^6.0.0",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.0",
+    "vue-tsc": "^3.2.0"
+  }
+}
