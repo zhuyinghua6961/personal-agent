@@ -35,3 +35,9 @@ docker compose ps
 ```
 
 在两个域名分别验证登录、页面刷新和公告。使用后台检验模型发布、邀请和操作日志，再用两个同账号会话验证对话 SSE 和重连。PostgreSQL 数据在 `postgres-data` 卷中，常规停止可用 `docker compose stop`。
+
+## 内网 IP 部署
+
+在命令中同时使用 `-f compose.yaml -f compose.ip.yaml`。两个 `PUBLIC_*_HOST` 设置为内网 IP，用户端使用 HTTPS 443，管理端使用 HTTPS 8444。使用内网 CA 签发包含该 IP SAN 的公网监听证书，客户端应信任该 CA。Keycloak 的 issuer 是 `https://<IP>/identity/realms/personal-agent`，`OIDC_ADMIN_CLIENT_CLAIM` 设置为 `azp`。
+
+将主机、客户端、audience 和初始所有者设置导出为环境变量，然后用环境变量 `IP_ADMIN_PASSWORD` 向 `node prepare-ip-realm.mjs` 提供初始密码。生成的 `config/realm.json` 由 Keycloak 首次启动时导入，需供容器 UID 1000 读取。导入后限制该文件的访问权限。这个配置在 PostgreSQL 内创建单独的 Keycloak 数据库，并使用 Docker 卷保存模型密钥引用对应的文件。启用真实邀请桥后，通过 `--profile invitation` 启动邀请 worker。

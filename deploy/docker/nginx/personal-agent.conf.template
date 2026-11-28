@@ -72,11 +72,12 @@ server {
         proxy_pass http://go_api;
     }
 
+    include /etc/nginx/ip-site/user/*.conf;
     include /etc/nginx/snippets/spa.conf;
 }
 
 server {
-    listen 443 ssl;
+    listen ${ADMIN_HTTPS_LISTEN} ssl;
     server_name ${PUBLIC_ADMIN_HOST};
     http2 on;
     access_log /var/log/nginx/access.log agent_access;
@@ -114,5 +115,6 @@ server {
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://agent_runtime;
     }
+    include /etc/nginx/ip-site/internal/*.conf;
     location / { return 404; }
 }
