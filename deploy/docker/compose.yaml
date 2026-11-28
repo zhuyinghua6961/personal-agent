@@ -176,8 +176,7 @@ services:
     environment:
       PUBLIC_USER_HOST: ${PUBLIC_USER_HOST:?set PUBLIC_USER_HOST}
       PUBLIC_ADMIN_HOST: ${PUBLIC_ADMIN_HOST:?set PUBLIC_ADMIN_HOST}
-      ADMIN_HTTPS_LISTEN: ${ADMIN_HTTPS_LISTEN:-443}
-      NGINX_ENVSUBST_FILTER: "^(PUBLIC_(USER|ADMIN)_HOST|ADMIN_HTTPS_LISTEN)$"
+      NGINX_ENVSUBST_FILTER: "^PUBLIC_(USER|ADMIN)_HOST$"
     ports:
       - "${GATEWAY_BIND_IP:-0.0.0.0}:${GATEWAY_HTTP_PORT:-80}:80"
       - "${GATEWAY_BIND_IP:-0.0.0.0}:443:443"
@@ -196,15 +195,9 @@ services:
       retries: 6
 
 networks:
-  app:
-    ipam:
-      config:
-        - subnet: 10.250.250.0/24
+  app: {}
   data:
     internal: true
-    ipam:
-      config:
-        - subnet: 10.250.251.0/24
 
 volumes:
   postgres-data: {}

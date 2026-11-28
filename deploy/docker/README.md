@@ -2,8 +2,6 @@
 
 该配置面向 Linux 主机上的 Docker Compose v2 或更新版本。用户端与 Vue 管理端由同一个 Nginx 容器以独立域名提供。Go API、对话 worker、邀请 worker、TypeScript Agent Runtime 和 PostgreSQL 各自运行。数据库迁移先于业务进程执行。只有 Nginx 的 HTTP 和 HTTPS 端口映射到主机，可以用 `GATEWAY_BIND_IP` 绑定内网地址，已有服务占用 80 时用 `GATEWAY_HTTP_PORT` 调整 HTTP 重定向端口。
 
-两个站点及其 API 只允许来源 `172.18.0.0/16` 和 `10.121.0.0/16`。规则使用 Nginx 看到的连接源地址，部署时应保留客户端源地址。Docker 应用网络使用 `10.250.250.0/24`，数据库网络使用 `10.250.251.0/24`。
-
 业务请求走同源 HTTPS。用户域名开放普通 `/v1/*`，管理员域名开放 `/v1/admin/*`。两个站点都支持 `/auth/callback` 和前端路由刷新。Nginx 对 SSE 关闭代理缓冲和压缩，允许上游在 180 秒内开始或继续发送响应。两个站点都拒绝转发 `/internal/*`。
 
 ## 目标主机配置
@@ -35,9 +33,3 @@ docker compose ps
 ```
 
 在两个域名分别验证登录、页面刷新和公告。使用后台检验模型发布、邀请和操作日志，再用两个同账号会话验证对话 SSE 和重连。PostgreSQL 数据在 `postgres-data` 卷中，常规停止可用 `docker compose stop`。
-
-## 内网 IP 部署
-
-在命令中同时使用 `-f compose.yaml -f compose.ip.yaml`。两个 `PUBLIC_*_HOST` 设置为内网 IP，用户端使用 HTTPS 443，管理端使用 HTTPS 8444。使用内网 CA 签发包含该 IP SAN 的公网监听证书，客户端应信任该 CA。Keycloak 的 issuer 是 `https://<IP>/identity/realms/personal-agent`，`OIDC_ADMIN_CLIENT_CLAIM` 设置为 `azp`。
-
-将主机、客户端、audience 和初始所有者设置导出为环境变量，然后用环境变量 `IP_ADMIN_PASSWORD` 向 `node prepare-ip-realm.mjs` 提供初始密码。生成的 `config/realm.json` 由 Keycloak 首次启动时导入，需供容器 UID 1000 读取。导入后限制该文件的访问权限。这个配置在 PostgreSQL 内创建单独的 Keycloak 数据库，并使用 Docker 卷保存模型密钥引用对应的文件。启用真实邀请桥后，通过 `--profile invitation` 启动邀请 worker。

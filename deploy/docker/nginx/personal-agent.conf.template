@@ -12,12 +12,6 @@ upstream agent_runtime {
 
 ssl_protocols TLSv1.2 TLSv1.3;
 
-geo $lan_client {
-    default 0;
-    172.18.0.0/16 1;
-    10.121.0.0/16 1;
-}
-
 log_format agent_access '$remote_addr [$time_local] "$request_method $uri" '
                         '$status $body_bytes_sent $request_time';
 
@@ -39,7 +33,6 @@ server {
     listen 80;
     server_name ${PUBLIC_USER_HOST} ${PUBLIC_ADMIN_HOST};
     access_log /var/log/nginx/access.log agent_access;
-    if ($lan_client = 0) { return 403; }
     return 308 https://$host$request_uri;
 }
 
@@ -59,7 +52,6 @@ server {
     ssl_certificate /etc/nginx/tls/public-fullchain.pem;
     ssl_certificate_key /etc/nginx/tls/public-key.pem;
     root /usr/share/nginx/user;
-    if ($lan_client = 0) { return 403; }
 
     client_max_body_size 128k;
     location = /internal { return 404; }
@@ -72,19 +64,17 @@ server {
         proxy_pass http://go_api;
     }
 
-    include /etc/nginx/ip-site/user/*.conf;
     include /etc/nginx/snippets/spa.conf;
 }
 
 server {
-    listen ${ADMIN_HTTPS_LISTEN} ssl;
+    listen 443 ssl;
     server_name ${PUBLIC_ADMIN_HOST};
     http2 on;
     access_log /var/log/nginx/access.log agent_access;
     ssl_certificate /etc/nginx/tls/public-fullchain.pem;
     ssl_certificate_key /etc/nginx/tls/public-key.pem;
     root /usr/share/nginx/admin;
-    if ($lan_client = 0) { return 403; }
 
     client_max_body_size 1m;
     location = /internal { return 404; }
@@ -115,6 +105,5 @@ server {
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://agent_runtime;
     }
-    include /etc/nginx/ip-site/internal/*.conf;
     location / { return 404; }
 }
