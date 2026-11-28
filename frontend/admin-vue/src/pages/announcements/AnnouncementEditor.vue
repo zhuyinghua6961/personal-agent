@@ -58,7 +58,7 @@ function withdraw() {
 </script>
 
 <template>
-  <Modal :title="heading" :busy="busy" @close="emit('close')">
+  <Modal :title="heading" :busy="busy" drawer @close="emit('close')">
     <Feedback :error="error" :notice="notice" />
     <template v-if="!item || item.status === 'draft'">
       <div class="segmented" aria-label="草稿视图">

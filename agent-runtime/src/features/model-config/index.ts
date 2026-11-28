@@ -5,6 +5,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import type { RuntimeOptions } from '../../app.js';
 import { modelId, modelIdSegment, errorResponse } from '../../contracts.js';
+import { listProviderModels } from './directory.js';
 
 const storedProvider = z.strictObject({
   id: z.string().regex(modelIdSegment),
@@ -22,6 +23,12 @@ const storedProvider = z.strictObject({
 });
 const storedVersion = z.strictObject({ versionId: z.string(), providers: z.array(storedProvider) });
 const testRequest = z.strictObject({ provider: storedProvider, modelId });
+const discoveryRequest = z.strictObject({
+  providerId: z.string().regex(modelIdSegment),
+  baseUrl: z.string().max(2048),
+  apiKey: z.string().max(8192).regex(/^[\x21-\x7e]+$/).optional(),
+  credentialRef: z.string().min(1).optional(),
+}).refine(({ apiKey, credentialRef }) => Boolean(apiKey) !== Boolean(credentialRef));
 type StoredProvider = z.infer<typeof storedProvider>;
 
 export type CredentialResolver = (binding: { providerId: string; origin: string }, reference: string,
@@ -96,9 +103,31 @@ export async function modelConfigRuntimeOptions(
         }));
       return { providers };
     },
-    registerModelConfigRoutes(internal, { compileCatalog, probeModel }) {
+    registerModelConfigRoutes(internal, { compileCatalog, probeModel, outbound }) {
       const limit = bodyLimit({ maxSize: 128 * 1024,
         onError: (c) => errorResponse('PAYLOAD_TOO_LARGE', c.get('requestId')) });
+
+      internal.post('/model-config/discover', limit, async (c) => {
+        const input = discoveryRequest.safeParse(await c.req.json().catch(() => undefined));
+        if (!input.success) return errorResponse('INVALID_REQUEST', c.get('requestId'));
+        c.header('Cache-Control', 'no-store');
+        const { providerId, baseUrl, credentialRef } = input.data;
+        let url: URL;
+        try {
+          url = outbound.validateBaseUrl(baseUrl);
+        } catch {
+          return c.json({ errorCode: 'MODEL_PROVIDER_URL_REJECTED' });
+        }
+        const deadline = AbortSignal.timeout(10_000);
+        const signal = AbortSignal.any([c.req.raw.signal, deadline]);
+        try {
+          const apiKey = input.data.apiKey ?? await resolve({ providerId, origin: url.origin }, credentialRef!, signal);
+          if (!apiKey || !/^[\x21-\x7e]+$/.test(apiKey)) return c.json({ errorCode: 'MODEL_CREDENTIAL_REQUIRED' });
+          return c.json(await listProviderModels(outbound.fetchFor(baseUrl), url, apiKey, signal));
+        } catch {
+          return c.json({ errorCode: deadline.aborted ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_ERROR' });
+        }
+      });
 
       internal.post('/model-config/validate', limit, async (c) => {
         const input = z.strictObject({ baseUrl: z.string() }).safeParse(await c.req.json().catch(() => undefined));

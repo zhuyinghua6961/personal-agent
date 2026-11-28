@@ -304,6 +304,7 @@ func (s *Service) Handler() http.Handler {
 	router.MethodNotAllowed(missing)
 	handle("GET", "/healthz", func(r *request) error { return r.json(200, object{"status": "ok"}) })
 	handle("GET", "/v1/me", func(r *request) error { return r.json(200, object{"id": r.account.ID}) })
+	handle("GET", "/v1/session/destination", sessionDestination)
 	s.accountRoutes(handle)
 	s.announcementRoutes(handle)
 	s.modelRoutes(handle)

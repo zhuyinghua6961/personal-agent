@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
-import { CheckCircle2, Ellipsis, FlaskConical, KeyRound, Plus, RefreshCw, RotateCcw, Save, Send } from 'lucide-vue-next';
+import { Ellipsis, FlaskConical, Plus, RefreshCw, RotateCcw, Save, Search, Send } from 'lucide-vue-next';
 import { ApiError, dateLabel, errorMessage, payload } from '../api';
 import { usePage } from '../paging';
 import { account, api } from '../session';
@@ -14,10 +14,15 @@ import { root, type ConfigState, type Draft, type Model, type Provider, type Tes
 
 const owner = computed(() => account.value?.role === 'owner');
 const tabs = { active: '当前配置', draft: '草稿', history: '发布历史' } as const;
-const view = ref<keyof typeof tabs>('active');
+const view = ref<keyof typeof tabs>(owner.value ? 'draft' : 'active');
 const data = shallowRef<ConfigState>();
 const providers = ref<Provider[]>([]);
 const providerId = ref('');
+const search = ref('');
+const directories = ref(new Map<string, { baseUrl: string; models: string[] }>());
+const pendingKeys = ref(new Map<string, { origin: string; key: string }>());
+const removed = ref(new Map<string, Model[]>());
+const selectionError = ref('');
 const busy = ref(false);
 const loading = ref(true);
 const stale = ref(false);
@@ -37,6 +42,8 @@ const copy = (items: Provider[]) => items.map((entry) => ({ ...entry, models: en
 function adopt(state: ConfigState) {
   data.value = state;
   providers.value = copy(state.draft.providers);
+  pendingKeys.value.clear();
+  removed.value.clear();
   stale.value = false;
   testResult.value = undefined;
 }
@@ -66,38 +73,149 @@ watch(renderedProviders, (entries) => {
   if (!entries.some((entry) => entry.id === providerId.value)) providerId.value = entries[0]?.id ?? '';
 });
 const provider = computed(() => renderedProviders.value.find((entry) => entry.id === providerId.value));
+watch(providerId, () => { search.value = ''; selectionError.value = ''; });
 const editable = computed(() => view.value === 'draft' && owner.value);
-const dirty = computed(() => !!data.value && JSON.stringify(providers.value) !== JSON.stringify(data.value.draft.providers));
+const dirty = computed(() => !!data.value && (pendingKeys.value.size > 0 ||
+  JSON.stringify(providers.value) !== JSON.stringify(data.value.draft.providers)));
 const locked = computed(() => busy.value || loading.value || stale.value);
-const allModels = computed(() => renderedProviders.value.flatMap((entry) => entry.models.map((model) => {
-  const publishedProvider = data.value?.activeConfig.providers.find((item) => item.id === entry.id);
-  const publishedModel = publishedProvider?.models.find((item) => item.id === model.id);
-  const matches = !!publishedProvider && !!publishedModel && publishedProvider.baseUrl === entry.baseUrl &&
-    publishedProvider.name === entry.name && publishedProvider.includeUsage === entry.includeUsage &&
-    publishedProvider.hasApiKey === entry.hasApiKey &&
-    publishedModel.name === model.name && publishedModel.upstreamModel === model.upstreamModel &&
-    publishedModel.enabled === model.enabled;
-  return { provider: entry, model, id: entry.id + '/' + model.id, matches };
-})));
+const allModels = computed(() => renderedProviders.value.flatMap((entry) => entry.models.map((model) =>
+  ({ provider: entry, model, id: entry.id + '/' + model.id }))));
+
+function originOf(baseUrl: string) {
+  try {
+    const url = new URL(baseUrl);
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password &&
+      !url.href.includes('?') && !url.href.includes('#') ? url.origin : '';
+  } catch {
+    return '';
+  }
+}
 
 function hasKey(entry: Provider) {
   const stored = data.value?.draft.providers.find((item) => item.id === entry.id);
   if (!editable.value || !stored) return entry.hasApiKey;
-  try {
-    return entry.hasApiKey && new URL(entry.baseUrl).origin === new URL(stored.baseUrl).origin;
-  } catch {
-    return false;
-  }
+  return entry.hasApiKey && Boolean(originOf(entry.baseUrl)) && originOf(entry.baseUrl) === originOf(stored.baseUrl);
 }
 
-type Operation = { kind: 'key' | 'publish' | 'rollback' | 'remove-provider' | 'remove-model'; id?: string; modelId?: string };
+function changeBase(entry: Provider, value: string) {
+  entry.baseUrl = value;
+  if (pendingKeys.value.get(entry.id)?.origin !== originOf(value)) pendingKeys.value.delete(entry.id);
+}
+
+function changeKey(entry: Provider, key: string) {
+  if (key) pendingKeys.value.set(entry.id, { origin: originOf(entry.baseUrl), key });
+  else pendingKeys.value.delete(entry.id);
+}
+
+const selectedCount = computed(() => provider.value?.models.length ?? 0);
+const directoryRows = computed(() => {
+  const current = provider.value;
+  if (!current) return [];
+  const published = data.value?.activeConfig.providers.find((item) => item.id === current.id)?.models ?? [];
+  const saved = data.value?.draft.providers.find((item) => item.id === current.id)?.models ?? [];
+  const found = directories.value.get(current.id);
+  type Row = { id: string; selected: Model[]; published: Model[]; previous: Model[] };
+  const rows = new Map<string, Row>();
+  function row(id: string) {
+    let entry = rows.get(id);
+    if (!entry) {
+      entry = { id, selected: [], published: [], previous: [] };
+      rows.set(id, entry);
+    }
+    return entry;
+  }
+  if (found?.baseUrl === current.baseUrl) for (const id of found.models) row(id);
+  for (const model of current.models) row(model.upstreamModel).selected.push(model);
+  for (const model of published) row(model.upstreamModel).published.push(model);
+  for (const model of [...saved, ...(removed.value.get(current.id) ?? [])]) row(model.upstreamModel).previous.push(model);
+  return [...rows.values()].sort((a, b) => a.id.localeCompare(b.id));
+});
+const visibleRows = computed(() => {
+  const term = search.value.trim().toLowerCase();
+  return directoryRows.value.filter((row) => row.id.toLowerCase().includes(term) ||
+    [...row.selected, ...row.published].some((model) => model.id.toLowerCase().includes(term)));
+});
+const allVisibleSelected = computed(() => !!visibleRows.value.length && visibleRows.value.every((row) => row.selected.length));
+const someVisibleSelected = computed(() => !allVisibleSelected.value && visibleRows.value.some((row) => row.selected.length));
+
+function rowStatus(row: (typeof directoryRows.value)[number]) {
+  if (!row.selected.length) return row.published.length ? '待移除' : '未选择';
+  if (!row.published.length) return '草稿新增';
+  const unchanged = row.selected.length === row.published.length &&
+    row.selected.every((model) => row.published.some((entry) => entry.id === model.id &&
+      entry.name === model.name && entry.enabled === model.enabled));
+  return unchanged ? '已发布' : '草稿变更';
+}
+
+function setSelection(rows: typeof visibleRows.value, selected: boolean) {
+  const entry = provider.value;
+  if (!entry || locked.value) return;
+  selectionError.value = '';
+  if (!selected) {
+    const ids = new Set(rows.map(({ id }) => id));
+    const discarded = entry.models.filter((model) => ids.has(model.upstreamModel));
+    removed.value.set(entry.id, [...(removed.value.get(entry.id) ?? []), ...discarded]);
+    entry.models = entry.models.filter((model) => !ids.has(model.upstreamModel));
+    return;
+  }
+  const used = new Set(directoryRows.value.flatMap((row) =>
+    [...row.selected, ...row.previous, ...row.published].map((model) => model.id)));
+  const additions: Model[] = [];
+  for (const row of rows) {
+    if (row.selected.length) continue;
+    const existing = row.previous.length ? row.previous : row.published;
+    if (existing.length) {
+      const occupied = new Set([...entry.models, ...additions].map((model) => model.id));
+      const restored = [...new Map(existing.map((model) => [model.id, model])).values()]
+        .filter((model) => !occupied.has(model.id));
+      if (restored.length) {
+        additions.push(...restored);
+        continue;
+      }
+    }
+    const base = row.id.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 115) || 'model';
+    let id = base;
+    for (let suffix = 2; used.has(id); suffix++) id = base + '-' + suffix;
+    used.add(id);
+    additions.push({ id, upstreamModel: row.id, name: row.id, enabled: true });
+  }
+  if (entry.models.length + additions.length > 200) {
+    selectionError.value = '每个供应商最多保存 200 个模型，请缩小筛选范围。';
+    return;
+  }
+  entry.models.push(...additions);
+}
+
+function discover(entry: Provider) {
+  const current = data.value;
+  if (!current || !editable.value) return;
+  if (!originOf(entry.baseUrl)) {
+    error.value = '请输入有效的供应商 Base URL。';
+    return;
+  }
+  const key = pendingKeys.value.get(entry.id)?.key;
+  if (!key && !hasKey(entry)) {
+    error.value = '请输入 API Key 后获取模型，或手动添加模型。';
+    return;
+  }
+  const baseUrl = entry.baseUrl;
+  void perform(async () => {
+    const { models } = await api<{ models: string[] }>(root + '/draft/discover', {
+      ...payload('POST', { revision: current.draft.revision, providerId: entry.id, baseUrl, ...(key && { apiKey: key }) }),
+      signal: controller.signal,
+    });
+    directories.value.set(entry.id, { baseUrl, models });
+  });
+}
+
+type Operation = { kind: 'publish' | 'rollback' | 'remove-provider'; id?: string };
 const operation = shallowRef<Operation>();
 const operationError = ref('');
 const reason = ref('');
 const modelEditor = shallowRef<{ providerId: string; model?: Model }>();
 const addingProvider = ref(false);
 const operationTitles = {
-  key: '更新密钥', publish: '发布配置', rollback: '回滚版本', 'remove-provider': '移除供应商', 'remove-model': '移除模型',
+  publish: '发布配置', rollback: '回滚版本', 'remove-provider': '移除供应商',
 };
 function open(next: Operation) {
   if (locked.value) return;
@@ -105,10 +223,14 @@ function open(next: Operation) {
   reason.value = '';
   operation.value = next;
 }
-function stageProvider(entry: Provider) {
+function stageProvider(entry: Provider, key: string) {
   providers.value.push(entry);
   providerId.value = entry.id;
   addingProvider.value = false;
+  if (key) {
+    changeKey(entry, key);
+    discover(entry);
+  }
 }
 function stageModel(id: string, model: Model) {
   const entry = providers.value.find((item) => item.id === id);
@@ -119,10 +241,11 @@ function stageModel(id: string, model: Model) {
   modelEditor.value = undefined;
 }
 function remove(next: Operation) {
-  if (next.kind === 'remove-provider') providers.value = providers.value.filter((entry) => entry.id !== next.id);
-  else {
-    const entry = providers.value.find((item) => item.id === next.id);
-    if (entry) entry.models = entry.models.filter((model) => model.id !== next.modelId);
+  providers.value = providers.value.filter((entry) => entry.id !== next.id);
+  if (next.id) {
+    pendingKeys.value.delete(next.id);
+    directories.value.delete(next.id);
+    removed.value.delete(next.id);
   }
   operation.value = undefined;
 }
@@ -159,13 +282,7 @@ function saveDraft() {
   if (!current || !editable.value || !dirty.value) return;
   const invalid = providers.value.find((entry) => {
     if (!entry.name.trim()) return true;
-    try {
-      const url = new URL(entry.baseUrl);
-      return !['http:', 'https:'].includes(url.protocol) || !!url.username || !!url.password ||
-        url.href.includes('?') || url.href.includes('#');
-    } catch {
-      return true;
-    }
+    return !originOf(entry.baseUrl);
   });
   if (invalid) {
     error.value = '请检查供应商 ' + invalid.id + ' 的名称和 Base URL。';
@@ -176,6 +293,7 @@ function saveDraft() {
     const draft = await api<Draft>(root + '/draft', payload('PUT', {
       revision: current.draft.revision,
       providers: providers.value.map(({ hasApiKey: _, ...entry }) => entry),
+      credentials: Object.fromEntries([...pendingKeys.value].map(([id, entry]) => [id, entry.key])),
     }));
     adopt({ ...current, draft });
   }, '草稿已保存。');
@@ -191,31 +309,15 @@ function test(modelId: string) {
   });
 }
 
-function submitOperation(event: Event) {
+function submitOperation() {
   const next = operation.value;
   const current = data.value;
   if (!current || !next || !owner.value || locked.value) return;
-  if (next.kind === 'remove-provider' || next.kind === 'remove-model') {
+  if (next.kind === 'remove-provider') {
     remove(next);
     return;
   }
   if (dirty.value) return;
-  if (next.kind === 'key') {
-    const field = (event.currentTarget as HTMLFormElement).elements.namedItem('apiKey') as HTMLInputElement;
-    const apiKey = field.value;
-    field.value = '';
-    if (!apiKey) return;
-    void perform(async () => {
-      const result = await api<{ revision: number; hasApiKey: boolean }>(
-        root + '/draft/providers/' + encodeURIComponent(next.id!) + '/credential',
-        payload('PUT', { revision: current.draft.revision, apiKey }),
-      );
-      adopt({ ...current, draft: { revision: result.revision, providers: current.draft.providers.map((entry) =>
-        entry.id === next.id ? { ...entry, hasApiKey: result.hasApiKey } : entry) } });
-      operation.value = undefined;
-    }, 'API Key 已更新。');
-    return;
-  }
   if (!reason.value.trim()) return;
   const publishing = next.kind === 'publish';
   const input = {
@@ -225,11 +327,11 @@ function submitOperation(event: Event) {
   void perform(async () => {
     await api(root + (publishing ? '/publish' : '/rollback'), payload('POST', input));
     operation.value = undefined;
-    view.value = 'active';
     versions.reset();
     stale.value = true;
     try {
       await load();
+      view.value = 'active';
     } catch {
       error.value = '操作已完成，版本读取失败。请刷新查看当前配置。';
     }
@@ -247,7 +349,6 @@ function shortVersion(id: string) {
       <div class="heading-actions">
         <span v-if="data" class="header-version" :title="data.activeVersionId">当前版本 <strong class="mono">{{ shortVersion(data.activeVersionId) }}</strong></span>
         <button class="icon-button bordered" aria-label="刷新模型配置" title="刷新模型配置" :disabled="busy || loading || (dirty && !stale)" @click="reload"><RefreshCw :size="16" /></button>
-        <button v-if="owner && data" class="primary" :disabled="locked || dirty" @click="open({ kind: 'publish' })"><Send :size="16" />发布配置</button>
       </div>
     </header>
     <nav class="tabs" aria-label="模型配置视图">
@@ -257,27 +358,19 @@ function shortVersion(id: string) {
     <ListState v-if="!data" :loading="loading" :error="error" :empty="false" empty-text="" @retry="reload" />
 
     <template v-if="data && view !== 'history'">
-      <div class="surface version-bar">
-        <div v-if="view === 'draft'"><span class="badge amber">草稿</span><span>修订 {{ data.draft.revision }}</span><span v-if="dirty" class="muted">有未保存的修改</span></div>
-        <div><span class="badge green">已发布</span><span v-if="activeVersion">上次发布时间 {{ dateLabel(activeVersion.publishedAt) }}</span></div>
-        <div v-if="editable">
-          <button v-if="dirty" type="button" :disabled="locked" @click="adopt(data)"><RotateCcw :size="15" />放弃更改</button>
-          <button class="primary" type="button" :disabled="locked || !dirty" @click="saveDraft"><Save :size="15" />保存草稿</button>
-        </div>
-      </div>
-
-      <section class="surface model-panel">
-        <header class="section-heading"><h2>供应商配置</h2>
-          <button v-if="editable" class="outline" :disabled="locked" @click="addingProvider = true"><Plus :size="16" />添加供应商</button>
+      <p v-if="view === 'active' && activeVersion" class="published-time muted">发布于 {{ dateLabel(activeVersion.publishedAt) }}</p>
+      <section class="model-panel">
+        <header class="section-heading"><h2>供应商</h2>
+          <button v-if="editable" :disabled="locked" @click="addingProvider = true"><Plus :size="16" />添加供应商</button>
         </header>
         <div v-if="provider" class="provider-fields">
           <div class="provider-row">
-            <label for="provider-selection">供应商</label>
+            <label for="provider-selection">供应商 ID</label>
             <div class="control-row">
               <select id="provider-selection" v-model="providerId">
                 <option v-for="entry in renderedProviders" :key="entry.id" :value="entry.id">{{ entry.name || entry.id }}</option>
               </select>
-              <span class="muted mono provider-protocol">{{ provider.protocol }}</span>
+              <span class="muted mono">{{ provider.id }}</span>
               <button v-if="editable" class="text-button danger-text" :disabled="locked" @click="open({ kind: 'remove-provider', id: provider.id })">移除</button>
             </div>
           </div>
@@ -287,51 +380,85 @@ function shortVersion(id: string) {
           </div>
           <div class="provider-row">
             <label :for="editable ? 'provider-base-url' : undefined">Base URL</label>
-            <input v-if="editable" id="provider-base-url" v-model="provider.baseUrl" type="url" maxlength="2048" required :disabled="locked" />
+            <input v-if="editable" id="provider-base-url" :value="provider.baseUrl" type="url" maxlength="2048" required :disabled="locked"
+              @input="changeBase(provider, ($event.target as HTMLInputElement).value)" />
             <div v-else class="detail-field mono">{{ provider.baseUrl }}</div>
           </div>
           <div class="provider-row">
-            <span>API Key</span>
+            <label :for="editable ? 'provider-key' : undefined">API Key</label>
             <div class="control-row">
-              <div class="key-state" :class="{ configured: hasKey(provider) }">
-                <CheckCircle2 v-if="hasKey(provider)" :size="16" /><KeyRound v-else :size="16" />
-                {{ hasKey(provider) ? '已配置' : '未配置' }}
-              </div>
-              <button v-if="editable" class="outline" :disabled="locked || dirty" @click="open({ kind: 'key', id: provider.id })">更新密钥</button>
+              <input v-if="editable" id="provider-key" class="provider-key" type="password" autocomplete="new-password" maxlength="8192"
+                :value="pendingKeys.get(provider.id)?.key ?? ''" :disabled="locked"
+                :placeholder="hasKey(provider) ? '输入新密钥以更新' : '输入 API Key'"
+                @input="changeKey(provider, ($event.target as HTMLInputElement).value)" />
+              <span v-if="editable && pendingKeys.has(provider.id)" class="status pending">待保存</span>
+              <span v-else class="status" :class="{ published: hasKey(provider) }">{{ hasKey(provider) ? '已配置' : '未配置' }}</span>
+              <button v-if="editable" :disabled="locked" @click="discover(provider)">
+                <RefreshCw :size="15" />{{ directories.get(provider.id)?.baseUrl === provider.baseUrl ? '刷新目录' : '获取模型' }}
+              </button>
             </div>
           </div>
         </div>
         <p v-else class="list-state">暂无供应商</p>
       </section>
 
-      <section class="surface model-panel">
-        <header class="section-heading"><h2>模型列表</h2>
-          <button v-if="editable" class="outline" :disabled="locked || !providers.length" @click="modelEditor = { providerId }"><Plus :size="16" />添加模型</button>
+      <section class="model-panel">
+        <header class="section-heading"><h2>{{ editable ? '模型目录' : '已发布模型' }}</h2>
+          <button v-if="editable" :disabled="locked || !providers.length" @click="modelEditor = { providerId }"><Plus :size="16" />手动添加</button>
         </header>
+        <div v-if="editable && provider" class="catalog-tools">
+          <label class="search-field"><Search :size="16" /><input v-model="search" type="search" placeholder="搜索模型 ID" aria-label="搜索模型 ID" /></label>
+          <span aria-live="polite" class="muted">已选 {{ selectedCount }} 项</span>
+        </div>
+        <Feedback :error="selectionError" />
         <Feedback v-if="testResult && view === 'draft'"
           :error="testResult.result.ok ? '' : testResult.modelId + ' 连接失败 · ' + (testResult.result.errorCode ?? 'UPSTREAM_ERROR') + ' · ' + testResult.result.latencyMs + ' 毫秒'"
           :notice="testResult.result.ok ? testResult.modelId + ' 连接成功 · ' + testResult.result.latencyMs + ' 毫秒' : ''" />
-        <div class="table-scroll model-table" tabindex="0" role="region" aria-label="模型列表">
+        <div v-if="editable && provider && visibleRows.length" class="table-scroll model-table" tabindex="0" role="region" aria-label="模型目录">
           <table>
-            <thead><tr><th>模型标识</th><th>供应商</th><th>状态</th><th>配置状态</th><th v-if="editable">操作</th></tr></thead>
+            <thead><tr>
+              <th class="select-cell"><input type="checkbox" aria-label="选择筛选结果" :checked="allVisibleSelected"
+                :indeterminate.prop="someVisibleSelected" :disabled="locked"
+                @change="setSelection(visibleRows, ($event.target as HTMLInputElement).checked)" /></th>
+              <th>模型 ID</th><th>配置状态</th><th>操作</th>
+            </tr></thead>
+            <tbody><tr v-for="row in visibleRows" :key="row.id">
+              <td class="select-cell"><input type="checkbox" :aria-label="'选择 ' + row.id" :checked="!!row.selected.length" :disabled="locked"
+                @change="setSelection([row], ($event.target as HTMLInputElement).checked)" /></td>
+              <td><strong class="table-model-id">{{ row.id }}</strong>
+                <small v-for="model in row.selected" :key="model.id">{{ provider.id }}/{{ model.id }}{{ model.enabled ? '' : ' · 已停用' }}</small></td>
+              <td><span class="status" :class="{ published: rowStatus(row) === '已发布', pending: rowStatus(row) === '待移除' }">{{ rowStatus(row) }}</span></td>
+              <td><div v-for="model in row.selected" :key="model.id" class="row-links">
+                <button class="icon-button" :disabled="locked" :aria-label="'编辑 ' + model.id" title="编辑模型"
+                  @click="modelEditor = { providerId, model }"><Ellipsis :size="18" /></button>
+                <button class="compact" :disabled="locked || dirty || !model.enabled"
+                  @click="test(provider.id + '/' + model.id)"><FlaskConical :size="14" />测试连接</button>
+              </div></td>
+            </tr></tbody>
+          </table>
+        </div>
+        <p v-else-if="editable" class="list-state">{{ search.trim() ? '没有匹配的模型' : '暂无模型' }}</p>
+        <div v-else-if="allModels.length" class="table-scroll model-table" tabindex="0" role="region" aria-label="模型列表">
+          <table>
+            <thead><tr><th>模型标识</th><th>供应商</th><th>状态</th></tr></thead>
             <tbody>
               <tr v-for="row in allModels" :key="row.id">
                 <td><strong class="table-model-id">{{ row.id }}</strong><small>{{ row.model.name }} · {{ row.model.upstreamModel }}</small></td>
-                <td>{{ row.provider.name }}</td><td><span class="badge" :class="row.model.enabled ? 'green' : 'gray'">{{ row.model.enabled ? '已启用' : '已停用' }}</span></td>
-                <td>{{ row.matches ? '与已发布参数一致' : '有未发布的修改' }}</td>
-                <td v-if="editable">
-                  <div class="row-links">
-                    <button class="outline compact" :disabled="locked || dirty || !row.model.enabled" @click="test(row.id)"><FlaskConical :size="14" />测试连接</button>
-                    <button class="icon-button" :disabled="locked" :aria-label="'编辑 ' + row.id" title="编辑模型" @click="modelEditor = { providerId: row.provider.id, model: row.model }"><Ellipsis :size="18" /></button>
-                    <button class="text-button danger-text" :disabled="locked" @click="open({ kind: 'remove-model', id: row.provider.id, modelId: row.model.id })">移除</button>
-                  </div>
-                </td>
+                <td>{{ row.provider.name }}</td><td><span class="status" :class="{ published: row.model.enabled }">{{ row.model.enabled ? '已启用' : '已停用' }}</span></td>
               </tr>
             </tbody>
           </table>
         </div>
-        <p v-if="!allModels.length" class="list-state">暂无模型</p>
+        <p v-else class="list-state">暂无模型</p>
       </section>
+      <footer v-if="editable" class="draft-toolbar">
+        <div class="draft-status">草稿修订 {{ data.draft.revision }}<span v-if="dirty" class="status pending">未保存</span></div>
+        <div class="heading-actions">
+          <button v-if="dirty" type="button" :disabled="locked" aria-label="放弃更改" title="放弃更改" @click="adopt(data)"><RotateCcw :size="15" /></button>
+          <button type="button" :disabled="locked || !dirty" :class="{ primary: dirty }" @click="saveDraft"><Save :size="15" />保存草稿</button>
+          <button type="button" :disabled="locked || dirty" class="primary" @click="open({ kind: 'publish' })"><Send :size="15" />发布配置</button>
+        </div>
+      </footer>
     </template>
 
     <div v-if="data && view === 'history'" class="surface" :aria-busy="historyLoading">
@@ -360,16 +487,12 @@ function shortVersion(id: string) {
     <Modal v-if="operation && owner" :title="operationTitles[operation.kind]" :busy="busy" @close="operation = undefined">
       <Feedback :error="operationError" />
       <form class="stack-form" @submit.prevent="submitOperation">
-        <template v-if="operation.kind === 'key'">
-          <p class="muted">供应商 {{ operation.id }}</p>
-          <label>新 API Key<input type="password" name="apiKey" required maxlength="8192" autocomplete="new-password" :disabled="busy" /></label>
-        </template>
-        <template v-else-if="operation.kind === 'publish' || operation.kind === 'rollback'">
+        <template v-if="operation.kind === 'publish' || operation.kind === 'rollback'">
           <p v-if="operation.kind === 'rollback'" class="muted model-address">目标版本 <span class="mono">{{ operation.id }}</span></p>
           <p v-else class="muted">草稿修订 {{ data?.draft.revision }}</p>
           <label>{{ operation.kind === 'publish' ? '发布原因' : '回滚原因' }}<input v-model="reason" required maxlength="500" :disabled="busy" /></label>
         </template>
-        <p v-else class="muted">从草稿移除 {{ operation.modelId ?? operation.id }}？</p>
+        <p v-else class="muted">从草稿移除 {{ operation.id }}？</p>
         <div class="form-actions">
           <button type="button" :disabled="busy" @click="operation = undefined">取消</button>
           <button :class="operation.kind.startsWith('remove') ? 'danger' : 'primary'" :disabled="busy">

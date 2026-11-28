@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { chromium } from '../../node_modules/playwright/index.mjs';
 import { localConfig } from './local-config.mjs';
+import { submitLogin } from '../../deploy/local/login-form.mjs';
 
 const { origins } = localConfig(process.argv[2] ?? 'go');
 const browser = await chromium.launch({ executablePath: process.env.LOCAL_BROWSER_EXECUTABLE || undefined });
@@ -10,19 +11,18 @@ async function login(origin, role, viewport) {
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
   await page.goto(origin);
-  await page.getByRole('button', { name: '通过身份服务登录' }).click();
-  await page.getByRole('button', { name: role }).click();
+  await submitLogin(page, role);
   await page.waitForURL(url => url.origin === origin && url.pathname !== '/auth/callback');
   return page;
 }
 
 try {
   const [admin, a, b] = await Promise.all([
-    login(origins.admin, '所有者'),
-    login(origins.user, '普通账号'),
-    login(origins.user, '普通账号'),
+    login(origins.admin, 'owner'),
+    login(origins.user, 'user'),
+    login(origins.user, 'user'),
   ]);
-  await admin.getByRole('heading', { name: '账号', exact: true }).waitFor();
+  await admin.getByRole('heading', { name: '账号管理', exact: true }).waitFor();
   await admin.getByText('owner@example.test', { exact: true }).first().waitFor();
   await b.getByText('实时同步', { exact: true }).waitFor();
   const create = a.waitForResponse(response => new URL(response.url()).pathname === '/v1/conversations' &&

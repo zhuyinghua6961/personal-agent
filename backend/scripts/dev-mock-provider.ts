@@ -11,6 +11,19 @@ if (process.env.NODE_ENV === 'production' || !key || !Number.isInteger(port) || 
 
 const app = new Hono();
 app.get('/healthz', (c) => c.json({ status: 'ok' }));
+app.get('/:provider/v1/models', async (c) => {
+  const provider = c.req.param('provider');
+  if (!['a', 'b', 'long', 'slow', 'empty'].includes(provider)) return c.notFound();
+  if (c.req.header('Authorization') !== 'Bearer ' + key) return c.json({ error: { message: 'Invalid mock credential' } }, 401);
+  if (provider === 'slow') await delay(12_000);
+  const models = provider === 'long' ? Array.from({ length: 80 }, (_, i) => 'mock-catalog-' + (i + 1))
+    : provider === 'empty' ? [] : ['mock-chat-v1', 'mock-chat-v2', 'mock-family/chat-v3'];
+  const cursor = c.req.query('after');
+  const offset = cursor ? models.indexOf(cursor) + 1 : 0;
+  const page = models.slice(offset, offset + (provider === 'long' ? 20 : 2));
+  return c.json({ object: 'list', data: page.map(id => ({ id })), has_more: offset + page.length < models.length,
+    last_id: page.at(-1) });
+});
 app.post('/:provider/v1/chat/completions', async (c) => {
   const provider = c.req.param('provider');
   if (provider !== 'a' && provider !== 'b') return c.notFound();

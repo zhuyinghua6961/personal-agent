@@ -10,10 +10,13 @@ const {
   VITE_OIDC_SCOPE: scope = 'openid profile email',
 } = import.meta.env;
 export const callbackPath = '/auth/callback';
+export const continuePath = '/auth/continue';
+const userOrigin: string | undefined = import.meta.env.VITE_UNIFIED_USER_ORIGIN;
+const logoutMarker = 'personal-agent:admin-signout';
 const manager = authority && client_id && audience ? new UserManager({
   authority, client_id, scope,
   redirect_uri: location.origin + callbackPath,
-  post_logout_redirect_uri: location.origin,
+  post_logout_redirect_uri: location.origin + '/',
   response_type: 'code',
   extraQueryParams: { [audienceParameter]: audience },
   userStore: new WebStorageStateStore({ store: sessionStorage }),
@@ -27,6 +30,12 @@ export const sessionError = ref('');
 export const checking = ref(true);
 export const redirecting = ref(false);
 const user = shallowRef<User | null>(null);
+
+function adminPath(value?: string | null): string {
+  if (!value || value.length > 2048 || !value.startsWith('/') || value.startsWith('//') || /[\\#]/.test(value)) return '/accounts';
+  const url = new URL(value, location.origin);
+  return ['/accounts', '/models', '/announcements', '/audit'].includes(url.pathname) ? url.pathname + url.search : '/accounts';
+}
 
 function clearSession(message = '') {
   user.value = null;
@@ -76,33 +85,53 @@ export async function refreshIdentity() {
 
 export async function initializeSession(): Promise<string | undefined> {
   const isCallback = location.pathname === callbackPath;
+  const isContinuation = location.pathname === continuePath;
+  const query = new URLSearchParams(location.search);
+  if (location.pathname === '/' && sessionStorage.getItem(logoutMarker)) {
+    sessionStorage.removeItem(logoutMarker);
+    query.set('signedOut', '1');
+    history.replaceState(null, '', '/?' + query);
+  }
   let returnTo = isCallback ? '/accounts' : undefined;
   try {
-    if (!manager) {
+    if (!manager || !userOrigin) {
       sessionError.value = '缺少身份服务配置。';
       return returnTo;
+    }
+    if (isContinuation) {
+      redirecting.value = true;
+      await manager.removeUser();
+      await manager.signinRedirect({ prompt: 'none', state: { returnTo: adminPath(query.get('returnTo')) } });
+      return;
     }
     const current = isCallback ? await manager.signinRedirectCallback() : await manager.getUser();
     if (current?.expired) expire();
     else if (current) {
       user.value = current;
-      if (isCallback) returnTo = (current.state as { returnTo?: string } | undefined)?.returnTo ?? returnTo;
+      if (isCallback) returnTo = adminPath((current.state as { returnTo?: string } | undefined)?.returnTo);
       await refreshIdentity();
+    } else if (!isCallback && !query.has('signedOut')) {
+      login(location.pathname + location.search);
     }
   } catch {
+    redirecting.value = false;
+    await manager?.removeUser();
     sessionError.value = '身份服务登录失败，请重试。';
+    if (isContinuation) returnTo = adminPath(query.get('returnTo'));
   } finally {
     checking.value = false;
   }
   return returnTo;
 }
 
-export async function login(returnTo: string) {
-  if (!manager || redirecting.value) return;
+export function login(returnTo: string) {
+  if (!manager || !userOrigin || redirecting.value) return;
   sessionError.value = '';
   redirecting.value = true;
   try {
-    await manager.signinRedirect({ state: { returnTo } });
+    const next = new URL('/', userOrigin);
+    next.searchParams.set('adminPath', adminPath(returnTo));
+    location.replace(next.href);
   } catch {
     sessionError.value = '无法打开身份服务，请重试。';
     redirecting.value = false;
@@ -115,14 +144,19 @@ export async function logout() {
   redirecting.value = true;
   clearSession();
   try {
-    const endpoint = await manager?.metadataService.getEndSessionEndpoint().catch(() => undefined);
-    if (endpoint && current?.id_token) await manager?.signoutRedirect({ id_token_hint: current.id_token });
-    else await manager?.removeUser();
-  } catch {
     await manager?.removeUser();
+    const endpoint = await manager?.metadataService.getEndSessionEndpoint().catch(() => undefined);
+    if (endpoint && current?.id_token) {
+      sessionStorage.setItem(logoutMarker, '1');
+      await manager?.signoutRedirect({ id_token_hint: current.id_token });
+    }
+    else if (userOrigin) location.replace(new URL('/?signedOut=1', userOrigin).href);
+  } catch {
+    sessionStorage.removeItem(logoutMarker);
+    sessionError.value = '身份服务退出失败，请重试。';
   } finally {
     redirecting.value = false;
   }
 }
 
-export const identityConfigured = Boolean(manager);
+export const identityConfigured = Boolean(manager && userOrigin);

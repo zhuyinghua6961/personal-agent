@@ -1,6 +1,7 @@
 import { assert } from './support.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { oidc } from './settings.mjs';
+import { captchaAnswer, localPassword } from './login-form.mjs';
 
 export async function localAccessToken(client, account) {
   const verifier = randomBytes(32).toString('base64url');
@@ -13,11 +14,12 @@ export async function localAccessToken(client, account) {
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
   });
   const page = await fetch(url, { signal: AbortSignal.timeout(3000) });
-  const requestId = (await page.text()).match(/name="requestId" value="([^"]+)"/)?.[1];
+  const html = await page.text();
+  const requestId = html.match(/name="requestId" value="([^"]+)"/)?.[1];
   assert(page.ok && requestId, 'OIDC authorization form unavailable');
   const login = await fetch(url.origin + url.pathname, {
     method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(3000),
-    body: new URLSearchParams({ requestId, account }),
+    body: new URLSearchParams({ requestId, username: account + '@example.test', password: localPassword, captcha: captchaAnswer(html) }),
   });
   assert(login.status === 303, `OIDC login returned ${login.status}`);
   const callback = new URL(login.headers.get('location'));

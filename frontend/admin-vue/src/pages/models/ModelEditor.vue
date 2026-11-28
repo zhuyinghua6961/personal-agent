@@ -21,7 +21,7 @@ function save() {
 </script>
 
 <template>
-  <Modal :title="props.model ? '编辑模型' : '添加模型'" @close="emit('close')">
+  <Modal :title="props.model ? '编辑模型' : '添加模型'" drawer @close="emit('close')">
     <Feedback :error="error" />
     <form class="stack-form" @submit.prevent="save" @input="error = ''">
       <label>供应商<select v-model="providerId" required :disabled="!!props.model">

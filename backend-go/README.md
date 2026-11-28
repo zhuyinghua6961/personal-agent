@@ -16,14 +16,14 @@ node backend-go/scripts/stack.mjs stop
 | 服务 | 地址 |
 | --- | --- |
 | Go API | http://127.0.0.1:14300 |
-| 管理端 | http://127.0.0.1:16480 |
-| 用户端 | http://127.0.0.1:16481 |
+| Vue 管理端 | http://127.0.0.1:16480 |
+| 统一登录 / 用户端 | http://127.0.0.1:16481 |
 | TS Runtime | http://127.0.0.1:14301 |
 | OIDC / 邀请替身 | http://127.0.0.1:15301 |
 | 模拟供应商 | http://127.0.0.1:15310 |
 | PostgreSQL | 127.0.0.1:56732 |
 
-管理端选择「所有者」登录。用户端可在两个浏览器上下文分别选择「普通账号」，在一端发起会话并观察另一端的实时更新。栈日志、密钥目录、Vite 缓存和 PostgreSQL 数据位于 `backend-go/.local/go/`，停止后保留。安装脚本优先使用现有依赖，缺失时在 `backend-go/.local/deps/` 暂存并安装相应工作区。
+统一登录接受 `owner@example.test`、`operator@example.test` 和 `user@example.test`，本地密码为 `LocalAgent-2026!`，可用 `LOCAL_LOGIN_PASSWORD` 覆盖。输入页面显示的四位数字验证码。后端根据数据库角色决定去向。用户端可在两个独立浏览器上下文用普通用户登录，验证跨设备会话同步。栈日志、密钥目录、Vite 缓存和 PostgreSQL 数据位于 `backend-go/.local/go/`，停止后保留。安装脚本优先使用现有依赖，缺失时在 `backend-go/.local/deps/` 暂存并安装相应工作区。
 
 ## 独立进程
 
@@ -55,6 +55,8 @@ sh backend-go/scripts/verify-local.sh
 兼容性用例将 TS 测试库备份恢复到一个临时数据库，验证 Go 迁移对它报告零待应用项、Go API 可读取已有记录和 TS 分页游标，并反向验证 TS 迁移工具识别 Go 数据库的迁移记录。Go 测试使用独立临时 schema 验证空库迁移、审计失败回滚、并发 owner 变更、任务领取和租约恢复，以及切换生效版本后生成仍使用入队版本。直接运行 `go test ./...` 时，可用 `TEST_DATABASE_URL` 启用数据库用例。
 
 已安装工作区 Playwright 和 Chromium 时，可在 Go 开发栈启动后运行 `node backend-go/scripts/browser-smoke.mjs`，通过真实页面验证管理端登录和双设备用户对话。也可通过 `LOCAL_BROWSER_EXECUTABLE` 指向本机 Chrome。
+
+统一登录与模型目录的浏览器联调使用 `go-test`。在工作区根目录运行 `node backend-go/scripts/stack.mjs start go-test`，再运行 `node backend-go/scripts/verify-console.mjs`。脚本使用模拟供应商的分页、空目录、错误密钥和延迟响应。
 
 ## 兼容范围与差异
 

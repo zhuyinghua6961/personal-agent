@@ -25,7 +25,7 @@ export interface RuntimeOptions {
     tools: {
       compileCatalog: (input: unknown) => ModelCatalog;
       probeModel: ReturnType<typeof createModelProbe>;
-      validateBaseUrl: OutboundPolicy['validateBaseUrl'];
+      outbound: OutboundPolicy;
     },
   ) => void;
   log?: (entry: RuntimeLog) => void;
@@ -135,7 +135,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
   options.registerModelConfigRoutes?.(internal, {
     compileCatalog,
     probeModel: createModelProbe(options.outbound, Math.min(timeoutMs, 10_000)),
-    validateBaseUrl: options.outbound.validateBaseUrl,
+    outbound: options.outbound,
   });
   app.route('/internal/v1', internal);
   return app;

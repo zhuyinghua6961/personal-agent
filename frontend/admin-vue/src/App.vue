@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { ChevronRight, LogIn, LogOut, ShieldAlert, UserRound } from 'lucide-vue-next';
+import { LogIn, LogOut, Menu, ShieldAlert, X } from 'lucide-vue-next';
 import Brand from './components/Brand.vue';
 import Feedback from './components/Feedback.vue';
 import { pages } from './router';
@@ -10,9 +10,15 @@ import { account, checking, identityConfigured, initializeSession, login, logout
 const route = useRoute();
 const router = useRouter();
 const links = computed(() => pages.filter((page) => !page.ownerOnly || account.value?.role === 'owner'));
+const menuOpen = ref(false);
+const content = ref<HTMLElement>();
+watch(() => route.path, () => {
+  menuOpen.value = false;
+  content.value?.scrollTo(0, 0);
+});
 onMounted(async () => {
   const destination = await initializeSession();
-  if (destination) await router.replace(pages.some((page) => page.path === destination) ? destination : '/accounts');
+  if (destination || account.value && route.path === '/') await router.replace(destination ?? '/accounts');
 });
 </script>
 
@@ -20,24 +26,27 @@ onMounted(async () => {
   <main v-if="!account" class="login-frame">
     <section class="login-panel" aria-labelledby="login-title">
       <Brand login />
-      <h1 id="login-title">管理后台登录</h1>
+      <h1 id="login-title">登录</h1>
       <Feedback :error="sessionError" />
-      <p v-if="checking" role="status" class="muted">正在验证登录…</p>
+      <p v-if="checking || redirecting" role="status" class="muted">正在验证登录…</p>
       <button v-else class="primary login-button" :disabled="redirecting || !identityConfigured" @click="login(route.path)">
-        <LogIn :size="20" />{{ redirecting ? '正在跳转…' : '通过身份服务登录' }}
+        <LogIn :size="17" />打开统一登录
       </button>
     </section>
   </main>
   <div v-else class="workspace">
-    <aside class="sidebar">
+    <aside class="sidebar" :class="{ 'menu-open': menuOpen }" @keydown.esc="menuOpen = false">
       <Brand />
-      <nav aria-label="管理后台">
-        <RouterLink v-for="page in links" :key="page.path" :to="page.path">
+      <button class="icon-button menu-toggle" type="button" :aria-label="menuOpen ? '关闭菜单' : '打开菜单'"
+        :aria-expanded="menuOpen" aria-controls="admin-navigation" @click="menuOpen = !menuOpen">
+        <X v-if="menuOpen" :size="20" /><Menu v-else :size="20" />
+      </button>
+      <nav id="admin-navigation" aria-label="管理后台">
+        <RouterLink v-for="page in links" :key="page.path" :to="page.path" @click="menuOpen = false">
           <component :is="page.icon" :size="19" /><span>{{ page.label }}</span>
         </RouterLink>
       </nav>
       <div class="profile">
-        <span class="profile-icon"><UserRound :size="18" /></span>
         <div class="profile-text">
           <strong :title="account.email ?? account.id">{{ account.email ?? account.id }}</strong>
           <span>{{ account.role === 'owner' ? '所有者' : '运营管理员' }}</span>
@@ -46,8 +55,7 @@ onMounted(async () => {
       </div>
     </aside>
     <div class="work-area">
-      <header class="topbar"><span>管理后台</span><ChevronRight :size="14" /><strong>{{ route.meta.label }}</strong></header>
-      <main class="content">
+      <main ref="content" class="content">
         <section v-if="route.meta.ownerOnly && account.role !== 'owner'" class="forbidden">
           <h1>操作日志</h1>
           <p role="alert" class="feedback error"><ShieldAlert :size="18" />此页面仅所有者可访问。</p>

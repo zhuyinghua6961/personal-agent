@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { captchaAnswer, localPassword } from '../../deploy/local/login-form.mjs';
 
 export async function accessToken(target, group, account) {
   const client = target.clients[group];
@@ -14,10 +15,13 @@ export async function accessToken(target, group, account) {
   });
   const signal = AbortSignal.timeout(5000);
   const form = await fetch(url, { signal });
-  const requestId = (await form.text()).match(/name="requestId" value="([^"]+)"/)?.[1];
+  const html = await form.text();
+  const requestId = html.match(/name="requestId" value="([^"]+)"/)?.[1];
   assert(form.ok && requestId, 'OIDC login form unavailable');
   const login = await fetch(url.origin + url.pathname, {
-    method: 'POST', redirect: 'manual', signal, body: new URLSearchParams({ requestId, account }),
+    method: 'POST', redirect: 'manual', signal, body: new URLSearchParams({
+      requestId, username: account + '@example.test', password: localPassword, captcha: captchaAnswer(html),
+    }),
   });
   assert.equal(login.status, 303);
   const callback = new URL(login.headers.get('location'));

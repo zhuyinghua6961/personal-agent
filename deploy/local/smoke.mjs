@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { readEvents } from '../../frontend/user/src/sse.mjs';
 import { localAccessToken } from './oidc-client.mjs';
+import { submitLogin } from './login-form.mjs';
 import { oidc, origins, state } from './settings.mjs';
 import { until } from './support.mjs';
 
@@ -62,7 +63,7 @@ async function login(context, client, account, intercept = false) {
   }
   await page.goto(client.origin);
   await page.getByRole('button', { name: '通过身份服务登录' }).click();
-  await page.getByRole('button', { name: account }).click();
+  await submitLogin(page, account === '所有者' ? 'owner' : 'user');
   await page.waitForURL((url) => url.origin === client.origin && url.pathname !== '/auth/callback');
   const token = await page.evaluate(({ issuer, clientId }) => {
     return JSON.parse(sessionStorage.getItem(`oidc.user:${issuer}:${clientId}`))?.access_token;

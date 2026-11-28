@@ -120,9 +120,11 @@ async function update(suffix: string, method: 'POST' | 'PATCH', input: object, m
           <div>到期时间 {{ dateLabel(selected.endsAt) }}</div>
         </div>
         <div class="announcement-body">{{ selected.body }}</div>
-        <button v-if="selected.status === 'draft'" class="outline" @click="edit(selected)">编辑草稿</button>
-        <button v-if="selected.status === 'published'" class="danger" @click="edit(selected)">撤回公告</button>
       </article>
+      <template v-if="selected.status === 'draft' || selected.status === 'published'" #footer>
+        <button v-if="selected.status === 'draft'" class="outline" @click="edit(selected)">编辑草稿</button>
+        <button v-else class="danger" @click="edit(selected)">撤回公告</button>
+      </template>
     </SidePanel>
     <AnnouncementEditor v-if="editor" :key="editor.item ? editor.item.id + ':' + editor.item.revision : 'new'"
       :item="editor.item" :busy="working" :error="error" :notice="notice"

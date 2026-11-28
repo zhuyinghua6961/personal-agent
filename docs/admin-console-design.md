@@ -4,7 +4,7 @@
 
 ## 应用与权限
 
-管理界面放在 `frontend/admin`，作为独立的 Web 入口。`backend` 提供 `/v1/admin/*` 并管理 PostgreSQL，`agent-runtime` 负责加载已发布的模型配置、解析密钥和调用供应商。两套界面共用一个托管身份服务。后台使用单独的登录客户端和 API audience，身份服务对后台登录启用 MFA。
+管理界面放在 `frontend/admin-vue`，作为独立的 Web 入口。`backend-go` 提供 `/v1/admin/*` 并管理 PostgreSQL，`agent-runtime` 负责加载已发布的模型配置、解析密钥和调用供应商。两套界面共用身份服务，仍各自使用 OIDC 客户端和 API audience。用户端启动授权，身份服务呈现用户名、密码和数字验证码。用户端回调读取 `GET /v1/session/destination`，Go 按数据库角色返回站点和站内目标。进入后台时，通过同一 SSO 会话完成后台客户端的 OIDC 回调。直接访问后台时由统一入口接管，并恢复角色可访问的站内路径。托管环境的认证策略和 MFA 在身份服务配置。
 
 管理 API 每次请求同时检查令牌的管理 API audience、受信的后台客户端标识，以及 PostgreSQL 中的账号状态和角色。普通客户端的令牌只用于用户接口。首次所有者由部署初始化时指定。涉及所有者角色或状态的并发修改在数据库内串行处理，确保至少保留一位启用的所有者。
 
@@ -52,7 +52,8 @@
 | 接口 | 请求与响应 |
 | --- | --- |
 | `GET /v1/admin/model-config` | `200` 返回 `{activeVersionId,activeConfig,draft}`。`draft` 包含 `revision` 与配置，供应商只返回 `hasApiKey` |
-| `PUT /v1/admin/model-config/draft` | 提交 `{revision,providers}`，`200` 返回脱敏草稿。供应商源和 ID 保持一致时沿用已配置的密钥 |
+| `POST /v1/admin/model-config/draft/discover` | 所有者提交 `{revision,providerId,baseUrl,apiKey?}`，`200` 返回 `{models}`。省略密钥时使用同供应商 ID 与同源的已存密钥。发现只读取目录 |
+| `PUT /v1/admin/model-config/draft` | 提交 `{revision,providers,credentials?}`，`200` 返回脱敏草稿。`credentials` 可按供应商 ID 传新密钥。省略新密钥时，供应商源和 ID 保持一致即沿用已配置的密钥 |
 | `PUT /v1/admin/model-config/draft/providers/{id}/credential` | 提交 `{revision,apiKey}`，`200` 返回新草稿 `revision` 和 `hasApiKey` |
 | `POST /v1/admin/model-config/draft/tests` | 提交 `{revision,modelId}`，`200` 返回 `{ok,latencyMs,errorCode?}` |
 | `POST /v1/admin/model-config/publish` | 提交 `{revision,expectedActiveVersionId,reason}`，`201` 返回 `{versionId,publishedAt}` |
@@ -60,6 +61,8 @@
 | `POST /v1/admin/model-config/rollback` | 提交 `{targetVersionId,expectedActiveVersionId,reason}`，`201` 返回新版本 ID |
 
 私网接口中，现有 `GET /internal/v1/models` 增加 `configVersionId` 查询参数，`POST /internal/v1/llm/stream` 在请求体增加 `configVersionId`。`backend` 向 Runtime 开放 `GET /internal/v1/model-config/versions/{versionId}`，返回只读版本及密钥引用，通过独立的服务身份限定访问。草稿测试通过 Runtime 的 `POST /internal/v1/model-config/tests`，接收待测试模型的配置与密钥引用，由 `backend` 先按 `revision` 取出该模型。上线管理后台后这两条用户流量路径均指定版本，旧的 YAML 开启方式仍可用于独立验证首期 LLM 接口。
+
+模型发现通过 Runtime 的 `POST /internal/v1/model-config/discover` 使用供应商 API 根路径下的 `GET /models`，沿用供应商出站策略。支持 `has_more` 与 `after`、`next_cursor` 与 `cursor`，以及指向同源同路径的下一页链接。目录最多读取 50 页、10,000 个不同模型，每个供应商仍最多配置 200 个模型。目录刷新保留草稿内的选择和配置。无目录、空结果、鉴权错误或超时时，草稿可以继续手动编辑。
 
 ## 站内公告
 

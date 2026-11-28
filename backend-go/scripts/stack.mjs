@@ -146,6 +146,10 @@ async function supervise() {
       if (target.go) await run(bin('db'), [action], { env });
       else await run(node, ['--import', 'tsx', 'src/cli.ts', action], { cwd: workspace('backend'), env });
     }
+    if (target.go) {
+      await run(join(pg, 'psql'), [target.dsn, '-v', 'ON_ERROR_STOP=1', '-c',
+        "INSERT INTO accounts (id, email, role) VALUES ('local-operator', 'operator@example.test', 'operator') ON CONFLICT (id) DO NOTHING"]);
+    }
     const template = await readFile(resolve(root, 'deploy/local/providers.yaml'), 'utf8');
     await writeFile(yaml, template.replaceAll('http://127.0.0.1:4010', origins.mock));
     await writeFile(join(state, 'service-tokens.json'), JSON.stringify({ runtimeToken, readToken, bridgeToken }), { mode: 0o600 });
@@ -167,10 +171,12 @@ async function supervise() {
     await until('both workers', () => conversation().includes('Conversation worker started') &&
       invitation().includes('Invitation worker started'), { signal: shutdown.signal });
     for (const group of ['admin', 'user']) {
-      service(group + ' UI', node, [join(goRoot, 'scripts/vite.mjs'), String(ports[group]), join(state, 'vite-' + group)], workspace('frontend/' + group), {
+      const frontend = target.go && group === 'admin' ? 'admin-vue' : group;
+      service(group + ' UI', node, [join(goRoot, 'scripts/vite.mjs'), String(ports[group]), join(state, 'vite-' + group)], workspace('frontend/' + frontend), {
         VITE_OIDC_AUTHORITY: origins.identity, VITE_OIDC_CLIENT_ID: clients[group].id, VITE_OIDC_AUDIENCE: clients[group].audience,
         VITE_OIDC_AUDIENCE_PARAMETER: 'audience', VITE_OIDC_SCOPE: 'openid profile email',
         ADMIN_BACKEND_URL: origins.backend, USER_BACKEND_URL: origins.backend,
+        ...(target.go ? { VITE_UNIFIED_ADMIN_ORIGIN: origins.admin, VITE_UNIFIED_USER_ORIGIN: origins.user } : {}),
       });
     }
     await Promise.all([health(origins.admin, shutdown), health(origins.user, shutdown)]);

@@ -49,5 +49,6 @@ onBeforeUnmount(() => {
       <button ref="closeButton" class="icon-button" type="button" aria-label="关闭详情" title="关闭详情" @click="emit('close')"><X :size="18" /></button>
     </header>
     <div class="panel-body"><slot /></div>
+    <footer v-if="$slots.footer" class="panel-footer"><slot name="footer" /></footer>
   </aside>
 </template>

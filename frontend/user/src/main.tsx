@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Check, CircleAlert, LogIn, LogOut, Megaphone, MessageSquare, Plus, RefreshCw, Send } from 'lucide-react';
 import type { User } from 'oidc-client-ts';
 import { ApiError, requireOk, useConversations, type Api, type Request } from './conversations';
 import { createAnnouncementsClient, type Announcement } from './features/announcements/index.mts';
-import { callbackPath, manager } from './session';
+import { adminOrigin, callbackPath, logoutMarker, manager, signIn } from './session';
 import './styles.css';
 
 type Model = { id: string; name: string; providerName: string };
@@ -14,7 +14,10 @@ const errorText = (error: unknown) => error instanceof Error ? error.message : '
 function App() {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [redirecting, setRedirecting] = useState(false);
   const [error, setError] = useState('');
+  const query = new URLSearchParams(location.search);
+  const adminPath = query.get('adminPath');
   useEffect(() => {
     const session = manager;
     if (!session) {
@@ -23,48 +26,109 @@ function App() {
       return;
     }
     const callback = location.pathname === callbackPath;
+    if (location.pathname === '/' && sessionStorage.getItem(logoutMarker)) {
+      sessionStorage.removeItem(logoutMarker);
+      query.set('signedOut', '1');
+      history.replaceState(null, '', '/?' + query);
+    }
     const onExpired = () => {
       void session.removeUser();
       setUser(null);
       setError('登录已过期，请重新登录。');
     };
     session.events.addAccessTokenExpired(onExpired);
-    void (callback ? session.signinRedirectCallback() : session.getUser()).then((current) => {
-      if (current?.expired) onExpired();
-      else setUser(current);
-    }).catch(() => setError('登录失败，请重试。')).finally(() => {
+    void (callback ? session.signinRedirectCallback() : session.getUser()).then(async (current) => {
+      if (current?.expired) {
+        onExpired();
+        return;
+      }
+      if (!current) {
+        if (adminOrigin && !callback && !query.has('signedOut') && !query.has('retry')) {
+          setRedirecting(true);
+          await signIn(adminPath);
+        }
+        return;
+      }
+      if (adminOrigin) {
+        const target = callback ? (current.state as { adminPath?: string } | undefined)?.adminPath : adminPath;
+        const params = new URLSearchParams(target ? { adminPath: target } : {});
+        const response = await fetch('/v1/session/destination?' + params, {
+          redirect: 'error', cache: 'no-store', headers: { Authorization: 'Bearer ' + current.access_token },
+        });
+        if (!response.ok) {
+          await session.removeUser();
+          if (response.status === 403) throw new Error('当前账号已停用。');
+          if (response.status === 401) throw new Error('登录已过期，请重新登录。');
+          throw new Error('无法确认账号权限，请重试。');
+        }
+        const { site, path } = await response.json();
+        if (site === 'admin') {
+          const next = new URL('/auth/continue', adminOrigin);
+          next.searchParams.set('returnTo', path);
+          await session.removeUser();
+          setRedirecting(true);
+          location.replace(next.href);
+          return;
+        }
+        if (site !== 'user' || path !== '/') throw new Error('无法确认登录去向，请重试。');
+        if (adminPath) history.replaceState(null, '', '/');
+      }
+      setUser(current);
+    }).catch((failure) => {
+      setRedirecting(false);
+      setError(failure instanceof Error && /^当前账号|^登录已过期|^无法确认/.test(failure.message) ? failure.message : '登录失败，请重试。');
+    }).finally(() => {
       if (callback) history.replaceState(null, '', '/');
       setLoading(false);
     });
     return () => session.events.removeAccessTokenExpired(onExpired);
   }, []);
 
-  if (user) return <Workspace token={user.access_token} signOut={async () => {
-    await manager?.removeUser();
+  const clearSession = useCallback(async (message = '') => {
     setUser(null);
-    setError('');
+    setError(message);
+    await manager?.removeUser();
+  }, []);
+  if (user) return <Workspace token={user.access_token} authFailed={clearSession} signOut={async () => {
+    await clearSession();
+    if (adminOrigin && manager) {
+      history.replaceState(null, '', '/?signedOut=1');
+      sessionStorage.setItem(logoutMarker, '1');
+      await manager.signoutRedirect({ id_token_hint: user.id_token }).catch(() => {
+        sessionStorage.removeItem(logoutMarker);
+        setError('身份服务退出失败，请重试。');
+      });
+    }
   }} />;
   return <main className="login">
     <h1>Personal Agent</h1>
-    {loading ? <p role="status">正在验证登录…</p> : <button className="primary" disabled={!manager}
-      onClick={() => void manager?.signinRedirect().catch(() => setError('无法打开身份服务。'))}>
+    {loading || redirecting ? <p role="status">正在验证登录…</p> : <button className="primary" disabled={!manager}
+      onClick={() => void signIn(adminPath)?.catch(() => setError('无法打开身份服务。'))}>
       <LogIn size={17} /> 通过身份服务登录
     </button>}
     {error && <p role="alert" className="error"><CircleAlert size={17} /> {error}</p>}
   </main>;
 }
 
-function Workspace({ token, signOut }: { token: string; signOut: () => Promise<void> }) {
+function Workspace({ token, signOut, authFailed }: {
+  token: string; signOut: () => Promise<void>; authFailed: (message: string) => Promise<void>;
+}) {
   const { request, api, announcements } = useMemo(() => {
-    const request: Request = (path, options) => {
+    const request: Request = async (path, options) => {
       const headers = new Headers(options?.headers);
       headers.set('Authorization', 'Bearer ' + token);
       if (options?.body) headers.set('Content-Type', 'application/json');
-      return fetch(path, { ...options, headers });
+      const response = await fetch(path, { ...options, headers });
+      if (adminOrigin && response.status === 401) void authFailed('登录已过期，请重新登录。');
+      if (adminOrigin && response.status === 403 &&
+          (await response.clone().json().catch(() => undefined))?.error?.code === 'ACCOUNT_SUSPENDED') {
+        void authFailed('当前账号已停用。');
+      }
+      return response;
     };
     const api: Api = async (path, options) => (await requireOk(await request(path, options))).json();
     return { request, api, announcements: createAnnouncementsClient(api) };
-  }, [token]);
+  }, [token, authFailed]);
   const [selected, select] = useState('');
   const [models, setModels] = useState<Model[]>([]);
   const [modelId, setModel] = useState('');

@@ -7,7 +7,7 @@
     "dev": "vite",
     "typecheck": "vue-tsc --noEmit",
     "build": "vite build",
-    "local": "node scripts/local.mjs"
+    "local": "node ../../backend-go/scripts/stack.mjs start"
   },
   "dependencies": {
     "lucide-vue-next": "^0.575.0",

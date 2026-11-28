@@ -5,7 +5,7 @@ go_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 root_dir=$(dirname "$go_dir")
 cd "$go_dir"
 go mod download
-for workspace in backend agent-runtime frontend/admin frontend/user; do
+for workspace in backend agent-runtime frontend/admin frontend/admin-vue frontend/user; do
   case "$workspace" in
     frontend/*) marker=vite/dist/node/index.js ;;
     *) marker=tsx/package.json ;;

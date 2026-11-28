@@ -266,6 +266,7 @@ func (s *Service) modelRoutes(handle func(string, string, endpoint)) {
 	handle("GET", root+"/versions", m.listVersions)
 	handle("PUT", root+"/draft", ownerOnly(m.saveDraft))
 	handle("PUT", root+"/draft/providers/{id}/credential", ownerOnly(m.credential))
+	handle("POST", root+"/draft/discover", ownerOnly(m.discover))
 	handle("POST", root+"/draft/tests", ownerOnly(m.test))
 	handle("POST", root+"/publish", ownerOnly(m.publish(false)))
 	handle("POST", root+"/rollback", ownerOnly(m.publish(true)))
@@ -371,7 +372,7 @@ func (m *modelConfig) listVersions(r *request) error {
 }
 
 func (m *modelConfig) saveDraft(r *request) error {
-	body, err := modelBody(r, "revision", "providers")
+	body, err := modelBody(r, "revision", "providers", "credentials")
 	if err != nil {
 		return err
 	}
@@ -379,6 +380,24 @@ func (m *modelConfig) saveDraft(r *request) error {
 	providers, _, err := parseProviders(body["providers"], false)
 	if want == 0 || err != nil {
 		return modelInvalid
+	}
+	keys := make(map[string]string)
+	if value, present := body["credentials"]; present {
+		raw, ok := value.(map[string]any)
+		if !ok || len(raw) > len(providers) {
+			return modelInvalid
+		}
+		for _, p := range providers {
+			if key, found := raw[p.ID]; found {
+				if !validCredentialKey(textValue(key)) {
+					return modelInvalid
+				}
+				keys[p.ID] = textValue(key)
+			}
+		}
+		if len(keys) != len(raw) {
+			return modelInvalid
+		}
 	}
 	ctx := r.Context()
 	if err := m.prepare(ctx); err != nil {
@@ -398,6 +417,24 @@ func (m *modelConfig) saveDraft(r *request) error {
 		}
 		for i := range providers {
 			providers[i].CredentialRef = refs[providers[i].binding()]
+			if _, update := keys[providers[i].ID]; update {
+				if err := m.validateProvider(ctx, providers[i]); err != nil {
+					return 0, err
+				}
+			}
+		}
+		for i := range providers {
+			p := &providers[i]
+			if key, update := keys[p.ID]; update {
+				p.CredentialRef, err = m.credentials.write(ctx, p.binding(), key)
+				if err != nil {
+					return 0, err
+				}
+				if err := audit(ctx, tx, r.account.ID, r.id, "model_config.credential_update", p.ID, "success",
+					object{"providerId": p.ID, "hasApiKey": true}, nil); err != nil {
+					return 0, err
+				}
+			}
 		}
 		return replaceDraft(ctx, tx, providers)
 	})

@@ -101,7 +101,7 @@ server {
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://go_api;
     }
-    location ~ ^/internal/v1/(models|llm/stream|model-config/validate|model-config/tests)$ {
+    location ~ ^/internal/v1/(models|llm/stream|model-config/(validate|tests|discover))$ {
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://agent_runtime;
     }
