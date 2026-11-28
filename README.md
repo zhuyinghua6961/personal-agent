@@ -1,5 +1,7 @@
 # Personal Agent 本地联调
 
+目标主机的 Docker Compose 和 Nginx 配置见 [部署说明](deploy/docker/README.md)。
+
 在项目根目录运行。需要 Node.js 24+、npm、PostgreSQL 服务端工具（`initdb`、`pg_ctl`），以及 macOS 或 Linux 的普通用户账号。
 
 ```sh

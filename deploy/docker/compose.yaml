@@ -1,0 +1,209 @@
+x-database-env: &database-env
+  DATABASE_URL: postgres://personal_agent@db:5432/personal_agent?sslmode=disable
+  PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+
+x-runtime-client-env: &runtime-client-env
+  LLM_RUNTIME_URL: https://gateway:8443
+  RUNTIME_SERVICE_TOKEN: ${RUNTIME_SERVICE_TOKEN:?set RUNTIME_SERVICE_TOKEN}
+  SSL_CERT_FILE: /etc/agent/internal-ca.pem
+
+x-backend-image: &backend-image
+  image: personal-agent-backend:local
+  build:
+    context: ../..
+    dockerfile: deploy/docker/backend.Dockerfile
+
+x-internal-ca: &internal-ca
+  type: bind
+  source: ./tls/internal-ca.pem
+  target: /etc/agent/internal-ca.pem
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: personal_agent
+      POSTGRES_USER: personal_agent
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks: [data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "personal_agent", "-d", "personal_agent"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  db-migrate:
+    <<: *backend-image
+    command: ["/usr/local/bin/db", "migrate"]
+    environment:
+      <<: *database-env
+      BOOTSTRAP_OWNER_SUB: ${BOOTSTRAP_OWNER_SUB:?set BOOTSTRAP_OWNER_SUB}
+    networks: [data]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *backend-image
+    restart: unless-stopped
+    environment:
+      <<: [*database-env, *runtime-client-env]
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3000"
+      OIDC_ISSUER: ${OIDC_ISSUER:?set OIDC_ISSUER}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:?set OIDC_JWKS_URL}
+      OIDC_ADMIN_CLIENT_ID: ${OIDC_ADMIN_CLIENT_ID:?set OIDC_ADMIN_CLIENT_ID}
+      OIDC_ADMIN_CLIENT_CLAIM: ${OIDC_ADMIN_CLIENT_CLAIM:-client_id}
+      OIDC_ADMIN_AUDIENCE: ${OIDC_ADMIN_AUDIENCE:?set OIDC_ADMIN_AUDIENCE}
+      OIDC_USER_AUDIENCE: ${OIDC_USER_AUDIENCE:?set OIDC_USER_AUDIENCE}
+      MODEL_CONFIG_READ_TOKEN: ${MODEL_CONFIG_READ_TOKEN:?set MODEL_CONFIG_READ_TOKEN}
+      MODEL_CONFIG_BOOTSTRAP_ACTOR_ID: ${BOOTSTRAP_OWNER_SUB:?set BOOTSTRAP_OWNER_SUB}
+      MODEL_CONFIG_YAML_PATH: /etc/agent/providers.yaml
+      MODEL_CONFIG_SECRET_COMMAND: /opt/model-credentials/write
+    volumes:
+      - *internal-ca
+      - type: bind
+        source: ./config/providers.yaml
+        target: /etc/agent/providers.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./config/backend
+        target: /opt/model-credentials
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [app, data]
+    depends_on:
+      db-migrate:
+        condition: service_completed_successfully
+      gateway:
+        condition: service_healthy
+      runtime:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+  conversation-worker:
+    <<: *backend-image
+    command: ["/usr/local/bin/conversation-worker"]
+    restart: unless-stopped
+    environment:
+      <<: [*database-env, *runtime-client-env]
+      NODE_ENV: production
+    volumes:
+      - *internal-ca
+    networks: [app, data]
+    depends_on:
+      api:
+        condition: service_healthy
+      runtime:
+        condition: service_healthy
+
+  invitation-worker:
+    <<: *backend-image
+    command: ["/usr/local/bin/invitation-worker"]
+    restart: unless-stopped
+    environment:
+      <<: *database-env
+      NODE_ENV: production
+      INVITATION_BRIDGE_URL: ${INVITATION_BRIDGE_URL:?set INVITATION_BRIDGE_URL}
+      INVITATION_BRIDGE_TOKEN: ${INVITATION_BRIDGE_TOKEN:?set INVITATION_BRIDGE_TOKEN}
+    networks: [app, data]
+    depends_on:
+      db-migrate:
+        condition: service_completed_successfully
+
+  runtime:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/runtime.Dockerfile
+    restart: unless-stopped
+    environment:
+      RUNTIME_HOST: 0.0.0.0
+      RUNTIME_PORT: "3001"
+      RUNTIME_SERVICE_TOKEN: ${RUNTIME_SERVICE_TOKEN:?set RUNTIME_SERVICE_TOKEN}
+      MODEL_CONFIG_BACKEND_URL: https://gateway:8443
+      MODEL_CONFIG_READ_TOKEN: ${MODEL_CONFIG_READ_TOKEN:?set MODEL_CONFIG_READ_TOKEN}
+      MODEL_CONFIG_SECRET_MODULE: /opt/model-credentials/resolve.mjs
+      NODE_EXTRA_CA_CERTS: /etc/agent/internal-ca.pem
+    volumes:
+      - *internal-ca
+      - type: bind
+        source: ./config/runtime
+        target: /opt/model-credentials
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [app]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:3001/internal/v1/models',
+          {headers:{Authorization:'Bearer '+process.env.RUNTIME_SERVICE_TOKEN}})
+          .then(r=>process.exit(r.ok?0:1),()=>process.exit(1))
+      interval: 10s
+      timeout: 4s
+      retries: 6
+
+  gateway:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/gateway.Dockerfile
+      args:
+        OIDC_ISSUER: ${OIDC_ISSUER:?set OIDC_ISSUER}
+        OIDC_ADMIN_CLIENT_ID: ${OIDC_ADMIN_CLIENT_ID:?set OIDC_ADMIN_CLIENT_ID}
+        OIDC_ADMIN_AUDIENCE: ${OIDC_ADMIN_AUDIENCE:?set OIDC_ADMIN_AUDIENCE}
+        OIDC_ADMIN_AUDIENCE_PARAMETER: ${OIDC_ADMIN_AUDIENCE_PARAMETER:-audience}
+        OIDC_USER_CLIENT_ID: ${OIDC_USER_CLIENT_ID:?set OIDC_USER_CLIENT_ID}
+        OIDC_USER_AUDIENCE: ${OIDC_USER_AUDIENCE:?set OIDC_USER_AUDIENCE}
+        OIDC_USER_AUDIENCE_PARAMETER: ${OIDC_USER_AUDIENCE_PARAMETER:-audience}
+    restart: unless-stopped
+    environment:
+      PUBLIC_USER_HOST: ${PUBLIC_USER_HOST:?set PUBLIC_USER_HOST}
+      PUBLIC_ADMIN_HOST: ${PUBLIC_ADMIN_HOST:?set PUBLIC_ADMIN_HOST}
+      NGINX_ENVSUBST_FILTER: "^PUBLIC_(USER|ADMIN)_HOST$"
+    ports:
+      - "${GATEWAY_BIND_IP:-0.0.0.0}:${GATEWAY_HTTP_PORT:-80}:80"
+      - "${GATEWAY_BIND_IP:-0.0.0.0}:443:443"
+    volumes:
+      - type: bind
+        source: ./tls
+        target: /etc/nginx/tls
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [app]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+networks:
+  app:
+    ipam:
+      config:
+        - subnet: 10.250.250.0/24
+  data:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.250.251.0/24
+
+volumes:
+  postgres-data: {}

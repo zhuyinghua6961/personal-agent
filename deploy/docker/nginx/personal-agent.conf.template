@@ -1,0 +1,118 @@
+resolver 127.0.0.11 valid=10s ipv6=off;
+
+upstream go_api {
+    zone go_api 64k;
+    server api:3000 resolve;
+}
+
+upstream agent_runtime {
+    zone agent_runtime 64k;
+    server runtime:3001 resolve;
+}
+
+ssl_protocols TLSv1.2 TLSv1.3;
+
+geo $lan_client {
+    default 0;
+    172.18.0.0/16 1;
+    10.121.0.0/16 1;
+}
+
+log_format agent_access '$remote_addr [$time_local] "$request_method $uri" '
+                        '$status $body_bytes_sent $request_time';
+
+server {
+    listen 127.0.0.1:8080;
+    access_log off;
+    location = /healthz { return 204; }
+    location / { return 404; }
+}
+
+server {
+    listen 80 default_server;
+    server_name _;
+    access_log /var/log/nginx/access.log agent_access;
+    return 444;
+}
+
+server {
+    listen 80;
+    server_name ${PUBLIC_USER_HOST} ${PUBLIC_ADMIN_HOST};
+    access_log /var/log/nginx/access.log agent_access;
+    if ($lan_client = 0) { return 403; }
+    return 308 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl default_server;
+    server_name _;
+    access_log /var/log/nginx/access.log agent_access;
+    ssl_reject_handshake on;
+    return 444;
+}
+
+server {
+    listen 443 ssl;
+    server_name ${PUBLIC_USER_HOST};
+    http2 on;
+    access_log /var/log/nginx/access.log agent_access;
+    ssl_certificate /etc/nginx/tls/public-fullchain.pem;
+    ssl_certificate_key /etc/nginx/tls/public-key.pem;
+    root /usr/share/nginx/user;
+    if ($lan_client = 0) { return 403; }
+
+    client_max_body_size 128k;
+    location = /internal { return 404; }
+    location ^~ /internal/ { return 404; }
+    location = /v1/admin { return 404; }
+    location ^~ /v1/admin/ { return 404; }
+    location = /v1 { return 404; }
+    location ^~ /v1/ {
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://go_api;
+    }
+
+    include /etc/nginx/snippets/spa.conf;
+}
+
+server {
+    listen 443 ssl;
+    server_name ${PUBLIC_ADMIN_HOST};
+    http2 on;
+    access_log /var/log/nginx/access.log agent_access;
+    ssl_certificate /etc/nginx/tls/public-fullchain.pem;
+    ssl_certificate_key /etc/nginx/tls/public-key.pem;
+    root /usr/share/nginx/admin;
+    if ($lan_client = 0) { return 403; }
+
+    client_max_body_size 1m;
+    location = /internal { return 404; }
+    location ^~ /internal/ { return 404; }
+    location = /v1 { return 404; }
+    location ^~ /v1/admin/ {
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://go_api;
+    }
+    location ^~ /v1/ { return 404; }
+
+    include /etc/nginx/snippets/spa.conf;
+}
+
+server {
+    listen 8443 ssl;
+    server_name gateway;
+    access_log /var/log/nginx/access.log agent_access;
+    ssl_certificate /etc/nginx/tls/internal-fullchain.pem;
+    ssl_certificate_key /etc/nginx/tls/internal-key.pem;
+    client_max_body_size 129k;
+
+    location ^~ /internal/v1/model-config/versions/ {
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://go_api;
+    }
+    location ~ ^/internal/v1/(models|llm/stream|model-config/validate|model-config/tests)$ {
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://agent_runtime;
+    }
+    location / { return 404; }
+}
