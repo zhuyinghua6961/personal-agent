@@ -24,6 +24,17 @@ function adapter(model: ConfiguredModel, policy: OutboundPolicy, streaming = fal
   }).chatModel(model.upstreamModel);
 }
 
+export async function generateSummary(model: ConfiguredModel, policy: OutboundPolicy, system: string,
+  content: string, maxOutputTokens: number, abortSignal: AbortSignal) {
+  const result = await adapter(model, policy).doGenerate({
+    prompt: [{ role: 'system', content: system }, { role: 'user', content: [{ type: 'text', text: content }] }],
+    maxOutputTokens,
+    abortSignal,
+  });
+  if (result.finishReason.unified !== 'stop') throw new Error('Summary generation did not complete.');
+  return result.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('');
+}
+
 export function createModelProbe(policy: OutboundPolicy, timeoutMs: number) {
   return async (model: ConfiguredModel, callerSignal: AbortSignal) => {
     const started = Date.now();
@@ -57,6 +68,7 @@ interface ModelStreamOptions {
   model: ConfiguredModel;
   policy: OutboundPolicy;
   messages: ChatMessage[];
+  system?: string;
   requestId: string;
   callerSignal: AbortSignal;
   deadline: AbortSignal;
@@ -64,11 +76,15 @@ interface ModelStreamOptions {
 }
 
 export async function openModelStream(options: ModelStreamOptions) {
-  const { model, policy, messages, requestId, callerSignal, deadline, onEnd } = options;
+  const { model, policy, messages, system, requestId, callerSignal, deadline, onEnd } = options;
   const cancel = new AbortController();
   const abortSignal = AbortSignal.any([callerSignal, deadline, cancel.signal]);
   const upstream = await adapter(model, policy, true).doStream({
-    prompt: messages.map(({ role, content }) => ({ role, content: [{ type: 'text', text: content }] })),
+    prompt: [
+      ...(system ? [{ role: 'system' as const, content: system }] : []),
+      ...messages.map(({ role, content }) => ({ role, content: [{ type: 'text' as const, text: content }] })),
+    ],
+    maxOutputTokens: model.budget.outputReserve,
     abortSignal,
   });
   const reader = upstream.stream.getReader();
@@ -121,7 +137,7 @@ export async function openModelStream(options: ModelStreamOptions) {
           end({ status: 'cancelled' });
           return;
         }
-        const code = upstreamErrorCode(error, deadline);
+        const code = upstreamErrorCode(error, deadline, model.budget.minimumInputTokens);
         controller.enqueue(event('error', apiError(code, requestId)));
         controller.close();
         end({ status: 'error', code });

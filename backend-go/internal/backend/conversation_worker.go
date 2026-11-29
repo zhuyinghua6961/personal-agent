@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"personal-agent/backend-go/internal/prompts"
 )
 
 var generationInterrupted = problem(500, "GENERATION_INTERRUPTED", "Generation was interrupted")
@@ -24,12 +25,16 @@ func nextTurn(ctx context.Context, tx pgx.Tx, expired bool) (*turn, error) {
 		filter = "WHERE t.status='generating' AND t.lease_expires_at<=clock_timestamp() ORDER BY t.lease_expires_at,t.id"
 	}
 	var t turn
+	var promptVersion *string
 	err := tx.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.conversation_id,c.account_id,
-		t.model_id,t.config_version_id,t.request_id FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
+		t.model_id,t.config_version_id,t.request_id,t.prompt_version FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
 		`+filter+" LIMIT 1 FOR UPDATE OF t SKIP LOCKED").
-		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID)
+		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
+	}
+	if promptVersion != nil {
+		t.promptVersion = *promptVersion
 	}
 	return &t, err
 }
@@ -54,47 +59,21 @@ func claimTurn(ctx context.Context, db *pgxpool.Pool, lease time.Duration) (clai
 		if err != nil || t == nil {
 			return claimed, err
 		}
+		if t.promptVersion == "" {
+			t.promptVersion, err = prompts.DefaultVersion()
+			if err != nil {
+				return claimed, err
+			}
+		}
 		_, err = tx.Exec(ctx, `UPDATE conversation_turns SET status='generating',
-			lease_expires_at=clock_timestamp()+($2::double precision*interval '1 millisecond') WHERE id=$1`,
-			t.TurnID, float64(lease.Milliseconds()))
+			lease_expires_at=clock_timestamp()+($2::double precision*interval '1 millisecond'),prompt_version=$3 WHERE id=$1`,
+			t.TurnID, float64(lease.Milliseconds()), t.promptVersion)
 		if err != nil {
 			return claimed, err
 		}
 		claimed.turn = t
 		return claimed, appendEvent(ctx, tx, t.accountID, "turn.started", t.event())
 	})
-}
-
-func history(ctx context.Context, db *pgxpool.Pool, t *turn) ([]message, error) {
-	rows, err := queryRows(ctx, db, `SELECT m.role,m.content FROM conversation_messages m JOIN conversation_turns t ON t.id=m.turn_id
-		WHERE m.conversation_id=$1 AND (m.id=$2 OR t.status='completed')
-		AND m.position<=(SELECT position FROM conversation_messages WHERE id=$2) ORDER BY m.position DESC LIMIT 49`,
-		func(row rowScanner) (message, error) {
-			var m message
-			err := row.Scan(&m.Role, &m.Content)
-			return m, err
-		}, t.conversationID, t.UserID)
-	if err != nil {
-		return nil, err
-	}
-	messages := make([]message, 0, len(rows))
-	for i := len(rows) - 1; i >= 0; i-- {
-		if trim(rows[i].Content) != "" {
-			messages = append(messages, rows[i])
-		}
-	}
-	for len(messages) > 1 {
-		data, _ := marshalJSON(chatInput{t.modelID, messages, t.version})
-		if messages[0].Role != "assistant" && len(data) <= runtimeBodyLimit {
-			break
-		}
-		remove := 1
-		if messages[0].Role == "user" && messages[1].Role == "assistant" {
-			remove++
-		}
-		messages = messages[remove:]
-	}
-	return messages, nil
 }
 
 func lockGenerating(ctx context.Context, tx pgx.Tx, t *turn) (bool, error) {
@@ -123,10 +102,12 @@ func appendDelta(ctx context.Context, db *pgxpool.Pool, t *turn, delta string) (
 
 func finishLocked(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) error {
 	status := "completed"
+	var code, detail *string
 	if failure != nil {
 		status = "failed"
+		code, detail = &failure.Code, &failure.Message
 	}
-	if _, err := tx.Exec(ctx, "UPDATE conversation_turns SET status=$2,lease_expires_at=NULL WHERE id=$1", t.TurnID, status); err != nil {
+	if _, err := tx.Exec(ctx, "UPDATE conversation_turns SET status=$2,lease_expires_at=NULL,failure_code=$3,failure_message=$4 WHERE id=$1", t.TurnID, status, code, detail); err != nil {
 		return err
 	}
 	at, err := touchConversation(ctx, tx, t.conversationID)
@@ -202,6 +183,9 @@ func readDeltas(body io.Reader, yield func(string) error) error {
 			if event == "error" && payload["code"] == "UPSTREAM_TIMEOUT" {
 				return upstreamTimeout
 			}
+			if event == "error" && payload["code"] == "INPUT_TOO_SHORT" {
+				return inputTooShort
+			}
 			text, ok := payload["text"].(string)
 			if event != "delta" || !ok {
 				return upstreamError
@@ -227,10 +211,10 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 	go func() {
 		defer close(ended)
 		defer close(stream)
-		messages, err := history(ctx, db, t)
+		input, err := buildTurnContext(ctx, db, client, t)
 		if err == nil {
 			var body io.ReadCloser
-			body, err = client.stream(ctx, t.requestID, chatInput{t.modelID, messages, t.version})
+			body, err = client.stream(ctx, t.requestID, input)
 			if err == nil {
 				defer body.Close()
 				err = readDeltas(body, func(text string) error {

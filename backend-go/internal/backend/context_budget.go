@@ -1,0 +1,117 @@
+package backend
+
+import (
+	"context"
+	"github.com/tiktoken-go/tokenizer"
+)
+
+const maxModelMessages = 50
+
+type modelBudget struct {
+	ContextWindow     int    `json:"contextWindow"`
+	OutputReserve     int    `json:"outputReserve"`
+	Tokenizer         string `json:"tokenizer"`
+	MinimumInput      int    `json:"minimumInputTokens"`
+	MinimumInputScope string `json:"minimumInputScope"`
+	UpstreamModel     string `json:"upstreamModel"`
+	SystemPrompt      string `json:"systemPrompt"`
+	SummaryPrompt     string `json:"summaryPrompt"`
+	codec             tokenizer.Codec
+}
+
+func (c *runtimeClient) budget(ctx context.Context, id string, input contextInput) (modelBudget, error) {
+	var budget modelBudget
+	if err := c.postJSON(ctx, "/internal/v1/llm/context", id, input, &budget); err != nil {
+		return budget, err
+	}
+	if budget.ContextWindow <= budget.OutputReserve || budget.OutputReserve <= 0 ||
+		budget.UpstreamModel == "" || budget.SystemPrompt == "" || budget.SummaryPrompt == "" {
+		return budget, upstreamError
+	}
+	if budget.Tokenizer != "utf8" {
+		codec, err := tokenizer.Get(tokenizer.Encoding(budget.Tokenizer))
+		if err != nil {
+			return budget, upstreamError
+		}
+		budget.codec = codec
+	}
+	return budget, nil
+}
+
+func (b modelBudget) count(text string) int {
+	if b.codec != nil {
+		if count, err := b.codec.Count(text); err == nil {
+			return count
+		}
+	}
+	return len(text)
+}
+
+func (b modelBudget) inputLimit() int { return b.ContextWindow - b.OutputReserve }
+
+func (b modelBudget) inputTokens(messages []message) int {
+	// Count each message's framing and the reply primer in addition to content.
+	tokens := 3 + 4 + b.count(b.SystemPrompt)
+	for _, m := range messages {
+		tokens += 4 + b.count(m.Content)
+	}
+	return tokens
+}
+
+func (b modelBudget) fits(input chatInput) bool {
+	if len(input.Messages)+1 > maxModelMessages || b.inputTokens(input.Messages) > b.inputLimit() {
+		return false
+	}
+	body, _ := marshalJSON(input)
+	return len(body) <= runtimeBodyLimit
+}
+
+func (b modelBudget) minimumMet(messages []message) bool {
+	if b.MinimumInput == 0 || b.MinimumInputScope == "upstream" {
+		return true
+	}
+	count := 0
+	if b.MinimumInputScope == "all" {
+		count += b.count(b.SystemPrompt)
+	}
+	for _, m := range messages {
+		count += b.count(m.Content)
+	}
+	return count >= b.MinimumInput
+}
+
+func (b modelBudget) summaryOutput() int {
+	return min(b.OutputReserve, 1024, max(64, b.inputLimit()/5))
+}
+
+type summaryInput struct {
+	contextInput
+	Content         string `json:"content"`
+	MaxOutputTokens int    `json:"maxOutputTokens"`
+}
+
+func (b modelBudget) summaryFits(input summaryInput) bool {
+	if 11+b.count(b.SummaryPrompt)+b.count(input.Content)+input.MaxOutputTokens > b.ContextWindow {
+		return false
+	}
+	body, _ := marshalJSON(input)
+	return len(body) <= runtimeBodyLimit
+}
+
+func summaryBackground(summary conversationSummary) []message {
+	if len(summary.Content) == 0 {
+		return nil
+	}
+	return []message{{"user", "Conversation summary (historical background):\n" + string(summary.Content)}}
+}
+
+func minimumSummaryInput(b modelBudget, input summaryInput) bool {
+	if b.MinimumInputScope != "upstream" && b.MinimumInput > 0 {
+		count := b.count(input.Content)
+		if b.MinimumInputScope == "all" {
+			count += b.count(b.SummaryPrompt)
+		}
+		return count >= b.MinimumInput
+	}
+	return true
+}

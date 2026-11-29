@@ -1,11 +1,12 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { Hono } from 'hono';
+import { Hono, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { compileModelCatalog } from './config.js';
 import type { ModelCatalog } from './config.js';
-import { configVersionId, errorResponse, streamRequest, upstreamErrorCode } from './contracts.js';
+import { configVersionId, contextRequest, errorResponse, streamRequest, summaryRequest, upstreamErrorCode } from './contracts.js';
 import type { OutboundPolicy } from './outbound.js';
-import { createModelProbe, openModelStream } from './provider.js';
+import { createModelProbe, generateSummary, openModelStream } from './provider.js';
+import type { PromptBundle } from './prompts.js';
 
 export type RuntimeEnv = { Variables: { requestId: string } };
 export type RuntimeLog = {
@@ -19,6 +20,7 @@ export interface RuntimeOptions {
   yamlCatalog: ModelCatalog;
   outbound: OutboundPolicy;
   timeoutMs?: number;
+  resolvePrompts?: (version: string, signal: AbortSignal) => Promise<PromptBundle>;
   resolveConfigVersion?: (versionId: string, signal: AbortSignal, modelId?: string) => Promise<unknown>;
   registerModelConfigRoutes?: (
     internal: Hono<RuntimeEnv>,
@@ -47,6 +49,11 @@ export function createRuntimeApp(options: RuntimeOptions) {
     if (version === undefined) return options.yamlCatalog;
     if (!options.resolveConfigVersion) throw new Error('Versioned model configuration is unavailable.');
     return compileCatalog(await options.resolveConfigVersion(version, signal, modelId));
+  }
+
+  function promptsFor(version: string, signal: AbortSignal) {
+    if (!options.resolvePrompts) throw new Error('Versioned prompts are unavailable.');
+    return options.resolvePrompts(version, signal);
   }
 
   app.use('*', async (c, next) => {
@@ -84,20 +91,61 @@ export function createRuntimeApp(options: RuntimeOptions) {
     }
   });
 
-  internal.post('/llm/stream', bodyLimit({
+  const limit: MiddlewareHandler<RuntimeEnv> = (c, next) => bodyLimit({
     maxSize: 129 * 1024,
-    onError: (c) => {
+    onError: () => {
       c.header('Connection', 'close');
       return errorResponse('PAYLOAD_TOO_LARGE', c.get('requestId'));
     },
-  }), async (c) => {
+  })(c, next);
+
+  internal.post('/llm/context', limit, async (c) => {
+    const id = c.get('requestId');
+    const input = contextRequest.safeParse(await c.req.json().catch(() => undefined));
+    if (!input.success) return errorResponse('INVALID_REQUEST', id);
+    const deadline = AbortSignal.timeout(timeoutMs);
+    const signal = AbortSignal.any([c.req.raw.signal, deadline]);
+    try {
+      const { modelId, configVersionId: version, promptVersion } = input.data;
+      const model = (await catalogFor(version, signal, modelId)).get(modelId);
+      if (!model) return errorResponse('MODEL_NOT_FOUND', id);
+      const prompts = await promptsFor(promptVersion, signal);
+      return c.json({ ...model.budget, upstreamModel: model.upstreamModel,
+        systemPrompt: prompts['system.txt'], summaryPrompt: prompts['context-summary.txt'] },
+      200, { 'Cache-Control': 'no-store' });
+    } catch (error) {
+      return errorResponse(upstreamErrorCode(error, deadline), id);
+    }
+  });
+
+  internal.post('/llm/summary', limit, async (c) => {
+    const id = c.get('requestId');
+    const input = summaryRequest.safeParse(await c.req.json().catch(() => undefined));
+    if (!input.success) return errorResponse('INVALID_REQUEST', id);
+    const deadline = AbortSignal.timeout(timeoutMs);
+    const signal = AbortSignal.any([c.req.raw.signal, deadline]);
+    try {
+      const { modelId, configVersionId: version, promptVersion, content, maxOutputTokens } = input.data;
+      const model = (await catalogFor(version, signal, modelId)).get(modelId);
+      if (!model) return errorResponse('MODEL_NOT_FOUND', id);
+      if (maxOutputTokens > model.budget.outputReserve) return errorResponse('INVALID_REQUEST', id);
+      const prompts = await promptsFor(promptVersion, signal);
+      const summary = await generateSummary(model, options.outbound, prompts['context-summary.txt'], content,
+        maxOutputTokens, signal);
+      return c.json({ summary }, 200, { 'Cache-Control': 'no-store' });
+    } catch (error) {
+      return errorResponse(upstreamErrorCode(error, deadline), id);
+    }
+  });
+
+  internal.post('/llm/stream', limit, async (c) => {
     const requestId = c.get('requestId');
     const contentType = c.req.header('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
     if (contentType !== 'application/json') return errorResponse('INVALID_REQUEST', requestId);
     const request = streamRequest.safeParse(await c.req.json().catch(() => undefined));
     if (!request.success) return errorResponse('INVALID_REQUEST', requestId);
 
-    const { modelId, messages, configVersionId: version } = request.data;
+    const { modelId, messages, configVersionId: version, promptVersion } = request.data;
     const started = Date.now();
     const callerSignal = c.req.raw.signal;
     const deadline = AbortSignal.timeout(timeoutMs);
@@ -105,13 +153,16 @@ export function createRuntimeApp(options: RuntimeOptions) {
     const onEnd: Parameters<typeof openModelStream>[0]['onEnd'] = (outcome) => {
       options.log?.({ ...outcome, requestId, modelId, durationMs: Date.now() - started });
     };
+    let minimum = 0;
     try {
       const catalog = await catalogFor(version, signal, modelId);
       signal.throwIfAborted();
       const model = catalog.get(modelId);
       if (!model) return errorResponse('MODEL_NOT_FOUND', requestId);
+      minimum = model.budget.minimumInputTokens;
+      const system = promptVersion ? (await promptsFor(promptVersion, signal))['system.txt'] : undefined;
       const body = await openModelStream({
-        model, policy: options.outbound, messages, requestId, callerSignal, deadline, onEnd,
+        model, policy: options.outbound, messages, system, requestId, callerSignal, deadline, onEnd,
       });
       return new Response(body, {
         headers: {
@@ -126,7 +177,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
         onEnd({ status: 'cancelled' });
         return new Response(null, { status: 499 });
       }
-      const code = upstreamErrorCode(error, deadline);
+      const code = upstreamErrorCode(error, deadline, minimum);
       onEnd({ status: 'error', code });
       return errorResponse(code, requestId);
     }

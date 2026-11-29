@@ -29,3 +29,4 @@ if [ "${1:-}" != "--browser-only" ]; then
 fi
 node scripts/verify-app-login.mjs
 node scripts/verify-provider-credentials.mjs
+node scripts/verify-prompt-context.mjs
