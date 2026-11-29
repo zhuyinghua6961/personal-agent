@@ -1,0 +1,38 @@
+import { z } from 'zod';
+
+export const minimumInputFields = {
+  minimumInputTokens: z.number().int().min(0).max(100_000).optional(),
+  minimumInputScope: z.enum(['all', 'non-system', 'upstream']).optional(),
+};
+
+export const modelBudgetFields = {
+  ...minimumInputFields,
+  contextWindow: z.number().int().min(512).max(10_000_000).optional(),
+  outputReserve: z.number().int().min(1).max(100_000).optional(),
+  tokenizer: z.enum(['o200k_base', 'cl100k_base', 'utf8']).optional(),
+};
+
+type MinimumInput = z.infer<z.ZodObject<typeof minimumInputFields>>;
+type ModelBudget = z.infer<z.ZodObject<typeof modelBudgetFields>>;
+
+export function modelBudget(model: ModelBudget & { upstreamModel: string }, provider: MinimumInput) {
+  const id = model.upstreamModel.toLowerCase();
+  const family = (name: string) => id === name || id.startsWith(name + '-');
+  const openAI = family('gpt-4.1') ? { contextWindow: 1_047_576, tokenizer: 'o200k_base' }
+    : family('gpt-4o') ? { contextWindow: 128_000, tokenizer: 'o200k_base' }
+    : family('gpt-4-turbo') ? { contextWindow: 128_000, tokenizer: 'cl100k_base' }
+    : undefined;
+  const contextWindow = model.contextWindow ?? openAI?.contextWindow ?? 8192;
+  const outputReserve = model.outputReserve ?? Math.min(2048, Math.floor(contextWindow / 4));
+  const minimumInputTokens = model.minimumInputTokens ?? provider.minimumInputTokens ?? 0;
+  if (outputReserve >= contextWindow || minimumInputTokens > contextWindow - outputReserve) {
+    throw new Error('Invalid model token budget.');
+  }
+  return {
+    contextWindow,
+    outputReserve,
+    tokenizer: model.tokenizer ?? openAI?.tokenizer ?? 'utf8',
+    minimumInputTokens,
+    minimumInputScope: model.minimumInputScope ?? provider.minimumInputScope ?? 'upstream',
+  };
+}

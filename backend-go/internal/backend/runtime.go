@@ -23,6 +23,9 @@ var (
 	llmTooLarge     = problem(413, "PAYLOAD_TOO_LARGE", "请求体超过大小限制")
 	upstreamError   = problem(502, "UPSTREAM_ERROR", "模型暂时不可用")
 	upstreamTimeout = problem(504, "UPSTREAM_TIMEOUT", "模型调用超时")
+	inputTooShort   = problem(422, "INPUT_TOO_SHORT", "模型要求更长的输入，请补充问题细节，或切换模型。")
+	contextTooLarge = problem(422, "CONTEXT_LIMIT", "当前消息超出模型可用的上下文空间，请缩短消息或切换到上下文更长的模型。")
+	summaryTooLarge = problem(422, "CONTEXT_SUMMARY_LIMIT", "现有对话摘要超出模型可用的上下文空间，请切换到上下文更长的模型。")
 )
 
 type runtimeClient struct {
@@ -63,10 +66,15 @@ type modelSummary struct {
 	ProviderName string `json:"providerName"`
 }
 
+type contextInput struct {
+	ModelID       string  `json:"modelId"`
+	Version       *string `json:"configVersionId,omitempty"`
+	PromptVersion string  `json:"promptVersion,omitempty"`
+}
+
 type chatInput struct {
-	ModelID  string    `json:"modelId"`
+	contextInput
 	Messages []message `json:"messages"`
-	Version  *string   `json:"configVersionId,omitempty"`
 }
 
 func (c *runtimeClient) call(ctx context.Context, path, id string, body any) (*http.Response, error) {
@@ -111,13 +119,35 @@ func runtimeStatus(res *http.Response) error {
 	if res.StatusCode == 504 {
 		return upstreamTimeout
 	}
-	if res.StatusCode == 404 {
+	if res.StatusCode == 404 || res.StatusCode == 422 {
 		var payload struct{ Error apiError }
-		if readRuntimeJSON(res.Body, &payload) == nil && payload.Error.Code == "MODEL_NOT_FOUND" {
-			return modelMissing
+		if readRuntimeJSON(res.Body, &payload) == nil {
+			switch payload.Error.Code {
+			case "MODEL_NOT_FOUND":
+				return modelMissing
+			case "INPUT_TOO_SHORT":
+				return inputTooShort
+			}
 		}
 	}
 	return upstreamError
+}
+
+func (c *runtimeClient) postJSON(ctx context.Context, path, id string, input, output any) error {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	res, err := c.call(ctx, path, id, input)
+	if err == nil {
+		defer res.Body.Close()
+		err = runtimeStatus(res)
+		if err == nil {
+			err = readRuntimeJSON(res.Body, output)
+		}
+	}
+	if err != nil {
+		return mappedRuntimeError(ctx, err)
+	}
+	return nil
 }
 
 func mappedRuntimeError(ctx context.Context, err error) error {
@@ -229,7 +259,7 @@ func (s *Service) streamChat(r *request) error {
 		}
 		return err
 	}
-	input := chatInput{ModelID: textValue(body["modelId"])}
+	input := chatInput{contextInput: contextInput{ModelID: textValue(body["modelId"])}}
 	raw, ok := body["messages"].([]any)
 	if len(body) != 2 || !modelIDPattern.MatchString(input.ModelID) || !ok || len(raw) < 1 || len(raw) > 50 {
 		return llmInvalid
@@ -252,6 +282,20 @@ func (s *Service) streamChat(r *request) error {
 	input.Version, err = s.models.active(r.Context())
 	if err != nil {
 		return upstreamError
+	}
+	input.PromptVersion, err = s.activePrompt(r.Context())
+	if err != nil {
+		return err
+	}
+	budget, err := s.runtime.budget(r.Context(), r.id, input.contextInput)
+	if err != nil {
+		return err
+	}
+	if !budget.fits(input) {
+		return contextTooLarge
+	}
+	if !budget.minimumMet(input.Messages) {
+		return inputTooShort
 	}
 	stream, err := s.runtime.stream(r.Context(), r.id, input)
 	if err != nil {

@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"personal-agent/backend-go/internal/prompts"
 )
 
 type database interface {
@@ -80,6 +81,7 @@ type Service struct {
 	models  *modelConfig
 	self    *selfService
 	storage *objectStorage
+	prompts prompts.Store
 }
 
 func envDefault(name, fallback string) string {
@@ -160,7 +162,25 @@ func NewService(db *pgxpool.Pool) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Service{db: db, auth: auth, runtime: runtime, models: models, self: self, storage: storage}, nil
+	store := prompts.Store{Redis: auth.redis}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := store.Bootstrap(ctx); err != nil {
+		auth.redis.Close()
+		return nil, fmt.Errorf("initialize prompts: %w", err)
+	}
+	return &Service{db: db, auth: auth, runtime: runtime, models: models, self: self, storage: storage, prompts: store}, nil
 }
 
 func (s *Service) Close() { _ = s.auth.redis.Close() }
+
+func (s *Service) activePrompt(ctx context.Context) (string, error) {
+	if s.prompts.Redis == nil {
+		return prompts.DefaultVersion()
+	}
+	version, err := s.prompts.Current(ctx)
+	if err != nil {
+		return "", problem(503, "PROMPTS_UNAVAILABLE", "系统提示词暂不可用，请稍后重试。")
+	}
+	return version, nil
+}

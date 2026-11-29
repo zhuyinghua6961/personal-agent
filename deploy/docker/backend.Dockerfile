@@ -14,6 +14,7 @@ RUN apt-get update \
     && groupadd --gid 10001 agent \
     && useradd --uid 10001 --gid 10001 --no-create-home agent
 COPY --from=build /out/ /usr/local/bin/
+COPY backend-go/internal/prompts/*.txt /opt/prompts/
 USER 10001:10001
 EXPOSE 3000
 CMD ["/usr/local/bin/api"]

@@ -1,6 +1,6 @@
 # Docker 和 Nginx 部署
 
-Nginx 用同一个 HTTPS 地址提供用户端（`/`）和 Vue 管理端（`/admin/`）。Go API、对话 worker、TypeScript Agent Runtime、PostgreSQL、Redis 和 MinIO 在容器网络内运行。网关对外映射 HTTP 和 HTTPS，`GATEWAY_BIND_IP` 可限定监听地址。Redis 只接入 API 专用内部网络，无主机端口映射，AOF 保存在 `redis-data` 卷。
+Nginx 用同一个 HTTPS 地址提供用户端（`/`）和 Vue 管理端（`/admin/`）。Go API、对话 worker、TypeScript Agent Runtime、PostgreSQL、Redis 和 MinIO 在容器网络内运行。网关对外映射 HTTP 和 HTTPS，`GATEWAY_BIND_IP` 可限定监听地址。Redis 接入 API 和 Runtime 共用的内部网络，无主机端口映射，AOF 保存在 `redis-data` 卷。
 
 ## 目标主机配置
 
@@ -40,6 +40,20 @@ docker compose ps
 ```
 
 在管理端配置并测试 SMTP，再通过统一入口验证角色跳转、邮件流程和两台设备的独立会话。常规停止使用 `docker compose stop`。
+
+## 提示词热发布
+
+首次启动时，Go API 将镜像内置的一套提示词写入 Redis，并在尚无生效版本时启用。以后可从部署主机发布同一目录下的 UTF-8 TXT 文件。可发布镜像内的 `/opt/prompts`，也可按以下方式上传修改过的 TXT 后发布。
+
+```sh
+docker compose cp ../../backend-go/internal/prompts/. api:/tmp/prompt-release
+docker compose exec -T api prompts publish /tmp/prompt-release
+docker compose exec -T api prompts current
+docker compose exec -T api prompts history
+docker compose exec -T api prompts rollback <version>
+```
+
+发布和回滚即时生效。失败时命令返回非零退出码，当前版本保留。Redis 持久化卷保存版本内容及发布记录，备份和恢复时需同时保留 PostgreSQL 和 Redis 中的对应数据。
 
 ## 资料与文件存储
 

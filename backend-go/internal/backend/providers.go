@@ -33,6 +33,15 @@ type providerModel struct {
 	Name          string `json:"name"`
 	UpstreamModel string `json:"upstreamModel"`
 	Enabled       bool   `json:"enabled"`
+	ContextWindow *int   `json:"contextWindow,omitempty"`
+	OutputReserve *int   `json:"outputReserve,omitempty"`
+	Tokenizer     string `json:"tokenizer,omitempty"`
+	inputMinimum
+}
+
+type inputMinimum struct {
+	MinimumInputTokens *int   `json:"minimumInputTokens,omitempty"`
+	MinimumInputScope  string `json:"minimumInputScope,omitempty"`
 }
 
 type provider struct {
@@ -44,6 +53,7 @@ type provider struct {
 	Enabled       *bool           `json:"enabled,omitempty"`
 	Models        []providerModel `json:"models"`
 	CredentialRef string          `json:"credentialRef,omitempty"`
+	inputMinimum
 }
 
 func (p provider) enabled() bool {
@@ -66,6 +76,12 @@ func (p provider) public() object {
 	}
 	if p.Enabled != nil {
 		body["enabled"] = *p.Enabled
+	}
+	if p.MinimumInputTokens != nil {
+		body["minimumInputTokens"] = *p.MinimumInputTokens
+	}
+	if p.MinimumInputScope != "" {
+		body["minimumInputScope"] = p.MinimumInputScope
 	}
 	return body
 }
@@ -137,7 +153,7 @@ func parseProviders(value any, fromYAML bool) ([]provider, []string, error) {
 	out := make([]provider, 0, len(raw))
 	keys := make([]string, 0, len(raw))
 	seen := map[string]bool{}
-	fields := []string{"id", "name", "protocol", "baseUrl", "models", "includeUsage", "enabled"}
+	fields := []string{"id", "name", "protocol", "baseUrl", "models", "includeUsage", "enabled", "minimumInputTokens", "minimumInputScope"}
 	if fromYAML {
 		fields = append(fields, "apiKey")
 	}
@@ -184,7 +200,26 @@ func parseProviders(value any, fromYAML bool) ([]provider, []string, error) {
 				return nil, nil, modelInvalid
 			}
 		}
-		out = append(out, provider{ID: id, Name: name, Protocol: protocol, BaseURL: base, IncludeUsage: usage, Enabled: enabled, Models: models})
+		minimum, err := parseInputMinimum(body)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, model := range models {
+			tokens := model.MinimumInputTokens
+			if tokens == nil {
+				tokens = minimum.MinimumInputTokens
+			}
+			if model.ContextWindow != nil {
+				reserve := min(2048, *model.ContextWindow/4)
+				if model.OutputReserve != nil {
+					reserve = *model.OutputReserve
+				}
+				if reserve >= *model.ContextWindow || (tokens != nil && *tokens > *model.ContextWindow-reserve) {
+					return nil, nil, modelInvalid
+				}
+			}
+		}
+		out = append(out, provider{ID: id, Name: name, Protocol: protocol, BaseURL: base, IncludeUsage: usage, Enabled: enabled, Models: models, inputMinimum: minimum})
 		keys = append(keys, key)
 	}
 	return out, keys, nil
@@ -201,14 +236,56 @@ func parseProviderModels(value any) ([]providerModel, error) {
 		body, ok := item.(map[string]any)
 		id, name, upstream := textValue(body["id"]), modelText(body["name"], 200), modelText(body["upstreamModel"], 200)
 		enabled, hasEnabled := body["enabled"].(bool)
-		if !ok || !allowedFields(body, "id", "name", "upstreamModel", "enabled") ||
+		if !ok || !allowedFields(body, "id", "name", "upstreamModel", "enabled", "contextWindow", "outputReserve", "tokenizer", "minimumInputTokens", "minimumInputScope") ||
 			!hasEnabled || !stableIDPattern.MatchString(id) || seen[id] || name == "" || upstream == "" {
 			return nil, modelInvalid
 		}
 		seen[id] = true
-		out = append(out, providerModel{id, name, upstream, enabled})
+		window, windowOK := optionalBudgetInt(body, "contextWindow", 512, 10_000_000)
+		reserve, reserveOK := optionalBudgetInt(body, "outputReserve", 1, 100_000)
+		tokenizer, tokenOK := optionalBudgetChoice(body, "tokenizer", "o200k_base", "cl100k_base", "utf8")
+		minimum, err := parseInputMinimum(body)
+		if err != nil || !windowOK || !reserveOK || !tokenOK {
+			return nil, modelInvalid
+		}
+		out = append(out, providerModel{ID: id, Name: name, UpstreamModel: upstream, Enabled: enabled,
+			ContextWindow: window, OutputReserve: reserve, Tokenizer: tokenizer, inputMinimum: minimum})
 	}
 	return out, nil
+}
+
+func optionalBudgetInt(body object, key string, lower, upper int) (*int, bool) {
+	value, found := body[key]
+	if !found {
+		return nil, true
+	}
+	n, ok := value.(float64)
+	if i, isInt := value.(int); isInt {
+		n, ok = float64(i), true
+	}
+	if !ok || n < float64(lower) || n > float64(upper) || n != float64(int(n)) {
+		return nil, false
+	}
+	i := int(n)
+	return &i, true
+}
+
+func optionalBudgetChoice(body object, key string, allowed ...string) (string, bool) {
+	value, found := body[key]
+	if !found {
+		return "", true
+	}
+	s, ok := value.(string)
+	return s, ok && oneOf(s, allowed...)
+}
+
+func parseInputMinimum(body object) (inputMinimum, error) {
+	tokens, tokensOK := optionalBudgetInt(body, "minimumInputTokens", 0, 100_000)
+	scope, scopeOK := optionalBudgetChoice(body, "minimumInputScope", "all", "non-system", "upstream")
+	if !tokensOK || !scopeOK {
+		return inputMinimum{}, modelInvalid
+	}
+	return inputMinimum{tokens, scope}, nil
 }
 
 type binding struct {

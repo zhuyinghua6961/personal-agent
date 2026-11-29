@@ -15,7 +15,8 @@ export type Request = (path: string, options?: RequestInit) => Promise<Response>
 export type Api = <T>(path: string, options?: RequestInit) => Promise<T>;
 export type Summary = { id: string; title: string; updatedAt: string; pinned: boolean; archived: boolean };
 type Status = 'queued' | 'generating' | 'completed' | 'failed';
-export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; content: string; modelId?: string; status?: Status };
+type TurnError = { code: string; message: string };
+export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; content: string; modelId?: string; status?: Status; error?: TurnError };
 type Detail = { conversation: Summary; messages: Message[]; lastEventId: string };
 type List = { conversations: Summary[]; lastEventId: string };
 type TurnEvent = { conversationId: string; turnId: string; assistantMessageId: string };
@@ -25,7 +26,8 @@ type Event =
   | { type: 'turn.queued'; data: TurnEvent & { userMessageId: string; content: string; modelId: string; updatedAt: string } }
   | { type: 'turn.started'; data: TurnEvent }
   | { type: 'message.delta'; data: TurnEvent & { text: string } }
-  | { type: 'turn.completed' | 'turn.failed'; data: TurnEvent & { updatedAt: string } };
+  | { type: 'turn.completed'; data: TurnEvent & { updatedAt: string } }
+  | { type: 'turn.failed'; data: TurnEvent & { updatedAt: string; error?: TurnError } };
 
 function sortHistory(list: Summary[]) {
   return list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
@@ -62,7 +64,7 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
     if (message.id !== data.assistantMessageId) return message;
     if (event.type === 'message.delta') return { ...message, content: message.content + event.data.text };
     const status = { 'turn.started': 'generating', 'turn.completed': 'completed', 'turn.failed': 'failed' } as const;
-    return { ...message, status: status[event.type] };
+    return { ...message, status: status[event.type], error: event.type === 'turn.failed' ? event.data.error : undefined };
   }) };
 }
 
