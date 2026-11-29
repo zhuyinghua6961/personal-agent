@@ -80,7 +80,7 @@ function App() {
   return <AccountLayout>
     <h1>登录</h1>
     {loading ? <p role="status">正在验证登录…</p> : <Login signedIn={() => {
-      history.replaceState(null, '', '/');
+      if (!readDocumentLocation()) history.replaceState(null, '', '/');
       setError('');
       setAccountNotice('');
       setUser(true);

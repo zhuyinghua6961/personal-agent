@@ -71,9 +71,8 @@ try {
   const deepLink = await page.evaluate(() => navigator.clipboard.readText());
   assert.equal(new URL(deepLink).searchParams.get('source'), 'p3-1');
   const mobile = await device(390);
-  await mobile.addCookies(await owner.cookies(user));
   const linked = await mobile.newPage();
-  await linked.goto(deepLink);
+  await login(linked, target, 'user', { entry: new URL(deepLink).search });
   const located = linked.locator('article[data-source-id="p3-1"][data-targeted="true"]');
   await located.getByText('Third page: Harbor checkpoint').waitFor();
   assert.equal(await linked.evaluate(() => document.documentElement.scrollWidth), 390);
@@ -101,6 +100,19 @@ try {
   await mdPreview.getByText('<script>example</script>', { exact: true }).waitFor();
   assert.equal(await mdPreview.locator('script').count(), 0);
   assert.equal((await json(owner, user, documentPath(md) + '/segments/l3-1')).segment.text, '**Markdown 原文**');
+
+  const image = await owner.request.post(user + paths, {
+    headers: { Origin: user },
+    multipart: { file: {
+      name: '图片.txt', mimeType: 'text/plain',
+      buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQLw/+DwADqwHx7rEa1AAAAABJRU5ErkJggg==', 'base64'),
+    } },
+  });
+  assert.equal(image.status(), 201);
+  assert.equal((await image.json()).document, undefined);
+  await panel.getByRole('button', { name: '刷新文件列表' }).click();
+  await row('图片.txt').getByRole('button', { name: '预览 图片.txt' }).click();
+  await row('图片.txt').getByRole('img', { name: '图片.txt' }).waitFor();
 
   for (const [name, bytes, code, message] of [
     ['扫描件.pdf', await fixture('scan.pdf'), 'PDF_NO_TEXT', 'PDF 没有可提取的文本层，可能是扫描件。'],

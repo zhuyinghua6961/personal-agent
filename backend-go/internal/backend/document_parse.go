@@ -25,6 +25,8 @@ const (
 func documentKind(name, contentType string) string {
 	ext := strings.ToLower(path.Ext(name))
 	switch {
+	case rasterImage(contentType):
+		return ""
 	case ext == ".pdf" || contentType == "application/pdf":
 		return "pdf"
 	case ext == ".txt":
@@ -220,7 +222,7 @@ func parsePDF(ctx context.Context, input io.Reader) (parsedDocument, error) {
 	if err != nil {
 		return result, err
 	}
-	pageTexts := strings.Split(text, "\f")
+	pageTexts := strings.SplitN(text, "\f", pages+1)
 	if len(pageTexts) != pages+1 || pageTexts[pages] != "" || !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
 		return result, parseInvalidPDF
 	}

@@ -3,10 +3,13 @@ package backend
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -141,7 +144,14 @@ func TestAttachmentDocumentLeasesAndDeletion(t *testing.T) {
 	if err != nil || inFlight.id != deleted {
 		t.Fatalf("claim attachment to delete: %v", err)
 	}
-	exec("DELETE FROM conversation_files WHERE object_id=$1", deleted)
+	requestURL := "/v1/conversations/" + conversationID + "/files/" + deleted
+	req := withTestID(httptest.NewRequest(http.MethodDelete, requestURL, nil), conversationID)
+	chi.RouteContext(req.Context()).URLParams.Add("fileID", deleted)
+	response := httptest.NewRecorder()
+	err = s.deleteFile(&request{ResponseWriter: response, Request: req, account: account{ID: "documents"}})
+	if err != nil || response.Code != http.StatusNoContent {
+		t.Fatalf("delete during parsing: HTTP %d, %v", response.Code, err)
+	}
 	finish(inFlight)
 	counts(deleted, 0, 0)
 	exec("DELETE FROM conversation_files WHERE object_id=$1", id)
