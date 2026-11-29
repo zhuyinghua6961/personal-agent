@@ -164,7 +164,7 @@ services:
       NODE_ENV: production
     volumes:
       - *internal-ca
-    networks: [app, data]
+    networks: [app, data, objects]
     depends_on:
       api:
         condition: service_healthy
