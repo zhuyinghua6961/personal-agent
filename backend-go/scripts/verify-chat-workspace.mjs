@@ -14,6 +14,7 @@ const drafts = '/v1/attachments/drafts';
 const marker = randomUUID().slice(0, 8);
 const initial = 'workspace-title ' + marker;
 const manual = '手动标题 ' + marker;
+const suggested = '摘要参考标题 ' + marker;
 const file = { name: '待发送.txt', mimeType: 'text/plain', buffer: Buffer.from('第 1 行\n第 2 行\n') };
 const device = () => browser.newContext({ viewport: { width: 1440, height: 840 }, ignoreHTTPSErrors: true });
 const send = (page) => page.getByRole('button', { name: '发送', exact: true });
@@ -115,11 +116,11 @@ try {
   await renameAction.click();
   await page.getByRole('button', { name: '重命名', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '重命名对话' });
-  await dialog.getByRole('button', { name: '摘要参考标题' }).click();
-  assert.equal(await dialog.getByLabel('对话标题').inputValue(), '摘要参考标题');
+  await dialog.getByRole('button', { name: suggested }).click();
+  assert.equal(await dialog.getByLabel('对话标题').inputValue(), suggested);
   assert.equal((await (await api(first, user, path)).json()).conversation.title, manual);
   await dialog.getByRole('button', { name: '保存' }).click();
-  await peer.getByRole('heading', { name: '摘要参考标题' }).waitFor();
+  await peer.getByRole('heading', { name: suggested }).waitFor();
 
   for (const [question, tool, source, url] of [
     ['搜索最新信息', '网页搜索', '网页搜索来源', 'https://example.com/search'],
@@ -136,7 +137,7 @@ try {
     assert.equal(await web(page).getAttribute('aria-pressed'), 'false');
   }
   await peer.reload();
-  await history(peer).getByRole('button', { name: '摘要参考标题', exact: true }).click();
+  await history(peer).getByRole('button', { name: suggested, exact: true }).click();
   await peer.getByRole('link', { name: '链接读取来源', exact: true }).waitFor();
 
   const left = page.getByRole('separator', { name: '调整对话列表宽度' });

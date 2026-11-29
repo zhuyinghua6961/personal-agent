@@ -47,7 +47,8 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   const system = request.messages[0]?.content;
   if (!request.stream && typeof system === 'string' && system.includes('拟写一个简短')) {
     if (latest.startsWith('workspace-title ')) await delay(2500);
-    const content = latest.includes('workspace-title ') ? (latest.includes('历史摘要') ? '摘要参考标题' : '自动参考标题') : latest;
+    const titleMarker = /workspace-title ([a-f0-9]+)/.exec(latest)?.[1];
+    const content = titleMarker ? (latest.includes('历史摘要') ? '摘要参考标题 ' : '自动参考标题 ') + titleMarker : latest;
     return c.json({ ...base, object: 'chat.completion', choices: [{
       index: 0, message: { role: 'assistant', content }, finish_reason: 'stop',
     }] });
