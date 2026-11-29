@@ -7,7 +7,9 @@ const id = useId();
 const dialog = ref<HTMLDialogElement>();
 onMounted(() => {
   dialog.value?.showModal();
-  if (dialog.value?.classList.contains('editor-drawer')) {
+  const firstField = dialog.value?.querySelector<HTMLElement>('[data-initial-focus]');
+  if (firstField) firstField.focus();
+  else if (dialog.value?.classList.contains('editor-drawer')) {
     dialog.value.querySelector<HTMLElement>('.panel-body :is(input,textarea,select):enabled:not([readonly])')?.focus();
   }
 });

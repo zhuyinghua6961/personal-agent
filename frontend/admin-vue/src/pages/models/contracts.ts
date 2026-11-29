@@ -16,6 +16,9 @@ export interface Model extends MinimumInput {
   chatEnabled?: boolean;
   ocrPriority?: number;
   intentPriority?: number;
+  embedding?: boolean;
+  rerank?: boolean;
+  asr?: boolean;
   thinking?: { protocol: 'deepseek' | 'qwen' | 'openai'; modes: string[]; defaultMode?: string; efforts?: string[]; defaultEffort?: string };
 }
 export interface Provider extends MinimumInput {
@@ -41,3 +44,23 @@ export interface Version {
 export interface TestResult { ok: boolean; latencyMs: number; errorCode?: string }
 export const root = '/v1/admin/model-config';
 export const stableIdPattern = '[A-Za-z0-9._\\-]+';
+
+export interface CatalogModel {
+  providerId: string;
+  upstreamModel: string;
+  name: string;
+}
+
+export function modelKey({ providerId, upstreamModel }: CatalogModel) {
+  return providerId + '/' + upstreamModel;
+}
+
+export function providerOrigin(baseUrl: string) {
+  try {
+    const url = new URL(baseUrl);
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password &&
+      !url.href.includes('?') && !url.href.includes('#') ? url.origin : '';
+  } catch {
+    return '';
+  }
+}

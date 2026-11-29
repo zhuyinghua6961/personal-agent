@@ -17,8 +17,6 @@ export LOCAL_MAILPIT_BIN=/absolute/path/to/mailpit
 node backend-go/scripts/stack.mjs start keycloak
 npx playwright install chromium
 node backend-go/scripts/verify-account-self-service.mjs
-node backend-go/scripts/stack.mjs start go-test
-node backend-go/scripts/verify-multi-provider.mjs
 ```
 
 | 服务 | 地址 |

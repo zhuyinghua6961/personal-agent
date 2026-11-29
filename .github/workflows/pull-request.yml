@@ -92,6 +92,7 @@ jobs:
           node backend-go/scripts/verify-conversation-history.mjs
           node backend-go/scripts/verify-chat-workspace.mjs
           node backend-go/scripts/verify-agent-execution.mjs
+          node backend-go/scripts/verify-multi-provider.mjs
 
       - name: Show test service logs on failure
         if: failure()
