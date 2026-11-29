@@ -93,6 +93,17 @@ const locked = computed(() => busy.value || loading.value || stale.value);
 const allModels = computed(() => renderedProviders.value.flatMap((entry) => entry.models.map((model) =>
   ({ provider: entry, model, id: entry.id + '/' + model.id }))));
 
+const auxiliaryGroups = computed(() => [
+  { label: 'OCR 模型', rows: auxiliaryRows('ocrPriority') },
+  { label: '意图识别模型', rows: auxiliaryRows('intentPriority') },
+]);
+function auxiliaryRows(key: 'ocrPriority' | 'intentPriority') {
+  return allModels.value.flatMap((row) => {
+    const priority = row.model[key];
+    return priority ? [{ ...row, priority }] : [];
+  }).sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
+}
+
 function originOf(baseUrl: string) {
   try {
     const url = new URL(baseUrl);
@@ -493,6 +504,23 @@ function shortVersion(id: string) {
           </table>
         </div>
         <p v-else class="list-state">暂无模型</p>
+      </section>
+      <section v-for="group in auxiliaryGroups" :key="group.label" class="model-panel">
+        <header class="section-heading"><h2>{{ group.label }}</h2>
+          <button v-if="editable" :disabled="locked || !providers.length" @click="modelEditor = { providerId }"><Plus :size="16" />添加模型</button>
+        </header>
+        <div v-if="group.rows.length" class="table-scroll model-table">
+          <table>
+            <thead><tr><th>优先级</th><th>模型</th><th>状态</th><th v-if="editable">操作</th></tr></thead>
+            <tbody><tr v-for="row in group.rows" :key="row.id">
+              <td>{{ row.priority }}</td><td>{{ row.model.name }} · {{ row.provider.name }}</td>
+              <td>{{ row.model.enabled && row.provider.enabled !== false ? '已启用' : '已停用' }}</td>
+              <td v-if="editable"><button class="icon-button" :disabled="locked"
+                :aria-label="'编辑 ' + row.id" @click="modelEditor = { providerId: row.provider.id, model: row.model }"><Pencil :size="15" /></button></td>
+            </tr></tbody>
+          </table>
+        </div>
+        <p v-else class="list-state">暂无配置</p>
       </section>
       <footer v-if="editable" class="draft-toolbar">
         <div class="draft-status" aria-live="polite">草稿修订 {{ data.draft.revision }}<span v-if="dirty" class="status pending">· 未保存</span></div>

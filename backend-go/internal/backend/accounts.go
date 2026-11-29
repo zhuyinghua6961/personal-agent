@@ -132,6 +132,8 @@ func (s *Service) accountRoutes(handle func(string, string, endpoint)) {
 	}))
 	handle("GET", "/v1/admin/account-invitations/{id}", ownerOnly(s.getInvitation))
 	handle("GET", "/v1/admin/audit-events", ownerOnly(s.listAudit))
+	handle("GET", "/v1/admin/conversation-traces", ownerOnly(s.listTurnTraces))
+	handle("GET", "/v1/admin/conversation-traces/{turnID}", ownerOnly(s.getTurnTrace))
 }
 
 func accountsBody(r *request) (object, error) {

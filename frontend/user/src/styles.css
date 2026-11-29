@@ -276,3 +276,23 @@ button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accen
 @media (max-height: 550px) {
   .composer textarea { height: 56px; }
 }
+
+.answer-markdown { min-width: 0; overflow-wrap: anywhere; }
+.answer-markdown > :first-child { margin-top: 0; }
+.answer-markdown > :last-child { margin-bottom: 0; }
+.answer-markdown h1, .answer-markdown h2, .answer-markdown h3 { line-height: 1.3; margin: 1.1em 0 .45em; }
+.answer-markdown p { white-space: normal; }
+.answer-markdown ul, .answer-markdown ol { padding-inline-start: 1.6em; }
+.answer-markdown blockquote { margin-inline: 0; padding-inline-start: 1em; border-inline-start: 3px solid var(--line); }
+.answer-markdown .markdown-scroll, .answer-markdown pre { max-width: 100%; overflow-x: auto; }
+.answer-markdown pre, .answer-markdown :not(pre) > code { background: var(--accent-soft); border-radius: 4px; padding: .15em .3em; }
+.answer-markdown pre { padding: .75em 1em; white-space: pre; overflow-wrap: normal; }
+.answer-markdown table { border-collapse: collapse; min-width: min(100%, 30rem); overflow-wrap: normal; }
+.answer-markdown th, .answer-markdown td { border: 1px solid var(--line); padding: .4em .7em; }
+.answer-markdown th { background: var(--accent-soft); }
+.message-attachments { display: flex; flex-wrap: wrap; gap: 5px; list-style: none; padding: 0; margin: 0 0 6px; }
+.message-attachments a { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); border-radius: 5px; padding: 3px 7px; color: var(--accent); overflow-wrap: anywhere; }
+.turn-process { color: var(--muted); font-size: 13px; margin-bottom: 8px; }
+.turn-process summary { cursor: pointer; }
+.turn-process ol { padding-inline-start: 1.5em; }
+.composer-actions { flex-wrap: wrap; }

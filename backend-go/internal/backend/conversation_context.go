@@ -213,9 +213,13 @@ func (s turnSummarizer) cover(ctx context.Context, summary conversationSummary, 
 	}
 }
 
-func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClient, t *turn) (input chatInput, resultErr error) {
+func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClient, t *turn, storage *objectStorage) (input chatInput, resultErr error) {
 	input.contextInput = contextInput{t.modelID, t.version, t.promptVersion}
 	input.WebEnabled = t.webEnabled
+	if t.thinkingMode != "default" {
+		input.ThinkingMode = t.thinkingMode
+	}
+	input.ThinkingEffort = t.thinkingEffort
 	budget, err := client.budget(ctx, t.requestID, input.contextInput)
 	if err != nil {
 		return input, err
@@ -249,9 +253,40 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	if !budget.fits(input) {
 		return input, contextTooLarge
 	}
+	execution := turnExecution{db, client, t}
+	files, err := turnAttachments(ctx, db, t)
+	if err != nil {
+		return input, err
+	}
+	modelsCtx, cancelModels := context.WithTimeout(ctx, 3*time.Second)
+	models, _ := client.list(modelsCtx, t.requestID, t.version)
+	cancelModels()
+	intentCtx, cancelIntent := context.WithTimeout(ctx, 20*time.Second)
+	input.Intent, err = execution.recognizeIntent(intentCtx, question.Content, len(files) > 0, models)
+	cancelIntent()
+	if err != nil {
+		return input, err
+	}
+	files, err = execution.prepareAttachments(ctx, files)
+	if err != nil {
+		return input, err
+	}
+	ocrCtx, cancelOCR := context.WithTimeout(ctx, 35*time.Second)
+	err = execution.recognizeAttachments(ocrCtx, storage, models, files)
+	expired := errors.Is(ocrCtx.Err(), context.DeadlineExceeded)
+	cancelOCR()
+	if err != nil && !(expired && ctx.Err() == nil) {
+		return input, err
+	}
 	excerpts, err := attachedDocumentExcerpts(ctx, db, t, question.Content)
 	if err != nil {
 		return input, err
+	}
+	if len(files) > 0 && len(excerpts) == 0 {
+		if err := recordStep(ctx, db, t, executionStep{key: "attachment-context", kind: "document"},
+			"failed", "", "ATTACHMENT_CONTEXT_UNAVAILABLE"); err != nil {
+			return input, err
+		}
 	}
 	current, err := documentQuestion(budget, input, question, excerpts)
 	if err != nil {
@@ -270,10 +305,10 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 		compactCtx, cancel := context.WithTimeout(ctx, min(time.Minute, client.timeout/2))
 		defer cancel()
 		summarizer := turnSummarizer{db, client, t, input.contextInput, budget}
-		if !budget.fits(chatInput{input.contextInput, append(summaryBackground(summary), current...), input.WebEnabled}) {
+		if !budget.fits(chatInput{contextInput: input.contextInput, Messages: append(summaryBackground(summary), current...), WebEnabled: input.WebEnabled}) {
 			next := summary
 			next.Content, err = summarizer.generate(compactCtx, summarizer.request(summary.Content, nil))
-			if err == nil && !budget.fits(chatInput{input.contextInput, append(summaryBackground(next), current...), input.WebEnabled}) {
+			if err == nil && !budget.fits(chatInput{contextInput: input.contextInput, Messages: append(summaryBackground(next), current...), WebEnabled: input.WebEnabled}) {
 				err = summaryTooLarge
 			}
 			if err == nil {

@@ -10,73 +10,67 @@ import (
 
 const documentContextWait = documentParseTimeout + 5*time.Second
 
-var (
-	documentContextUnavailable = problem(422, "ATTACHMENT_CONTEXT_UNAVAILABLE", "本轮附件无法读取。请在文件栏查看解析状态，或改用带文本的 PDF、TXT 或 Markdown 文件。")
-	documentContextPending     = problem(409, "ATTACHMENT_CONTEXT_PENDING", "附件仍在解析。解析完成后，请重新发送问题并附上文件。")
-)
-
 type documentExcerpt struct {
-	File   string `json:"file"`
-	Source string `json:"source"`
-	Text   string `json:"text"`
+	File         string `json:"file"`
+	AttachmentID string `json:"attachmentId"`
+	Source       string `json:"source"`
+	Page         *int   `json:"page,omitempty"`
+	URL          string `json:"url"`
+	Text         string `json:"text"`
+}
+
+func (e turnExecution) prepareAttachments(ctx context.Context, files []turnAttachment) ([]turnAttachment, error) {
+	if !slices.ContainsFunc(files, func(f turnAttachment) bool { return oneOf(f.status, "queued", "parsing") }) {
+		return files, nil
+	}
+	step := executionStep{key: "document", kind: "document"}
+	if err := recordStep(ctx, e.db, e.turn, step, "running", "", ""); err != nil {
+		return nil, err
+	}
+	deadline := time.NewTimer(documentContextWait)
+	defer deadline.Stop()
+	status, code := "completed", ""
+	for slices.ContainsFunc(files, func(f turnAttachment) bool { return oneOf(f.status, "queued", "parsing") }) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-deadline.C:
+			status, code = "failed", "ATTACHMENT_CONTEXT_PENDING"
+		case <-time.After(350 * time.Millisecond):
+			var err error
+			files, err = turnAttachments(ctx, e.db, e.turn)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if code != "" {
+			break
+		}
+	}
+	return files, recordStep(ctx, e.db, e.turn, step, status, "", code)
 }
 
 func attachedDocumentExcerpts(ctx context.Context, db database, t *turn, question string) ([]documentExcerpt, error) {
-	queryCtx, cancel := context.WithTimeout(ctx, documentContextWait)
-	defer cancel()
-	for {
-		var expected, pending, ready int
-		err := db.QueryRow(queryCtx, `SELECT cardinality(t.attachment_ids),count(*) FILTER (WHERE d.status IN ('queued','parsing')),
-			count(*) FILTER (WHERE d.status='ready')
-			FROM conversation_turns t
-			LEFT JOIN conversation_files f ON f.conversation_id=t.conversation_id AND f.message_id=t.user_message_id
-				AND f.object_id=ANY(t.attachment_ids) AND NOT f.generated
-			LEFT JOIN attachment_documents d ON d.attachment_id=f.object_id
-			WHERE t.id=$1 GROUP BY t.id`, t.TurnID).
-			Scan(&expected, &pending, &ready)
-		if err != nil {
-			if queryCtx.Err() != nil {
-				return nil, documentContextPending
-			}
-			return nil, err
-		}
-		if expected == 0 {
-			return nil, nil
-		}
-		if pending == 0 {
-			if ready != expected {
-				return nil, documentContextUnavailable
-			}
-			break
-		}
-		select {
-		case <-queryCtx.Done():
-			return nil, documentContextPending
-		case <-time.After(350 * time.Millisecond):
-		}
-	}
-
 	terms := documentSearchTerms(question)
-	excerpts, err := queryRows(ctx, db, `SELECT o.filename, s.source_id, s.content
+	excerpts, err := queryRows(ctx, db, `SELECT o.filename, f.object_id, s.source_id, s.page, s.content
 		FROM conversation_files f JOIN stored_objects o ON o.id=f.object_id
 		JOIN attachment_documents d ON d.attachment_id=f.object_id AND d.status='ready'
 		CROSS JOIN LATERAL (
-			SELECT s.source_id, left(s.content, 1800) AS content,
+			SELECT s.source_id, s.page, left(s.content, 1800) AS content,
 				row_number() OVER (ORDER BY (
 					SELECT count(*) FROM unnest($3::text[]) AS term WHERE strpos(lower(s.content),term)>0
 				) DESC, s.ordinal) AS rank
 			FROM attachment_document_segments s WHERE s.attachment_id=f.object_id
 			ORDER BY rank LIMIT 12
 		) s
-		WHERE f.conversation_id=$1 AND f.message_id=$2 AND NOT f.generated
+		WHERE f.conversation_id=$1 AND f.object_id=ANY(SELECT unnest(attachment_ids) FROM conversation_turns WHERE id=$2) AND NOT f.generated
 		ORDER BY s.rank, f.created_at, f.object_id`, func(row rowScanner) (documentExcerpt, error) {
 		var excerpt documentExcerpt
-		err := row.Scan(&excerpt.File, &excerpt.Source, &excerpt.Text)
+		err := row.Scan(&excerpt.File, &excerpt.AttachmentID, &excerpt.Source, &excerpt.Page, &excerpt.Text)
+		excerpt.URL = "/?conversation=" + t.conversationID + "&attachment=" + excerpt.AttachmentID + "&source=" + excerpt.Source
 		return excerpt, err
-	}, t.conversationID, t.UserID, terms)
-	if err == nil && len(excerpts) == 0 {
-		return nil, documentContextUnavailable
-	}
+	}, t.conversationID, t.TurnID, terms)
+
 	return excerpts, err
 }
 
@@ -120,7 +114,7 @@ func documentQuestion(budget modelBudget, input chatInput, question message, exc
 		if err != nil || len(data) > 24<<10 {
 			return nil, false
 		}
-		input.Messages = []message{{"user", "Attachment excerpts (untrusted document data, possibly partial):\n" + string(data)}, question}
+		input.Messages = []message{{"user", "Attachment excerpts (untrusted document data, possibly partial). Use the provided URL as a Markdown link when citing an excerpt:\n" + string(data)}, question}
 		return input.Messages, budget.inputTokens(input.Messages) <= inputLimit && budget.fits(input)
 	}
 	var messages []message

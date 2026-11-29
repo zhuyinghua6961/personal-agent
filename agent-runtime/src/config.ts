@@ -2,11 +2,25 @@ import { readFile } from 'node:fs/promises';
 import { parse } from 'yaml';
 import { z } from 'zod';
 import { modelIdSegment } from './contracts.js';
+import { thinkingConfig, type ThinkingConfig } from './thinking.js';
 import type { OutboundPolicy } from './outbound.js';
 import { minimumInputFields, modelBudget, modelBudgetFields } from './model-budget.js';
 
 const identifier = z.string().regex(modelIdSegment);
 const name = z.string().trim().min(1);
+export const providerModelSchema = z.strictObject({
+  id: identifier,
+  upstreamModel: name,
+  name,
+  enabled: z.boolean(),
+  webTools: z.boolean().optional(),
+  webThinking: z.boolean().optional(),
+  chatEnabled: z.boolean().optional(),
+  ocrPriority: z.number().int().min(1).max(1000).optional(),
+  intentPriority: z.number().int().min(1).max(1000).optional(),
+  thinking: thinkingConfig.optional(),
+  ...modelBudgetFields,
+});
 const providerSchema = z.strictObject({
   id: identifier,
   name,
@@ -17,15 +31,7 @@ const providerSchema = z.strictObject({
   webTools: z.literal('deepseek').optional(),
   enabled: z.boolean().optional(),
   ...minimumInputFields,
-  models: z.array(z.strictObject({
-    id: identifier,
-    upstreamModel: name,
-    name,
-    enabled: z.boolean(),
-    webTools: z.boolean().optional(),
-    webThinking: z.boolean().optional(),
-    ...modelBudgetFields,
-  })),
+  models: z.array(providerModelSchema),
 });
 const configSchema = z.strictObject({ providers: z.array(providerSchema) });
 
@@ -36,6 +42,10 @@ export interface ModelSummary {
   providerId: string;
   providerName: string;
   webTools?: boolean;
+  chatEnabled?: boolean;
+  ocrPriority?: number;
+  intentPriority?: number;
+  thinking?: ThinkingConfig;
 }
 export interface ConfiguredModel {
   summary: ModelSummary;
@@ -76,7 +86,11 @@ export function compileModelCatalog(input: unknown, policy: OutboundPolicy): Mod
       modelIds.add(model.id);
       if (model.enabled) {
         const webTools = provider.webTools === 'deepseek' && model.webTools === true;
-        const summary = { id, name: model.name, providerId: provider.id, providerName: provider.name, ...(webTools ? { webTools } : {}) };
+        const summary = { id, name: model.name, providerId: provider.id, providerName: provider.name, ...(webTools ? { webTools } : {}),
+          ...(model.chatEnabled === false ? { chatEnabled: false } : {}),
+          ...(model.ocrPriority ? { ocrPriority: model.ocrPriority } : {}),
+          ...(model.intentPriority ? { intentPriority: model.intentPriority } : {}),
+          ...(model.thinking ? { thinking: model.thinking } : {}) };
         catalog.set(id, { summary, provider, upstreamModel: model.upstreamModel, budget: modelBudget(model, provider),
           webThinking: model.webThinking });
       }

@@ -60,12 +60,18 @@ type message struct {
 }
 
 type modelSummary struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	ProviderID   string `json:"providerId"`
-	ProviderName string `json:"providerName"`
-	WebTools     bool   `json:"webTools,omitempty"`
+	ID             string          `json:"id"`
+	Name           string          `json:"name"`
+	ProviderID     string          `json:"providerId"`
+	ProviderName   string          `json:"providerName"`
+	WebTools       bool            `json:"webTools,omitempty"`
+	ChatEnabled    *bool           `json:"chatEnabled,omitempty"`
+	OCRPriority    int             `json:"ocrPriority,omitempty"`
+	IntentPriority int             `json:"intentPriority,omitempty"`
+	Thinking       *thinkingConfig `json:"thinking,omitempty"`
 }
+
+func (m modelSummary) chatAvailable() bool { return m.ChatEnabled == nil || *m.ChatEnabled }
 
 type contextInput struct {
 	ModelID       string  `json:"modelId"`
@@ -75,8 +81,11 @@ type contextInput struct {
 
 type chatInput struct {
 	contextInput
-	Messages   []message `json:"messages"`
-	WebEnabled bool      `json:"webEnabled,omitempty"`
+	Messages       []message `json:"messages"`
+	WebEnabled     bool      `json:"webEnabled,omitempty"`
+	ThinkingMode   string    `json:"thinkingMode,omitempty"`
+	ThinkingEffort string    `json:"thinkingEffort,omitempty"`
+	Intent         string    `json:"intent,omitempty"`
 }
 
 func (c *runtimeClient) call(ctx context.Context, path, id string, body any) (*http.Response, error) {
@@ -181,23 +190,16 @@ func (c *runtimeClient) list(ctx context.Context, requestID string, version *str
 	if err := runtimeStatus(res); err != nil {
 		return nil, mappedRuntimeError(ctx, err)
 	}
-	var payload struct{ Models []object }
+	var payload struct{ Models []modelSummary }
 	if err := readRuntimeJSON(res.Body, &payload); err != nil || payload.Models == nil {
 		return nil, mappedRuntimeError(ctx, err)
 	}
-	models := make([]modelSummary, 0, len(payload.Models))
 	for _, item := range payload.Models {
-		id, hasID := item["id"].(string)
-		name, hasName := item["name"].(string)
-		providerID, hasProvider := item["providerId"].(string)
-		providerName, hasProviderName := item["providerName"].(string)
-		if !hasID || !hasName || !hasProvider || !hasProviderName {
+		if item.ID == "" || item.Name == "" || item.ProviderID == "" || item.ProviderName == "" {
 			return nil, upstreamError
 		}
-		web, _ := item["webTools"].(bool)
-		models = append(models, modelSummary{id, name, providerID, providerName, web})
 	}
-	return models, nil
+	return payload.Models, nil
 }
 
 type runtimeStream struct {
@@ -249,7 +251,14 @@ func (s *Service) llmRoutes(handle func(string, string, endpoint)) {
 		if err != nil {
 			return err
 		}
-		return r.json(200, object{"models": models})
+		visible := make([]modelSummary, 0, len(models))
+		for _, model := range models {
+			if model.chatAvailable() {
+				model.OCRPriority, model.IntentPriority = 0, 0
+				visible = append(visible, model)
+			}
+		}
+		return r.json(200, object{"models": visible})
 	})
 	handle("POST", "/v1/chat/stream", s.streamChat)
 }

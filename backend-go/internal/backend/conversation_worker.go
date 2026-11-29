@@ -27,9 +27,9 @@ func nextTurn(ctx context.Context, tx pgx.Tx, expired bool) (*turn, error) {
 	var t turn
 	var promptVersion *string
 	err := tx.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.conversation_id,c.account_id,
-		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.web_enabled FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
+		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.web_enabled,t.thinking_mode,t.thinking_effort,t.retry_of FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
 		`+filter+" LIMIT 1 FOR UPDATE OF t SKIP LOCKED").
-		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.webEnabled)
+		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.webEnabled, &t.thinkingMode, &t.thinkingEffort, &t.retryOf)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -72,6 +72,14 @@ func claimTurn(ctx context.Context, db *pgxpool.Pool, lease time.Duration) (clai
 			return claimed, err
 		}
 		claimed.turn = t
+		if err := writeStep(ctx, tx, t, executionStep{key: "queue", kind: "queue"}, "completed", "", ""); err != nil {
+			return claimed, err
+		}
+		if t.retryOf != nil {
+			if err := writeStep(ctx, tx, t, executionStep{key: "retry", kind: "retry"}, "completed", *t.retryOf, ""); err != nil {
+				return claimed, err
+			}
+		}
 		return claimed, appendEvent(ctx, tx, t.accountID, "turn.started", t.event())
 	})
 }
@@ -91,6 +99,10 @@ func appendDelta(ctx context.Context, db *pgxpool.Pool, t *turn, delta string) (
 		if err != nil || !active {
 			return false, err
 		}
+		if _, err := tx.Exec(ctx, `UPDATE conversation_turn_steps SET status='completed',finished_at=clock_timestamp()
+            WHERE turn_id=$1 AND step_key='reasoning' AND status='running'`, t.TurnID); err != nil {
+			return false, err
+		}
 		if _, err := tx.Exec(ctx, "UPDATE conversation_messages SET content=content||$2 WHERE id=$1", t.AssistantID, delta); err != nil {
 			return false, err
 		}
@@ -101,6 +113,9 @@ func appendDelta(ctx context.Context, db *pgxpool.Pool, t *turn, delta string) (
 }
 
 func finishLocked(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) error {
+	if err := closeTurnSteps(ctx, tx, t, failure); err != nil {
+		return err
+	}
 	status := "completed"
 	var code, detail *string
 	if failure != nil {
@@ -116,6 +131,11 @@ func finishLocked(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) er
 	}
 	payload := t.event()
 	payload["updatedAt"] = at
+	var steps json.RawMessage
+	if err := tx.QueryRow(ctx, `SELECT `+turnStepsJSON+` FROM conversation_turns t WHERE t.id=$1`, t.TurnID).Scan(&steps); err != nil {
+		return err
+	}
+	payload["steps"] = steps
 	if failure != nil {
 		payload["error"] = failure
 	}
@@ -142,10 +162,10 @@ func scanSSELine(data []byte, eof bool) (int, []byte, error) {
 }
 
 func readDeltas(body io.Reader, yield func(string) error) error {
-	return readTurnStream(body, yield, nil)
+	return readTurnStream(body, yield, nil, nil)
 }
 
-func readTurnStream(body io.Reader, yield func(string) error, web func(object) error) error {
+func readTurnStream(body io.Reader, yield func(string) error, web, reasoning func(object) error) error {
 	const maxFrame = 1 << 20
 	scanner := bufio.NewScanner(body)
 	scanner.Split(scanSSELine)
@@ -190,8 +210,15 @@ func readTurnStream(body io.Reader, yield func(string) error, web func(object) e
 			if event == "error" && payload["code"] == "INPUT_TOO_SHORT" {
 				return inputTooShort
 			}
-			if event == "web" && web != nil {
-				if err := web(payload); err != nil {
+			var handler func(object) error
+			switch event {
+			case "web":
+				handler = web
+			case "reasoning":
+				handler = reasoning
+			}
+			if handler != nil {
+				if err := handler(payload); err != nil {
 					return err
 				}
 				event, data, size = "", nil, 0
@@ -210,7 +237,7 @@ func readTurnStream(body io.Reader, yield func(string) error, web func(object) e
 	return upstreamError
 }
 
-func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeClient, t *turn) error {
+func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeClient, storage *objectStorage, t *turn) error {
 	ctx, cancel := context.WithTimeout(shutdown, client.timeout)
 	defer cancel()
 	type result struct {
@@ -222,10 +249,14 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 	go func() {
 		defer close(ended)
 		defer close(stream)
-		input, err := buildTurnContext(ctx, db, client, t)
+		input, err := buildTurnContext(ctx, db, client, t, storage)
 		if err == nil {
 			var body io.ReadCloser
-			body, err = client.stream(ctx, t.requestID, input)
+			provider, _, _ := strings.Cut(t.modelID, "/")
+			err = recordStep(ctx, db, t, executionStep{"model", "model", provider, t.modelID}, "running", "", "")
+			if err == nil {
+				body, err = client.stream(ctx, t.requestID, input)
+			}
 			if err == nil {
 				defer body.Close()
 				err = readTurnStream(body, func(text string) error {
@@ -240,6 +271,12 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 					}
 				}, func(web object) error {
 					return persistWebEvent(ctx, db, t, web)
+				}, func(reasoning object) error {
+					summary := strings.ReplaceAll(textValue(reasoning["summary"]), "\x00", "")
+					if !validText(summary, 600) {
+						summary = ""
+					}
+					return recordStep(ctx, db, t, executionStep{"reasoning", "reasoning", provider, t.modelID}, "running", summary, "")
 				})
 			}
 		}
@@ -345,6 +382,29 @@ func persistWebEvent(ctx context.Context, db *pgxpool.Pool, t *turn, web object)
 		if _, err = tx.Exec(ctx, "UPDATE conversation_messages SET web=$2 WHERE id=$1", t.AssistantID, web); err != nil {
 			return zero, err
 		}
+		provider, _, _ := strings.Cut(t.modelID, "/")
+		calls, _ := web["calls"].([]any)
+		for _, raw := range calls {
+			call, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			id, action, status := textValue(call["id"]), textValue(call["action"]), textValue(call["status"])
+			if !validText(id, 200) || !oneOf(action, "search", "read_link", "open_page", "find_in_page") ||
+				!oneOf(status, "running", "completed", "failed") {
+				continue
+			}
+			kind, code := "web_fetch", ""
+			if action == "search" {
+				kind = "web_search"
+			}
+			if status == "failed" {
+				code = "WEB_TOOL_FAILED"
+			}
+			if err := writeStep(ctx, tx, t, executionStep{"web:" + id, kind, provider, t.modelID}, status, "", code); err != nil {
+				return zero, err
+			}
+		}
 		payload := t.event()
 		payload["web"] = web
 		return zero, appendEvent(ctx, tx, t.accountID, "message.web", payload)
@@ -363,6 +423,10 @@ func RunConversationWorker(ctx context.Context, db *pgxpool.Pool) error {
 	if _, err := db.Exec(ctx, "SELECT 1 FROM conversation_turns LIMIT 0"); err != nil {
 		return err
 	}
+	storage, err := newObjectStorage()
+	if err != nil {
+		return err
+	}
 	log.Print("Conversation worker started")
 	titleDone := make(chan struct{})
 	go func() {
@@ -378,7 +442,7 @@ func RunConversationWorker(ctx context.Context, db *pgxpool.Pool) error {
 			continue
 		}
 		if err == nil && claimed.turn != nil {
-			err = generateTurn(ctx, db, client, claimed.turn)
+			err = generateTurn(ctx, db, client, storage, claimed.turn)
 			if err == nil {
 				continue
 			}

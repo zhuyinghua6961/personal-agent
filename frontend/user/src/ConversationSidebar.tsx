@@ -12,8 +12,8 @@ function fileSize(size: number) {
   return size < 1024 ** 2 ? `${(size / 1024).toFixed(1)} KiB` : `${(size / 1024 ** 2).toFixed(1)} MiB`;
 }
 
-function ConversationFiles({ conversationId, api, active, target, turnCount, locate }: {
-  conversationId: string; api: Api; active: boolean; target?: DocumentLocation; turnCount?: number; locate: (id: string) => void;
+function ConversationFiles({ conversationId, api, active, target, messageRevision, locate }: {
+  conversationId: string; api: Api; active: boolean; target?: DocumentLocation; messageRevision?: string; locate: (id: string) => void;
 }) {
   const [files, setFiles] = useState<ConversationFile[]>([]);
   const [loading, setLoading] = useState(true);
@@ -22,14 +22,15 @@ function ConversationFiles({ conversationId, api, active, target, turnCount, loc
   const [preview, setPreview] = useState(target?.attachment ?? '');
   const [source, setSource] = useState(target?.source);
   const [previewFailed, setPreviewFailed] = useState(false);
-  const pending = useRef<AbortController | null>(null);
-  const previousCount = useRef(turnCount);
+  const pending = useRef<{ controller: AbortController; manual: boolean } | null>(null);
+  const previousCount = useRef(messageRevision);
   const root = '/v1/conversations/' + conversationId + '/files';
 
   async function load(manual = true) {
-    pending.current?.abort();
+    if (!manual && pending.current?.manual) return;
+    pending.current?.controller.abort();
     const controller = new AbortController();
-    pending.current = controller;
+    pending.current = { controller, manual };
     if (manual) {
       setLoading(true);
       setError('');
@@ -40,21 +41,22 @@ function ConversationFiles({ conversationId, api, active, target, turnCount, loc
     } catch {
       if (manual && !controller.signal.aborted) setError('无法加载文件列表，请重试。');
     } finally {
+      if (pending.current?.controller === controller) pending.current = null;
       if (manual && !controller.signal.aborted) setLoading(false);
     }
   }
 
   useEffect(() => {
     void load();
-    return () => pending.current?.abort();
+    return () => pending.current?.controller.abort();
   }, [api, root, active]);
 
   useEffect(() => {
-    if (previousCount.current !== undefined && turnCount !== undefined && turnCount !== previousCount.current) {
+    if (previousCount.current !== undefined && messageRevision !== undefined && previousCount.current !== messageRevision) {
       void load(false);
     }
-    previousCount.current = turnCount;
-  }, [turnCount]);
+    previousCount.current = messageRevision;
+  }, [messageRevision]);
 
   const waiting = files.some(({ document }) => document?.status === 'queued' || document?.status === 'parsing');
   useEffect(() => {
@@ -72,7 +74,7 @@ function ConversationFiles({ conversationId, api, active, target, turnCount, loc
   }, [active, api, root, busy, loading, waiting]);
 
   async function mutate(action: () => Promise<void>) {
-    pending.current?.abort();
+    pending.current?.controller.abort();
     setBusy(true);
     setError('');
     try {
@@ -130,7 +132,7 @@ function ConversationFiles({ conversationId, api, active, target, turnCount, loc
         {preview === id && document?.status === 'ready' &&
           <DocumentPreview api={api} path={root + '/' + id + '/document/segments'} document={document}
             name={name} targetedSource={source} conversation={conversationId} attachment={id} />}
-        {preview === id && !document && imageTypes.has(contentType) &&
+        {preview === id && !source && imageTypes.has(contentType) &&
           (previewFailed ? <p className="error" role="alert">无法预览此图片。</p> :
           <img className="attachment-preview" src={root + '/' + id + '?inline=1'} alt={name}
             onError={() => setPreviewFailed(true)} />)}
@@ -185,7 +187,10 @@ export function ConversationSidebar({ selected, api, messages, error, close, loc
     </div>
     <div id="sidebar-files" className="sidebar-content" role="tabpanel" aria-labelledby="sidebar-tab-files" hidden={tab !== 'files'}>
       {selected ? <ConversationFiles key={selected} conversationId={selected} api={api} active={!hidden && tab === 'files'}
-        turnCount={questions?.length} locate={locate}
+        messageRevision={messages?.flatMap(({ attachments, steps }) => [
+          ...(attachments?.map(({ id }) => id) ?? []),
+          ...(steps?.filter(({ kind, status }) => kind === 'ocr' && status === 'completed').map(({ id }) => id) ?? []),
+        ]).join(',')} locate={locate}
         target={documentTarget?.conversation === selected ? documentTarget : undefined} /> :
         <p className="muted">请选择一个对话。</p>}
     </div>

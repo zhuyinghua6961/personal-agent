@@ -6,7 +6,8 @@ import { z } from 'zod';
 import type { RuntimeOptions } from '../../app.js';
 import { modelId, modelIdSegment, errorResponse } from '../../contracts.js';
 import { listProviderModels } from './directory.js';
-import { minimumInputFields, modelBudgetFields } from '../../model-budget.js';
+import { minimumInputFields } from '../../model-budget.js';
+import { providerModelSchema } from '../../config.js';
 
 const storedProvider = z.strictObject({
   id: z.string().regex(modelIdSegment),
@@ -18,15 +19,7 @@ const storedProvider = z.strictObject({
   enabled: z.boolean().optional(),
   credentialRef: z.string().min(1).optional(),
   ...minimumInputFields,
-  models: z.array(z.strictObject({
-    id: z.string().regex(modelIdSegment),
-    name: z.string().min(1),
-    upstreamModel: z.string().min(1),
-    enabled: z.boolean(),
-    webTools: z.boolean().optional(),
-    webThinking: z.boolean().optional(),
-    ...modelBudgetFields,
-  })),
+  models: z.array(providerModelSchema),
 });
 const storedVersion = z.strictObject({ versionId: z.string(), providers: z.array(storedProvider) });
 const testRequest = z.strictObject({ provider: storedProvider, modelId });

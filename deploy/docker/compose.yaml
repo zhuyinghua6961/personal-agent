@@ -160,7 +160,7 @@ services:
     command: ["/usr/local/bin/conversation-worker"]
     restart: unless-stopped
     environment:
-      <<: [*database-env, *runtime-client-env]
+      <<: [*database-env, *runtime-client-env, *minio-app-env]
       NODE_ENV: production
     volumes:
       - *internal-ca

@@ -1,0 +1,194 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright';
+import { api, clearLoginLimits, login } from './app-login-fixture.mjs';
+import { localConfig } from './local-config.mjs';
+
+const target = localConfig('auth-test');
+const { user, mock } = target.origins;
+const browser = await chromium.launch({ executablePath: process.env.LOCAL_BROWSER_EXECUTABLE || undefined });
+const session = (width = 1310) => browser.newContext({ viewport: { width, height: 850 }, ignoreHTTPSErrors: true });
+const root = '/v1/admin/model-config';
+const traces = '/v1/admin/conversation-traces';
+const conversations = '/v1/conversations';
+
+try {
+  clearLoginLimits(target);
+  const owner = await session(), operator = await session(), writer = await session(), phone = await session(375);
+  const page = await writer.newPage(), mobile = await phone.newPage(), admin = await owner.newPage();
+  await login(admin, target, 'owner', { entry: '/conversation-traces', destination: '/conversation-traces' });
+  await login(await operator.newPage(), target, 'operator', { entry: '/models', destination: '/models' });
+  await login(page, target, 'user');
+  await login(mobile, target, 'user');
+  const json = async (context, url, options) => (await api(context, user, url, options)).json();
+  const baseline = await json(owner, root);
+  let { draft, activeVersionId } = baseline;
+  const clean = (items) => items.map(({ hasApiKey: _, ...item }) => item);
+  const publish = async (providers) => {
+    draft = await json(owner, root + '/draft', { method: 'PUT', data: { revision: draft.revision, providers: clean(providers) } });
+    const version = await json(owner, root + '/publish', {
+      method: 'POST', status: 201, data: { revision: draft.revision, expectedActiveVersionId: activeVersionId, reason: 'Agent execution fixture' },
+    });
+    activeVersionId = version.versionId;
+  };
+  const candidate = (id, priority) => ({ id, name: id, upstreamModel: 'execution-' + id, enabled: true, chatEnabled: false,
+    ocrPriority: priority, intentPriority: priority });
+  const chat = { id: 'execution', name: '执行验收', upstreamModel: 'execution-chat', enabled: true, webTools: true,
+    thinking: { protocol: 'deepseek', modes: ['enabled', 'disabled'], efforts: ['high', 'max'] } };
+  const config = (bad, good) => baseline.activeConfig.providers.map((provider) => ({
+    ...provider, models: [...provider.models,
+      ...(provider.id === 'mock-a' ? [chat, { ...chat, id: 'execution-fail', upstreamModel: 'execution-fail' }, ...(bad ? [candidate('bad', 1)] : [])] : []),
+      ...(provider.id === 'mock-b' && good ? [candidate('good', 2)] : [])],
+  }));
+  const pdf = await readFile(new URL('./fixtures/documents/scan.pdf', import.meta.url));
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jfQAAAABJRU5ErkJggg==', 'base64');
+  const attach = async (name, mimeType, buffer) => {
+    const response = await writer.request.post(user + '/v1/attachments/drafts', {
+      headers: { Origin: user, 'Idempotency-Key': randomUUID() }, multipart: { file: { name, mimeType, buffer } },
+    });
+    assert.equal(response.status(), 201, await response.text());
+    return (await response.json()).id;
+  };
+  const ask = (content, fields = {}, status = 202) => json(writer, conversations, {
+    method: 'POST', status, headers: { 'Idempotency-Key': randomUUID() },
+    data: { content, modelId: 'mock-a/execution', ...fields },
+  });
+  const detail = (context, id, status = 200) => json(context, conversations + '/' + id, { status });
+  async function finish(turn, status = 'completed') {
+    for (let i = 0; i < 160; i++) {
+      const result = await detail(writer, turn.id);
+      const answer = result.messages.find(({ id }) => id === turn.assistantMessageId);
+      if (answer?.status === 'failed' || answer?.status === 'completed') {
+        assert.equal(answer.status, status, JSON.stringify(answer.error));
+        assert.equal(answer.steps.length, new Set(answer.steps.map(({ id }) => id)).size);
+        return { answer, query: result.messages[0] };
+      }
+      await delay(150);
+    }
+    assert.fail('Turn did not finish');
+  }
+  const log = async () => (await fetch(mock + '/execution-calls', { headers: { Authorization: 'Bearer local-mock-key' } })).json();
+  try {
+    await publish(config(true, true));
+    const options = page.getByRole('combobox', { name: '模型' });
+    await page.getByRole('button', { name: '刷新模型目录' }).click();
+    await options.selectOption('mock-a/execution');
+    await page.getByRole('combobox', { name: '本轮思考' }).selectOption('enabled');
+    await page.getByRole('combobox', { name: '推理强度' }).selectOption('max');
+    await options.selectOption('mock-b/chat');
+    assert.equal(await page.getByRole('combobox', { name: '本轮思考' }).count(), 0);
+    await options.selectOption('mock-a/execution');
+    assert.equal(await page.getByRole('combobox', { name: '本轮思考' }).inputValue(), 'default');
+    assert.ok(!(await json(writer, '/v1/models')).models.some(({ id }) => /\/(?:bad|good)$/.test(id)));
+    assert.equal((await ask('invalid effort', { thinkingMode: 'disabled', thinkingEffort: 'max' }, 422)).error.code, 'THINKING_UNAVAILABLE');
+    const file = await attach('扫描件验收.pdf', 'application/pdf', pdf);
+    const turn = await ask('读取扫描件 ' + randomUUID(), { attachmentIds: [file], thinkingMode: 'enabled', thinkingEffort: 'max' });
+    await page.goto(user + '/?conversation=' + turn.id + '&attachment=' + file);
+    await mobile.getByRole('button', { name: '会话列表' }).click();
+    const conversation = (await detail(writer, turn.id)).conversation;
+    await mobile.getByRole('button', { name: conversation.title, exact: true }).click();
+    await mobile.getByRole('heading', { name: '文件性质' }).waitFor();
+    await mobile.getByText('正在回答', { exact: true }).waitFor();
+    await mobile.reload();
+    await mobile.getByRole('button', { name: '会话列表' }).click();
+    await mobile.getByRole('button', { name: conversation.title, exact: true }).click();
+    const { answer, query } = await finish(turn);
+    assert.equal(query.attachments[0].name, '扫描件验收.pdf');
+    for (const kind of ['intent', 'ocr']) {
+      assert.deepEqual(answer.steps.filter((step) => step.kind === kind).map(({ status }) => status), ['failed', 'completed']);
+    }
+    assert.equal(answer.steps.filter(({ kind }) => kind === 'fallback').length, 2);
+    assert.ok(answer.steps.some(({ kind, summary }) => kind === 'reasoning' && summary.includes('核对')));
+    assert.doesNotMatch(JSON.stringify(answer.steps), /mock-private-reasoning|local-mock-key/);
+    assert.match(answer.content, /source=p1-1/);
+    const segment = await json(writer, conversations + '/' + turn.id + '/files/' + file + '/document/segments/p1-1');
+    assert.equal(segment.segment.page, 1);
+    assert.match(segment.segment.text, /Harbor OCR checkpoint/);
+    const answerNode = mobile.locator('.assistant');
+    assert.equal(await answerNode.locator('h2').count(), 2);
+    assert.equal(await answerNode.locator('strong').count(), 4);
+    assert.equal(await answerNode.locator('ul li').count(), 3);
+    assert.equal(await answerNode.locator('table tbody tr').count(), 1);
+    assert.equal(await answerNode.getByRole('link', { name: '无效协议' }).count(), 0);
+    assert.equal(await answerNode.getByText('hidden-script').count(), 0);
+    for (const sel of ['.markdown-scroll', 'pre']) {
+      assert.ok(await answerNode.locator(sel).evaluate((el) => el.scrollWidth > el.clientWidth && el.getBoundingClientRect().right <= innerWidth));
+    }
+    assert.equal(await mobile.getByRole('link', { name: '扫描件验收.pdf' }).count(), 1);
+    await answerNode.getByText('执行过程', { exact: true }).click();
+    assert.equal(await answerNode.getByText(/OCR · 已完成/).count(), 1);
+    const desktopSnapshot = await detail(writer, turn.id);
+    const phoneSnapshot = await detail(phone, turn.id);
+    assert.deepEqual(phoneSnapshot.messages, desktopSnapshot.messages);
+
+    await api(operator, user, traces, { status: 403 });
+    await api(writer, user, traces, { status: 403 });
+    await detail(owner, turn.id, 404);
+    await json(owner, traces + '?conversationId=' + turn.id + '&status=completed').then(({ items }) => assert.equal(items[0].id, turn.turnId));
+    const trace = await json(owner, traces + '/' + turn.turnId);
+    assert.equal(trace.query, query.content);
+    assert.equal(trace.answer, answer.content);
+    assert.deepEqual(trace.steps, answer.steps);
+    await api(operator, user, traces + '/' + turn.turnId, { status: 403 });
+    await json(owner, '/v1/admin/audit-events?action=conversation_trace.read&targetId=' + turn.turnId).then(({ items }) => assert.equal(items.length, 1));
+
+    for (const [prompt, mode, tool] of [
+      ['web-search', 'enabled', 'deepseek_web_search'],
+      ['请读 https://example.com/read', 'disabled', 'deepseek_read_url'],
+    ]) {
+      const web = await finish(await ask(prompt, { webEnabled: true, thinkingMode: mode }));
+      assert.match(web.answer.content, /联网回答/);
+      assert.ok((await log()).some(({ tools, thinking }) => tools?.length === 1 && tools[0] === tool && thinking.type === mode));
+    }
+    assert.ok((await log()).some(({ model, thinking, effort, tools }) =>
+      model === 'execution-chat' && !tools && thinking?.type === 'enabled' && effort === 'max'));
+    assert.ok((await log()).some(({ model, image }) => model === 'execution-good' && image));
+
+    await publish(config(false, true));
+    const first = await finish(await ask('图片问答 首选成功', { attachmentIds: [await attach('图片.png', 'image/png', png)] }));
+    assert.deepEqual(first.answer.steps.filter(({ kind }) => ['intent', 'ocr', 'fallback'].includes(kind))
+      .map(({ kind, status }) => [kind, status]), [['intent', 'completed'], ['ocr', 'completed']]);
+
+    const retryFile = await attach('重试图片.png', 'image/png', png);
+    const retryPrompt = '读取图片后问答失败';
+    const original = await ask(retryPrompt, { modelId: 'mock-a/execution-fail', attachmentIds: [retryFile] });
+    const before = await finish(original, 'failed');
+    assert.ok(before.answer.steps.some(({ kind, status }) => kind === 'ocr' && status === 'completed'));
+    const retryPath = conversations + '/' + original.id + '/turns';
+    const retryKey = randomUUID();
+    const submitRetry = () => json(writer, retryPath, { method: 'POST', status: 202, headers: { 'Idempotency-Key': retryKey },
+      data: { content: retryPrompt, modelId: 'mock-a/execution', attachmentIds: [retryFile], retryOf: original.turnId } });
+    const retried = await submitRetry();
+    assert.deepEqual(await submitRetry(), retried);
+    const retryResult = await finish({ ...retried, id: original.id });
+    assert.ok(retryResult.answer.steps.some(({ kind, summary }) => kind === 'retry' && summary === original.turnId));
+    assert.ok(!retryResult.answer.steps.some(({ kind }) => kind === 'ocr'));
+    assert.match(retryResult.answer.content, /source=l1-1/);
+    const retrySnapshot = await detail(writer, original.id);
+    assert.ok(retrySnapshot.messages.find(({ id }) => id === retried.userMessageId).attachments.some(({ id }) => id === retryFile));
+
+    await publish(config(true, false));
+    const failed = await finish(await ask('图片问答 全部失败', { attachmentIds: [await attach('图片失败.png', 'image/png', png)] }));
+    assert.deepEqual(failed.answer.steps.filter(({ kind }) => ['intent', 'ocr'].includes(kind))
+      .map(({ kind, status }) => [kind, status]), [['intent', 'failed'], ['ocr', 'failed']]);
+
+    await publish(config(false, false));
+    const missing = await finish(await ask('图片问答 未配置', { attachmentIds: [await attach('图片未配置.png', 'image/png', png)] }));
+    assert.ok(!missing.answer.steps.some(({ kind }) => ['intent', 'ocr'].includes(kind)));
+    await api(writer, user, conversations + '/' + turn.id + '/files/' + file, { method: 'DELETE', status: 204 });
+    assert.equal((await detail(writer, turn.id)).messages[0].attachments.length, 0);
+    await api(writer, user, conversations + '/' + turn.id + '/files/' + file + '/document/segments/p1-1', { status: 404 });
+    console.log('Passed desktop/mobile Markdown streaming, attachment visibility and deletion, OCR page citations, thinking parameters, auxiliary fallback, trace recovery and permissions.');
+  } finally {
+    if (activeVersionId !== baseline.activeVersionId) {
+      await json(owner, root + '/rollback', { method: 'POST', status: 201,
+        data: { targetVersionId: baseline.activeVersionId, expectedActiveVersionId: activeVersionId, reason: 'Restore agent execution fixture' } });
+    }
+    await json(owner, root + '/draft', { method: 'PUT',
+      data: { revision: draft.revision, providers: clean(baseline.draft.providers) } });
+  }
+} finally {
+  await browser.close();
+}

@@ -10,6 +10,7 @@ import SidePanel from '../components/SidePanel.vue';
 import { roleLabels, statusLabels } from './accounts/contracts';
 
 const actions: Record<string, string> = {
+  'conversation_trace.list': '查询对话轨迹', 'conversation_trace.read': '查看轮次轨迹',
   'account.update': '账号变更', 'account.invite': '创建邀请', 'model_config.publish': '发布模型配置',
   'account.invitation.cancelled': '取消待发送邀请', 'account.smtp.update': '更新发件邮箱', 'account.smtp.test': '测试发件邮箱',
   'model_config.rollback': '回滚模型配置', 'model_config.test': '测试模型',
