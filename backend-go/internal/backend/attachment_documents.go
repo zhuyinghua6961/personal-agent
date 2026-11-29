@@ -39,7 +39,7 @@ func scanAttachmentFile(row rowScanner) (storedFile, error) {
 	var doc attachmentDocument
 	var status, code *string
 	if err := row.Scan(&file.ID, &file.Name, &file.ContentType, &file.Size, &file.key,
-		&status, &code, &doc.PageCount, &doc.SegmentCount); err != nil {
+		&status, &code, &doc.PageCount, &doc.SegmentCount, &file.MessageID, &file.Generated); err != nil {
 		return file, err
 	}
 	doc.Kind = documentKind(file.Name, file.ContentType)
@@ -69,7 +69,7 @@ func documentFile(r *request, db database, lock bool) (storedFile, error) {
 	if !uuidPattern.MatchString(id) || !uuidPattern.MatchString(fileID) {
 		return storedFile{}, fileMissing
 	}
-	sql := `SELECT ` + storedFileColumns + "," + attachmentDocumentColumns + `
+	sql := `SELECT ` + storedFileColumns + "," + attachmentDocumentColumns + `,f.message_id,f.generated
 		FROM conversation_files f JOIN stored_objects o ON o.id=f.object_id
 		JOIN conversations c ON c.id=f.conversation_id
 		LEFT JOIN attachment_documents d ON d.attachment_id=f.object_id

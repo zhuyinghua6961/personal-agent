@@ -36,6 +36,8 @@ type providerModel struct {
 	ContextWindow *int   `json:"contextWindow,omitempty"`
 	OutputReserve *int   `json:"outputReserve,omitempty"`
 	Tokenizer     string `json:"tokenizer,omitempty"`
+	WebTools      *bool  `json:"webTools,omitempty"`
+	WebThinking   *bool  `json:"webThinking,omitempty"`
 	inputMinimum
 }
 
@@ -50,6 +52,7 @@ type provider struct {
 	Protocol      string          `json:"protocol"`
 	BaseURL       string          `json:"baseUrl"`
 	IncludeUsage  *bool           `json:"includeUsage,omitempty"`
+	WebTools      string          `json:"webTools,omitempty"`
 	Enabled       *bool           `json:"enabled,omitempty"`
 	Models        []providerModel `json:"models"`
 	CredentialRef string          `json:"credentialRef,omitempty"`
@@ -73,6 +76,9 @@ func (p provider) public() object {
 		"models": p.Models, "hasApiKey": p.CredentialRef != ""}
 	if p.IncludeUsage != nil {
 		body["includeUsage"] = *p.IncludeUsage
+	}
+	if p.WebTools != "" {
+		body["webTools"] = p.WebTools
 	}
 	if p.Enabled != nil {
 		body["enabled"] = *p.Enabled
@@ -153,7 +159,7 @@ func parseProviders(value any, fromYAML bool) ([]provider, []string, error) {
 	out := make([]provider, 0, len(raw))
 	keys := make([]string, 0, len(raw))
 	seen := map[string]bool{}
-	fields := []string{"id", "name", "protocol", "baseUrl", "models", "includeUsage", "enabled", "minimumInputTokens", "minimumInputScope"}
+	fields := []string{"id", "name", "protocol", "baseUrl", "models", "includeUsage", "enabled", "minimumInputTokens", "minimumInputScope", "webTools"}
 	if fromYAML {
 		fields = append(fields, "apiKey")
 	}
@@ -219,7 +225,11 @@ func parseProviders(value any, fromYAML bool) ([]provider, []string, error) {
 				}
 			}
 		}
-		out = append(out, provider{ID: id, Name: name, Protocol: protocol, BaseURL: base, IncludeUsage: usage, Enabled: enabled, Models: models, inputMinimum: minimum})
+		web, webOK := optionalBudgetChoice(body, "webTools", "deepseek")
+		if !webOK {
+			return nil, nil, modelInvalid
+		}
+		out = append(out, provider{ID: id, Name: name, Protocol: protocol, BaseURL: base, IncludeUsage: usage, WebTools: web, Enabled: enabled, Models: models, inputMinimum: minimum})
 		keys = append(keys, key)
 	}
 	return out, keys, nil
@@ -236,7 +246,7 @@ func parseProviderModels(value any) ([]providerModel, error) {
 		body, ok := item.(map[string]any)
 		id, name, upstream := textValue(body["id"]), modelText(body["name"], 200), modelText(body["upstreamModel"], 200)
 		enabled, hasEnabled := body["enabled"].(bool)
-		if !ok || !allowedFields(body, "id", "name", "upstreamModel", "enabled", "contextWindow", "outputReserve", "tokenizer", "minimumInputTokens", "minimumInputScope") ||
+		if !ok || !allowedFields(body, "id", "name", "upstreamModel", "enabled", "contextWindow", "outputReserve", "tokenizer", "minimumInputTokens", "minimumInputScope", "webTools", "webThinking") ||
 			!hasEnabled || !stableIDPattern.MatchString(id) || seen[id] || name == "" || upstream == "" {
 			return nil, modelInvalid
 		}
@@ -248,8 +258,18 @@ func parseProviderModels(value any) ([]providerModel, error) {
 		if err != nil || !windowOK || !reserveOK || !tokenOK {
 			return nil, modelInvalid
 		}
+		flags := make(map[string]*bool, 2)
+		for _, key := range []string{"webTools", "webThinking"} {
+			if raw, found := body[key]; found {
+				flag, ok := raw.(bool)
+				if !ok {
+					return nil, modelInvalid
+				}
+				flags[key] = &flag
+			}
+		}
 		out = append(out, providerModel{ID: id, Name: name, UpstreamModel: upstream, Enabled: enabled,
-			ContextWindow: window, OutputReserve: reserve, Tokenizer: tokenizer, inputMinimum: minimum})
+			ContextWindow: window, OutputReserve: reserve, Tokenizer: tokenizer, WebTools: flags["webTools"], WebThinking: flags["webThinking"], inputMinimum: minimum})
 	}
 	return out, nil
 }

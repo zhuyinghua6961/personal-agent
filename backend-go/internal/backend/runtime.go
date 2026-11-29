@@ -64,6 +64,7 @@ type modelSummary struct {
 	Name         string `json:"name"`
 	ProviderID   string `json:"providerId"`
 	ProviderName string `json:"providerName"`
+	WebTools     bool   `json:"webTools,omitempty"`
 }
 
 type contextInput struct {
@@ -74,7 +75,8 @@ type contextInput struct {
 
 type chatInput struct {
 	contextInput
-	Messages []message `json:"messages"`
+	Messages   []message `json:"messages"`
+	WebEnabled bool      `json:"webEnabled,omitempty"`
 }
 
 func (c *runtimeClient) call(ctx context.Context, path, id string, body any) (*http.Response, error) {
@@ -192,7 +194,8 @@ func (c *runtimeClient) list(ctx context.Context, requestID string, version *str
 		if !hasID || !hasName || !hasProvider || !hasProviderName {
 			return nil, upstreamError
 		}
-		models = append(models, modelSummary{id, name, providerID, providerName})
+		web, _ := item["webTools"].(bool)
+		models = append(models, modelSummary{id, name, providerID, providerName, web})
 	}
 	return models, nil
 }

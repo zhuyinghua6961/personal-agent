@@ -11,6 +11,9 @@ export function ConversationHistory({ list, selected, disabled, api, open }: {
   const [menu, setMenu] = useState('');
   const [renaming, setRenaming] = useState('');
   const [title, setTitle] = useState('');
+  const [suggestion, setSuggestion] = useState('');
+  const [suggestionStatus, setSuggestionStatus] = useState('');
+  const suggestionRequest = useRef<AbortController>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
@@ -66,8 +69,21 @@ export function ConversationHistory({ list, selected, disabled, api, open }: {
           setRenaming(item.id);
           setTitle(item.title);
           setError('');
+          setSuggestion('');
+          setSuggestionStatus('正在拟写参考标题…');
           dialog.current?.showModal();
           renameInput.current?.focus();
+          suggestionRequest.current?.abort();
+          const controller = new AbortController();
+          suggestionRequest.current = controller;
+          void api<{ title: string }>('/v1/conversations/' + item.id + '/title-suggestion',
+            { method: 'POST', signal: controller.signal }).then(({ title }) => {
+            if (controller.signal.aborted) return;
+            setSuggestion(title);
+            setSuggestionStatus('');
+          }).catch(() => {
+            if (!controller.signal.aborted) setSuggestionStatus('暂无参考标题');
+          });
         }}><Pencil size={15} /> 重命名</button>
         {!item.archived && <button type="button" disabled={busy} onClick={() => void update(item.id, { pinned: !item.pinned })}>
           {item.pinned ? <PinOff size={15} /> : <Pin size={15} />} {item.pinned ? '取消置顶' : '置顶'}
@@ -99,11 +115,17 @@ export function ConversationHistory({ list, selected, disabled, api, open }: {
     </nav>
     <dialog ref={dialog} className="profile-dialog" aria-labelledby="rename-title"
       onKeyDown={(event) => event.stopPropagation()} onCancel={(event) => { if (busy) event.preventDefault(); }}
-      onClose={() => { setRenaming(''); setError(''); }}>
+      onClose={() => { suggestionRequest.current?.abort(); setRenaming(''); setError(''); }}>
       <h2 id="rename-title">重命名对话</h2>
       <form className="account-form rename-form" onSubmit={rename}>
         <label>对话标题<input ref={renameInput} value={title} maxLength={200} disabled={busy} aria-invalid={!!error}
           onChange={(event) => { setTitle(event.target.value); setError(''); }} /></label>
+        {suggestionStatus && <small className="muted" role="status">{suggestionStatus}</small>}
+        {suggestion && <div className="title-suggestion"><small className="muted">参考标题</small>
+          <button type="button" disabled={busy} onClick={() => { setTitle(suggestion); setError(''); renameInput.current?.focus(); }}>
+            {suggestion}
+          </button>
+        </div>}
         {error && <p className="field-error" role="alert">{error}</p>}
         <div className="account-actions">
           <button type="button" disabled={busy} onClick={() => dialog.current?.close()}>取消</button>

@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Archive, Check, CircleAlert, Megaphone, PanelLeft, PanelRight, Plus, RefreshCw, Send, Terminal, X } from 'lucide-react';
+import { Archive, Check, CircleAlert, Globe, Megaphone, PanelLeft, PanelRight, Paperclip, Plus, RefreshCw, Send, Terminal, X } from 'lucide-react';
 import { ApiError, requireOk, useConversations, type Api, type Request } from './conversations';
 import { createAnnouncementsClient, type Announcement } from './features/announcements/index.mts';
 import { Login } from './Login';
@@ -10,10 +10,13 @@ import { AccountMenu } from './Profile';
 import { ConversationSidebar } from './ConversationSidebar';
 import { readDocumentLocation } from './DocumentPreview';
 import { ConversationHistory } from './ConversationHistory';
+import { SidebarResize, useSidebarWidths } from './SidebarResize';
+import { useDraftAttachments } from './useDraftAttachments';
 import '../../workspace.css';
 import './styles.css';
 
-type Model = { id: string; name: string; providerName: string };
+type Model = { id: string; name: string; providerName: string; webTools?: boolean };
+const webAction = { search: '网页搜索', read_link: '读取链接', open_page: '打开搜索结果', find_in_page: '在网页中查找' } as Record<string, string>;
 const statusLabel = { queued: '排队中', generating: '生成中', completed: '已完成', failed: '生成失败' };
 const errorText = (error: unknown) => error instanceof Error ? error.message : '请求失败';
 const drawerQuery = '(max-width: 920px)';
@@ -120,10 +123,15 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [selected, select] = useState(documentTarget?.conversation ?? '');
   const [models, setModels] = useState<Model[]>([]);
   const [modelId, setModel] = useState('');
+  const [webEnabled, setWebEnabled] = useState(false);
+  const webAvailable = !!models.find(({ id }) => id === modelId)?.webTools;
+  const drafts = useDraftAttachments(api);
+  const picker = useRef<HTMLInputElement>(null);
+  const widths = useSidebarWidths();
   const [prompt, setPrompt] = useState('');
   const [sending, setSending] = useState(false);
   const inFlight = useRef(false);
-  const pendingSubmission = useRef<{ content: string; modelId: string; key: string } | null>(null);
+  const pendingSubmission = useRef<{ body: string; key: string } | null>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const [failure, setFailure] = useState('');
   const [showAnnouncements, setShowAnnouncements] = useState(false);
@@ -141,7 +149,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const following = useRef(true);
   const { list, detail, detailError, connection, error } = useConversations(api, request, selected);
   const generating = detail?.messages.some(({ status }) => status === 'queued' || status === 'generating');
-  const canSend = !!(prompt.trim() && modelId && !generating && !sending);
+  const canSend = !!(prompt.trim() && modelId && !generating && !sending && drafts.files.every(({ remote }) => remote));
 
   useLayoutEffect(() => { following.current = true; }, [selected]);
   useEffect(() => {
@@ -180,6 +188,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     if (id !== selected || !id) {
       pendingSubmission.current = null;
       setPrompt('');
+      setWebEnabled(false);
+      drafts.clear(true);
     }
     select(id);
     setHighlighted('');
@@ -227,20 +237,24 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     event.preventDefault();
     if ((selected && !detail) || !canSend || inFlight.current) return;
     const content = prompt.trim();
+    const body = JSON.stringify({ content, modelId, webEnabled: webAvailable && webEnabled,
+      attachmentIds: drafts.files.map(({ remote }) => remote) });
     const prior = pendingSubmission.current;
-    const key = prior?.content === content && prior.modelId === modelId ? prior.key : crypto.randomUUID();
-    pendingSubmission.current = { content, modelId, key };
+    const key = prior?.body === body ? prior.key : crypto.randomUUID();
+    pendingSubmission.current = { body, key };
     inFlight.current = true;
     setSending(true);
     setFailure('');
     try {
       const result = await api<{ id?: string }>(selected ? `/v1/conversations/${selected}/turns` : '/v1/conversations', {
-        method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify({ content, modelId }),
+        method: 'POST', headers: { 'Idempotency-Key': key }, body,
         signal: AbortSignal.timeout(15_000),
       });
       if (!selected && result.id) select(result.id);
       pendingSubmission.current = null;
       setPrompt('');
+      setWebEnabled(false);
+      drafts.clear(false);
     } catch (error) {
       setFailure(error instanceof ApiError ? error.message : '发送未获确认，请重试。');
       if (error instanceof ApiError && error.code === 'MODEL_NOT_FOUND') await refreshModels().catch(() => undefined);
@@ -255,7 +269,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   </AccountLayout>;
 
   const sidebarVisible = detailsOpen && !showAnnouncements;
-  return <div className="workspace" data-history-open={historyOpen} data-details-open={sidebarVisible}>
+  return <div className="workspace" data-history-open={historyOpen} data-details-open={sidebarVisible}
+    style={{ '--left-width': widths.left + 'px', '--right-width': widths.right + 'px' } as CSSProperties}>
     <div className="workspace-brand"><Brand /></div>
     <header className="top">
       <button ref={historyToggle} className="icon-button history-toggle" type="button" aria-label="会话列表"
@@ -290,6 +305,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
         open={(id) => { setFailure(''); openConversation(id); }} />
       <AccountMenu api={api} signOut={signOut} changePassword={() => setShowPassword(true)} />
     </aside>
+    {!narrow && <SidebarResize side="left" width={widths.left} maximum={widths.limit('left')} change={(width) => widths.set('left', width)} />}
+    {!narrow && sidebarVisible && <SidebarResize side="right" width={widths.right} maximum={widths.limit('right')} change={(width) => widths.set('right', width)} />}
     <main className="main" inert={narrow && (historyOpen || sidebarVisible)}>
       {(failure || error) && <p role="alert" className="error workspace-error"><CircleAlert size={17} /> {failure || error}</p>}
       {showAnnouncements ? <div className="announcement-area"><Announcements client={announcements} /></div> : <>
@@ -299,10 +316,18 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
             following.current = region.scrollHeight - region.clientHeight - region.scrollTop < 48;
           }}>
             <div className="messages" aria-label="对话消息" role="log">
-              {detail?.messages.map(({ id, role, modelId, status, content, error }) =>
+              {detail?.messages.map(({ id, role, status, content, error, web }) =>
               <article key={id} id={'message-' + id} tabIndex={-1} className={role} data-highlighted={highlighted === id}>
-                <header>{role === 'user' ? '你' : modelId}{status && <span className="message-status" data-status={status}>{statusLabel[status]}</span>}</header>
+                {status && <header><span className="message-status" data-status={status}>{statusLabel[status]}</span></header>}
                 {content && <p>{content}</p>}
+                {web && (web.calls.length > 0 || web.sources.length > 0) && <div className="web-activity">
+                  {web.calls.length > 0 && <ul aria-label="联网工具">{web.calls.map(({ id, action, status: state }) =>
+                    <li key={id}>{webAction[action] ?? action} · {state === 'completed' ? '已完成' :
+                      state === 'failed' || status === 'failed' ? '失败' : '进行中'}</li>)}</ul>}
+                  {web.sources.length > 0 && <ol aria-label="来源">{web.sources.map(({ url, title, citations }) =>
+                    /^https?:\/\//i.test(url) && <li key={url}><a href={url} target="_blank" rel="noopener noreferrer">{title}</a>
+                      {citations?.length ? <small className="muted"> · 引用</small> : null}</li>)}</ol>}
+                </div>}
                 {error && <p className="message-status" data-status="failed">{error.message}</p>}
               </article>)}
             </div>
@@ -319,9 +344,32 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
                   event.currentTarget.form?.requestSubmit();
                 }} />
             </div>
+            {drafts.files.length > 0 && <ul className="draft-attachments" aria-label="待发送附件">
+              {drafts.files.map((draft) => <li key={draft.key}>
+                <Paperclip size={15} /><span title={draft.file.name}>{draft.file.name}</span>
+                {draft.error ? <><small className="field-error">{draft.error}</small>
+                  <button type="button" disabled={sending} onClick={() => void drafts.upload(draft)}>重试上传</button></>
+                  : <small className="muted" role="status">{draft.remote ? '待发送' : '上传中…'}</small>}
+                <button type="button" className="icon-button" disabled={sending} aria-label={`移除 ${draft.file.name}`}
+                  onClick={() => drafts.remove(draft)}><X size={15} /></button>
+              </li>)}
+            </ul>}
             <div className="composer-actions">
+              <input ref={picker} type="file" multiple hidden aria-label="选择附件" onChange={(event) => {
+                if (event.target.files?.length) drafts.add(event.target.files);
+                event.target.value = '';
+              }} />
+              <button type="button" className="icon-button" disabled={sending || drafts.files.length >= 8}
+                aria-label="添加附件" title="添加附件" onClick={() => picker.current?.click()}><Plus size={18} /></button>
+              <button type="button" className="icon-button web-toggle" disabled={!webAvailable || sending}
+                aria-label="本轮联网" aria-pressed={webAvailable && webEnabled}
+                title={webAvailable ? '本轮联网' : '当前模型未配置联网'}
+                onClick={() => setWebEnabled((enabled) => !enabled)}><Globe size={17} /></button>
               <label className="visually-hidden" htmlFor="conversation-model">模型</label>
-              <select id="conversation-model" value={modelId} disabled={sending} onChange={(event) => setModel(event.target.value)}>
+              <select id="conversation-model" value={modelId} disabled={sending} onChange={(event) => {
+                setModel(event.target.value);
+                setWebEnabled(false);
+              }}>
                 {!models.length && <option value="">暂无可用模型</option>}
                 {models.map(({ id, name, providerName }) => <option key={id} value={id}>{name} · {providerName}</option>)}
               </select>

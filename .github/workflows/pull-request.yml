@@ -90,6 +90,7 @@ jobs:
           node backend-go/scripts/verify-workspace-storage.mjs
           node backend-go/scripts/verify-attachment-documents.mjs
           node backend-go/scripts/verify-conversation-history.mjs
+          node backend-go/scripts/verify-chat-workspace.mjs
 
       - name: Show test service logs on failure
         if: failure()

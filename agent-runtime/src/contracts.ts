@@ -10,6 +10,7 @@ export const streamRequest = z.strictObject({
   modelId,
   configVersionId: configVersionId.optional(),
   promptVersion: promptVersion.optional(),
+  webEnabled: z.boolean().optional(),
   messages: z.array(z.strictObject({
     role: z.enum(['user', 'assistant']),
     content: z.string().refine((text) => text.trim().length > 0),
@@ -18,6 +19,10 @@ export const streamRequest = z.strictObject({
 export const summaryRequest = contextRequest.extend({
   content: z.string().min(1),
   maxOutputTokens: z.number().int().positive(),
+});
+export const titleRequest = contextRequest.extend({
+  defaultPromptVersion: promptVersion,
+  content: z.string().min(1),
 });
 
 export type ChatMessage = z.infer<typeof streamRequest>['messages'][number];

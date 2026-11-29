@@ -3,7 +3,7 @@ import { Hono, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { compileModelCatalog } from './config.js';
 import type { ModelCatalog } from './config.js';
-import { configVersionId, contextRequest, errorResponse, streamRequest, summaryRequest, upstreamErrorCode } from './contracts.js';
+import { configVersionId, contextRequest, errorResponse, streamRequest, summaryRequest, titleRequest, upstreamErrorCode } from './contracts.js';
 import type { OutboundPolicy } from './outbound.js';
 import { createModelProbe, generateSummary, openModelStream } from './provider.js';
 import type { PromptBundle } from './prompts.js';
@@ -138,6 +138,26 @@ export function createRuntimeApp(options: RuntimeOptions) {
     }
   });
 
+  internal.post('/llm/title', limit, async (c) => {
+    const id = c.get('requestId');
+    const input = titleRequest.safeParse(await c.req.json().catch(() => undefined));
+    if (!input.success) return errorResponse('INVALID_REQUEST', id);
+    const deadline = AbortSignal.timeout(Math.min(20_000, timeoutMs));
+    const signal = AbortSignal.any([c.req.raw.signal, deadline]);
+    try {
+      const { modelId, configVersionId: version, promptVersion, defaultPromptVersion, content } = input.data;
+      const model = (await catalogFor(version, signal, modelId)).get(modelId);
+      if (!model) return errorResponse('MODEL_NOT_FOUND', id);
+      const prompt = (await promptsFor(promptVersion, signal))['conversation-title.txt'] ??
+        (await promptsFor(defaultPromptVersion, signal))['conversation-title.txt'];
+      if (!prompt) return errorResponse('UPSTREAM_ERROR', id);
+      const title = await generateSummary(model, options.outbound, prompt, content, Math.min(96, model.budget.outputReserve), signal);
+      return c.json({ title }, 200, { 'Cache-Control': 'no-store' });
+    } catch (error) {
+      return errorResponse(upstreamErrorCode(error, deadline), id);
+    }
+  });
+
   internal.post('/llm/stream', limit, async (c) => {
     const requestId = c.get('requestId');
     const contentType = c.req.header('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
@@ -145,7 +165,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
     const request = streamRequest.safeParse(await c.req.json().catch(() => undefined));
     if (!request.success) return errorResponse('INVALID_REQUEST', requestId);
 
-    const { modelId, messages, configVersionId: version, promptVersion } = request.data;
+    const { modelId, messages, configVersionId: version, promptVersion, webEnabled } = request.data;
     const started = Date.now();
     const callerSignal = c.req.raw.signal;
     const deadline = AbortSignal.timeout(timeoutMs);
@@ -159,10 +179,11 @@ export function createRuntimeApp(options: RuntimeOptions) {
       signal.throwIfAborted();
       const model = catalog.get(modelId);
       if (!model) return errorResponse('MODEL_NOT_FOUND', requestId);
+      if (webEnabled && !model.summary.webTools) return errorResponse('INVALID_REQUEST', requestId);
       minimum = model.budget.minimumInputTokens;
       const system = promptVersion ? (await promptsFor(promptVersion, signal))['system.txt'] : undefined;
       const body = await openModelStream({
-        model, policy: options.outbound, messages, system, requestId, callerSignal, deadline, onEnd,
+        model, policy: options.outbound, messages, system, webEnabled, requestId, callerSignal, deadline, onEnd,
       });
       return new Response(body, {
         headers: {

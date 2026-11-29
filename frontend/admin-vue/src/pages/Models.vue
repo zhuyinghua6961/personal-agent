@@ -422,6 +422,14 @@ function shortVersion(id: string) {
             <div v-else class="detail-field mono">{{ provider.baseUrl }}</div>
           </div>
           <div class="provider-row">
+            <label :for="editable ? 'provider-web-tools' : undefined">联网协议</label>
+            <select v-if="editable" id="provider-web-tools" v-model="provider.webTools" :disabled="locked">
+              <option :value="undefined">未启用</option>
+              <option value="deepseek">DeepSeek Web Tools</option>
+            </select>
+            <div v-else class="detail-field">{{ provider.webTools ? 'DeepSeek Web Tools' : '未启用' }}</div>
+          </div>
+          <div class="provider-row">
             <label :for="editable ? 'provider-key' : undefined">API Key</label>
             <div class="control-row">
               <input v-if="editable" id="provider-key" class="provider-key" type="password" autocomplete="new-password" maxlength="8192"

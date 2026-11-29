@@ -43,6 +43,38 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   const request = await c.req.json();
   const base = { id: 'mock-completion', model: request.model, created: Math.floor(Date.now() / 1000) };
   const parts = [`Mock ${provider.toUpperCase()} / ${request.model}`, ' | first', ' | second', ' | third', ' | complete'];
+  const latest = request.messages.at(-1).content as string;
+  const system = request.messages[0]?.content;
+  if (!request.stream && typeof system === 'string' && system.includes('拟写一个简短')) {
+    if (latest.startsWith('workspace-title ')) await delay(2500);
+    const titleMarker = /workspace-title ([a-f0-9]+)/.exec(latest)?.[1];
+    const content = titleMarker ? (latest.includes('历史摘要') ? '摘要参考标题 ' : '自动参考标题 ') + titleMarker : latest;
+    return c.json({ ...base, object: 'chat.completion', choices: [{
+      index: 0, message: { role: 'assistant', content }, finish_reason: 'stop',
+    }] });
+  }
+  if (Array.isArray(request.tools)) {
+    const canSearch = request.tools.some((tool: { type: string }) => tool.type === 'deepseek_web_search');
+    const canRead = request.tools.some((tool: { type: string }) => tool.type === 'deepseek_read_url');
+    if (provider !== 'a' || !canSearch || !canRead || request.thinking?.type !== 'disabled') {
+      return c.json({ error: { message: 'Invalid mock web tool combination' } }, 400);
+    }
+    const link = latest.includes('https://example.com/read');
+    const url = link ? 'https://example.com/read' : 'https://example.com/search';
+    const title = link ? '链接读取来源' : '网页搜索来源';
+    const call = { id: 'srvtoolu_mock', type: link ? 'deepseek_read_url' : 'deepseek_web_search',
+      action: { type: link ? 'read_link' : 'search' } };
+    const completed = { ...call, status: 'completed', ...(link ? { page: { url, title } } : { sources: [{ url, title }] }) };
+    return streamSSE(c, async (stream) => {
+      const send = (choice: object) => stream.writeSSE({ data: JSON.stringify({ ...base, choices: [choice] }) });
+      await send({ delta: {}, server_tool_event: { type: 'call_started', call } });
+      await send({ delta: {}, server_tool_event: { type: 'call_completed', call: completed } });
+      await send({ delta: { content: '联网回答。' } });
+      await send({ finish_reason: 'stop', delta: { server_tool_calls: [{ calls: [completed] }],
+        annotations: [{ type: 'url_citation', url_citation: { url, title, start_index: 0, end_index: 4 } }] } });
+      await stream.writeSSE({ data: '[DONE]' });
+    });
+  }
   if (typeof request.model === 'string' && request.model.startsWith('context-')) {
     contextCalls.push(request);
     if (contextCalls.length > 100) contextCalls.shift();

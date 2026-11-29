@@ -15,6 +15,8 @@ func (s *Service) storageRoutes(handle func(string, string, endpoint)) {
 	handle("PATCH", "/v1/profile", s.updateProfile)
 	handle("PUT", "/v1/profile/avatar", s.limitUploads(s.updateAvatar))
 	handle("GET", "/v1/profile/avatar/{id}", s.getAvatar)
+	handle("POST", "/v1/attachments/drafts", s.limitUploads(s.stageAttachment))
+	handle("DELETE", "/v1/attachments/drafts/{uploadID}", s.discardAttachment)
 	handle("GET", "/v1/conversations/{id}/files", s.listFiles)
 	handle("POST", "/v1/conversations/{id}/files", s.limitUploads(s.addFile))
 	handle("GET", "/v1/conversations/{id}/files/{fileID}", s.getFile)
@@ -138,7 +140,7 @@ func (s *Service) listFiles(r *request) error {
 	if err != nil {
 		return err
 	}
-	files, err := queryRows(r.Context(), s.db, `SELECT `+storedFileColumns+","+attachmentDocumentColumns+`
+	files, err := queryRows(r.Context(), s.db, `SELECT `+storedFileColumns+","+attachmentDocumentColumns+`,f.message_id,f.generated
 		FROM conversation_files f JOIN stored_objects o ON o.id=f.object_id
 		LEFT JOIN attachment_documents d ON d.attachment_id=f.object_id
 		WHERE f.conversation_id=$1 ORDER BY f.created_at,f.object_id`, scanAttachmentFile, id)

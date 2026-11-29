@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import { createClient } from 'redis';
 import { z } from 'zod';
 
-export type PromptBundle = { 'system.txt': string; 'context-summary.txt': string };
-const bundleSchema = z.object({ 'system.txt': z.string().min(1), 'context-summary.txt': z.string().min(1) });
+const bundleSchema = z.object({ 'system.txt': z.string().min(1), 'context-summary.txt': z.string().min(1),
+  'conversation-title.txt': z.string().min(1).optional() });
+export type PromptBundle = z.infer<typeof bundleSchema>;
 
 export function redisPromptResolver(url: string) {
   const client = createClient({ url, disableOfflineQueue: true, socket: { connectTimeout: 2000 } });

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ChevronUp, LogOut, Pencil, Upload, UserRound, X } from 'lucide-react';
+import { ChevronUp, KeyRound, LogOut, Pencil, Upload, UserRound, X } from 'lucide-react';
 import type { Api } from './conversations';
 import { selfServiceEnabled } from './account';
 
@@ -98,7 +98,7 @@ export function AccountMenu({ api, changePassword, signOut }: {
     }}>
     {open && <div className="account-menu" id="account-menu">
       <button type="button" onClick={() => void edit()}><Pencil size={16} /> 编辑资料</button>
-      {selfServiceEnabled && <button type="button" onClick={changePassword}>修改密码</button>}
+      {selfServiceEnabled && <button type="button" onClick={changePassword}><KeyRound size={16} /> 修改密码</button>}
       <button type="button" onClick={() => void signOut().catch(() => setLoadError('退出失败，请重试。'))}>
         <LogOut size={16} /> 退出登录
       </button>

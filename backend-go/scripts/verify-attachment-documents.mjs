@@ -42,15 +42,16 @@ try {
   const json = async (...args) => (await api(...args)).json();
   const documentPath = ({ id }) => paths + '/' + id + '/document';
   await page.getByRole('navigation', { name: '云端对话' }).getByRole('button', { name: title, exact: true }).click();
-  await panel.getByText('此对话暂无文件。').waitFor();
+  await panel.getByText('此对话暂无上传文件。').waitFor();
 
   async function upload(name, mimeType, buffer) {
-    const response = page.waitForResponse((response) => response.url() === user + paths && response.request().method() === 'POST');
-    await panel.getByLabel('上传文件').setInputFiles({ name, mimeType, buffer });
-    const uploaded = await response;
+    const uploaded = await owner.request.post(user + paths, {
+      headers: { Origin: user }, multipart: { file: { name, mimeType, buffer } },
+    });
     assert.equal(uploaded.status(), 201, await uploaded.text());
     const file = await uploaded.json();
     assert.equal(file.document.status, 'queued');
+    await panel.getByRole('button', { name: '刷新文件列表' }).click();
     return file;
   }
   async function open(name) {

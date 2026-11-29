@@ -11,6 +11,8 @@ export interface Model extends MinimumInput {
   contextWindow?: number;
   outputReserve?: number;
   tokenizer?: 'o200k_base' | 'cl100k_base' | 'utf8';
+  webTools?: boolean;
+  webThinking?: boolean;
 }
 export interface Provider extends MinimumInput {
   id: string;
@@ -19,6 +21,7 @@ export interface Provider extends MinimumInput {
   protocol: 'openai-compatible';
   models: Model[];
   includeUsage?: boolean;
+  webTools?: 'deepseek';
   enabled?: boolean;
   hasApiKey: boolean;
 }
