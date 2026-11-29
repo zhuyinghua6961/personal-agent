@@ -127,12 +127,17 @@ try {
   const questions = ['第一个问题 ' + username, '第二个问题 ' + username];
   const listing = page.waitForResponse((res) => /\/v1\/conversations\/[\w-]+\/files$/.test(res.url()) && res.request().method() === 'GET');
   await page.getByRole('button', { name: '新建对话' }).click();
+  const uploadResponse = page.waitForResponse((res) => new URL(res.url()).pathname === '/v1/attachments/drafts' && res.request().method() === 'POST');
+  await page.getByLabel('选择附件').setInputFiles(image('预览.png'));
+  const uploaded = await uploadResponse;
+  assert.equal(uploaded.status(), 201, await uploaded.text());
+  const { id } = await uploaded.json();
   await page.getByRole('textbox', { name: '消息' }).fill(questions[0]);
   await page.getByRole('button', { name: '发送' }).click();
   const response = await listing;
   const filePath = new URL(response.url()).pathname;
   const conversationPath = filePath.slice(0, -'/files'.length);
-  await page.getByText('此对话暂无文件。').waitFor();
+  await page.getByText('此对话暂无生成文件。').waitFor();
   const fileTab = page.getByRole('tabpanel', { name: '文件' });
   await page.route(user + filePath, async (route) => {
     await delay(200);
@@ -142,12 +147,7 @@ try {
   await fileTab.getByText('正在加载文件…').waitFor();
   await fileTab.getByText('无法加载文件列表，请重试。').waitFor();
   await fileTab.getByRole('button', { name: '刷新文件列表' }).click();
-  await page.getByText('此对话暂无文件。').waitFor();
-  const uploadResponse = page.waitForResponse((res) => new URL(res.url()).pathname === filePath && res.request().method() === 'POST');
-  await fileTab.getByLabel('上传文件').setInputFiles(image('预览.png'));
-  const uploaded = await uploadResponse;
-  assert.equal(uploaded.status(), 201, await uploaded.text());
-  const { id } = await uploaded.json();
+  await page.getByText('此对话暂无生成文件。').waitFor();
   const file = filePath + '/' + id;
   await fileTab.getByText(png.length + ' B', { exact: true }).waitFor();
   await fileTab.getByRole('button', { name: '预览 预览.png' }).click();

@@ -32,3 +32,7 @@ Provider requests and connection tests use public HTTPS by default and filter DN
 `GET /internal/v1/models` accepts a `configVersionId` query parameter. `POST /internal/v1/llm/stream` accepts the same field in JSON. Each request resolves its version once and uses that configuration through the end of the stream.
 
 `createRuntimeApp` accepts `resolveConfigVersion(versionId, signal, modelId?)`, which returns `{ providers }` with resolved keys. The catalog includes enabled suppliers with available credentials. Generation resolves only the supplier named by the stable `modelId`. `registerModelConfigRoutes` gives the model configuration module access to catalog validation and the fixed-input `probeModel`. The standard launcher enables the management integration with `MODEL_CONFIG_BACKEND_URL` and a separate `MODEL_CONFIG_READ_TOKEN`. See the [management design](../docs/admin-console-design.md#模型配置).
+
+## DeepSeek Web Tools
+
+For the official API, configure provider base URL `https://api.deepseek.com`, provider `webTools: deepseek`, and an enabled model with `upstreamModel: deepseek-flash` and `webTools: true`. In the management console these are **联网协议** and **支持联网**. Enable `webThinking: true` on that model to use deep thinking search. In thinking mode a question containing a URL enables URL reading for that round. Enable the protocol on a compatible provider only after verifying its support for both server tools and the streaming extensions. The user opts in separately for each turn. [DeepSeek Web Tools](https://api-docs.deepseek.com/guides/web_tools/)

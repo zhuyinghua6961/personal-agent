@@ -14,6 +14,7 @@ const providerSchema = z.strictObject({
   baseUrl: z.string().min(1),
   apiKey: z.string().optional(),
   includeUsage: z.boolean().optional(),
+  webTools: z.literal('deepseek').optional(),
   enabled: z.boolean().optional(),
   ...minimumInputFields,
   models: z.array(z.strictObject({
@@ -21,6 +22,8 @@ const providerSchema = z.strictObject({
     upstreamModel: name,
     name,
     enabled: z.boolean(),
+    webTools: z.boolean().optional(),
+    webThinking: z.boolean().optional(),
     ...modelBudgetFields,
   })),
 });
@@ -32,12 +35,14 @@ export interface ModelSummary {
   name: string;
   providerId: string;
   providerName: string;
+  webTools?: boolean;
 }
 export interface ConfiguredModel {
   summary: ModelSummary;
   provider: ProviderConfig;
   upstreamModel: string;
   budget: ReturnType<typeof modelBudget>;
+  webThinking?: boolean;
 }
 export type ModelCatalog = ReadonlyMap<string, ConfiguredModel>;
 
@@ -70,8 +75,10 @@ export function compileModelCatalog(input: unknown, policy: OutboundPolicy): Mod
       if (modelIds.has(model.id)) throw new Error(`Duplicate model ID: ${id}.`);
       modelIds.add(model.id);
       if (model.enabled) {
-        const summary = { id, name: model.name, providerId: provider.id, providerName: provider.name };
-        catalog.set(id, { summary, provider, upstreamModel: model.upstreamModel, budget: modelBudget(model, provider) });
+        const webTools = provider.webTools === 'deepseek' && model.webTools === true;
+        const summary = { id, name: model.name, providerId: provider.id, providerName: provider.name, ...(webTools ? { webTools } : {}) };
+        catalog.set(id, { summary, provider, upstreamModel: model.upstreamModel, budget: modelBudget(model, provider),
+          webThinking: model.webThinking });
       }
     }
   }

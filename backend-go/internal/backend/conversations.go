@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -41,6 +42,7 @@ type turn struct {
 	conversationID, accountID, modelID, requestID string
 	version                                       *string
 	promptVersion                                 string
+	webEnabled                                    bool
 }
 
 func (t turn) event() object {
@@ -102,6 +104,7 @@ func eventCursor(ctx context.Context, db database, accountID string) (latest, re
 }
 
 func (s *Service) conversationRoutes(handle func(string, string, endpoint)) {
+	handle("POST", "/v1/conversations/{id}/title-suggestion", s.suggestTitle)
 	handle("POST", "/v1/conversations", s.createConversation)
 	handle("GET", "/v1/conversations", s.listConversations)
 	handle("GET", "/v1/conversations/{id}", s.conversationDetail)
@@ -176,6 +179,11 @@ func (s *Service) updateConversation(r *request) error {
 			}
 			next.Pinned = false
 		}
+		if title != nil {
+			if _, err := tx.Exec(ctx, "UPDATE conversations SET title_pending=false,title_lease=NULL WHERE id=$1", id); err != nil {
+				return current, err
+			}
+		}
 		if next == current {
 			return current, nil
 		}
@@ -201,15 +209,19 @@ func (s *Service) conversationDetail(r *request) error {
 		if err != nil {
 			return nil, err
 		}
-		messages, err := queryRows(ctx, tx, `SELECT m.id,m.turn_id,m.role,m.content,t.model_id,t.status,t.failure_code,t.failure_message
+		messages, err := queryRows(ctx, tx, `SELECT m.id,m.turn_id,m.role,m.content,t.model_id,t.status,t.failure_code,t.failure_message,m.web
 			FROM conversation_messages m JOIN conversation_turns t ON t.id=m.turn_id
 			WHERE m.conversation_id=$1 ORDER BY m.position`, func(row rowScanner) (object, error) {
 			var id, turnID, role, content, model, status string
 			var code, failure *string
-			err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure)
+			var web json.RawMessage
+			err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure, &web)
 			out := object{"id": id, "turnId": turnID, "role": role, "content": content}
 			if role == "assistant" {
 				out["modelId"], out["status"] = model, status
+				if len(web) != 0 {
+					out["web"] = web
+				}
 				if code != nil && failure != nil {
 					out["error"] = object{"code": *code, "message": *failure}
 				}
@@ -228,15 +240,17 @@ func (s *Service) conversationDetail(r *request) error {
 	return r.json(200, out)
 }
 
-func checkSubmission(ctx context.Context, db database, id, key, model, content string) (*turnIDs, error) {
+func checkSubmission(ctx context.Context, db database, id string, submission turnSubmission) (*turnIDs, error) {
 	var ids turnIDs
 	var savedModel, savedContent string
-	err := db.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.model_id,m.content
+	var web bool
+	var attachments []string
+	err := db.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.model_id,m.content,t.web_enabled,t.attachment_ids::text[]
 		FROM conversation_turns t JOIN conversation_messages m ON m.id=t.user_message_id
-		WHERE t.conversation_id=$1 AND t.idempotency_key=$2`, id, key).
-		Scan(&ids.TurnID, &ids.UserID, &ids.AssistantID, &savedModel, &savedContent)
+		WHERE t.conversation_id=$1 AND t.idempotency_key=$2`, id, submission.key).
+		Scan(&ids.TurnID, &ids.UserID, &ids.AssistantID, &savedModel, &savedContent, &web, &attachments)
 	if err == nil {
-		if savedModel != model || savedContent != content {
+		if savedModel != submission.model || savedContent != submission.content || web != submission.web || !slices.Equal(attachments, submission.attachments) {
 			return nil, problem(409, "IDEMPOTENCY_CONFLICT", "Idempotency key was used with different input")
 		}
 		return &ids, nil
@@ -258,7 +272,7 @@ type turnConfig struct {
 	promptVersion string
 }
 
-func (s *Service) prepareTurn(ctx context.Context, model, requestID string) (turnConfig, error) {
+func (s *Service) prepareTurn(ctx context.Context, model, requestID string, web bool) (turnConfig, error) {
 	var config turnConfig
 	if s.runtime == nil {
 		return config, upstreamError
@@ -279,13 +293,20 @@ func (s *Service) prepareTurn(ctx context.Context, model, requestID string) (tur
 	}
 	for _, item := range models {
 		if item.ID == model {
+			if web && !item.WebTools {
+				return config, problem(422, "WEB_TOOLS_UNAVAILABLE", "当前模型未配置联网功能。")
+			}
 			return turnConfig{version, promptVersion}, nil
 		}
 	}
 	return config, modelMissing
 }
 
-type turnSubmission struct{ key, model, content string }
+type turnSubmission struct {
+	key, model, content string
+	web                 bool
+	attachments         []string
+}
 
 func readTurnSubmission(r *request) (turnSubmission, error) {
 	var submission turnSubmission
@@ -295,11 +316,31 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 	}
 	model, content := textValue(input["modelId"]), textValue(input["content"])
 	key := r.Request.Header.Get("Idempotency-Key")
-	if key == "" || textLength(key) > 200 || strings.ContainsRune(key, 0) || !allowedFields(input, "content", "modelId") ||
+	if key == "" || textLength(key) > 200 || strings.ContainsRune(key, 0) || !allowedFields(input, "content", "modelId", "webEnabled", "attachmentIds") ||
 		!modelIDPattern.MatchString(model) || !validText(content, runtimeBodyLimit) || !wellFormedField(r.rawBody, "content") {
 		return submission, conversationInvalid
 	}
-	return turnSubmission{key, model, content}, nil
+	submission = turnSubmission{key: key, model: model, content: content, attachments: []string{}}
+	if raw, exists := input["webEnabled"]; exists {
+		var ok bool
+		if submission.web, ok = raw.(bool); !ok {
+			return submission, conversationInvalid
+		}
+	}
+	if raw, exists := input["attachmentIds"]; exists {
+		items, ok := raw.([]any)
+		if !ok || len(items) > 8 {
+			return submission, conversationInvalid
+		}
+		for _, item := range items {
+			id := strings.ToLower(textValue(item))
+			if !uuidPattern.MatchString(id) || slices.Contains(submission.attachments, id) {
+				return submission, conversationInvalid
+			}
+			submission.attachments = append(submission.attachments, id)
+		}
+	}
+	return submission, nil
 }
 
 type firstTurnResult struct {
@@ -317,7 +358,7 @@ func findFirstTurn(ctx context.Context, db database, accountID string, submissio
 	if err != nil {
 		return nil, err
 	}
-	ids, err := checkSubmission(ctx, db, id, submission.key, submission.model, submission.content)
+	ids, err := checkSubmission(ctx, db, id, submission)
 	if err != nil {
 		return nil, err
 	}
@@ -350,10 +391,10 @@ func (s *Service) createConversation(r *request) error {
 		return r.json(202, existing)
 	}
 	// The runtime can call this API while resolving the published model configuration.
-	version, prepareErr := s.prepareTurn(ctx, submission.model, r.id)
+	version, prepareErr := s.prepareTurn(ctx, submission.model, r.id, submission.web)
 	result, err := transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (*firstTurnResult, error) {
-		conversation, err := scanConversation(tx.QueryRow(ctx, `INSERT INTO conversations (id,account_id,title,first_turn_key)
-			VALUES ($1,$2,$3,$4) ON CONFLICT (account_id,first_turn_key) DO NOTHING RETURNING `+conversationColumns,
+		conversation, err := scanConversation(tx.QueryRow(ctx, `INSERT INTO conversations (id,account_id,title,first_turn_key,title_pending)
+			VALUES ($1,$2,$3,$4,true) ON CONFLICT (account_id,first_turn_key) DO NOTHING RETURNING `+conversationColumns,
 			uuid.NewString(), accountID, firstTurnTitle(submission.content), submission.key))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return findFirstTurn(ctx, tx, accountID, submission)
@@ -393,7 +434,7 @@ func (s *Service) enqueueTurn(r *request) error {
 		if _, err := ownedConversation(ctx, tx, accountID, id, lock); err != nil {
 			return nil, err
 		}
-		return checkSubmission(ctx, tx, id, submission.key, submission.model, submission.content)
+		return checkSubmission(ctx, tx, id, submission)
 	}
 	ids, err := transaction(ctx, s.db, snapshot, func(tx pgx.Tx) (*turnIDs, error) { return check(tx, false) })
 	if err != nil {
@@ -403,7 +444,7 @@ func (s *Service) enqueueTurn(r *request) error {
 		return r.json(202, ids)
 	}
 	// Runtime may fetch the pinned version from this API before responding.
-	version, prepareErr := s.prepareTurn(ctx, submission.model, r.id)
+	version, prepareErr := s.prepareTurn(ctx, submission.model, r.id, submission.web)
 	ids, err = transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (*turnIDs, error) {
 		existing, err := check(tx, true)
 		if err != nil || existing != nil {
@@ -422,19 +463,22 @@ func (s *Service) enqueueTurn(r *request) error {
 }
 
 func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, submission turnSubmission, config turnConfig) (turnIDs, error) {
-	data, _ := marshalJSON(chatInput{contextInput{submission.model, config.modelVersion, config.promptVersion}, []message{{"user", submission.content}}})
+	data, _ := marshalJSON(chatInput{contextInput{submission.model, config.modelVersion, config.promptVersion}, []message{{"user", submission.content}}, submission.web})
 	if len(data) > runtimeBodyLimit {
 		return turnIDs{}, conversationTooLarge
 	}
 	ids := turnIDs{uuid.NewString(), uuid.NewString(), uuid.NewString()}
 	if _, err := tx.Exec(ctx, `INSERT INTO conversation_turns
-		(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,prompt_version,status)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued')`, ids.TurnID, id, submission.key, ids.UserID, ids.AssistantID,
-		submission.model, config.modelVersion, requestID, config.promptVersion); err != nil {
+		(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,prompt_version,status,web_enabled,attachment_ids)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued',$10,COALESCE($11::text[]::uuid[],'{}'))`, ids.TurnID, id, submission.key, ids.UserID, ids.AssistantID,
+		submission.model, config.modelVersion, requestID, config.promptVersion, submission.web, submission.attachments); err != nil {
 		return turnIDs{}, err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO conversation_messages (id,conversation_id,turn_id,role,content)
 		VALUES ($1,$2,$3,'user',$4),($5,$2,$3,'assistant','')`, ids.UserID, id, ids.TurnID, submission.content, ids.AssistantID); err != nil {
+		return turnIDs{}, err
+	}
+	if err := linkDraftAttachments(ctx, tx, accountID, id, ids.UserID, submission.attachments); err != nil {
 		return turnIDs{}, err
 	}
 	at, err := touchConversation(ctx, tx, id)

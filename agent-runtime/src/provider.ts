@@ -3,6 +3,7 @@ import type { ConfiguredModel } from './config.js';
 import { apiError, upstreamErrorCode } from './contracts.js';
 import type { ChatMessage, Usage, UpstreamErrorCode } from './contracts.js';
 import type { OutboundPolicy } from './outbound.js';
+import { openDeepSeekWebStream } from './deepseek-web.js';
 
 function adapter(model: ConfiguredModel, policy: OutboundPolicy, streaming = false) {
   const { provider } = model;
@@ -64,11 +65,12 @@ type StreamOutcome =
   | { status: 'error'; code: UpstreamErrorCode }
   | { status: 'cancelled' };
 
-interface ModelStreamOptions {
+export interface ModelStreamOptions {
   model: ConfiguredModel;
   policy: OutboundPolicy;
   messages: ChatMessage[];
   system?: string;
+  webEnabled?: boolean;
   requestId: string;
   callerSignal: AbortSignal;
   deadline: AbortSignal;
@@ -76,6 +78,7 @@ interface ModelStreamOptions {
 }
 
 export async function openModelStream(options: ModelStreamOptions) {
+  if (options.webEnabled) return openDeepSeekWebStream(options);
   const { model, policy, messages, system, requestId, callerSignal, deadline, onEnd } = options;
   const cancel = new AbortController();
   const abortSignal = AbortSignal.any([callerSignal, deadline, cancel.signal]);

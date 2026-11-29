@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, FileImage, FileText, Files, List, PanelRightClose, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { Download, FileImage, FileText, Files, List, LocateFixed, PanelRightClose, RefreshCw, Trash2 } from 'lucide-react';
 import type { Api, Message } from './conversations';
 import { DocumentPreview, type AttachmentDocument, type DocumentLocation } from './DocumentPreview';
 
-type ConversationFile = { id: string; name: string; contentType: string; size: number; document?: AttachmentDocument };
+type ConversationFile = { id: string; name: string; contentType: string; size: number; document?: AttachmentDocument; generated?: boolean; messageId?: string };
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 const documentStatus = { unparsed: '未解析', queued: '等待解析', parsing: '解析中', ready: '可预览', failed: '解析失败' };
 
@@ -12,8 +12,8 @@ function fileSize(size: number) {
   return size < 1024 ** 2 ? `${(size / 1024).toFixed(1)} KiB` : `${(size / 1024 ** 2).toFixed(1)} MiB`;
 }
 
-function ConversationFiles({ conversationId, api, active, target }: {
-  conversationId: string; api: Api; active: boolean; target?: DocumentLocation;
+function ConversationFiles({ conversationId, api, active, target, turnCount, locate }: {
+  conversationId: string; api: Api; active: boolean; target?: DocumentLocation; turnCount?: number; locate: (id: string) => void;
 }) {
   const [files, setFiles] = useState<ConversationFile[]>([]);
   const [loading, setLoading] = useState(true);
@@ -23,6 +23,7 @@ function ConversationFiles({ conversationId, api, active, target }: {
   const [source, setSource] = useState(target?.source);
   const [previewFailed, setPreviewFailed] = useState(false);
   const pending = useRef<AbortController | null>(null);
+  const previousCount = useRef(turnCount);
   const root = '/v1/conversations/' + conversationId + '/files';
 
   async function load(manual = true) {
@@ -46,7 +47,14 @@ function ConversationFiles({ conversationId, api, active, target }: {
   useEffect(() => {
     void load();
     return () => pending.current?.abort();
-  }, [api, root]);
+  }, [api, root, active]);
+
+  useEffect(() => {
+    if (previousCount.current !== undefined && turnCount !== undefined && turnCount !== previousCount.current) {
+      void load(false);
+    }
+    previousCount.current = turnCount;
+  }, [turnCount]);
 
   const waiting = files.some(({ document }) => document?.status === 'queued' || document?.status === 'parsing');
   useEffect(() => {
@@ -82,39 +90,17 @@ function ConversationFiles({ conversationId, api, active, target }: {
     setSource(undefined);
   }
 
-  return <>
-    <div className="file-toolbar">
-      <label className="file-picker">
-        <Upload size={16} aria-hidden="true" /> 上传文件
-        <input type="file" disabled={busy || loading} onChange={(event) => {
-          const file = event.target.files?.[0];
-          event.target.value = '';
-          if (!file) return;
-          const body = new FormData();
-          body.append('file', file);
-          void mutate(async () => {
-            const item = await api<ConversationFile>(root, { method: 'POST', body });
-            setFiles((current) => [...current, item]);
-          });
-        }} />
-      </label>
-      <button type="button" className="icon-button" disabled={busy || loading} aria-label="刷新文件列表" title="刷新文件列表"
-        onClick={() => void load()}><RefreshCw size={16} /></button>
-    </div>
-    {error && <p className="error" role="alert">{error}</p>}
-    {loading ? <p className="muted" role="status">正在加载文件…</p> :
-      !files.length && !error && <p className="muted">此对话暂无文件。</p>}
-    {source && !loading && !error && !files.some(({ id }) => id === preview) &&
-      <p className="error" role="alert">来源附件已删除或无法访问。</p>}
-    {busy && <p className="muted" role="status">正在处理文件…</p>}
-    <ul className="attachment-list">
-      {files.map(({ id, name, contentType, size, document }) => <li key={id}>
+  function list(items: ConversationFile[]) {
+    return <ul className="attachment-list">
+      {items.map(({ id, name, contentType, size, document, messageId }) => <li key={id}>
         <div className="attachment-row">
           <div className="attachment-info">
             <span title={name}>{name}</span>
             <small className="muted">{fileSize(size)}{document && <> · <span aria-live="polite">{documentStatus[document.status]}</span></>}</small>
           </div>
           <div className="attachment-actions">
+            {messageId && <button type="button" className="icon-button" aria-label={`定位 ${name} 的来源消息`}
+              title="定位来源消息" onClick={() => locate(messageId)}><LocateFixed size={16} /></button>}
             {(document?.status === 'ready' || (!document && imageTypes.has(contentType))) &&
               <button type="button" className="icon-button" title={document ? '预览文档' : '预览图片'}
                 aria-label={`预览 ${name}`} aria-expanded={preview === id} onClick={() => togglePreview(id)}>
@@ -149,7 +135,27 @@ function ConversationFiles({ conversationId, api, active, target }: {
           <img className="attachment-preview" src={root + '/' + id + '?inline=1'} alt={name}
             onError={() => setPreviewFailed(true)} />)}
       </li>)}
-    </ul>
+    </ul>;
+  }
+
+  const uploads = files.filter(({ generated }) => !generated);
+  const generated = files.filter((file) => file.generated);
+  return <>
+    <div className="file-toolbar">
+      <h2>上传的文件</h2>
+      <button type="button" className="icon-button" disabled={busy || loading} aria-label="刷新文件列表" title="刷新文件列表"
+        onClick={() => void load()}><RefreshCw size={16} /></button>
+    </div>
+    {error && <p className="error" role="alert">{error}</p>}
+    {loading && <p className="muted" role="status">正在加载文件…</p>}
+    {source && !loading && !error && !files.some(({ id }) => id === preview) &&
+      <p className="error" role="alert">来源附件已删除或无法访问。</p>}
+    {busy && <p className="muted" role="status">正在处理文件…</p>}
+    {!loading && !error && uploads.length === 0 && <p className="muted">此对话暂无上传文件。</p>}
+    {list(uploads)}
+    <h2 className="generated-files-heading">生成的文件</h2>
+    {!loading && !error && generated.length === 0 && <p className="muted">此对话暂无生成文件。</p>}
+    {list(generated)}
   </>;
 }
 
@@ -179,6 +185,7 @@ export function ConversationSidebar({ selected, api, messages, error, close, loc
     </div>
     <div id="sidebar-files" className="sidebar-content" role="tabpanel" aria-labelledby="sidebar-tab-files" hidden={tab !== 'files'}>
       {selected ? <ConversationFiles key={selected} conversationId={selected} api={api} active={!hidden && tab === 'files'}
+        turnCount={questions?.length} locate={locate}
         target={documentTarget?.conversation === selected ? documentTarget : undefined} /> :
         <p className="muted">请选择一个对话。</p>}
     </div>

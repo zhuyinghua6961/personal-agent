@@ -87,6 +87,8 @@ type storedFile struct {
 	ContentType string              `json:"contentType"`
 	Size        int64               `json:"size"`
 	Document    *attachmentDocument `json:"document,omitempty"`
+	MessageID   *string             `json:"messageId,omitempty"`
+	Generated   bool                `json:"generated,omitempty"`
 	key         string
 }
 
@@ -167,6 +169,10 @@ func validAvatar(file storedFile, data []byte) bool {
 }
 
 func (s *Service) saveObject(ctx context.Context, file storedFile, data []byte, link func(context.Context, pgx.Tx) error) error {
+	return s.saveObjectWithExpiry(ctx, file, data, "", link)
+}
+
+func (s *Service) saveObjectWithExpiry(ctx context.Context, file storedFile, data []byte, expiry string, link func(context.Context, pgx.Tx) error) error {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	// Reserve the key before writing S3. An interrupted upload remains eligible for cleanup.
@@ -189,7 +195,7 @@ func (s *Service) saveObject(ctx context.Context, file storedFile, data []byte, 
 		if err := link(ctx, tx); err != nil {
 			return zero, err
 		}
-		_, err := tx.Exec(ctx, "UPDATE stored_objects SET cleanup_after=NULL WHERE id=$1", file.ID)
+		_, err := tx.Exec(ctx, "UPDATE stored_objects SET cleanup_after=clock_timestamp()+NULLIF($2,'')::interval WHERE id=$1", file.ID, expiry)
 		return zero, err
 	})
 	return err

@@ -16,7 +16,11 @@ export type Api = <T>(path: string, options?: RequestInit) => Promise<T>;
 export type Summary = { id: string; title: string; updatedAt: string; pinned: boolean; archived: boolean };
 type Status = 'queued' | 'generating' | 'completed' | 'failed';
 type TurnError = { code: string; message: string };
-export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; content: string; modelId?: string; status?: Status; error?: TurnError };
+type WebActivity = {
+  calls: { id: string; action: string; status: string }[];
+  sources: { url: string; title: string; citations?: { start: number; end: number }[] }[];
+};
+export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity };
 type Detail = { conversation: Summary; messages: Message[]; lastEventId: string };
 type List = { conversations: Summary[]; lastEventId: string };
 type TurnEvent = { conversationId: string; turnId: string; assistantMessageId: string };
@@ -26,6 +30,7 @@ type Event =
   | { type: 'turn.queued'; data: TurnEvent & { userMessageId: string; content: string; modelId: string; updatedAt: string } }
   | { type: 'turn.started'; data: TurnEvent }
   | { type: 'message.delta'; data: TurnEvent & { text: string } }
+  | { type: 'message.web'; data: TurnEvent & { web: WebActivity } }
   | { type: 'turn.completed'; data: TurnEvent & { updatedAt: string } }
   | { type: 'turn.failed'; data: TurnEvent & { updatedAt: string; error?: TurnError } };
 
@@ -63,12 +68,13 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
   return { ...detail, lastEventId: id, conversation, messages: detail.messages.map((message) => {
     if (message.id !== data.assistantMessageId) return message;
     if (event.type === 'message.delta') return { ...message, content: message.content + event.data.text };
+    if (event.type === 'message.web') return { ...message, web: event.data.web };
     const status = { 'turn.started': 'generating', 'turn.completed': 'completed', 'turn.failed': 'failed' } as const;
     return { ...message, status: status[event.type], error: event.type === 'turn.failed' ? event.data.error : undefined };
   }) };
 }
 
-const knownEvents = new Set(['conversation.created', 'conversation.updated', 'turn.queued', 'turn.started', 'message.delta', 'turn.completed', 'turn.failed']);
+const knownEvents = new Set(['conversation.created', 'conversation.updated', 'turn.queued', 'turn.started', 'message.delta', 'message.web', 'turn.completed', 'turn.failed']);
 
 export function useConversations(api: Api, request: Request, selected: string) {
   const [list, setList] = useState<Summary[]>([]);

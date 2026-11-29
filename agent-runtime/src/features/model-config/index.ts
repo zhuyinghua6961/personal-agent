@@ -14,6 +14,7 @@ const storedProvider = z.strictObject({
   protocol: z.literal('openai-compatible'),
   baseUrl: z.string().min(1),
   includeUsage: z.boolean().optional(),
+  webTools: z.literal('deepseek').optional(),
   enabled: z.boolean().optional(),
   credentialRef: z.string().min(1).optional(),
   ...minimumInputFields,
@@ -22,6 +23,8 @@ const storedProvider = z.strictObject({
     name: z.string().min(1),
     upstreamModel: z.string().min(1),
     enabled: z.boolean(),
+    webTools: z.boolean().optional(),
+    webThinking: z.boolean().optional(),
     ...modelBudgetFields,
   })),
 });

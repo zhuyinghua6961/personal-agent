@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { chromium } from 'playwright';
+import { api, clearLoginLimits, login } from './app-login-fixture.mjs';
+import { localConfig, pgBin } from './local-config.mjs';
+
+const target = localConfig('auth-test');
+const { user } = target.origins;
+const browser = await chromium.launch({ executablePath: process.env.LOCAL_BROWSER_EXECUTABLE || undefined });
+const root = '/v1/conversations';
+const drafts = '/v1/attachments/drafts';
+const marker = randomUUID().slice(0, 8);
+const initial = 'workspace-title ' + marker;
+const manual = '手动标题 ' + marker;
+const file = { name: '待发送.txt', mimeType: 'text/plain', buffer: Buffer.from('第 1 行\n第 2 行\n') };
+const device = () => browser.newContext({ viewport: { width: 1440, height: 840 }, ignoreHTTPSErrors: true });
+const send = (page) => page.getByRole('button', { name: '发送', exact: true });
+const box = (page) => page.getByRole('textbox', { name: '消息' });
+const web = (page) => page.getByRole('button', { name: '本轮联网' });
+const history = (page) => page.getByRole('navigation', { name: '云端对话' });
+const sql = (command) => execFileSync(join(pgBin(), 'psql'), [target.dsn, '-v', 'ON_ERROR_STOP=1', '-Atc', command], { encoding: 'utf8' }).trim();
+
+try {
+  clearLoginLimits(target);
+  const first = await device(), second = await device();
+  const page = await first.newPage(), peer = await second.newPage();
+  await login(page, target, 'user');
+  await login(peer, target, 'user');
+  const selection = page.getByRole('combobox', { name: '模型' });
+  await selection.selectOption('mock-b/chat');
+  assert.equal(await web(page).isDisabled(), true);
+  await selection.selectOption('mock-a/chat');
+  assert.equal(await web(page).getAttribute('aria-pressed'), 'false');
+
+  const prior = await (await api(first, user, root)).json();
+  const picker = page.getByLabel('选择附件');
+  const openPicker = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: '添加附件' }).click();
+  await (await openPicker).setFiles([]);
+  await picker.setInputFiles({ ...file, name: '取消.txt' });
+  await page.getByText('待发送', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '移除 取消.txt' }).click();
+  assert.deepEqual(await (await api(first, user, root)).json(), prior);
+
+  const uploadKeys = [];
+  let staged;
+  await page.route(user + drafts, async (route) => {
+    const response = await route.fetch();
+    assert.equal(response.status(), 201, await response.text());
+    uploadKeys.push(route.request().headers()['idempotency-key']);
+    const result = await response.json();
+    if (uploadKeys.length === 1) {
+      staged = result.id;
+      await route.abort('timedout');
+    } else {
+      assert.equal(result.id, staged);
+      await route.fulfill({ response });
+    }
+  });
+  await picker.setInputFiles(file);
+  await page.getByRole('button', { name: '重试上传' }).click();
+  await page.getByText('待发送', { exact: true }).waitFor();
+  assert.equal(uploadKeys.length, 2);
+  assert.equal(uploadKeys[0], uploadKeys[1]);
+
+  const keys = [];
+  let turn;
+  await page.route(user + root, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const response = await route.fetch();
+    assert.equal(response.status(), 202, await response.text());
+    keys.push(route.request().headers()['idempotency-key']);
+    const result = await response.json();
+    if (keys.length === 1) {
+      turn = result;
+      await route.abort('timedout');
+    } else {
+      assert.deepEqual(result, turn);
+      await route.fulfill({ response });
+    }
+  });
+  await box(page).fill(initial);
+  await send(page).click();
+  await page.getByText('发送未获确认，请重试。').waitFor();
+  assert.equal((await (await api(first, user, root + '/' + turn.id)).json()).conversation.title, initial);
+  await api(peer.context(), user, root + '/' + turn.id, { method: 'PATCH', data: { title: manual } });
+  await send(page).click();
+  await page.getByRole('heading', { name: manual }).waitFor();
+  assert.equal(keys.length, 2);
+  assert.equal(keys[0], keys[1]);
+  await page.locator('.assistant').getByText('Mock A / mock-chat-v1', { exact: false }).waitFor();
+  await page.getByText('已完成', { exact: true }).waitFor();
+  assert.equal(await page.locator('.messages article header').filter({ hasText: 'mock-a' }).count(), 0);
+  assert.equal(await page.locator('.messages .user header').count(), 0);
+  await history(peer).getByRole('button', { name: manual, exact: true }).click();
+  const path = root + '/' + turn.id;
+  const detail = await (await api(first, user, path)).json();
+  assert.equal(detail.conversation.title, manual);
+  assert.equal(detail.messages[1].web, undefined);
+  const { files } = await (await api(first, user, path + '/files')).json();
+  assert.deepEqual(files.map(({ id, messageId }) => [id, messageId]), [[staged, turn.userMessageId]]);
+  await page.getByRole('button', { name: '定位 待发送.txt 的来源消息' }).click();
+  await page.waitForFunction((id) => document.activeElement?.id === 'message-' + id, turn.userMessageId);
+  await page.getByRole('button', { name: '预览 待发送.txt', exact: true }).click();
+  await page.getByText('第 1 行', { exact: false }).waitFor();
+
+  sql(`INSERT INTO conversation_context_summaries
+    (conversation_id,through_position,through_message_id,summary,prompt_version,model_id,upstream_model,config_version_id)
+    SELECT m.conversation_id,m.position,m.id,'{"goals":[],"constraints":[],"facts":["${initial}"],"decisions":[],"todos":[]}',
+      t.prompt_version,t.model_id,'mock-chat-v1',t.config_version_id
+    FROM conversation_messages m JOIN conversation_turns t ON t.id=m.turn_id WHERE m.id='${turn.assistantMessageId}'`);
+  const renameAction = page.getByRole('button', { name: '对话操作：' + manual });
+  await renameAction.click();
+  await page.getByRole('button', { name: '重命名', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '重命名对话' });
+  await dialog.getByRole('button', { name: '摘要参考标题' }).click();
+  assert.equal(await dialog.getByLabel('对话标题').inputValue(), '摘要参考标题');
+  assert.equal((await (await api(first, user, path)).json()).conversation.title, manual);
+  await dialog.getByRole('button', { name: '保存' }).click();
+  await peer.getByRole('heading', { name: '摘要参考标题' }).waitFor();
+
+  for (const [question, tool, source, url] of [
+    ['搜索最新信息', '网页搜索', '网页搜索来源', 'https://example.com/search'],
+    ['读取 https://example.com/read', '读取链接', '链接读取来源', 'https://example.com/read'],
+  ]) {
+    await web(page).click();
+    await box(page).fill(question);
+    await send(page).click();
+    await page.getByText(tool + ' · 已完成', { exact: true }).waitFor();
+    const citation = peer.getByRole('link', { name: source, exact: true });
+    await citation.waitFor();
+    assert.equal(await citation.getAttribute('href'), url);
+    await page.waitForFunction(() => !document.querySelector('.messages [data-status="queued"], .messages [data-status="generating"]'));
+    assert.equal(await web(page).getAttribute('aria-pressed'), 'false');
+  }
+  await peer.reload();
+  await history(peer).getByRole('button', { name: '摘要参考标题', exact: true }).click();
+  await peer.getByRole('link', { name: '链接读取来源', exact: true }).waitFor();
+
+  const left = page.getByRole('separator', { name: '调整对话列表宽度' });
+  const right = page.getByRole('separator', { name: '调整对话侧栏宽度' });
+  const width = async (handle) => Number(await handle.getAttribute('aria-valuenow'));
+  const boundary = await left.boundingBox();
+  const original = await width(left);
+  await page.mouse.move(boundary.x + boundary.width / 2, boundary.y + 70);
+  await page.mouse.down();
+  await page.mouse.move(boundary.x + 70, boundary.y + 70, { steps: 3 });
+  await page.mouse.up();
+  const resized = await width(left);
+  assert.ok(resized > original);
+  const rightBefore = await width(right);
+  await right.press('ArrowLeft');
+  assert.equal(await width(right), rightBefore + 16);
+  assert.equal(await width(left), resized);
+  await page.getByRole('button', { name: '收起对话侧栏' }).click();
+  await right.waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: '对话侧栏', exact: true }).click();
+  assert.equal(await width(right), rightBefore + 16);
+  await page.reload();
+  await left.waitFor();
+  assert.equal(await width(left), resized);
+  assert.equal(await width(right), rightBefore + 16);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await left.waitFor({ state: 'hidden' });
+  await right.waitFor({ state: 'hidden' });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+  await box(page).fill('移动端发送按钮');
+  await send(page).click({ trial: true });
+  await page.getByRole('button', { name: '会话列表' }).click();
+  await page.getByRole('button', { name: '收起会话列表' }).click();
+  await page.getByRole('button', { name: '对话侧栏', exact: true }).click();
+  await page.getByRole('button', { name: '收起对话侧栏' }).click();
+  await send(page).click({ trial: true });
+  console.log('Passed title race, summary suggestion, offline and web streams with saved citations, attachment cancellation/retry, and desktop/mobile sidebars');
+} finally {
+  await browser.close();
+}

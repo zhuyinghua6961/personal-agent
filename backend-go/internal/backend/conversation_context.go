@@ -74,7 +74,8 @@ func selectRecent(budget modelBudget, input chatInput, summary conversationSumma
 		for _, turn := range recent[i:] {
 			messages = append(messages, turn.messages...)
 		}
-		candidate := chatInput{input.contextInput, append(messages, question)}
+		candidate := input
+		candidate.Messages = append(messages, question)
 		if !budget.fits(candidate) || budget.inputTokens(candidate.Messages) > tokenLimit {
 			break
 		}
@@ -214,6 +215,7 @@ func (s turnSummarizer) cover(ctx context.Context, summary conversationSummary, 
 
 func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClient, t *turn) (input chatInput, resultErr error) {
 	input.contextInput = contextInput{t.modelID, t.version, t.promptVersion}
+	input.WebEnabled = t.webEnabled
 	budget, err := client.budget(ctx, t.requestID, input.contextInput)
 	if err != nil {
 		return input, err
@@ -259,10 +261,10 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 		compactCtx, cancel := context.WithTimeout(ctx, min(time.Minute, client.timeout/2))
 		defer cancel()
 		summarizer := turnSummarizer{db, client, t, input.contextInput, budget}
-		if !budget.fits(chatInput{input.contextInput, append(summaryBackground(summary), question)}) {
+		if !budget.fits(chatInput{input.contextInput, append(summaryBackground(summary), question), input.WebEnabled}) {
 			next := summary
 			next.Content, err = summarizer.generate(compactCtx, summarizer.request(summary.Content, nil))
-			if err == nil && !budget.fits(chatInput{input.contextInput, append(summaryBackground(next), question)}) {
+			if err == nil && !budget.fits(chatInput{input.contextInput, append(summaryBackground(next), question), input.WebEnabled}) {
 				err = summaryTooLarge
 			}
 			if err == nil {
