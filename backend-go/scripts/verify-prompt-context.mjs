@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
@@ -42,8 +42,9 @@ try {
   const baseline = await adminCall();
   let { draft, activeVersionId } = baseline;
   const initial = prompts('current').version;
-  const systemPath = join(goRoot, 'internal/prompts/system.txt');
-  const system = await readFile(systemPath, 'utf8');
+  // Use a fixed-size system prompt so production prompt changes do not move the compaction boundary under test.
+  const system = 'You are a test assistant. Keep track of the fixture identifier across turns.\n' +
+    'Context budget fixture. '.repeat(23) + 'End fixture.\n';
   await copyFile(join(goRoot, 'internal/prompts/context-summary.txt'), join(dir, 'context-summary.txt'));
   const systemA = system + ' Test prompt A ' + id + '\n';
   const systemB = system + ' Test prompt B ' + id + '\n';
