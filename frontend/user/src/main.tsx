@@ -8,6 +8,7 @@ import { trackSessionActivity } from '../../session-activity';
 import { AccountForm, selfServiceEnabled } from './account';
 import { AccountMenu } from './Profile';
 import { ConversationSidebar } from './ConversationSidebar';
+import { readDocumentLocation } from './DocumentPreview';
 import { ConversationHistory } from './ConversationHistory';
 import '../../workspace.css';
 import './styles.css';
@@ -115,7 +116,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     return { request, api, announcements: createAnnouncementsClient(api) };
   }, [authFailed]);
   useEffect(() => trackSessionActivity(() => void authFailed('登录已过期，请重新登录。')), [authFailed]);
-  const [selected, select] = useState('');
+  const [documentTarget, setDocumentTarget] = useState(readDocumentLocation);
+  const [selected, select] = useState(documentTarget?.conversation ?? '');
   const [models, setModels] = useState<Model[]>([]);
   const [modelId, setModel] = useState('');
   const [prompt, setPrompt] = useState('');
@@ -128,7 +130,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [showPassword, setShowPassword] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [narrow, setNarrow] = useState(() => matchMedia(drawerQuery).matches);
-  const [detailsOpen, setDetailsOpen] = useState(!narrow);
+  const [detailsOpen, setDetailsOpen] = useState(!narrow || !!documentTarget);
   const [highlighted, setHighlighted] = useState('');
   const historyToggle = useRef<HTMLButtonElement>(null);
   const historyClose = useRef<HTMLButtonElement>(null);
@@ -169,6 +171,12 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
 
   function openConversation(id: string) {
     if (inFlight.current) return;
+    if (documentTarget && documentTarget.conversation !== id) {
+      setDocumentTarget(undefined);
+      const url = new URL(location.href);
+      for (const key of ['conversation', 'attachment', 'source']) url.searchParams.delete(key);
+      history.replaceState(null, '', url);
+    }
     if (id !== selected || !id) {
       pendingSubmission.current = null;
       setPrompt('');
@@ -331,7 +339,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     </main>
     <div className="drawer-backdrop" aria-hidden="true" onClick={() => historyOpen ? closeHistory() : closeDetails()} />
     <ConversationSidebar selected={selected} api={api} messages={detail?.messages} error={detailError}
-      hidden={!sidebarVisible} close={closeDetails} locate={locateMessage} />
+      hidden={!sidebarVisible} close={closeDetails} locate={locateMessage} documentTarget={documentTarget} />
   </div>;
 }
 

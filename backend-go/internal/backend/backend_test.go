@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -112,7 +113,7 @@ func integrationDB(t *testing.T) *pgxpool.Pool {
 	}
 	t.Cleanup(db.Close)
 	applied, err := migrations.Apply(ctx, db)
-	if err != nil || len(applied) != 9 || applied[8] != "0080_conversation_history.sql" {
+	if err != nil || !slices.Contains(applied, "0100_attachment_documents.sql") {
 		t.Fatalf("empty migration: %v %v", applied, err)
 	}
 	applied, err = migrations.Apply(ctx, db)

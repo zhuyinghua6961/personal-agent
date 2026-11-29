@@ -51,6 +51,23 @@ node backend-go/scripts/verify-workspace-storage.mjs
 
 验收使用默认会话时长。也可设置 `LOCAL_BROWSER_EXECUTABLE` 使用已安装的 Chromium 或 Chrome。
 
+### 文档解析与来源定位
+
+Go API 在附件上传完成后异步解析有文本层的 PDF、UTF-8 TXT 和 Markdown。已有附件可从文件栏发起解析。非 Docker 环境需要在 API 的 `PATH` 中安装 Poppler 的 `pdfinfo` 和 `pdftotext`（macOS 为 `brew install poppler`）。PDF 保留原始页码，扫描件、加密文件和损坏文件显示各自的失败原因。解析限制为 60 秒、2,000 页、8 MiB 提取文本和 20,000 个文本段。Markdown 预览保留源码。
+
+接口沿用现有账号、对话和附件权限，归档对话也可读取。以下路径均相对于 `/v1/conversations/{conversationId}/files/{attachmentId}`。
+
+| 请求 | 用途 |
+| --- | --- |
+| `GET /document` | 返回 `kind` 与 `status`。解析完成时返回 `segmentCount` 和 PDF 的 `pageCount`。失败时返回 `errorCode` 和 `errorMessage`。 |
+| `POST /document` | 为历史附件排队，或重试失败任务。返回最新文档状态，已解析返回 200，其余返回 202。 |
+| `GET /document/segments?after=0&limit=20` | 按 `ordinal` 返回 `segments` 和 `nextAfter`。将非空的 `nextAfter` 用作下次的 `after`。`limit` 范围为 1–100。PDF 可用 `page` 筛选，空白页返回空数组。 |
+| `GET /document/segments/{sourceId}` | 返回 `{segment}`。每段含 `sourceId`、`ordinal`、`text`，以及 PDF 的 `page` 或文本的 `lineStart`、`lineEnd`。页码、段序和行号都从 1 开始。 |
+
+附件列表和上传响应也会返回可解析附件的 `document`。状态为 `unparsed`、`queued`、`parsing`、`ready` 或 `failed`。段落接口在解析完成前返回 409。来源标识仅在附件内唯一，问答集成应保存 `attachmentId` 和 `sourceId`，并使用所属对话 ID 拼接接口或预览链接 `/?conversation={id}&attachment={attachmentId}&source={sourceId}`。
+
+使用已配置 MinIO 和 Poppler 的 `auth-test` 环境运行 `node backend-go/scripts/verify-attachment-documents.mjs`。
+
 ### 对话历史验收
 
 在上面的 `auth-test` 环境启动后，从仓库根目录运行。脚本使用 MinIO 验证归档期间附件仍可访问。
