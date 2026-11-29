@@ -112,7 +112,7 @@ func integrationDB(t *testing.T) *pgxpool.Pool {
 	}
 	t.Cleanup(db.Close)
 	applied, err := migrations.Apply(ctx, db)
-	if err != nil || len(applied) != 9 || applied[8] != "0080_conversation_history.sql" {
+	if err != nil || len(applied) != 10 || applied[9] != "0090_prompt_context.sql" {
 		t.Fatalf("empty migration: %v %v", applied, err)
 	}
 	applied, err = migrations.Apply(ctx, db)
@@ -210,6 +210,8 @@ func TestTurnLeaseRecoveryAndPinnedGeneration(t *testing.T) {
 			}
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = fmt.Fprint(w, "event: delta\ndata: {\"text\":\"pinned response\"}\n\nevent: done\ndata: {}\n\n")
+		case "/internal/v1/llm/context":
+			_, _ = fmt.Fprint(w, `{"contextWindow":8192,"outputReserve":512,"tokenizer":"utf8","upstreamModel":"chat","systemPrompt":"system","summaryPrompt":"summary"}`)
 		default:
 			w.WriteHeader(404)
 		}

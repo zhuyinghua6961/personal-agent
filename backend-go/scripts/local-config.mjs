@@ -15,8 +15,10 @@ if (new Set(allPorts).size !== allPorts.length) throw new Error('Local stack por
 
 export function localConfig(profile) {
   if (!Object.hasOwn(offsets, profile)) throw new Error('Use profile go, go-test, ts-test, keycloak, auth-test or preview.');
-  const ports = Object.fromEntries(Object.entries(defaults).map(([name, base]) => [name, base + offsets[profile]]));
-  ports.pg = pgPorts[profile];
+  const shift = profile === 'auth-test' ? Number(process.env.LOCAL_AUTH_TEST_PORT_SHIFT ?? 0) : 0;
+  if (!Number.isInteger(shift) || shift < 0 || shift > 4000) throw new Error('Invalid LOCAL_AUTH_TEST_PORT_SHIFT.');
+  const ports = Object.fromEntries(Object.entries(defaults).map(([name, base]) => [name, base + offsets[profile] + shift]));
+  ports.pg = pgPorts[profile] + shift;
   const go = profile !== 'ts-test';
   if (go) {
     ports.redis = ports.pg + 1;
@@ -28,8 +30,8 @@ export function localConfig(profile) {
     ports.smtp = 11025;
   }
   if (profile === 'auth-test') {
-    ports.mail = 19025;
-    ports.smtp = 12025;
+    ports.mail = 19025 + shift;
+    ports.smtp = 12025 + shift;
   }
   const origins = Object.fromEntries(Object.entries(ports).map(([name, port]) => [name, 'http://127.0.0.1:' + port]));
   if (go) {
@@ -40,7 +42,7 @@ export function localConfig(profile) {
     id: 'personal-agent-' + group + '-web', audience: 'personal-agent-' + group + '-api', origin: origins[group],
   }]));
   return {
-    profile, ports, origins, clients, state: resolve(goRoot, '.local', profile), go,
+    profile, ports, origins, clients, state: resolve(goRoot, '.local', shift ? profile + '-' + shift : profile), go,
     dsn: 'postgresql://personal_agent@127.0.0.1:' + ports.pg + '/postgres',
     owner: 'local-owner',
   };

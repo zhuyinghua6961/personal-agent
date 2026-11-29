@@ -4,7 +4,7 @@ import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { openSync, closeSync, existsSync } from 'node:fs';
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
-import { resolve, join } from 'node:path';
+import { basename, resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { until } from '../../deploy/local/support.mjs';
@@ -17,7 +17,7 @@ const target = localConfig(profile);
 const { state, ports, origins, clients } = target;
 // A relative socket path also works for workspaces whose absolute paths exceed sun_path.
 process.chdir(goRoot);
-const socket = '.local/' + profile + '/control.sock';
+const socket = '.local/' + basename(state) + '/control.sock';
 const log = join(state, 'stack.log');
 const script = fileURLToPath(import.meta.url);
 const node = process.execPath;

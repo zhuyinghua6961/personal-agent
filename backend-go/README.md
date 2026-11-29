@@ -63,6 +63,37 @@ VITE_ACCOUNT_SELF_SERVICE=true npm run build --prefix frontend/user
 
 `POST /v1/conversations` 接收首条消息的 `content` 和 `modelId`，要求 `Idempotency-Key`，成功时返回 HTTP 202、对话 ID 和首轮消息 ID。变更标题、置顶或归档时使用 `PATCH /v1/conversations/{id}`。迁移 `0080_conversation_history.sql` 由现有迁移器应用，已有对话默认未置顶、未归档。
 
+## 提示词和模型上下文
+
+提示词源文件位于 [internal/prompts](internal/prompts)。Go API 在接收新一轮对话时将生效的提示词版本和模型配置版本写入 PostgreSQL。同一个幂等键的重发会返回已接收的原轮次。Runtime 读取对应 Redis 版本，并将 `system.txt` 注入第一条消息。队列中升级前的旧轮次会固定到随应用内置的初始版本。
+
+在已设置 `REDIS_URL` 的本地环境，从 `backend-go` 运行以下命令。发布返回内容哈希及是否切换，`history` 返回最近 100 次成功切换，发布失败可直接查看命令错误。
+
+```sh
+go run ./cmd/prompts publish ./internal/prompts
+go run ./cmd/prompts current
+go run ./cmd/prompts history
+go run ./cmd/prompts rollback <version>
+```
+
+在模型编辑器、模型配置 API 或初始化 YAML 可设置模型的 `contextWindow`、`outputReserve` 和 `tokenizer`。Runtime 按实际的供应商和上游模型解析配置。已识别的 GPT 系列按模型默认窗口和对应 tokenizer 计算。其他模型默认采用 8192 的保守窗口和 UTF-8 字节估算，可按供应商公布的参数覆盖。输入预算扣除输出预留，并计入消息格式开销。Runtime 将输出上限传给供应商，Go 同时遵守 128 KiB 请求体和含系统消息的 50 条消息上限。
+
+`minimumInputTokens` 提供供应商默认值或模型级覆盖，0 表示关闭。模型的 `minimumInputScope` 可设为 `all`（含系统消息）、`non-system` 或 `upstream`。未知计数规则时使用默认的 `upstream`，由供应商做权威校验，并将最少输入的拒绝转换成界面可操作的错误。若 Lucoo 路由启用了历史 301 门槛，可配置 `minimumInputTokens: 301` 和 `minimumInputScope: upstream`。
+
+超出预算时，Worker 以当前模型和同版本的 `context-summary.txt` 逐批合并旧轮次，保留近期完整轮次和当前用户消息。摘要只在生成成功后推进覆盖边界。后续摘要请求失败时使用最后有效摘要，未覆盖的原消息可继续通过历史接口查询。摘要作为历史数据进入对话，排在近期消息之前。
+
+迁移 `0090_prompt_context.sql` 增加以下服务端记录。可在 PostgreSQL 使用对话 ID 查询摘要，或按轮次查询实际使用的上下文预算和边界。
+
+```sql
+SELECT id, model_id, config_version_id, prompt_version, context_budget, failure_code
+FROM conversation_turns WHERE conversation_id = '<conversation id>' ORDER BY queued_at;
+
+SELECT through_message_id, through_position, summary, prompt_version, model_id, upstream_model, updated_at
+FROM conversation_context_summaries WHERE conversation_id = '<conversation id>';
+```
+
+`node backend-go/scripts/verify-prompt-context.mjs` 在 `auth-test` 本地栈验证热发布、固定版本、摘要和模型切换。并行使用另一工作区的测试栈时，对启动、验证、停止命令设置同一个 `LOCAL_AUTH_TEST_PORT_SHIFT`。
+
 ## 独立进程
 
 在 `backend-go/` 下构建并使用 [环境变量样例](.env.example) 配置服务。空库首次引导设定 `BOOTSTRAP_OWNER_SUB`，值是固定的账号 ID。密码由 `set-password` 在终端中读取。

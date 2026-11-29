@@ -291,10 +291,11 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
             following.current = region.scrollHeight - region.clientHeight - region.scrollTop < 48;
           }}>
             <div className="messages" aria-label="对话消息" role="log">
-              {detail?.messages.map(({ id, role, modelId, status, content }) =>
+              {detail?.messages.map(({ id, role, modelId, status, content, error }) =>
               <article key={id} id={'message-' + id} tabIndex={-1} className={role} data-highlighted={highlighted === id}>
                 <header>{role === 'user' ? '你' : modelId}{status && <span className="message-status" data-status={status}>{statusLabel[status]}</span>}</header>
-                <p>{content}</p>
+                {content && <p>{content}</p>}
+                {error && <p className="message-status" data-status="failed">{error.message}</p>}
               </article>)}
             </div>
           </div>
