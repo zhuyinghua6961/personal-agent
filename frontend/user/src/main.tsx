@@ -238,7 +238,12 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   async function refreshModels() {
     const { models } = await api<{ models: Model[] }>('/v1/models');
     setModels(models);
-    setModel((previous) => models.some(({ id }) => id === previous) ? previous : models[0]?.id ?? '');
+    if (!models.some(({ id }) => id === modelId)) {
+      setModel(models[0]?.id ?? '');
+      setWebEnabled(false);
+      setThinkingMode('default');
+      setThinkingEffort('');
+    }
   }
   useEffect(() => {
     void refreshModels().catch((error) => setFailure(errorText(error)));
@@ -258,7 +263,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
 
   async function enqueue(content: string, attachmentIds: string[], retryOf?: string) {
     const body = JSON.stringify({ content, modelId, webEnabled: webAvailable && webEnabled,
-      thinkingMode: mode, thinkingEffort: effort || undefined, attachmentIds, retryOf });
+      thinkingMode: mode !== 'default' ? mode : undefined, thinkingEffort: effort || undefined, attachmentIds, retryOf });
     const prior = pendingSubmission.current;
     const key = prior?.body === body ? prior.key : crypto.randomUUID();
     pendingSubmission.current = { body, key };

@@ -22,14 +22,15 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
   const [preview, setPreview] = useState(target?.attachment ?? '');
   const [source, setSource] = useState(target?.source);
   const [previewFailed, setPreviewFailed] = useState(false);
-  const pending = useRef<AbortController | null>(null);
+  const pending = useRef<{ controller: AbortController; manual: boolean } | null>(null);
   const previousCount = useRef(messageRevision);
   const root = '/v1/conversations/' + conversationId + '/files';
 
   async function load(manual = true) {
-    pending.current?.abort();
+    if (!manual && pending.current?.manual) return;
+    pending.current?.controller.abort();
     const controller = new AbortController();
-    pending.current = controller;
+    pending.current = { controller, manual };
     if (manual) {
       setLoading(true);
       setError('');
@@ -40,13 +41,14 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
     } catch {
       if (manual && !controller.signal.aborted) setError('无法加载文件列表，请重试。');
     } finally {
+      if (pending.current?.controller === controller) pending.current = null;
       if (manual && !controller.signal.aborted) setLoading(false);
     }
   }
 
   useEffect(() => {
     void load();
-    return () => pending.current?.abort();
+    return () => pending.current?.controller.abort();
   }, [api, root, active]);
 
   useEffect(() => {
@@ -72,7 +74,7 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
   }, [active, api, root, busy, loading, waiting]);
 
   async function mutate(action: () => Promise<void>) {
-    pending.current?.abort();
+    pending.current?.controller.abort();
     setBusy(true);
     setError('');
     try {
