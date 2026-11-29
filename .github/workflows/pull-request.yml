@@ -51,7 +51,7 @@ jobs:
       - name: Install test services and Chromium
         run: |
           sudo apt-get update
-          sudo apt-get install -y postgresql-16 redis-server redis-tools
+          sudo apt-get install -y postgresql-16 redis-server redis-tools poppler-utils poppler-data
           npx playwright install --with-deps chromium
 
           tools_dir="$RUNNER_TEMP/personal-agent-tools"
@@ -79,7 +79,7 @@ jobs:
       - name: Verify Go, frontend builds, login and model administration
         run: npm run local:verify
 
-      - name: Verify Runtime, workspace storage and conversation history
+      - name: Verify Runtime, workspace storage, documents and conversation history
         run: |
           trap 'node backend-go/scripts/stack.mjs stop auth-test' EXIT
           node backend-go/scripts/stack.mjs start auth-test
@@ -88,6 +88,7 @@ jobs:
           npm run check --prefix agent-runtime
           npm run verify:local --prefix agent-runtime
           node backend-go/scripts/verify-workspace-storage.mjs
+          node backend-go/scripts/verify-attachment-documents.mjs
           node backend-go/scripts/verify-conversation-history.mjs
 
       - name: Show test service logs on failure
