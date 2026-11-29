@@ -15,7 +15,7 @@ npm --prefix frontend/admin-vue run local
 
 打开 [统一登录](https://127.0.0.1:16481/) 或 [Vue 管理后台](https://127.0.0.1:16481/admin/)。本地用户名为 `owner`、`operator` 和 `user`，共用开发密码 `Personal-agent-local-42!`。输入页面显示的六位验证码。端口、日志和停止方式见 [Go 后端说明](../../backend-go/README.md)。
 
-在「模型配置 → 草稿」可以添加供应商、获取模型、搜索和勾选。模拟供应商的 Base URL 为 `http://127.0.0.1:15310/a/v1`，测试 API Key 为 `local-mock-key`。保存草稿后可发布，发布历史提供回滚操作。
+在「模型配置 → 草稿」添加供应商并拉取目录。每种用途的「添加模型」弹窗支持跨供应商搜索和批量选择，也可以手动填写目录未列出的模型。模拟供应商的 Base URL 为 `http://127.0.0.1:15310/a/v1`，测试 API Key 为 `local-mock-key`。保存草稿后可发布，发布历史提供回滚操作。
 
 ## 接入已启动的服务
 

@@ -16,6 +16,14 @@ const executionCalls: object[] = [];
 app.get('/execution-calls', (c) => c.req.header('Authorization') === 'Bearer ' + key
   ? c.json(executionCalls) : c.notFound());
 let releaseContext: (() => void) | undefined;
+let catalogMode = 'full';
+app.put('/catalog-fixture-mode', async (c) => {
+  if (c.req.header('Authorization') !== 'Bearer ' + key) return c.notFound();
+  const { mode } = await c.req.json();
+  if (!['full', 'trimmed', 'unavailable'].includes(mode)) return c.body(null, 400);
+  catalogMode = mode;
+  return c.body(null, 204);
+});
 app.get('/context-calls', (c) => c.req.header('Authorization') === 'Bearer ' + key
   ? c.json(contextCalls) : c.notFound());
 app.post('/context-release', (c) => {
@@ -28,13 +36,16 @@ app.get('/:provider/v1/models', async (c) => {
   const provider = c.req.param('provider');
   if (!['a', 'b', 'paired-b', 'long', 'slow', 'empty'].includes(provider)) return c.notFound();
   if (c.req.header('Authorization') !== 'Bearer ' + keyFor(provider)) return c.json({ error: { message: 'Invalid mock credential' } }, 401);
+  if (provider === 'a' && catalogMode === 'unavailable') return c.body(null, 503);
   if (provider === 'slow') await delay(12_000);
-  const models = provider === 'long' ? Array.from({ length: 80 }, (_, i) => 'mock-catalog-' + (i + 1))
-    : provider === 'empty' ? [] : ['mock-chat-v1', 'mock-chat-v2', 'mock-family/chat-v3'];
+  const models = provider === 'long' ? Array.from({ length: 120 }, (_, i) => 'mock-catalog-' + (i + 1))
+    : provider === 'empty' ? [] : provider === 'a' && catalogMode === 'trimmed' ? ['mock-chat-v2']
+      : ['mock-chat-v1', 'mock-chat-v2', 'mock-family/chat-v3'];
   const cursor = c.req.query('after');
   const offset = cursor ? models.indexOf(cursor) + 1 : 0;
   const page = models.slice(offset, offset + (provider === 'long' ? 20 : 2));
-  return c.json({ object: 'list', data: page.map(id => ({ id })), has_more: offset + page.length < models.length,
+  return c.json({ object: 'list', data: page.map(id => ({ id,
+    ...(id === 'mock-chat-v1' && { name: '共享聊天模型' }) })), has_more: offset + page.length < models.length,
     last_id: page.at(-1) });
 });
 app.post('/:provider/v1/chat/completions', async (c) => {

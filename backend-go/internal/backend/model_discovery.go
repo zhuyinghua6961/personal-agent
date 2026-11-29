@@ -11,6 +11,7 @@ var discoveryErrors = map[string]*apiError{
 	"MODEL_DIRECTORY_EMPTY":       problem(422, "MODEL_DIRECTORY_EMPTY", "供应商返回了空目录，请检查 API Key 的模型权限或手动添加"),
 	"MODEL_DIRECTORY_LIMIT":       problem(422, "MODEL_DIRECTORY_LIMIT", "目录超出读取上限或分页未推进，请检查供应商分页或手动添加"),
 	"MODEL_CREDENTIAL_REJECTED":   problem(422, "MODEL_CREDENTIAL_REJECTED", "供应商拒绝了 API Key，请检查密钥及其模型读取权限"),
+	"UPSTREAM_ERROR":              problem(502, "UPSTREAM_ERROR", "供应商目录请求失败，请重试或手动添加"),
 	"UPSTREAM_TIMEOUT":            problem(504, "UPSTREAM_TIMEOUT", "获取模型超时，请重试或手动添加"),
 }
 
@@ -67,6 +68,7 @@ func (m *modelConfig) discover(r *request) error {
 	defer res.Body.Close()
 	var result struct {
 		Models    []string
+		Names     map[string]string
 		ErrorCode string
 	}
 	if res.StatusCode != 200 || readRuntimeJSON(res.Body, &result) != nil {
@@ -78,7 +80,11 @@ func (m *modelConfig) discover(r *request) error {
 	switch result.ErrorCode {
 	case "":
 		if len(result.Models) > 0 {
-			return r.json(200, object{"models": result.Models})
+			out := object{"models": result.Models}
+			if len(result.Names) > 0 {
+				out["names"] = result.Names
+			}
+			return r.json(200, out)
 		}
 	case credentialRequired.Code:
 		return credentialRequired

@@ -146,7 +146,7 @@ npx playwright install chromium
 npm run local:verify
 ```
 
-回归用 `auth-test` 独立数据库、Redis 和 Mailpit，涵盖同源登录、角色跳转、会话和验证码、SMTP 授权码与邮箱流程，以及两家模拟供应商的保存、发现、发布、回滚和密钥绑定。数据库测试覆盖迁移重跑、权限、审计事务和对话任务恢复。历史 OIDC 验收脚本对应原实现，可在其历史版本中使用。
+回归用 `auth-test` 独立数据库、Redis 和 Mailpit，涵盖同源登录、角色跳转、会话和验证码、SMTP 授权码与邮箱流程，以及两家模拟供应商的保存、发现、发布、回滚和密钥绑定。数据库测试覆盖迁移重跑、权限、审计事务和对话任务恢复。运行中的 `auth-test` 栈可用 `node backend-go/scripts/verify-multi-provider.mjs` 验证按用途选模、目录失败隔离和发布回滚。历史 OIDC 验收脚本对应原实现，可在其历史版本中使用。
 
 ## 账号迁移与回滚
 

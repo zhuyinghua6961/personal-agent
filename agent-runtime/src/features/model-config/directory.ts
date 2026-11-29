@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 const directoryPage = z.object({
-  data: z.array(z.object({ id: z.string().trim().min(1).max(200).regex(/^[^\x00-\x1f\x7f]+$/u) })),
+  data: z.array(z.object({ id: z.string().trim().min(1).max(200).regex(/^[^\x00-\x1f\x7f]+$/u), name: z.unknown().optional() })),
   has_more: z.boolean().optional(),
   last_id: z.string().min(1).max(2048).nullish(),
   next_cursor: z.string().min(1).max(2048).nullish(),
@@ -39,7 +39,7 @@ export async function listProviderModels(fetchProvider: typeof fetch, base: URL,
   endpoint.pathname = endpoint.pathname.replace(/\/+$/, '') + '/models';
   let url = endpoint;
   const visited = new Set<string>();
-  const models = new Set<string>();
+  const models = new Map<string, string>();
   const tooLarge = { errorCode: 'MODEL_DIRECTORY_LIMIT' };
   while (visited.size < 50) {
     if (visited.has(url.href)) return tooLarge;
@@ -53,7 +53,11 @@ export async function listProviderModels(fetchProvider: typeof fetch, base: URL,
     }
     const { page, errorCode } = await readPage(response);
     if (!page) return { errorCode };
-    for (const { id } of page.data) models.add(id);
+    for (const { id, name } of page.data) {
+      const label = typeof name === 'string' ? name.trim() : '';
+      const validLabel = label.length <= 200 && /^[^\x00-\x1f\x7f]+$/u.test(label);
+      if (!models.has(id) || validLabel) models.set(id, validLabel ? label : id);
+    }
     if (models.size > 10_000) return tooLarge;
     const nextLink = page.next ?? response.headers.get('link')?.match(/<([^>]+)>\s*;\s*rel\s*=\s*"?next"?(?=\s*[,;]|\s*$)/i)?.[1];
     if (nextLink) {
@@ -71,7 +75,9 @@ export async function listProviderModels(fetchProvider: typeof fetch, base: URL,
       url = new URL(url.href);
       url.searchParams.set(page.next_cursor ? 'cursor' : 'after', cursor);
     } else {
-      return models.size ? { models: [...models] } : { errorCode: 'MODEL_DIRECTORY_EMPTY' };
+      if (!models.size) return { errorCode: 'MODEL_DIRECTORY_EMPTY' };
+      const names = Object.fromEntries([...models].filter(([id, name]) => id !== name));
+      return { models: [...models.keys()], ...(Object.keys(names).length && { names }) };
     }
   }
   return tooLarge;

@@ -18,6 +18,9 @@ export const providerModelSchema = z.strictObject({
   chatEnabled: z.boolean().optional(),
   ocrPriority: z.number().int().min(1).max(1000).optional(),
   intentPriority: z.number().int().min(1).max(1000).optional(),
+  embedding: z.boolean().optional(),
+  rerank: z.boolean().optional(),
+  asr: z.boolean().optional(),
   thinking: thinkingConfig.optional(),
   ...modelBudgetFields,
 });

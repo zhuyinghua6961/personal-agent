@@ -41,6 +41,9 @@ type providerModel struct {
 	ChatEnabled    *bool           `json:"chatEnabled,omitempty"`
 	OCRPriority    *int            `json:"ocrPriority,omitempty"`
 	IntentPriority *int            `json:"intentPriority,omitempty"`
+	Embedding      *bool           `json:"embedding,omitempty"`
+	Rerank         *bool           `json:"rerank,omitempty"`
+	ASR            *bool           `json:"asr,omitempty"`
 	Thinking       *thinkingConfig `json:"thinking,omitempty"`
 	inputMinimum
 }
@@ -250,7 +253,7 @@ func parseProviderModels(value any) ([]providerModel, error) {
 		body, ok := item.(map[string]any)
 		id, name, upstream := textValue(body["id"]), modelText(body["name"], 200), modelText(body["upstreamModel"], 200)
 		enabled, hasEnabled := body["enabled"].(bool)
-		if !ok || !allowedFields(body, "id", "name", "upstreamModel", "enabled", "contextWindow", "outputReserve", "tokenizer", "minimumInputTokens", "minimumInputScope", "webTools", "webThinking", "chatEnabled", "ocrPriority", "intentPriority", "thinking") ||
+		if !ok || !allowedFields(body, "id", "name", "upstreamModel", "enabled", "contextWindow", "outputReserve", "tokenizer", "minimumInputTokens", "minimumInputScope", "webTools", "webThinking", "chatEnabled", "ocrPriority", "intentPriority", "embedding", "rerank", "asr", "thinking") ||
 			!hasEnabled || !stableIDPattern.MatchString(id) || seen[id] || name == "" || upstream == "" {
 			return nil, modelInvalid
 		}
@@ -262,8 +265,8 @@ func parseProviderModels(value any) ([]providerModel, error) {
 		if err != nil || !windowOK || !reserveOK || !tokenOK {
 			return nil, modelInvalid
 		}
-		flags := make(map[string]*bool, 2)
-		for _, key := range []string{"webTools", "webThinking", "chatEnabled"} {
+		flags := make(map[string]*bool)
+		for _, key := range []string{"webTools", "webThinking", "chatEnabled", "embedding", "rerank", "asr"} {
 			if raw, found := body[key]; found {
 				flag, ok := raw.(bool)
 				if !ok {
@@ -284,7 +287,8 @@ func parseProviderModels(value any) ([]providerModel, error) {
 			}
 		}
 		out = append(out, providerModel{ID: id, Name: name, UpstreamModel: upstream, Enabled: enabled,
-			ContextWindow: window, OutputReserve: reserve, Tokenizer: tokenizer, WebTools: flags["webTools"], WebThinking: flags["webThinking"], ChatEnabled: flags["chatEnabled"], OCRPriority: ocr, IntentPriority: intent, Thinking: thinking, inputMinimum: minimum})
+			ContextWindow: window, OutputReserve: reserve, Tokenizer: tokenizer, WebTools: flags["webTools"], WebThinking: flags["webThinking"], ChatEnabled: flags["chatEnabled"],
+			OCRPriority: ocr, IntentPriority: intent, Embedding: flags["embedding"], Rerank: flags["rerank"], ASR: flags["asr"], Thinking: thinking, inputMinimum: minimum})
 	}
 	return out, nil
 }
