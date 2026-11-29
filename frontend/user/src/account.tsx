@@ -1,4 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { PasswordField } from './PasswordField';
 
 export const selfServiceEnabled = import.meta.env.VITE_ACCOUNT_SELF_SERVICE === 'true';
 export const passwordUpdated = '密码已更新，请重新登录';
@@ -10,6 +11,9 @@ export function AccountForm({ purpose, finished, close }: {
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmation, setConfirmation] = useState('');
+  const [showMismatch, setShowMismatch] = useState(false);
+  const confirmationField = useRef<HTMLInputElement>(null);
   const [code, setCode] = useState('');
   const [sent, setSent] = useState(false);
   const [remaining, setRemaining] = useState(0);
@@ -18,6 +22,8 @@ export function AccountForm({ purpose, finished, close }: {
   const [notice, setNotice] = useState('');
   const change = purpose === 'change';
   const register = purpose === 'register';
+  const passwordMismatch = register && password !== confirmation;
+  const mismatch = showMismatch && passwordMismatch;
   const root = '/v1/account/' + purpose;
 
   useEffect(() => {
@@ -77,6 +83,11 @@ export function AccountForm({ purpose, finished, close }: {
 
   function confirm(event: FormEvent) {
     event.preventDefault();
+    if (passwordMismatch) {
+      setShowMismatch(true);
+      confirmationField.current?.focus();
+      return;
+    }
     void submit(false);
   }
 
@@ -95,9 +106,16 @@ export function AccountForm({ purpose, finished, close }: {
           {remaining ? `重新发送（${remaining} 秒）` : sent ? '重新发送' : '发送验证码'}
         </button>
       </div>
-      <label>{register ? '密码' : '新密码'}<input type="password" autoComplete="new-password" value={password}
-        aria-describedby="account-password-length" minLength={12} maxLength={128} required onChange={(event) => setPassword(event.target.value)} /></label>
-      <small id="account-password-length">密码长度为 12–128 个字符。</small>
+      <PasswordField id="account-password" label={register ? '密码' : '新密码'} autoComplete="new-password" value={password}
+        aria-describedby="account-password-length" minLength={12} maxLength={128} required
+        onChange={(event) => setPassword(event.target.value)}
+        description={<small id="account-password-length">密码长度为 12–128 个字符。</small>} />
+      {register && <PasswordField ref={confirmationField} id="account-confirmation" label="确认密码" autoComplete="new-password"
+        value={confirmation} maxLength={128} required
+        onChange={(event) => setConfirmation(event.target.value)}
+        onBlur={() => { if (confirmation) setShowMismatch(true); }}
+        aria-invalid={mismatch || undefined} aria-describedby={mismatch ? 'account-password-mismatch' : undefined}
+        description={mismatch && <p id="account-password-mismatch" role="alert" className="field-error">两次输入的密码不一致</p>} />}
       {notice && <p role="status" className="account-notice">{notice}</p>}
       {error && <p role="alert" className="error">{error}</p>}
       <div className="account-actions">

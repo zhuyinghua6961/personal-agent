@@ -39,6 +39,7 @@ try {
   assert.equal(aCookie.domain, '127.0.0.1');
   assert.notEqual(aCookie.value, bCookie.value);
   await me(a);
+  await aPage.getByRole('button', { name: '账号菜单' }).click();
   await aPage.getByRole('button', { name: '退出登录' }).click();
   await aPage.getByLabel('用户名').waitFor();
   await me(a, 401);
@@ -76,14 +77,15 @@ try {
   await login(await (await device()).newPage(), target, 'operator', { entry: '/models', destination: '/models' });
   console.log('Passed CAPTCHA refresh, attempt cap, incorrect password, replay and same-origin owner/operator routing');
 
-  await login(await b.newPage(), target, 'user');
-  const [sliding] = await b.cookies(user);
+  const expiringDevice = await device();
+  await login(await expiringDevice.newPage(), target, 'user');
+  const [sliding] = await expiringDevice.cookies(user);
   const key = sessionKey(sliding.value);
   await sleep(2400);
   const beforePoll = Number(redis(target, 'PTTL', key));
-  await me(b);
-  await api(b, user, '/v1/conversations');
-  const streamPage = await b.newPage();
+  await me(expiringDevice);
+  await api(expiringDevice, user, '/v1/conversations');
+  const streamPage = await expiringDevice.newPage();
   const streamReady = streamPage.waitForResponse((response) => new URL(response.url()).pathname === '/v1/events');
   await streamPage.goto(user);
   assert.equal((await streamReady).status(), 200);
@@ -95,14 +97,17 @@ try {
   assert.ok(Number(redis(target, 'PTTL', key)) > beforePoll, 'activity must renew');
   for (let i = 0; i < 6; i++) {
     await sleep(2800);
-    await activity(b);
+    await activity(expiringDevice);
   }
   const absolute = JSON.parse(redis(target, 'GET', key)).deadline;
   assert.ok(Number(redis(target, 'PTTL', key)) <= absolute - Date.now() + 200);
   await sleep(Math.max(0, absolute - Date.now() + 250));
-  await me(b, 401);
-  await login(await b.newPage(), target, 'user');
+  await me(expiringDevice, 401);
+  await login(await expiringDevice.newPage(), target, 'user');
   await sleep(6300);
+  await me(expiringDevice, 401);
+  await expiringDevice.close();
+
   await me(b, 401);
   console.log('Passed active sliding expiry, idle expiry, hard expiry and passive requests');
 

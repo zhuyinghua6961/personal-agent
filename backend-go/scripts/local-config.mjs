@@ -18,7 +18,11 @@ export function localConfig(profile) {
   const ports = Object.fromEntries(Object.entries(defaults).map(([name, base]) => [name, base + offsets[profile]]));
   ports.pg = pgPorts[profile];
   const go = profile !== 'ts-test';
-  if (go) ports.redis = ports.pg + 1;
+  if (go) {
+    ports.redis = ports.pg + 1;
+    ports.minio = ports.pg + 2;
+    ports.minioConsole = ports.pg + 3;
+  }
   if (profile === 'keycloak') {
     ports.mail = 18025;
     ports.smtp = 11025;

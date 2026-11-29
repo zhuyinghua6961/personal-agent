@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Eye, EyeOff, RefreshCw } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
+import { PasswordField } from './PasswordField';
 
 export function Login({ signedIn }: { signedIn: () => void }) {
   const [challenge, setChallenge] = useState<{ id: string; image: string }>();
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
-  const [passwordVisible, setPasswordVisible] = useState(false);
   const code = useRef<HTMLInputElement>(null);
 
   async function refresh(previousId?: string) {
@@ -54,18 +54,7 @@ export function Login({ signedIn }: { signedIn: () => void }) {
   return <form className="account-form login-form" onSubmit={(event) => void submit(event)}>
     {error && <p role="alert" className="error">{error}</p>}
     <label>用户名<input name="username" autoComplete="username" maxLength={255} required /></label>
-    <div className="password-field">
-      <label htmlFor="login-password">密码</label>
-      <div className="password-control">
-        <input id="login-password" name="password" type={passwordVisible ? 'text' : 'password'}
-          autoComplete="current-password" spellCheck={false} autoCapitalize="none" required />
-        <button type="button" className="icon-button" aria-controls="login-password"
-          aria-label={passwordVisible ? '隐藏密码' : '显示密码'} title={passwordVisible ? '隐藏密码' : '显示密码'}
-          onClick={() => setPasswordVisible((visible) => !visible)}>
-          {passwordVisible ? <EyeOff size={17} /> : <Eye size={17} />}
-        </button>
-      </div>
-    </div>
+    <PasswordField id="login-password" name="password" label="密码" autoComplete="current-password" required />
     <div className="login-code">
       <label htmlFor="login-code">数字验证码</label>
       <div className="login-code-controls">

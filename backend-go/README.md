@@ -25,6 +25,44 @@ npm run local:stop
 
 本地登录用户名为 `owner`、`operator`、`user`，初始密码均为 `Personal-agent-local-42!`。页面显示六位登录数字验证码，刷新会使上一题失效。验证码 2 分钟内有效，最多 3 次错误。邮箱验证码分别用于注册、忘记密码和改密。浏览器使用本地自签证书。数据与运行日志位于 `backend-go/.local/go/`。
 
+### 本地资料与附件
+
+安装 MinIO 与 `mc` 后，通过 `LOCAL_MINIO_BIN`、`LOCAL_MC_BIN` 传入二进制绝对路径。也可用以下命令编译与 Docker 部署相同的版本。
+
+```sh
+mkdir -p "$PWD/backend-go/.local/bin"
+GOBIN="$PWD/backend-go/.local/bin" go install github.com/minio/minio@RELEASE.2025-10-15T17-29-55Z
+GOBIN="$PWD/backend-go/.local/bin" go install github.com/minio/mc@RELEASE.2025-08-13T08-35-41Z
+export LOCAL_MINIO_BIN="$PWD/backend-go/.local/bin/minio"
+export LOCAL_MC_BIN="$PWD/backend-go/.local/bin/mc"
+npm run local:start
+```
+
+已启动的本地实例需先运行 `npm run local:stop`。启动脚本会绑定到环回地址，初始化私有桶，并在当前实例目录中持久保存对象和本地凭证。已有私有存储时可通过 [环境变量样例](.env.example) 配置 `OBJECT_STORAGE_*`，由启动脚本传给 Go API。
+
+使用 Mailpit 和 Chromium 可以重复运行资料与附件验收。在工作区根目录执行，浏览器入口为 [https://127.0.0.1:14481](https://127.0.0.1:14481)。
+
+```sh
+# Mailpit 需位于 PATH 中，也可设置 LOCAL_MAILPIT_BIN 为绝对路径。
+npx playwright install chromium
+node backend-go/scripts/stack.mjs start auth-test
+node backend-go/scripts/verify-workspace-storage.mjs
+```
+
+验收使用默认会话时长。也可设置 `LOCAL_BROWSER_EXECUTABLE` 使用已安装的 Chromium 或 Chrome。
+
+### 对话历史验收
+
+在上面的 `auth-test` 环境启动后，从仓库根目录运行。脚本使用 MinIO 验证归档期间附件仍可访问。
+
+```sh
+node backend-go/scripts/verify-conversation-history.mjs
+VITE_ACCOUNT_SELF_SERVICE=true npm run build --prefix frontend/user
+(cd backend-go && TEST_DATABASE_URL=postgresql://personal_agent@127.0.0.1:60732/postgres go test -race -count=1 ./...)
+```
+
+`POST /v1/conversations` 接收首条消息的 `content` 和 `modelId`，要求 `Idempotency-Key`，成功时返回 HTTP 202、对话 ID 和首轮消息 ID。变更标题、置顶或归档时使用 `PATCH /v1/conversations/{id}`。迁移 `0080_conversation_history.sql` 由现有迁移器应用，已有对话默认未置顶、未归档。
+
 ## 独立进程
 
 在 `backend-go/` 下构建并使用 [环境变量样例](.env.example) 配置服务。空库首次引导设定 `BOOTSTRAP_OWNER_SUB`，值是固定的账号 ID。密码由 `set-password` 在终端中读取。

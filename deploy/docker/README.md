@@ -1,10 +1,10 @@
 # Docker 和 Nginx 部署
 
-Nginx 用同一个 HTTPS 地址提供用户端（`/`）和 Vue 管理端（`/admin/`）。Go API、对话 worker、TypeScript Agent Runtime、PostgreSQL 和 Redis 在容器网络内运行。网关对外映射 HTTP 和 HTTPS，`GATEWAY_BIND_IP` 可限定监听地址。Redis 只接入 API 专用内部网络，无主机端口映射，AOF 保存在 `redis-data` 卷。
+Nginx 用同一个 HTTPS 地址提供用户端（`/`）和 Vue 管理端（`/admin/`）。Go API、对话 worker、TypeScript Agent Runtime、PostgreSQL、Redis 和 MinIO 在容器网络内运行。网关对外映射 HTTP 和 HTTPS，`GATEWAY_BIND_IP` 可限定监听地址。Redis 只接入 API 专用内部网络，无主机端口映射，AOF 保存在 `redis-data` 卷。
 
 ## 目标主机配置
 
-- 从 [环境变量样例](.env.example) 在目标环境填入配置值。设置 DNS、PostgreSQL 密码、两个不同的服务令牌以及 `ACCOUNT_CODE_HMAC_KEY`。使用 `openssl rand -base64 32` 生成邮件验证码 HMAC 密钥。
+- 从 [环境变量样例](.env.example) 在目标环境填入配置值。设置 DNS、PostgreSQL 密码、两个不同的服务令牌、`ACCOUNT_CODE_HMAC_KEY` 和 MinIO 的两组凭证。使用 `openssl rand -base64 32` 生成邮件验证码 HMAC 密钥，可使用 `openssl rand -hex 32` 分别生成两组 MinIO 密钥。
 - 在 `tls/` 提供下表的证书文件。站点证书应覆盖访问的主机名或 IP。续期后重载 Nginx。私有 CA 签名私钥保存在部署目录之外。
 - 在 `config/providers.yaml` 提供首版模型目录。[空目录样例](providers.example.yaml) 可用于初始化，后续由所有者发布模型。首次模型请求触发导入，操作人使用 `BOOTSTRAP_OWNER_SUB`。
 - 提供可执行写入器 `config/backend/write` 和 Runtime 解析器 `config/runtime/resolve.mjs`。写入器由 UID 10001 运行，处理 `write`、`exists`，启用邮件时还要处理 `resolve`。解析器由 UID 1000 运行，默认导出异步函数 `(binding, reference, signal) => Promise<string | undefined>`。两端使用同一生产密钥存储和版本化引用。适配器、凭证和服务专用配置由目标环境提供。
@@ -30,7 +30,8 @@ Nginx 用同一个 HTTPS 地址提供用户端（`/`）和 Vue 管理端（`/adm
 ```sh
 cd deploy/docker
 docker compose config --quiet
-docker compose up -d --wait db redis
+docker compose up -d --build --wait db redis minio
+docker compose run --rm minio-init
 docker compose run --rm --build db-migrate
 docker compose run --rm db-migrate /usr/local/bin/db bootstrap-owner
 docker compose run --rm db-migrate /usr/local/bin/db set-password "$BOOTSTRAP_OWNER_SUB" "$OWNER_USERNAME"
@@ -39,3 +40,10 @@ docker compose ps
 ```
 
 在管理端配置并测试 SMTP，再通过统一入口验证角色跳转、邮件流程和两台设备的独立会话。常规停止使用 `docker compose stop`。
+
+## 资料与文件存储
+
+- 已部署的站点更新环境变量后，运行 `docker compose up -d --build`。Compose 在启动 API 前等待 `db-migrate` 和 `minio-init` 成功；迁移 `0070_workspace_storage.sql` 增加资料、对话文件与对象元数据表，可随现有迁移器重复执行。
+- MinIO 镜像由 [固定版本的上游源码](minio.Dockerfile) 构建。初始化服务创建私有桶 `personal-agent`，为应用凭证授予该桶 `avatars/` 与 `files/` 下的对象读写和删除权限。MinIO API（9000）和控制台（9001）仅在内部 `objects` 网络中可达。对象保存在 `minio-data` 卷中，备份时同时保留 PostgreSQL 与该卷。
+- 浏览器通过同源 Go API 上传、预览和下载。头像支持 JPEG、PNG、GIF、WebP，最大 5 MiB，单个附件最大 20 MiB。附件可存储和浏览，模型侧附件读取留待后续接入。
+- 删除附件或替换头像后，旧对象立即失去 API 访问权限。Go API 在后台处理 MinIO 对象清理，失败后自动重试。

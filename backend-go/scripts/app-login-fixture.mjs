@@ -30,7 +30,7 @@ export function clearLoginLimits(target) {
     ...['owner', 'operator', 'user'].map((name) => redisKey('password-name', name)));
 }
 
-export async function login(page, target, username, { entry = '/', destination = '/', password = localPassword } = {}) {
+export async function login(page, target, username, { entry = '/', destination = '/', password = localPassword, beforeSubmit } = {}) {
   await page.route('**/v1/session/challenge', async (route) => {
     const response = await route.fetch();
     if (response.ok()) {
@@ -47,9 +47,11 @@ export async function login(page, target, username, { entry = '/', destination =
   await page.getByLabel('用户名', { exact: true }).fill(username);
   await page.getByLabel('密码', { exact: true }).fill(password);
   await page.getByLabel('数字验证码', { exact: true }).fill(fixtureCode);
+  await beforeSubmit?.(page);
   await page.getByRole('button', { name: '登录', exact: true }).click();
   await page.waitForURL((url) => url.origin === origins.user && url.pathname === (admin ? '/admin' + destination : destination));
-  await (admin ? page.getByRole('navigation', { name: '管理后台' }) : page.getByRole('button', { name: '新建对话' })).waitFor();
+  await (admin ? page.getByRole('navigation', { name: '管理后台' }) :
+    page.getByRole('button', { name: '新建对话' }).or(page.getByRole('button', { name: '会话列表' }))).waitFor();
 }
 
 export async function api(context, origin, path, { method = 'GET', data, status = 200, headers = {} } = {}) {

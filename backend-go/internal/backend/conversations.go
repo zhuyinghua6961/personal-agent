@@ -24,7 +24,11 @@ type conversation struct {
 	ID        string `json:"id"`
 	Title     string `json:"title"`
 	UpdatedAt string `json:"updatedAt"`
+	Pinned    bool   `json:"pinned"`
+	Archived  bool   `json:"archived"`
 }
+
+const conversationColumns = "id,title,updated_at,pinned,archived"
 
 type turnIDs struct {
 	TurnID      string `json:"turnId"`
@@ -45,13 +49,13 @@ func (t turn) event() object {
 func scanConversation(row rowScanner) (conversation, error) {
 	var c conversation
 	var at time.Time
-	err := row.Scan(&c.ID, &c.Title, &at)
+	err := row.Scan(&c.ID, &c.Title, &at, &c.Pinned, &c.Archived)
 	c.UpdatedAt = isoTime(at)
 	return c, err
 }
 
 func ownedConversation(ctx context.Context, db database, accountID, id string, lock bool) (conversation, error) {
-	sql := "SELECT id,title,updated_at FROM conversations WHERE id=$1 AND account_id=$2"
+	sql := "SELECT " + conversationColumns + " FROM conversations WHERE id=$1 AND account_id=$2"
 	if lock {
 		sql += " FOR UPDATE"
 	}
@@ -100,44 +104,15 @@ func (s *Service) conversationRoutes(handle func(string, string, endpoint)) {
 	handle("POST", "/v1/conversations", s.createConversation)
 	handle("GET", "/v1/conversations", s.listConversations)
 	handle("GET", "/v1/conversations/{id}", s.conversationDetail)
+	handle("PATCH", "/v1/conversations/{id}", s.updateConversation)
 	handle("POST", "/v1/conversations/{id}/turns", s.enqueueTurn)
 	handle("GET", "/v1/events", s.events)
-}
-
-func (s *Service) createConversation(r *request) error {
-	input, err := r.body(runtimeBodyLimit, true, conversationInvalid, llmTooLarge)
-	if err != nil {
-		return err
-	}
-	title := "New conversation"
-	if raw, ok := input["title"]; ok {
-		if !validText(raw, 200) || !wellFormedField(r.rawBody, "title") {
-			return conversationInvalid
-		}
-		title = textValue(raw)
-	}
-	if !allowedFields(input, "title") {
-		return conversationInvalid
-	}
-	ctx := r.Context()
-	c, err := transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (conversation, error) {
-		c, err := scanConversation(tx.QueryRow(ctx, `INSERT INTO conversations (id,account_id,title) VALUES ($1,$2,$3)
-			RETURNING id,title,updated_at`, uuid.NewString(), r.account.ID, title))
-		if err != nil {
-			return c, err
-		}
-		return c, appendEvent(ctx, tx, r.account.ID, "conversation.created", object{"conversation": c})
-	})
-	if err != nil {
-		return err
-	}
-	return r.json(201, object{"id": c.ID, "title": c.Title})
 }
 
 func (s *Service) listConversations(r *request) error {
 	ctx := r.Context()
 	out, err := transaction(ctx, s.db, snapshot, func(tx pgx.Tx) (object, error) {
-		items, err := queryRows(ctx, tx, "SELECT id,title,updated_at FROM conversations WHERE account_id=$1 ORDER BY updated_at DESC,id",
+		items, err := queryRows(ctx, tx, "SELECT "+conversationColumns+" FROM conversations WHERE account_id=$1 ORDER BY updated_at DESC,id",
 			scanConversation, r.account.ID)
 		if err != nil {
 			return nil, err
@@ -149,6 +124,70 @@ func (s *Service) listConversations(r *request) error {
 		return err
 	}
 	return r.json(200, out)
+}
+
+func (s *Service) updateConversation(r *request) error {
+	ctx, id := r.Context(), r.param("id")
+	if !uuidPattern.MatchString(id) {
+		return conversationMissing
+	}
+	input, err := r.body(4096, true, conversationInvalid, conversationTooLarge)
+	if err != nil {
+		return err
+	}
+	if len(input) == 0 || !allowedFields(input, "title", "pinned", "archived") {
+		return conversationInvalid
+	}
+	var title *string
+	if raw, exists := input["title"]; exists {
+		value := trim(textValue(raw))
+		if !validText(value, 200) || !wellFormedField(r.rawBody, "title") {
+			return invalid("请输入 1–200 个字符的对话标题。")
+		}
+		title = &value
+	}
+	pinned, pinChange := input["pinned"].(bool)
+	archived, archiveChange := input["archived"].(bool)
+	if _, exists := input["pinned"]; exists && !pinChange {
+		return conversationInvalid
+	}
+	if _, exists := input["archived"]; exists && !archiveChange {
+		return conversationInvalid
+	}
+	result, err := transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (conversation, error) {
+		current, err := ownedConversation(ctx, tx, r.account.ID, id, true)
+		if err != nil {
+			return current, err
+		}
+		next := current
+		if title != nil {
+			next.Title = *title
+		}
+		if pinChange {
+			next.Pinned = pinned
+		}
+		if archiveChange {
+			next.Archived = archived
+		}
+		if next.Archived {
+			if pinChange && pinned {
+				return current, problem(409, "CONVERSATION_ARCHIVED", "请先取消归档，再置顶对话。")
+			}
+			next.Pinned = false
+		}
+		if next == current {
+			return current, nil
+		}
+		if _, err := tx.Exec(ctx, "UPDATE conversations SET title=$2,pinned=$3,archived=$4 WHERE id=$1",
+			id, next.Title, next.Pinned, next.Archived); err != nil {
+			return current, err
+		}
+		return next, appendEvent(ctx, tx, r.account.ID, "conversation.updated", object{"conversation": next})
+	})
+	if err != nil {
+		return err
+	}
+	return r.json(200, result)
 }
 
 func (s *Service) conversationDetail(r *request) error {
@@ -231,30 +270,115 @@ func (s *Service) prepareTurn(ctx context.Context, model, requestID string) (*st
 	return nil, modelMissing
 }
 
+type turnSubmission struct{ key, model, content string }
+
+func readTurnSubmission(r *request) (turnSubmission, error) {
+	var submission turnSubmission
+	input, err := r.body(runtimeBodyLimit, true, conversationInvalid, llmTooLarge)
+	if err != nil {
+		return submission, err
+	}
+	model, content := textValue(input["modelId"]), textValue(input["content"])
+	key := r.Request.Header.Get("Idempotency-Key")
+	if key == "" || textLength(key) > 200 || strings.ContainsRune(key, 0) || !allowedFields(input, "content", "modelId") ||
+		!modelIDPattern.MatchString(model) || !validText(content, runtimeBodyLimit) || !wellFormedField(r.rawBody, "content") {
+		return submission, conversationInvalid
+	}
+	return turnSubmission{key, model, content}, nil
+}
+
+type firstTurnResult struct {
+	ID string `json:"id"`
+	turnIDs
+}
+
+func findFirstTurn(ctx context.Context, db database, accountID string, submission turnSubmission) (*firstTurnResult, error) {
+	var id string
+	err := db.QueryRow(ctx, "SELECT id FROM conversations WHERE account_id=$1 AND first_turn_key=$2",
+		accountID, submission.key).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	ids, err := checkSubmission(ctx, db, id, submission.key, submission.model, submission.content)
+	if err != nil {
+		return nil, err
+	}
+	if ids == nil {
+		return nil, fmt.Errorf("first turn missing for conversation %s", id)
+	}
+	return &firstTurnResult{id, *ids}, nil
+}
+
+func firstTurnTitle(content string) string {
+	line, _, _ := strings.Cut(trim(content), "\n")
+	title := []rune(trim(line))
+	if len(title) > 48 {
+		return string(title[:48]) + "…"
+	}
+	return string(title)
+}
+
+func (s *Service) createConversation(r *request) error {
+	submission, err := readTurnSubmission(r)
+	if err != nil {
+		return err
+	}
+	ctx, accountID := r.Context(), r.account.ID
+	existing, err := findFirstTurn(ctx, s.db, accountID, submission)
+	if err != nil {
+		return err
+	}
+	if existing != nil {
+		return r.json(202, existing)
+	}
+	// The runtime can call this API while resolving the published model configuration.
+	version, prepareErr := s.prepareTurn(ctx, submission.model, r.id)
+	result, err := transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (*firstTurnResult, error) {
+		conversation, err := scanConversation(tx.QueryRow(ctx, `INSERT INTO conversations (id,account_id,title,first_turn_key)
+			VALUES ($1,$2,$3,$4) ON CONFLICT (account_id,first_turn_key) DO NOTHING RETURNING `+conversationColumns,
+			uuid.NewString(), accountID, firstTurnTitle(submission.content), submission.key))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return findFirstTurn(ctx, tx, accountID, submission)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if prepareErr != nil {
+			return nil, prepareErr
+		}
+		if err := appendEvent(ctx, tx, accountID, "conversation.created", object{"conversation": conversation}); err != nil {
+			return nil, err
+		}
+		ids, err := queueTurn(ctx, tx, accountID, conversation.ID, r.id, submission, version)
+		return &firstTurnResult{conversation.ID, ids}, err
+	})
+	if err != nil {
+		return err
+	}
+	return r.json(202, result)
+}
+
 func (s *Service) enqueueTurn(r *request) error {
-	ctx, id, key := r.Context(), strings.ToLower(r.param("id")), r.Request.Header.Get("Idempotency-Key")
-	// The size middleware runs before route parameter and body validation.
+	ctx, id := r.Context(), strings.ToLower(r.param("id"))
 	if r.ContentLength > runtimeBodyLimit {
 		return llmTooLarge
 	}
 	if !uuidPattern.MatchString(id) {
 		return conversationMissing
 	}
-	input, err := r.body(runtimeBodyLimit, true, conversationInvalid, llmTooLarge)
+	submission, err := readTurnSubmission(r)
 	if err != nil {
 		return err
-	}
-	model, content := textValue(input["modelId"]), textValue(input["content"])
-	if key == "" || textLength(key) > 200 || strings.ContainsRune(key, 0) || !allowedFields(input, "content", "modelId") ||
-		!modelIDPattern.MatchString(model) || !validText(content, runtimeBodyLimit) || !wellFormedField(r.rawBody, "content") {
-		return conversationInvalid
 	}
 	accountID := r.account.ID
 	check := func(tx pgx.Tx, lock bool) (*turnIDs, error) {
 		if _, err := ownedConversation(ctx, tx, accountID, id, lock); err != nil {
 			return nil, err
 		}
-		return checkSubmission(ctx, tx, id, key, model, content)
+		return checkSubmission(ctx, tx, id, submission.key, submission.model, submission.content)
 	}
 	ids, err := transaction(ctx, s.db, snapshot, func(tx pgx.Tx) (*turnIDs, error) { return check(tx, false) })
 	if err != nil {
@@ -264,7 +388,7 @@ func (s *Service) enqueueTurn(r *request) error {
 		return r.json(202, ids)
 	}
 	// Runtime may fetch the pinned version from this API before responding.
-	version, prepareErr := s.prepareTurn(ctx, model, r.id)
+	version, prepareErr := s.prepareTurn(ctx, submission.model, r.id)
 	ids, err = transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (*turnIDs, error) {
 		existing, err := check(tx, true)
 		if err != nil || existing != nil {
@@ -273,32 +397,38 @@ func (s *Service) enqueueTurn(r *request) error {
 		if prepareErr != nil {
 			return nil, prepareErr
 		}
-		data, _ := marshalJSON(chatInput{model, []message{{"user", content}}, version})
-		if len(data) > runtimeBodyLimit {
-			return nil, conversationTooLarge
-		}
-		ids := &turnIDs{uuid.NewString(), uuid.NewString(), uuid.NewString()}
-		if _, err := tx.Exec(ctx, `INSERT INTO conversation_turns
-			(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,status)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'queued')`, ids.TurnID, id, key, ids.UserID, ids.AssistantID, model, version, r.id); err != nil {
-			return nil, err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO conversation_messages (id,conversation_id,turn_id,role,content)
-			VALUES ($1,$2,$3,'user',$4),($5,$2,$3,'assistant','')`, ids.UserID, id, ids.TurnID, content, ids.AssistantID); err != nil {
-			return nil, err
-		}
-		at, err := touchConversation(ctx, tx, id)
-		if err != nil {
-			return nil, err
-		}
-		dataEvent := object{"conversationId": id, "turnId": ids.TurnID, "userMessageId": ids.UserID,
-			"assistantMessageId": ids.AssistantID, "content": content, "modelId": model, "updatedAt": at}
-		return ids, appendEvent(ctx, tx, accountID, "turn.queued", dataEvent)
+		queued, err := queueTurn(ctx, tx, accountID, id, r.id, submission, version)
+		return &queued, err
 	})
 	if err != nil {
 		return err
 	}
 	return r.json(202, ids)
+}
+
+func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, submission turnSubmission, version *string) (turnIDs, error) {
+	data, _ := marshalJSON(chatInput{submission.model, []message{{"user", submission.content}}, version})
+	if len(data) > runtimeBodyLimit {
+		return turnIDs{}, conversationTooLarge
+	}
+	ids := turnIDs{uuid.NewString(), uuid.NewString(), uuid.NewString()}
+	if _, err := tx.Exec(ctx, `INSERT INTO conversation_turns
+		(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,status)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'queued')`, ids.TurnID, id, submission.key, ids.UserID, ids.AssistantID,
+		submission.model, version, requestID); err != nil {
+		return turnIDs{}, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO conversation_messages (id,conversation_id,turn_id,role,content)
+		VALUES ($1,$2,$3,'user',$4),($5,$2,$3,'assistant','')`, ids.UserID, id, ids.TurnID, submission.content, ids.AssistantID); err != nil {
+		return turnIDs{}, err
+	}
+	at, err := touchConversation(ctx, tx, id)
+	if err != nil {
+		return turnIDs{}, err
+	}
+	dataEvent := object{"conversationId": id, "turnId": ids.TurnID, "userMessageId": ids.UserID,
+		"assistantMessageId": ids.AssistantID, "content": submission.content, "modelId": submission.model, "updatedAt": at}
+	return ids, appendEvent(ctx, tx, accountID, "turn.queued", dataEvent)
 }
 
 type accountEvent struct {

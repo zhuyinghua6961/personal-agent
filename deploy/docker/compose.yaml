@@ -13,6 +13,22 @@ x-backend-image: &backend-image
     context: ../..
     dockerfile: deploy/docker/backend.Dockerfile
 
+x-minio-image: &minio-image
+  image: personal-agent-minio:local
+  build:
+    context: .
+    dockerfile: minio.Dockerfile
+
+x-minio-admin-env: &minio-admin-env
+  MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER}
+  MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD}
+
+x-minio-app-env: &minio-app-env
+  OBJECT_STORAGE_URL: http://minio:9000
+  OBJECT_STORAGE_BUCKET: personal-agent
+  OBJECT_STORAGE_ACCESS_KEY: ${OBJECT_STORAGE_ACCESS_KEY:?set OBJECT_STORAGE_ACCESS_KEY}
+  OBJECT_STORAGE_SECRET_KEY: ${OBJECT_STORAGE_SECRET_KEY:?set OBJECT_STORAGE_SECRET_KEY}
+
 x-internal-ca: &internal-ca
   type: bind
   source: ./tls/internal-ca.pem
@@ -51,6 +67,31 @@ services:
       timeout: 3s
       retries: 12
 
+  minio:
+    <<: *minio-image
+    command: ["minio", "server", "/data", "--console-address", ":9001"]
+    restart: unless-stopped
+    environment: *minio-admin-env
+    networks: [objects]
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-Y", "off", "-q", "--spider", "http://127.0.0.1:9000/minio/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  minio-init:
+    <<: *minio-image
+    command: ["/usr/local/bin/init-minio"]
+    environment:
+      <<: [*minio-admin-env, *minio-app-env]
+      NO_PROXY: minio,127.0.0.1,localhost
+    networks: [objects]
+    depends_on:
+      minio:
+        condition: service_healthy
+
   db-migrate:
     <<: *backend-image
     command: ["/usr/local/bin/db", "migrate"]
@@ -66,8 +107,9 @@ services:
     <<: *backend-image
     restart: unless-stopped
     environment:
-      <<: [*database-env, *runtime-client-env]
+      <<: [*database-env, *runtime-client-env, *minio-app-env]
       NODE_ENV: production
+      NO_PROXY: minio,gateway,127.0.0.1,localhost
       HOST: 0.0.0.0
       PORT: "3000"
       PUBLIC_USER_ORIGIN: https://${PUBLIC_USER_HOST:?set PUBLIC_USER_HOST}
@@ -95,12 +137,14 @@ services:
         read_only: true
         bind:
           create_host_path: false
-    networks: [app, data, sessions]
+    networks: [app, data, sessions, objects]
     depends_on:
       db-migrate:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
       gateway:
         condition: service_healthy
       runtime:
@@ -195,7 +239,10 @@ networks:
     internal: true
   sessions:
     internal: true
+  objects:
+    internal: true
 
 volumes:
   postgres-data: {}
   redis-data: {}
+  minio-data: {}

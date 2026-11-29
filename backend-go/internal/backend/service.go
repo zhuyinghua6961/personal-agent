@@ -79,6 +79,7 @@ type Service struct {
 	runtime *runtimeClient
 	models  *modelConfig
 	self    *selfService
+	storage *objectStorage
 }
 
 func envDefault(name, fallback string) string {
@@ -139,6 +140,10 @@ func ListenAddress() (string, error) {
 }
 
 func NewService(db *pgxpool.Pool) (*Service, error) {
+	storage, err := newObjectStorage()
+	if err != nil {
+		return nil, err
+	}
 	runtime, err := newRuntimeClient()
 	if err != nil {
 		return nil, err
@@ -155,7 +160,7 @@ func NewService(db *pgxpool.Pool) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Service{db: db, auth: auth, runtime: runtime, models: models, self: self}, nil
+	return &Service{db: db, auth: auth, runtime: runtime, models: models, self: self, storage: storage}, nil
 }
 
 func (s *Service) Close() { _ = s.auth.redis.Close() }

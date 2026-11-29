@@ -112,7 +112,7 @@ func integrationDB(t *testing.T) *pgxpool.Pool {
 	}
 	t.Cleanup(db.Close)
 	applied, err := migrations.Apply(ctx, db)
-	if err != nil || len(applied) != 7 || applied[6] != "0060_app_login.sql" {
+	if err != nil || len(applied) != 9 || applied[8] != "0080_conversation_history.sql" {
 		t.Fatalf("empty migration: %v %v", applied, err)
 	}
 	applied, err = migrations.Apply(ctx, db)
@@ -269,5 +269,104 @@ func TestTurnLeaseRecoveryAndPinnedGeneration(t *testing.T) {
 	if err != nil || len(events) != 7 || events[3].name != "turn.failed" || !strings.Contains(string(events[3].data), "GENERATION_INTERRUPTED") ||
 		events[5].name != "message.delta" || events[6].name != "turn.completed" {
 		t.Fatalf("generation events: %v %v", events, err)
+	}
+}
+
+func TestConcurrentFirstTurnAndGenerationFailure(t *testing.T) {
+	db := integrationDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := db.Exec(ctx, "INSERT INTO accounts (id) VALUES ('first'), ('second')"); err != nil {
+		t.Fatal(err)
+	}
+	arrivals := make(chan struct{}, 2)
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/internal/v1/models" {
+			w.WriteHeader(503)
+			return
+		}
+		select {
+		case arrivals <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"models":[{"id":"mock/chat","name":"Mock","providerId":"mock","providerName":"Mock"}]}`)
+	}))
+	defer server.Close()
+	client := &runtimeClient{base: server.URL, token: "runtime", timeout: 5 * time.Second}
+	service := Service{db: db, runtime: client}
+	submit := func(accountID, model string) (firstTurnResult, error) {
+		body := fmt.Sprintf(`{"modelId":%q,"content":"first message"}`, model)
+		req := httptest.NewRequestWithContext(ctx, "POST", "/", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", "same-key")
+		out := httptest.NewRecorder()
+		var result firstTurnResult
+		err := service.createConversation(&request{Request: req, ResponseWriter: out, id: uuid.NewString(), account: account{ID: accountID}})
+		if err == nil {
+			err = json.Unmarshal(out.Body.Bytes(), &result)
+		}
+		return result, err
+	}
+	type reply struct {
+		result firstTurnResult
+		err    error
+	}
+	replies := make(chan reply, 2)
+	for range 2 {
+		go func() {
+			result, err := submit("first", "mock/chat")
+			replies <- reply{result, err}
+		}()
+	}
+	for range 2 {
+		select {
+		case <-arrivals:
+		case <-ctx.Done():
+			close(release)
+			t.Fatal("both submissions must reach model preparation")
+		}
+	}
+	close(release)
+	a, b := <-replies, <-replies
+	if a.err != nil || b.err != nil || a.result.ID == "" || a.result != b.result {
+		t.Fatalf("concurrent first submissions: %+v %+v", a, b)
+	}
+	if _, err := submit("second", "unknown/chat"); !errors.Is(err, modelMissing) {
+		t.Fatalf("unknown model: %v", err)
+	}
+	var conversations, turns, messages, secondEvents int
+	err := db.QueryRow(ctx, `SELECT (SELECT count(*) FROM conversations), (SELECT count(*) FROM conversation_turns),
+		(SELECT count(*) FROM conversation_messages),
+		(SELECT count(*) FROM conversation_account_events WHERE account_id='second')`).
+		Scan(&conversations, &turns, &messages, &secondEvents)
+	if err != nil || conversations != 1 || turns != 1 || messages != 2 || secondEvents != 0 {
+		t.Fatalf("conversation counts: %d %d %d %d %v", conversations, turns, messages, secondEvents, err)
+	}
+	claimed, err := claimTurn(ctx, db, 35*time.Second)
+	if err != nil || claimed.turn == nil || claimed.turn.TurnID != a.result.TurnID {
+		t.Fatalf("claim: %+v %v", claimed, err)
+	}
+	if err := generateTurn(ctx, db, client, claimed.turn); err != nil {
+		t.Fatal(err)
+	}
+	var status, content string
+	err = db.QueryRow(ctx, `SELECT t.status,m.content FROM conversation_turns t JOIN conversation_messages m ON m.id=t.user_message_id
+		WHERE t.id=$1`, a.result.TurnID).Scan(&status, &content)
+	if err != nil || status != "failed" || content != "first message" {
+		t.Fatalf("failed generation: %q %q %v", status, content, err)
+	}
+	events, err := service.eventPage(ctx, "first", 0)
+	if err != nil || len(events) != 4 || events[0].name != "conversation.created" || events[1].name != "turn.queued" || events[3].name != "turn.failed" {
+		t.Fatalf("first turn events: %v %v", events, err)
+	}
+	other, err := submit("second", "mock/chat")
+	if err != nil || other.ID == "" || other.ID == a.result.ID {
+		t.Fatalf("account-scoped key: %+v %v", other, err)
 	}
 }

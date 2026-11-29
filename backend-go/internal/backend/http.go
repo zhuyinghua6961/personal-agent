@@ -311,6 +311,7 @@ func (s *Service) Handler() http.Handler {
 	s.modelRoutes(handle)
 	s.llmRoutes(handle)
 	s.conversationRoutes(handle)
+	s.storageRoutes(handle)
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		r := &request{ResponseWriter: w, Request: req, id: uuid.NewString()}
 		w.Header().Set("X-Request-Id", r.id)

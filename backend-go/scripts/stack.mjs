@@ -146,6 +146,30 @@ async function supervise() {
       });
       service('Redis', process.env.LOCAL_REDIS_BIN || 'redis-server', ['--bind', '127.0.0.1', '--port', String(ports.redis),
         '--save', '', '--appendonly', 'no'], state);
+      if (process.env.LOCAL_MINIO_BIN && !env.OBJECT_STORAGE_URL) {
+        const objectData = join(state, 'minio');
+        const credentialsPath = join(state, 'minio-credentials.json');
+        await mkdir(objectData, { recursive: true, mode: 0o700 });
+        if (!existsSync(credentialsPath)) {
+          await writeFile(credentialsPath, JSON.stringify({
+            MINIO_ROOT_USER: 'local-storage-admin',
+            MINIO_ROOT_PASSWORD: randomBytes(24).toString('hex'),
+            OBJECT_STORAGE_ACCESS_KEY: 'local-storage-api',
+            OBJECT_STORAGE_SECRET_KEY: randomBytes(24).toString('hex'),
+          }), { mode: 0o600 });
+        }
+        const { MINIO_ROOT_USER, MINIO_ROOT_PASSWORD, ...appCredentials } = JSON.parse(await readFile(credentialsPath, 'utf8'));
+        Object.assign(env, appCredentials, {
+          OBJECT_STORAGE_URL: origins.minio, OBJECT_STORAGE_BUCKET: 'personal-agent',
+        });
+        const adminCredentials = { MINIO_ROOT_USER, MINIO_ROOT_PASSWORD };
+        service('MinIO', process.env.LOCAL_MINIO_BIN, ['server', objectData, '--address', '127.0.0.1:' + ports.minio,
+          '--console-address', '127.0.0.1:' + ports.minioConsole], state, adminCredentials);
+        await health(origins.minio + '/minio/health/ready', shutdown);
+        await run('sh', [join(root, 'deploy/docker/minio-init.sh')], {
+          env: { ...env, ...adminCredentials, MINIO_CLIENT: process.env.LOCAL_MC_BIN || 'mc' },
+        });
+      }
     }
     const pg = pgBin();
     pgCtl = join(pg, 'pg_ctl');

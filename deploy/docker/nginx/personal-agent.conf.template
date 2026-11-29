@@ -55,7 +55,19 @@ server {
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://go_api;
     }
-    location ^~ /v1/ {
+    location = /v1/profile/avatar {
+        client_max_body_size 5136k;
+        proxy_request_buffering off;
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://go_api;
+    }
+    location ~ ^/v1/conversations/[^/]+/files$ {
+        client_max_body_size 20496k;
+        proxy_request_buffering off;
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://go_api;
+    }
+    location /v1/ {
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://go_api;
     }

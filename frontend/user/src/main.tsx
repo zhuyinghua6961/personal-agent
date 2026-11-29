@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Check, CircleAlert, LogOut, Megaphone, MessageSquare, PanelLeft, Plus, RefreshCw, Send, Terminal } from 'lucide-react';
+import { Archive, Check, CircleAlert, Megaphone, PanelLeft, PanelRight, Plus, RefreshCw, Send, Terminal, X } from 'lucide-react';
 import { ApiError, requireOk, useConversations, type Api, type Request } from './conversations';
 import { createAnnouncementsClient, type Announcement } from './features/announcements/index.mts';
 import { Login } from './Login';
 import { trackSessionActivity } from '../../session-activity';
 import { AccountForm, selfServiceEnabled } from './account';
+import { AccountMenu } from './Profile';
+import { ConversationSidebar } from './ConversationSidebar';
+import { ConversationHistory } from './ConversationHistory';
 import '../../workspace.css';
 import './styles.css';
 
 type Model = { id: string; name: string; providerName: string };
 const statusLabel = { queued: '排队中', generating: '生成中', completed: '已完成', failed: '生成失败' };
 const errorText = (error: unknown) => error instanceof Error ? error.message : '请求失败';
+const drawerQuery = '(max-width: 920px)';
 
 const publicAccountPurpose = selfServiceEnabled && ({ '/register': 'register', '/forgot-password': 'reset' } as const)
   [location.pathname as '/register' | '/forgot-password'];
@@ -95,7 +99,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const { request, api, announcements } = useMemo(() => {
     const request: Request = async (path, options) => {
       const headers = new Headers(options?.headers);
-      if (options?.body) headers.set('Content-Type', 'application/json');
+      if (typeof options?.body === 'string' && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
       const response = await fetch(path, { ...options, headers });
       if (response.status === 401) void authFailed('登录已过期，请重新登录。');
       if (response.status === 403 &&
@@ -104,7 +108,10 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       }
       return response;
     };
-    const api: Api = async (path, options) => (await requireOk(await request(path, options))).json();
+    const api: Api = async (path, options) => {
+      const response = await requireOk(await request(path, options));
+      return response.status === 204 ? undefined : response.json();
+    };
     return { request, api, announcements: createAnnouncementsClient(api) };
   }, [authFailed]);
   useEffect(() => trackSessionActivity(() => void authFailed('登录已过期，请重新登录。')), [authFailed]);
@@ -113,29 +120,90 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [modelId, setModel] = useState('');
   const [prompt, setPrompt] = useState('');
   const [sending, setSending] = useState(false);
-  const [creating, setCreating] = useState(false);
+  const inFlight = useRef(false);
+  const pendingSubmission = useRef<{ content: string; modelId: string; key: string } | null>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
   const [failure, setFailure] = useState('');
   const [showAnnouncements, setShowAnnouncements] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [narrow, setNarrow] = useState(() => matchMedia(drawerQuery).matches);
+  const [detailsOpen, setDetailsOpen] = useState(!narrow);
+  const [highlighted, setHighlighted] = useState('');
   const historyToggle = useRef<HTMLButtonElement>(null);
+  const historyClose = useRef<HTMLButtonElement>(null);
+  const detailsToggle = useRef<HTMLButtonElement>(null);
+  const highlightTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const locateFrame = useRef(0);
   const messageList = useRef<HTMLDivElement>(null);
   const following = useRef(true);
-  const { list, detail, connection, error } = useConversations(api, request, selected);
+  const { list, detail, detailError, connection, error } = useConversations(api, request, selected);
   const generating = detail?.messages.some(({ status }) => status === 'queued' || status === 'generating');
   const canSend = !!(prompt.trim() && modelId && !generating && !sending);
 
   useLayoutEffect(() => { following.current = true; }, [selected]);
+  useEffect(() => {
+    const viewport = matchMedia(drawerQuery);
+    function resized() {
+      setNarrow(viewport.matches);
+      setHistoryOpen(false);
+      setDetailsOpen(!viewport.matches);
+    }
+    viewport.addEventListener('change', resized);
+    return () => viewport.removeEventListener('change', resized);
+  }, []);
+  useEffect(() => {
+    if (narrow && historyOpen) historyClose.current?.focus();
+    if (narrow && detailsOpen && !showAnnouncements) {
+      document.querySelector<HTMLButtonElement>('#conversation-sidebar [aria-selected="true"]')?.focus();
+    }
+  }, [narrow, historyOpen, detailsOpen, showAnnouncements]);
+  useEffect(() => () => {
+    clearTimeout(highlightTimer.current);
+    cancelAnimationFrame(locateFrame.current);
+  }, []);
   useLayoutEffect(() => {
     const region = messageList.current;
     if (region && following.current) region.scrollTop = region.scrollHeight;
   }, [detail?.messages, showAnnouncements, showPassword]);
 
   function openConversation(id: string) {
+    if (inFlight.current) return;
+    if (id !== selected || !id) {
+      pendingSubmission.current = null;
+      setPrompt('');
+    }
     select(id);
+    setHighlighted('');
     setShowAnnouncements(false);
     setHistoryOpen(false);
-    if (historyOpen && historyToggle.current?.getClientRects().length) historyToggle.current.focus();
+    if (!id) requestAnimationFrame(() => composer.current?.focus());
+    else if (historyOpen && historyToggle.current?.getClientRects().length) historyToggle.current.focus();
+  }
+
+  function closeHistory() {
+    setHistoryOpen(false);
+    historyToggle.current?.focus();
+  }
+
+  function closeDetails() {
+    setDetailsOpen(false);
+    detailsToggle.current?.focus();
+  }
+
+  function locateMessage(id: string) {
+    const message = document.getElementById('message-' + id);
+    if (!message) return;
+    if (narrow) setDetailsOpen(false);
+    following.current = false;
+    setHighlighted(id);
+    clearTimeout(highlightTimer.current);
+    highlightTimer.current = setTimeout(() => setHighlighted(''), 1800);
+    cancelAnimationFrame(locateFrame.current);
+    locateFrame.current = requestAnimationFrame(() => {
+      message.focus({ preventScroll: true });
+      message.scrollIntoView({ block: 'center' });
+    });
   }
 
   async function refreshModels() {
@@ -147,34 +215,29 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     void refreshModels().catch((error) => setFailure(errorText(error)));
   }, [api]);
 
-  async function createConversation() {
-    setCreating(true);
-    setFailure('');
-    try {
-      const { id } = await api<{ id: string }>('/v1/conversations', {
-        method: 'POST', body: JSON.stringify({ title: '新对话 · ' + new Date().toLocaleTimeString('zh-CN') }),
-      });
-      openConversation(id);
-    } catch (error) {
-      setFailure(errorText(error));
-    } finally {
-      setCreating(false);
-    }
-  }
-
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!detail || !canSend) return;
+    if ((selected && !detail) || !canSend || inFlight.current) return;
+    const content = prompt.trim();
+    const prior = pendingSubmission.current;
+    const key = prior?.content === content && prior.modelId === modelId ? prior.key : crypto.randomUUID();
+    pendingSubmission.current = { content, modelId, key };
+    inFlight.current = true;
     setSending(true);
     setFailure('');
     try {
-      await api(`/v1/conversations/${selected}/turns`, { method: 'POST',
-        headers: { 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify({ content: prompt.trim(), modelId }) });
+      const result = await api<{ id?: string }>(selected ? `/v1/conversations/${selected}/turns` : '/v1/conversations', {
+        method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify({ content, modelId }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!selected && result.id) select(result.id);
+      pendingSubmission.current = null;
       setPrompt('');
     } catch (error) {
-      setFailure(errorText(error));
+      setFailure(error instanceof ApiError ? error.message : '发送未获确认，请重试。');
       if (error instanceof ApiError && error.code === 'MODEL_NOT_FOUND') await refreshModels().catch(() => undefined);
     } finally {
+      inFlight.current = false;
       setSending(false);
     }
   }
@@ -183,51 +246,53 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     <AccountForm purpose="change" close={() => setShowPassword(false)} finished={(message) => void passwordChanged(message)} />
   </AccountLayout>;
 
-  return <div className="workspace" data-history-open={historyOpen}>
+  const sidebarVisible = detailsOpen && !showAnnouncements;
+  return <div className="workspace" data-history-open={historyOpen} data-details-open={sidebarVisible}>
     <div className="workspace-brand"><Brand /></div>
     <header className="top">
       <button ref={historyToggle} className="icon-button history-toggle" type="button" aria-label="会话列表"
         aria-controls="conversation-history" aria-expanded={historyOpen}
-        onClick={() => setHistoryOpen((open) => !open)}><PanelLeft size={18} /></button>
+        onClick={() => { setHistoryOpen(!historyOpen); setDetailsOpen(false); }}><PanelLeft size={18} /></button>
       <h1 title={showAnnouncements ? undefined : detail?.conversation.title}>
-        {showAnnouncements ? '站内公告' : detail?.conversation.title ?? '云端对话'}
+        {showAnnouncements ? '站内公告' : detail?.conversation.title ?? (selected ? '云端对话' : '新对话')}
       </h1>
       <div className="tools">
+        {!showAnnouncements && detail?.conversation.archived && <span className="archived-status" role="status">
+          <Archive size={14} /> 已归档
+        </span>}
         {!showAnnouncements && <span className="sync-status" role="status" data-connected={connection === '实时同步'}>{connection}</span>}
-        {selfServiceEnabled && <button onClick={() => setShowPassword(true)}>修改密码</button>}
         <button className="icon-button" aria-label="公告" title="公告" aria-pressed={showAnnouncements}
           onClick={() => { setHistoryOpen(false); setShowAnnouncements((value) => !value); }}>
           <Megaphone size={17} />
         </button>
-        <button className="icon-button" aria-label="退出登录" title="退出登录" onClick={() => void signOut().catch((error) => setFailure(errorText(error)))}>
-          <LogOut size={17} />
-        </button>
+        {!showAnnouncements && <button ref={detailsToggle} className="icon-button" type="button" aria-label="对话侧栏" title="对话侧栏"
+          aria-controls="conversation-sidebar" aria-expanded={sidebarVisible}
+          onClick={() => { setDetailsOpen(!detailsOpen); setHistoryOpen(false); }}><PanelRight size={18} /></button>}
       </div>
     </header>
     <aside id="conversation-history" className="sidebar" aria-label="对话列表" onKeyDown={(event) => {
-      if (event.key === 'Escape' && historyOpen) {
-        setHistoryOpen(false);
-        historyToggle.current?.focus();
-      }
+      if (event.key === 'Escape' && historyOpen) closeHistory();
     }}>
-      <button className="new-chat" disabled={creating} onClick={() => void createConversation()}><Plus size={17} /> 新建对话</button>
-      <p className="history-label">会话</p>
-      <nav aria-label="云端对话">
-        {list.map(({ id, title }) => <button key={id} aria-current={id === selected ? 'page' : undefined}
-          title={title} onClick={() => { openConversation(id); setFailure(''); }}><MessageSquare size={16} /><span>{title}</span></button>)}
-      </nav>
+      <div className="drawer-history-heading">
+        <Brand />
+        <button ref={historyClose} className="icon-button" type="button" aria-label="收起会话列表" onClick={closeHistory}><X size={18} /></button>
+      </div>
+      <button className="new-chat" disabled={sending} onClick={() => { setFailure(''); openConversation(''); }}><Plus size={17} /> 新建对话</button>
+      <ConversationHistory list={list} selected={selected} disabled={sending} api={api}
+        open={(id) => { setFailure(''); openConversation(id); }} />
+      <AccountMenu api={api} signOut={signOut} changePassword={() => setShowPassword(true)} />
     </aside>
-    <main className="main">
+    <main className="main" inert={narrow && (historyOpen || sidebarVisible)}>
       {(failure || error) && <p role="alert" className="error workspace-error"><CircleAlert size={17} /> {failure || error}</p>}
       {showAnnouncements ? <div className="announcement-area"><Announcements client={announcements} /></div> : <>
-        {detail ? <>
+        {detail || !selected ? <>
           <div className="message-scroll" ref={messageList} onScroll={(event) => {
             const region = event.currentTarget;
             following.current = region.scrollHeight - region.clientHeight - region.scrollTop < 48;
           }}>
             <div className="messages" aria-label="对话消息" role="log">
-              {detail.messages.map(({ id, role, modelId, status, content }) =>
-              <article key={id} className={role}>
+              {detail?.messages.map(({ id, role, modelId, status, content }) =>
+              <article key={id} id={'message-' + id} tabIndex={-1} className={role} data-highlighted={highlighted === id}>
                 <header>{role === 'user' ? '你' : modelId}{status && <span className="message-status" data-status={status}>{statusLabel[status]}</span>}</header>
                 <p>{content}</p>
               </article>)}
@@ -237,7 +302,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
           <form onSubmit={(event) => void submit(event)} className="composer">
             <div className="input-label">
               <label className="visually-hidden" htmlFor="conversation-message">消息</label>
-              <textarea id="conversation-message" rows={3} placeholder="输入消息" value={prompt} onChange={(event) => setPrompt(event.target.value)}
+              <textarea ref={composer} id="conversation-message" rows={3} placeholder="输入消息" value={prompt} readOnly={sending}
+                onChange={(event) => setPrompt(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
                   event.preventDefault();
@@ -246,7 +312,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
             </div>
             <div className="composer-actions">
               <label className="visually-hidden" htmlFor="conversation-model">模型</label>
-              <select id="conversation-model" value={modelId} onChange={(event) => setModel(event.target.value)}>
+              <select id="conversation-model" value={modelId} disabled={sending} onChange={(event) => setModel(event.target.value)}>
                 {!models.length && <option value="">暂无可用模型</option>}
                 {models.map(({ id, name, providerName }) => <option key={id} value={id}>{name} · {providerName}</option>)}
               </select>
@@ -259,11 +325,13 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
           </form>
           </div>
         </> : <div className="empty-conversation">
-          {selected ? <p role="status" className="muted">正在加载对话…</p> :
-            <button className="primary" disabled={creating} onClick={() => void createConversation()}><Plus size={17} /> 开始新对话</button>}
+          <p role={detailError ? 'alert' : 'status'} className={detailError ? 'error' : 'muted'}>{detailError || '正在加载对话…'}</p>
         </div>}
       </>}
     </main>
+    <div className="drawer-backdrop" aria-hidden="true" onClick={() => historyOpen ? closeHistory() : closeDetails()} />
+    <ConversationSidebar selected={selected} api={api} messages={detail?.messages} error={detailError}
+      hidden={!sidebarVisible} close={closeDetails} locate={locateMessage} />
   </div>;
 }
 

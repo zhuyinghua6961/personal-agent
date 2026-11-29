@@ -1,0 +1,115 @@
+import { useRef, useState, type FormEvent } from 'react';
+import { Archive, ArchiveRestore, ChevronDown, ChevronRight, Ellipsis, MessageSquare, Pencil, Pin, PinOff } from 'lucide-react';
+import type { Api, Summary } from './conversations';
+
+type Changes = Partial<Pick<Summary, 'title' | 'pinned' | 'archived'>>;
+
+export function ConversationHistory({ list, selected, disabled, api, open }: {
+  list: Summary[]; selected: string; disabled: boolean; api: Api; open: (id: string) => void;
+}) {
+  const [showArchive, setShowArchive] = useState(false);
+  const [menu, setMenu] = useState('');
+  const [renaming, setRenaming] = useState('');
+  const [title, setTitle] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const dialog = useRef<HTMLDialogElement>(null);
+  const renameInput = useRef<HTMLInputElement>(null);
+  const archived = list.filter((item) => item.archived);
+  const pinned = list.filter((item) => item.pinned && !item.archived);
+  const recent = list.filter((item) => !item.pinned && !item.archived);
+
+  async function update(id: string, changes: Changes) {
+    setBusy(true);
+    setError('');
+    try {
+      await api('/v1/conversations/' + id, { method: 'PATCH', body: JSON.stringify(changes) });
+      setMenu('');
+      if (dialog.current?.open) dialog.current.close();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : '无法保存对话，请重试。');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function rename(event: FormEvent) {
+    event.preventDefault();
+    if (!title.trim()) {
+      setError('请输入对话标题。');
+      renameInput.current?.focus();
+      return;
+    }
+    if (!busy) void update(renaming, { title: title.trim() });
+  }
+
+  function rows(items: Summary[]) {
+    return items.map((item) => <div className="history-row" key={item.id} onBlur={(event) => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setMenu((current) => current === item.id ? '' : current);
+    }} onKeyDown={(event) => {
+      if (event.key !== 'Escape' || menu !== item.id) return;
+      event.stopPropagation();
+      setMenu('');
+      event.currentTarget.querySelector<HTMLButtonElement>('.history-actions-toggle')?.focus();
+    }}>
+      <button className="history-entry" aria-current={item.id === selected ? 'page' : undefined} type="button"
+        title={item.title} disabled={disabled} onClick={() => { setMenu(''); open(item.id); }}>
+        {item.pinned ? <Pin size={15} /> : <MessageSquare size={16} />}<span>{item.title}</span>
+      </button>
+      <button className="icon-button history-actions-toggle" type="button" aria-label={`对话操作：${item.title}`} title="对话操作"
+        aria-expanded={menu === item.id} aria-controls={'history-actions-' + item.id} onClick={() => {
+          setError('');
+          setMenu(menu === item.id ? '' : item.id);
+        }}><Ellipsis size={17} /></button>
+      {menu === item.id && <div className="history-actions" id={'history-actions-' + item.id}>
+        <button type="button" disabled={busy} onClick={() => {
+          setRenaming(item.id);
+          setTitle(item.title);
+          setError('');
+          dialog.current?.showModal();
+          renameInput.current?.focus();
+        }}><Pencil size={15} /> 重命名</button>
+        {!item.archived && <button type="button" disabled={busy} onClick={() => void update(item.id, { pinned: !item.pinned })}>
+          {item.pinned ? <PinOff size={15} /> : <Pin size={15} />} {item.pinned ? '取消置顶' : '置顶'}
+        </button>}
+        <button type="button" disabled={busy} onClick={() => void update(item.id, { archived: !item.archived })}>
+          {item.archived ? <ArchiveRestore size={15} /> : <Archive size={15} />} {item.archived ? '取消归档' : '归档'}
+        </button>
+      </div>}
+    </div>);
+  }
+
+  return <div className="history-scroll">
+    {error && !renaming && <p className="field-error" role="alert">{error}</p>}
+    {pinned.length > 0 && <section className="history-group" aria-label="置顶">
+      <h2 className="history-label">置顶</h2>
+      <nav aria-label="置顶对话">{rows(pinned)}</nav>
+    </section>}
+    <section className="history-group">
+      <h2 className="history-label">会话</h2>
+      <nav aria-label="云端对话">{rows(recent)}</nav>
+    </section>
+    <button className="history-archive-toggle" type="button" aria-expanded={showArchive} aria-controls="archived-conversations"
+      onClick={() => { setMenu(''); setShowArchive(!showArchive); }}>
+      {showArchive ? <ChevronDown size={15} /> : <ChevronRight size={15} />}<Archive size={15} /> 已归档
+    </button>
+    <nav id="archived-conversations" aria-label="已归档对话" hidden={!showArchive}>
+      {rows(archived)}
+      {!archived.length && <p className="muted history-label">暂无已归档对话。</p>}
+    </nav>
+    <dialog ref={dialog} className="profile-dialog" aria-labelledby="rename-title"
+      onKeyDown={(event) => event.stopPropagation()} onCancel={(event) => { if (busy) event.preventDefault(); }}
+      onClose={() => { setRenaming(''); setError(''); }}>
+      <h2 id="rename-title">重命名对话</h2>
+      <form className="account-form rename-form" onSubmit={rename}>
+        <label>对话标题<input ref={renameInput} value={title} maxLength={200} disabled={busy} aria-invalid={!!error}
+          onChange={(event) => { setTitle(event.target.value); setError(''); }} /></label>
+        {error && <p className="field-error" role="alert">{error}</p>}
+        <div className="account-actions">
+          <button type="button" disabled={busy} onClick={() => dialog.current?.close()}>取消</button>
+          <button className="primary" disabled={busy}>保存</button>
+        </div>
+      </form>
+    </dialog>
+  </div>;
+}

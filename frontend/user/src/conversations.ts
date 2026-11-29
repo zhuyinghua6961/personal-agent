@@ -13,42 +13,52 @@ export async function requireOk(response: Response) {
 
 export type Request = (path: string, options?: RequestInit) => Promise<Response>;
 export type Api = <T>(path: string, options?: RequestInit) => Promise<T>;
-type Summary = { id: string; title: string; updatedAt: string };
+export type Summary = { id: string; title: string; updatedAt: string; pinned: boolean; archived: boolean };
 type Status = 'queued' | 'generating' | 'completed' | 'failed';
-type Message = { id: string; turnId: string; role: 'user' | 'assistant'; content: string; modelId?: string; status?: Status };
+export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; content: string; modelId?: string; status?: Status };
 type Detail = { conversation: Summary; messages: Message[]; lastEventId: string };
 type List = { conversations: Summary[]; lastEventId: string };
 type TurnEvent = { conversationId: string; turnId: string; assistantMessageId: string };
 type Event =
   | { type: 'conversation.created'; data: { conversation: Summary } }
+  | { type: 'conversation.updated'; data: { conversation: Summary } }
   | { type: 'turn.queued'; data: TurnEvent & { userMessageId: string; content: string; modelId: string; updatedAt: string } }
   | { type: 'turn.started'; data: TurnEvent }
   | { type: 'message.delta'; data: TurnEvent & { text: string } }
   | { type: 'turn.completed' | 'turn.failed'; data: TurnEvent & { updatedAt: string } };
 
+function sortHistory(list: Summary[]) {
+  return list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+}
+
 function updateList(list: Summary[], event: Event) {
-  if (event.type === 'conversation.created') {
-    return [event.data.conversation, ...list.filter(({ id }) => id !== event.data.conversation.id)];
+  if ('conversation' in event.data) {
+    const { conversation } = event.data;
+    return sortHistory([conversation, ...list.filter(({ id }) => id !== conversation.id)]);
   }
   if ('updatedAt' in event.data) {
     const { conversationId, updatedAt } = event.data;
-    return list.map((item) => item.id === conversationId ? { ...item, updatedAt } : item)
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return sortHistory(list.map((item) => item.id === conversationId ? { ...item, updatedAt } : item));
   }
   return list;
 }
 
 function updateDetail(detail: Detail | null, id: string, event: Event): Detail | null {
-  if (!detail || BigInt(id) <= BigInt(detail.lastEventId) || event.type === 'conversation.created' ||
-      event.data.conversationId !== detail.conversation.id) return detail;
+  if (!detail || BigInt(id) <= BigInt(detail.lastEventId)) return detail;
+  if (event.type === 'conversation.created' || event.type === 'conversation.updated') {
+    const { conversation } = event.data;
+    return conversation.id === detail.conversation.id ? { ...detail, conversation, lastEventId: id } : detail;
+  }
   const { data } = event;
+  if (data.conversationId !== detail.conversation.id) return detail;
   if (event.type === 'turn.queued') {
     const { userMessageId, assistantMessageId, turnId, content, modelId } = event.data;
-    return { ...detail, messages: [...detail.messages,
+    return { ...detail, lastEventId: id, conversation: { ...detail.conversation, updatedAt: event.data.updatedAt }, messages: [...detail.messages,
       { id: userMessageId, turnId, role: 'user', content },
       { id: assistantMessageId, turnId, role: 'assistant', content: '', modelId, status: 'queued' }] };
   }
-  return { ...detail, messages: detail.messages.map((message) => {
+  const conversation = 'updatedAt' in data ? { ...detail.conversation, updatedAt: data.updatedAt } : detail.conversation;
+  return { ...detail, lastEventId: id, conversation, messages: detail.messages.map((message) => {
     if (message.id !== data.assistantMessageId) return message;
     if (event.type === 'message.delta') return { ...message, content: message.content + event.data.text };
     const status = { 'turn.started': 'generating', 'turn.completed': 'completed', 'turn.failed': 'failed' } as const;
@@ -56,13 +66,14 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
   }) };
 }
 
-const knownEvents = new Set(['conversation.created', 'turn.queued', 'turn.started', 'message.delta', 'turn.completed', 'turn.failed']);
+const knownEvents = new Set(['conversation.created', 'conversation.updated', 'turn.queued', 'turn.started', 'message.delta', 'turn.completed', 'turn.failed']);
 
 export function useConversations(api: Api, request: Request, selected: string) {
   const [list, setList] = useState<Summary[]>([]);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [connection, setConnection] = useState('正在同步…');
   const [error, setError] = useState('');
+  const [detailError, setDetailError] = useState('');
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -71,6 +82,7 @@ export function useConversations(api: Api, request: Request, selected: string) {
     let retry: ReturnType<typeof setTimeout> | undefined;
     setDetail(null);
     setError('');
+    setDetailError('');
 
     async function connect() {
       setConnection('正在同步…');
@@ -81,6 +93,7 @@ export function useConversations(api: Api, request: Request, selected: string) {
           signal.throwIfAborted();
           setList(snapshot.conversations);
           setDetail(current);
+          setDetailError('');
           cursor = snapshot.lastEventId;
         }
         const response = await requireOk(await request(`/v1/events?after=${cursor}`, options));
@@ -104,6 +117,7 @@ export function useConversations(api: Api, request: Request, selected: string) {
         }
       } catch (failure) {
         if (signal.aborted) return;
+        if (selected && cursor === undefined) setDetailError('无法加载对话，请重试。');
         if (failure instanceof ApiError && failure.status === 410) cursor = undefined;
         else if (failure instanceof ApiError && [401, 403, 404].includes(failure.status)) {
           setError(failure.message);
@@ -121,5 +135,5 @@ export function useConversations(api: Api, request: Request, selected: string) {
     return () => { controller.abort(); clearTimeout(retry); };
   }, [api, request, selected]);
 
-  return { list, detail: detail?.conversation.id === selected ? detail : null, connection, error };
+  return { list, detail: detail?.conversation.id === selected ? detail : null, detailError, connection, error };
 }
