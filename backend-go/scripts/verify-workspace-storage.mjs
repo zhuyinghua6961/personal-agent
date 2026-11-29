@@ -207,10 +207,10 @@ try {
   await history.getByRole('button', { name: username + ' 另一对话', exact: true }).click();
   await questionPanel.getByRole('button', { name: username + ' 另一对话' }).waitFor();
   await page.getByRole('tab', { name: '文件' }).click();
-  await page.getByText('此对话暂无文件。').waitFor();
+  await page.getByText('此对话暂无上传文件。').waitFor();
   await history.getByRole('button', { name: title, exact: true }).click();
   await fileTab.getByRole('button', { name: '删除 预览.png' }).click();
-  await page.getByText('此对话暂无文件。').waitFor();
+  await page.getByText('此对话暂无上传文件。').waitFor();
   await api(first, user, file, { status: 404 });
   console.log('Passed attachment upload, preview, byte-for-byte download, account/conversation isolation, delete, question focus and 390px drawers');
 } finally {
