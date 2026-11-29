@@ -45,6 +45,16 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   const parts = [`Mock ${provider.toUpperCase()} / ${request.model}`, ' | first', ' | second', ' | third', ' | complete'];
   const latest = request.messages.at(-1).content as string;
   const system = request.messages[0]?.content;
+  if (request.stream && latest.startsWith('workspace-title ')) {
+    const hasDocument = request.messages.some((message: { role: string; content: string }) =>
+      message.role === 'user' && message.content.includes('待发送.txt') && message.content.includes('附件回归代号'));
+    if (hasDocument) parts.push(' | 附件回归代号');
+  }
+  if (request.stream && latest.startsWith('document-context ')) {
+    const hasDocument = request.messages.some((message: { role: string; content: string }) =>
+      message.role === 'user' && message.content.includes('p3-1') && message.content.includes('Harbor checkpoint'));
+    parts.push(hasDocument ? ' | Harbor checkpoint' : ' | Missing PDF excerpts');
+  }
   if (!request.stream && typeof system === 'string' && system.includes('拟写一个简短')) {
     if (latest.startsWith('workspace-title ')) await delay(2500);
     const titleMarker = /workspace-title ([a-f0-9]+)/.exec(latest)?.[1];
