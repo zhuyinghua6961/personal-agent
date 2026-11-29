@@ -1,38 +1,45 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, FileImage, Files, List, PanelRightClose, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { Download, FileImage, FileText, Files, List, PanelRightClose, RefreshCw, Trash2, Upload } from 'lucide-react';
 import type { Api, Message } from './conversations';
+import { DocumentPreview, type AttachmentDocument, type DocumentLocation } from './DocumentPreview';
 
-type ConversationFile = { id: string; name: string; contentType: string; size: number };
+type ConversationFile = { id: string; name: string; contentType: string; size: number; document?: AttachmentDocument };
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const documentStatus = { unparsed: '未解析', queued: '等待解析', parsing: '解析中', ready: '可预览', failed: '解析失败' };
 
 function fileSize(size: number) {
   if (size < 1024) return `${size} B`;
   return size < 1024 ** 2 ? `${(size / 1024).toFixed(1)} KiB` : `${(size / 1024 ** 2).toFixed(1)} MiB`;
 }
 
-function ConversationFiles({ conversationId, api }: { conversationId: string; api: Api }) {
+function ConversationFiles({ conversationId, api, active, target }: {
+  conversationId: string; api: Api; active: boolean; target?: DocumentLocation;
+}) {
   const [files, setFiles] = useState<ConversationFile[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [preview, setPreview] = useState('');
+  const [preview, setPreview] = useState(target?.attachment ?? '');
+  const [source, setSource] = useState(target?.source);
   const [previewFailed, setPreviewFailed] = useState(false);
   const pending = useRef<AbortController | null>(null);
   const root = '/v1/conversations/' + conversationId + '/files';
 
-  async function load() {
+  async function load(manual = true) {
     pending.current?.abort();
     const controller = new AbortController();
     pending.current = controller;
-    setLoading(true);
-    setError('');
+    if (manual) {
+      setLoading(true);
+      setError('');
+    }
     try {
       const result = await api<{ files: ConversationFile[] }>(root, { signal: controller.signal });
       if (!controller.signal.aborted) setFiles(result.files);
     } catch {
-      if (!controller.signal.aborted) setError('无法加载文件列表，请重试。');
+      if (manual && !controller.signal.aborted) setError('无法加载文件列表，请重试。');
     } finally {
-      if (!controller.signal.aborted) setLoading(false);
+      if (manual && !controller.signal.aborted) setLoading(false);
     }
   }
 
@@ -41,7 +48,23 @@ function ConversationFiles({ conversationId, api }: { conversationId: string; ap
     return () => pending.current?.abort();
   }, [api, root]);
 
+  const waiting = files.some(({ document }) => document?.status === 'queued' || document?.status === 'parsing');
+  useEffect(() => {
+    if (!active || busy || loading || !waiting) return;
+    let cancelled = false;
+    let timer = window.setTimeout(poll, 1500);
+    async function poll() {
+      await load(false);
+      if (!cancelled) timer = window.setTimeout(poll, 1500);
+    }
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [active, api, root, busy, loading, waiting]);
+
   async function mutate(action: () => Promise<void>) {
+    pending.current?.abort();
     setBusy(true);
     setError('');
     try {
@@ -51,6 +74,12 @@ function ConversationFiles({ conversationId, api }: { conversationId: string; ap
     } finally {
       setBusy(false);
     }
+  }
+
+  function togglePreview(id: string) {
+    setPreview(preview === id ? '' : id);
+    setPreviewFailed(false);
+    setSource(undefined);
   }
 
   return <>
@@ -75,31 +104,48 @@ function ConversationFiles({ conversationId, api }: { conversationId: string; ap
     {error && <p className="error" role="alert">{error}</p>}
     {loading ? <p className="muted" role="status">正在加载文件…</p> :
       !files.length && !error && <p className="muted">此对话暂无文件。</p>}
+    {source && !loading && !error && !files.some(({ id }) => id === preview) &&
+      <p className="error" role="alert">来源附件已删除或无法访问。</p>}
     {busy && <p className="muted" role="status">正在处理文件…</p>}
     <ul className="attachment-list">
-      {files.map(({ id, name, contentType, size }) => <li key={id}>
+      {files.map(({ id, name, contentType, size, document }) => <li key={id}>
         <div className="attachment-row">
           <div className="attachment-info">
             <span title={name}>{name}</span>
-            <small className="muted">{fileSize(size)}</small>
+            <small className="muted">{fileSize(size)}{document && <> · <span aria-live="polite">{documentStatus[document.status]}</span></>}</small>
           </div>
           <div className="attachment-actions">
-            {imageTypes.has(contentType) && <button type="button" className="icon-button" title="预览图片"
-              aria-label={`预览 ${name}`} aria-expanded={preview === id} onClick={() => {
-                setPreview(preview === id ? '' : id);
-                setPreviewFailed(false);
-              }}><FileImage size={16} /></button>}
+            {(document?.status === 'ready' || (!document && imageTypes.has(contentType))) &&
+              <button type="button" className="icon-button" title={document ? '预览文档' : '预览图片'}
+                aria-label={`预览 ${name}`} aria-expanded={preview === id} onClick={() => togglePreview(id)}>
+                {document ? <FileText size={16} /> : <FileImage size={16} />}
+              </button>}
             <a className="icon-button" href={root + '/' + id} download={name} title="下载文件" aria-label={`下载 ${name}`}>
               <Download size={16} />
             </a>
-            <button type="button" className="icon-button" title="删除文件" aria-label={`删除 ${name}`} disabled={busy}
+            <button type="button" className="icon-button" title="删除文件" aria-label={`删除 ${name}`} disabled={busy || loading}
               onClick={() => void mutate(async () => {
                 await api(root + '/' + id, { method: 'DELETE' });
                 setFiles((current) => current.filter((item) => item.id !== id));
+                if (preview === id) {
+                  setPreview('');
+                  setSource(undefined);
+                }
               })}><Trash2 size={16} /></button>
           </div>
         </div>
-        {preview === id && (previewFailed ? <p className="error" role="alert">无法预览此图片。</p> :
+        {(document?.status === 'failed' || document?.status === 'unparsed') && <div className="document-file-action">
+          {document.status === 'failed' && <small className="error">{document.errorMessage}</small>}
+          <button type="button" disabled={busy || loading} onClick={() => void mutate(async () => {
+            const updated = await api<AttachmentDocument>(root + '/' + id + '/document', { method: 'POST' });
+            setFiles((current) => current.map((item) => item.id === id ? { ...item, document: updated } : item));
+          })}>{document.status === 'failed' ? '重试解析' : '解析文档'}</button>
+        </div>}
+        {preview === id && document?.status === 'ready' &&
+          <DocumentPreview api={api} path={root + '/' + id + '/document/segments'} document={document}
+            name={name} targetedSource={source} conversation={conversationId} attachment={id} />}
+        {preview === id && !document && imageTypes.has(contentType) &&
+          (previewFailed ? <p className="error" role="alert">无法预览此图片。</p> :
           <img className="attachment-preview" src={root + '/' + id + '?inline=1'} alt={name}
             onError={() => setPreviewFailed(true)} />)}
       </li>)}
@@ -107,9 +153,10 @@ function ConversationFiles({ conversationId, api }: { conversationId: string; ap
   </>;
 }
 
-export function ConversationSidebar({ selected, api, messages, error, close, locate, hidden }: {
+export function ConversationSidebar({ selected, api, messages, error, close, locate, hidden, documentTarget }: {
   selected: string; api: Api; messages?: Message[]; error: string;
   close: () => void; locate: (id: string) => void; hidden: boolean;
+  documentTarget?: DocumentLocation;
 }) {
   const [tab, setTab] = useState<'files' | 'questions'>('files');
   const questions = messages?.filter(({ role }) => role === 'user');
@@ -131,7 +178,8 @@ export function ConversationSidebar({ selected, api, messages, error, close, loc
       <button type="button" className="icon-button" aria-label="收起对话侧栏" title="收起对话侧栏" onClick={close}><PanelRightClose size={18} /></button>
     </div>
     <div id="sidebar-files" className="sidebar-content" role="tabpanel" aria-labelledby="sidebar-tab-files" hidden={tab !== 'files'}>
-      {selected ? <ConversationFiles key={selected} conversationId={selected} api={api} /> :
+      {selected ? <ConversationFiles key={selected} conversationId={selected} api={api} active={!hidden && tab === 'files'}
+        target={documentTarget?.conversation === selected ? documentTarget : undefined} /> :
         <p className="muted">请选择一个对话。</p>}
     </div>
     <div id="sidebar-questions" className="sidebar-content" role="tabpanel" aria-labelledby="sidebar-tab-questions" hidden={tab !== 'questions'}>

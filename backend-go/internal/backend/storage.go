@@ -82,10 +82,11 @@ func newObjectStorage() (*objectStorage, error) {
 }
 
 type storedFile struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	ContentType string `json:"contentType"`
-	Size        int64  `json:"size"`
+	ID          string              `json:"id"`
+	Name        string              `json:"name"`
+	ContentType string              `json:"contentType"`
+	Size        int64               `json:"size"`
+	Document    *attachmentDocument `json:"document,omitempty"`
 	key         string
 }
 

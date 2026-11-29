@@ -19,6 +19,10 @@ func (s *Service) storageRoutes(handle func(string, string, endpoint)) {
 	handle("POST", "/v1/conversations/{id}/files", s.limitUploads(s.addFile))
 	handle("GET", "/v1/conversations/{id}/files/{fileID}", s.getFile)
 	handle("DELETE", "/v1/conversations/{id}/files/{fileID}", s.deleteFile)
+	handle("GET", "/v1/conversations/{id}/files/{fileID}/document", s.getAttachmentDocument)
+	handle("POST", "/v1/conversations/{id}/files/{fileID}/document", s.requestAttachmentDocument)
+	handle("GET", "/v1/conversations/{id}/files/{fileID}/document/segments", s.getAttachmentSegments)
+	handle("GET", "/v1/conversations/{id}/files/{fileID}/document/segments/{sourceID}", s.getAttachmentSegments)
 }
 
 func (s *Service) limitUploads(next endpoint) endpoint {
@@ -134,9 +138,10 @@ func (s *Service) listFiles(r *request) error {
 	if err != nil {
 		return err
 	}
-	files, err := queryRows(r.Context(), s.db, `SELECT `+storedFileColumns+`
+	files, err := queryRows(r.Context(), s.db, `SELECT `+storedFileColumns+","+attachmentDocumentColumns+`
 		FROM conversation_files f JOIN stored_objects o ON o.id=f.object_id
-		WHERE f.conversation_id=$1 ORDER BY f.created_at,f.object_id`, scanStoredFile, id)
+		LEFT JOIN attachment_documents d ON d.attachment_id=f.object_id
+		WHERE f.conversation_id=$1 ORDER BY f.created_at,f.object_id`, scanAttachmentFile, id)
 	if err != nil {
 		return err
 	}
@@ -152,14 +157,23 @@ func (s *Service) addFile(r *request) error {
 	if err != nil {
 		return err
 	}
+	if kind := documentKind(file.Name, file.ContentType); kind != "" {
+		file.Document = &attachmentDocument{Kind: kind, Status: "queued"}
+	}
 	err = s.saveObject(r.Context(), file, data, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `INSERT INTO conversation_files (object_id,conversation_id)
 			SELECT $1,id FROM conversations WHERE id=$2 AND account_id=$3
 			`, file.ID, id, r.account.ID)
-		if err == nil && tag.RowsAffected() == 0 {
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
 			return conversationMissing
 		}
-		return err
+		if file.Document != nil {
+			return enqueueAttachmentDocument(ctx, tx, file.ID)
+		}
+		return nil
 	})
 	if err != nil {
 		return err
