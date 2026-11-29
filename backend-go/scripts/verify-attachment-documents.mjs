@@ -62,6 +62,32 @@ try {
 
   const pdfName = '原始页码.pdf';
   const pdfBytes = await fixture('text-layer.pdf');
+  const askWithPDF = async (name, buffer) => {
+    const response = await owner.request.post(user + '/v1/attachments/drafts', {
+      headers: { Origin: user, 'Idempotency-Key': randomUUID() },
+      multipart: { file: { name, mimeType: 'application/pdf', buffer } },
+    });
+    assert.equal(response.status(), 201, await response.text());
+    const attachment = await response.json();
+    const turn = await json(owner, user, '/v1/conversations', {
+      method: 'POST', headers: { 'Idempotency-Key': randomUUID() }, status: 202,
+      data: { content: 'document-context ' + unique + ' What is on page three?', modelId: model, attachmentIds: [attachment.id] },
+    });
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline) {
+      const { messages } = await json(owner, user, '/v1/conversations/' + turn.id);
+      const answer = messages.find(({ id }) => id === turn.assistantMessageId);
+      if (answer?.status === 'completed' || answer?.status === 'failed') return answer;
+      await delay(250);
+    }
+    assert.fail('PDF question did not finish');
+  };
+  const answer = await askWithPDF('读取内容.pdf', pdfBytes);
+  assert.equal(answer.status, 'completed', JSON.stringify(answer.error));
+  assert.match(answer.content, /Harbor checkpoint/);
+  const unreadable = await askWithPDF('不可读取.pdf', await fixture('scan.pdf'));
+  assert.equal(unreadable.status, 'failed');
+  assert.equal(unreadable.error.code, 'ATTACHMENT_CONTEXT_UNAVAILABLE');
   const pdf = await upload(pdfName, 'application/pdf', pdfBytes);
   const pdfPath = documentPath(pdf);
   const pdfPreview = await open(pdfName);

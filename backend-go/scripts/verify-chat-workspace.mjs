@@ -15,7 +15,7 @@ const marker = randomUUID().slice(0, 8);
 const initial = 'workspace-title ' + marker;
 const manual = '手动标题 ' + marker;
 const suggested = '摘要参考标题 ' + marker;
-const file = { name: '待发送.txt', mimeType: 'text/plain', buffer: Buffer.from('第 1 行\n第 2 行\n') };
+const file = { name: '待发送.txt', mimeType: 'text/plain', buffer: Buffer.from('第 1 行\n第 2 行\n附件回归代号\n') };
 const device = () => browser.newContext({ viewport: { width: 1440, height: 840 }, ignoreHTTPSErrors: true });
 const send = (page) => page.getByRole('button', { name: '发送', exact: true });
 const box = (page) => page.getByRole('textbox', { name: '消息' });
@@ -93,6 +93,7 @@ try {
   assert.equal(keys[0], keys[1]);
   await page.locator('.assistant').getByText('Mock A / mock-chat-v1', { exact: false }).waitFor();
   await page.getByText('已完成', { exact: true }).waitFor();
+  assert.match(await page.locator('.assistant').first().innerText(), /附件回归代号/);
   assert.equal(await page.locator('.messages article header').filter({ hasText: 'mock-a' }).count(), 0);
   assert.equal(await page.locator('.messages .user header').count(), 0);
   await history(peer).getByRole('button', { name: manual, exact: true }).click();

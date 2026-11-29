@@ -65,9 +65,9 @@ func readHistoryTurns(ctx context.Context, db database, conversationID string, a
 }
 
 func selectRecent(budget modelBudget, input chatInput, summary conversationSummary, recent []historyTurn,
-	question message, tokenLimit int) ([]message, int) {
+	question []message, tokenLimit int) ([]message, int) {
 	background := summaryBackground(summary)
-	input.Messages = append(slices.Clone(background), question)
+	input.Messages = append(slices.Clone(background), question...)
 	start := len(recent)
 	for i := start - 1; i >= 0; i-- {
 		messages := slices.Clone(background)
@@ -75,7 +75,7 @@ func selectRecent(budget modelBudget, input chatInput, summary conversationSumma
 			messages = append(messages, turn.messages...)
 		}
 		candidate := input
-		candidate.Messages = append(messages, question)
+		candidate.Messages = append(messages, question...)
 		if !budget.fits(candidate) || budget.inputTokens(candidate.Messages) > tokenLimit {
 			break
 		}
@@ -249,22 +249,31 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	if !budget.fits(input) {
 		return input, contextTooLarge
 	}
+	excerpts, err := attachedDocumentExcerpts(ctx, db, t, question.Content)
+	if err != nil {
+		return input, err
+	}
+	current, err := documentQuestion(budget, input, question, excerpts)
+	if err != nil {
+		return input, err
+	}
+	input.Messages = current
 	recent, err := readHistoryTurns(ctx, db, t.conversationID, summary.Through, position, maxModelMessages/2+1, true)
 	if err != nil {
 		return input, err
 	}
 	slices.Reverse(recent)
 	var start int
-	input.Messages, start = selectRecent(budget, input, summary, recent, question, budget.inputLimit())
+	input.Messages, start = selectRecent(budget, input, summary, recent, current, budget.inputLimit())
 	needsSummary := len(recent) == maxModelMessages/2+1 || start > 0
 	if needsSummary || !budget.fits(input) {
 		compactCtx, cancel := context.WithTimeout(ctx, min(time.Minute, client.timeout/2))
 		defer cancel()
 		summarizer := turnSummarizer{db, client, t, input.contextInput, budget}
-		if !budget.fits(chatInput{input.contextInput, append(summaryBackground(summary), question), input.WebEnabled}) {
+		if !budget.fits(chatInput{input.contextInput, append(summaryBackground(summary), current...), input.WebEnabled}) {
 			next := summary
 			next.Content, err = summarizer.generate(compactCtx, summarizer.request(summary.Content, nil))
-			if err == nil && !budget.fits(chatInput{input.contextInput, append(summaryBackground(next), question), input.WebEnabled}) {
+			if err == nil && !budget.fits(chatInput{input.contextInput, append(summaryBackground(next), current...), input.WebEnabled}) {
 				err = summaryTooLarge
 			}
 			if err == nil {
@@ -277,7 +286,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 			summary, summaryStatus = next, "updated"
 		}
 		if needsSummary {
-			_, start := selectRecent(budget, input, summary, recent, question, budget.inputLimit()-budget.summaryOutput())
+			_, start := selectRecent(budget, input, summary, recent, current, budget.inputLimit()-budget.summaryOutput())
 			before := position
 			if start < len(recent) {
 				before = recent[start].first
@@ -294,7 +303,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 				recent = recent[1:]
 			}
 		}
-		input.Messages, _ = selectRecent(budget, input, summary, recent, question, budget.inputLimit())
+		input.Messages, _ = selectRecent(budget, input, summary, recent, current, budget.inputLimit())
 	}
 	if !budget.fits(input) {
 		return input, summaryTooLarge
