@@ -52,7 +52,7 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
   }, [api, root, active]);
 
   useEffect(() => {
-    if (previousCount.current !== messageRevision) {
+    if (previousCount.current !== undefined && messageRevision !== undefined && previousCount.current !== messageRevision) {
       void load(false);
     }
     previousCount.current = messageRevision;
@@ -187,7 +187,10 @@ export function ConversationSidebar({ selected, api, messages, error, close, loc
     </div>
     <div id="sidebar-files" className="sidebar-content" role="tabpanel" aria-labelledby="sidebar-tab-files" hidden={tab !== 'files'}>
       {selected ? <ConversationFiles key={selected} conversationId={selected} api={api} active={!hidden && tab === 'files'}
-        messageRevision={messages?.map(({ id, status, attachments }) => [id, status, attachments?.length].join(':')).join(',')} locate={locate}
+        messageRevision={messages?.flatMap(({ attachments, steps }) => [
+          ...(attachments?.map(({ id }) => id) ?? []),
+          ...(steps?.filter(({ kind, status }) => kind === 'ocr' && status === 'completed').map(({ id }) => id) ?? []),
+        ]).join(',')} locate={locate}
         target={documentTarget?.conversation === selected ? documentTarget : undefined} /> :
         <p className="muted">请选择一个对话。</p>}
     </div>
