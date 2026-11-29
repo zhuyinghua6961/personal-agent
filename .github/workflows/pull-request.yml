@@ -1,0 +1,100 @@
+name: Pull Request CI
+
+on:
+  pull_request:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pull-request-ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  regression:
+    name: Application regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      LOCAL_PG_BIN: /usr/lib/postgresql/16/bin
+      VITE_ACCOUNT_SELF_SERVICE: 'true'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            backend/package-lock.json
+            agent-runtime/package-lock.json
+            frontend/admin/package-lock.json
+            frontend/admin-vue/package-lock.json
+            frontend/user/package-lock.json
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.24.x'
+          cache-dependency-path: backend-go/go.sum
+
+      - name: Install JavaScript dependencies
+        run: |
+          npm ci
+          for directory in backend agent-runtime frontend/admin frontend/admin-vue frontend/user; do
+            npm ci --prefix "$directory"
+          done
+
+      - name: Install test services and Chromium
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-16 redis-server redis-tools
+          npx playwright install --with-deps chromium
+
+          tools_dir="$RUNNER_TEMP/personal-agent-tools"
+          mkdir -p "$tools_dir"
+          mailpit_archive="$tools_dir/mailpit-linux-amd64.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/axllent/mailpit/releases/download/v1.27.8/mailpit-linux-amd64.tar.gz \
+            --output "$mailpit_archive"
+          printf '%s  %s\n' 34bda662d27dca6381e2d8e2acac9d43aedb263c470a2b74919df32abb50ce47 "$mailpit_archive" | sha256sum -c -
+          tar -xzf "$mailpit_archive" -C "$tools_dir" mailpit
+
+          GOBIN="$tools_dir" go install github.com/minio/minio@v0.0.0-20251015172955-9e49d5e7a648
+          GOBIN="$tools_dir" go install github.com/minio/mc@v0.0.0-20250813083541-7394ce0dd2a8
+          {
+            printf 'LOCAL_MAILPIT_BIN=%s/mailpit\n' "$tools_dir"
+            printf 'LOCAL_MINIO_BIN=%s/minio\n' "$tools_dir"
+            printf 'LOCAL_MC_BIN=%s/mc\n' "$tools_dir"
+          } >> "$GITHUB_ENV"
+
+      - name: Validate Docker Compose configuration
+        env:
+          ACCOUNT_CODE_HMAC_KEY: ci-only-account-code-key
+        run: docker compose --env-file deploy/docker/.env.example -f deploy/docker/compose.yaml config --quiet
+
+      - name: Verify Go, frontend builds, login and model administration
+        run: npm run local:verify
+
+      - name: Verify Runtime, workspace storage and conversation history
+        run: |
+          trap 'node backend-go/scripts/stack.mjs stop auth-test' EXIT
+          node backend-go/scripts/stack.mjs start auth-test
+          TEST_DATABASE_URL=$(node --input-type=module -e "import { localConfig } from './backend-go/scripts/local-config.mjs'; console.log(localConfig('auth-test').dsn)")
+          export TEST_DATABASE_URL
+          npm run check --prefix agent-runtime
+          npm run verify:local --prefix agent-runtime
+          node backend-go/scripts/verify-workspace-storage.mjs
+          node backend-go/scripts/verify-conversation-history.mjs
+
+      - name: Show test service logs on failure
+        if: failure()
+        run: |
+          for log in backend-go/.local/auth-test/stack.log backend-go/.local/auth-test/postgres.log; do
+            if [ -f "$log" ]; then
+              tail -n 100 "$log"
+            fi
+          done
