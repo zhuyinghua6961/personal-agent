@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { api, clearLoginLimits, login } from './app-login-fixture.mjs';
 import { localConfig, pgBin } from './local-config.mjs';
@@ -25,9 +26,14 @@ try {
   const model = await page.getByRole('combobox', { name: '模型' }).inputValue();
   assert.ok(model);
   const title = '文档验收 ' + unique;
-  const createConversation = async (content) => (await (await api(owner, user, '/v1/conversations', {
-    method: 'POST', headers: { 'Idempotency-Key': randomUUID() }, status: 202, data: { content, modelId: model },
-  })).json()).id;
+  const fixtures = [];
+  const createConversation = async (content) => {
+    const turns = await (await api(owner, user, '/v1/conversations', {
+      method: 'POST', headers: { 'Idempotency-Key': randomUUID() }, status: 202, data: { content, modelId: model },
+    })).json();
+    fixtures.push(turns);
+    return turns.id;
+  };
   const id = await createConversation(title);
   const root = '/v1/conversations/' + id;
   const paths = root + '/files';
@@ -152,6 +158,17 @@ try {
   assert.equal((await json(owner, user, pdfPath + '/segments/p3-1')).segment.page, 3);
   await api(owner, user, paths + '/' + pdf.id, { method: 'DELETE', status: 204 });
   await api(owner, user, pdfPath + '/segments/p3-1', { status: 404 });
+  // Drain our fixture turns before the next suite snapshots this account's event cursor.
+  await Promise.all(fixtures.map(async ({ id, assistantMessageId }) => {
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      const { messages } = await json(owner, user, '/v1/conversations/' + id);
+      const status = messages.find(({ id }) => id === assistantMessageId)?.status;
+      if (status === 'completed' || status === 'failed') return;
+      await delay(250);
+    }
+    assert.fail('Fixture turn did not finish for conversation ' + id);
+  }));
   console.log('Passed real PDF, TXT, and Markdown upload, page/line/source navigation, mobile deep link, legacy parse, failure/retry, access isolation, archive, download, and delete');
 } finally {
   await browser.close();
