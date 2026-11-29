@@ -40,6 +40,7 @@ type turn struct {
 	turnIDs
 	conversationID, accountID, modelID, requestID string
 	version                                       *string
+	promptVersion                                 string
 }
 
 func (t turn) event() object {
@@ -200,14 +201,18 @@ func (s *Service) conversationDetail(r *request) error {
 		if err != nil {
 			return nil, err
 		}
-		messages, err := queryRows(ctx, tx, `SELECT m.id,m.turn_id,m.role,m.content,t.model_id,t.status
+		messages, err := queryRows(ctx, tx, `SELECT m.id,m.turn_id,m.role,m.content,t.model_id,t.status,t.failure_code,t.failure_message
 			FROM conversation_messages m JOIN conversation_turns t ON t.id=m.turn_id
 			WHERE m.conversation_id=$1 ORDER BY m.position`, func(row rowScanner) (object, error) {
 			var id, turnID, role, content, model, status string
-			err := row.Scan(&id, &turnID, &role, &content, &model, &status)
+			var code, failure *string
+			err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure)
 			out := object{"id": id, "turnId": turnID, "role": role, "content": content}
 			if role == "assistant" {
 				out["modelId"], out["status"] = model, status
+				if code != nil && failure != nil {
+					out["error"] = object{"code": *code, "message": *failure}
+				}
 			}
 			return out, err
 		}, id)
@@ -248,26 +253,36 @@ func checkSubmission(ctx context.Context, db database, id, key, model, content s
 	return nil, err
 }
 
-func (s *Service) prepareTurn(ctx context.Context, model, requestID string) (*string, error) {
+type turnConfig struct {
+	modelVersion  *string
+	promptVersion string
+}
+
+func (s *Service) prepareTurn(ctx context.Context, model, requestID string) (turnConfig, error) {
+	var config turnConfig
 	if s.runtime == nil {
-		return nil, upstreamError
+		return config, upstreamError
+	}
+	promptVersion, err := s.activePrompt(ctx)
+	if err != nil {
+		return config, err
 	}
 	version, err := s.models.active(ctx)
 	if err != nil {
-		return nil, err
+		return config, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	models, err := s.runtime.list(ctx, requestID, version)
 	if err != nil {
-		return nil, err
+		return config, err
 	}
 	for _, item := range models {
 		if item.ID == model {
-			return version, nil
+			return turnConfig{version, promptVersion}, nil
 		}
 	}
-	return nil, modelMissing
+	return config, modelMissing
 }
 
 type turnSubmission struct{ key, model, content string }
@@ -406,16 +421,16 @@ func (s *Service) enqueueTurn(r *request) error {
 	return r.json(202, ids)
 }
 
-func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, submission turnSubmission, version *string) (turnIDs, error) {
-	data, _ := marshalJSON(chatInput{submission.model, []message{{"user", submission.content}}, version})
+func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, submission turnSubmission, config turnConfig) (turnIDs, error) {
+	data, _ := marshalJSON(chatInput{contextInput{submission.model, config.modelVersion, config.promptVersion}, []message{{"user", submission.content}}})
 	if len(data) > runtimeBodyLimit {
 		return turnIDs{}, conversationTooLarge
 	}
 	ids := turnIDs{uuid.NewString(), uuid.NewString(), uuid.NewString()}
 	if _, err := tx.Exec(ctx, `INSERT INTO conversation_turns
-		(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,status)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'queued')`, ids.TurnID, id, submission.key, ids.UserID, ids.AssistantID,
-		submission.model, version, requestID); err != nil {
+		(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,prompt_version,status)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued')`, ids.TurnID, id, submission.key, ids.UserID, ids.AssistantID,
+		submission.model, config.modelVersion, requestID, config.promptVersion); err != nil {
 		return turnIDs{}, err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO conversation_messages (id,conversation_id,turn_id,role,content)

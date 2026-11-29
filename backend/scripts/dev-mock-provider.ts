@@ -11,6 +11,15 @@ if (process.env.NODE_ENV === 'production' || !key || !Number.isInteger(port) || 
 
 const app = new Hono();
 const keyFor = (provider: string) => provider === 'paired-b' ? key + '-b' : key;
+const contextCalls: unknown[] = [];
+let releaseContext: (() => void) | undefined;
+app.get('/context-calls', (c) => c.req.header('Authorization') === 'Bearer ' + key
+  ? c.json(contextCalls) : c.notFound());
+app.post('/context-release', (c) => {
+  if (c.req.header('Authorization') !== 'Bearer ' + key) return c.notFound();
+  releaseContext?.();
+  return c.body(null, 204);
+});
 app.get('/healthz', (c) => c.json({ status: 'ok' }));
 app.get('/:provider/v1/models', async (c) => {
   const provider = c.req.param('provider');
@@ -34,6 +43,36 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   const request = await c.req.json();
   const base = { id: 'mock-completion', model: request.model, created: Math.floor(Date.now() / 1000) };
   const parts = [`Mock ${provider.toUpperCase()} / ${request.model}`, ' | first', ' | second', ' | third', ' | complete'];
+  if (typeof request.model === 'string' && request.model.startsWith('context-')) {
+    contextCalls.push(request);
+    if (contextCalls.length > 100) contextCalls.shift();
+    const question = request.messages.at(-1).content as string;
+    if (question.startsWith('context-hold ')) {
+      const gate = Promise.withResolvers<void>();
+      releaseContext = gate.resolve;
+      const timeout = setTimeout(gate.resolve, 15_000);
+      await gate.promise;
+      clearTimeout(timeout);
+      releaseContext = undefined;
+    }
+    if (!request.stream) {
+      const { previousSummary, transcript } = JSON.parse(question);
+      if (JSON.stringify(transcript).includes('context-summary-failure')) return c.json({ error: { message: 'Mock failure' } }, 500);
+      const facts: string[] = previousSummary?.facts ?? [];
+      if (JSON.stringify(transcript).includes('orchid-73') && !facts.includes('orchid-73')) facts.push('orchid-73');
+      const content = JSON.stringify({ goals: [], constraints: [], facts, decisions: [], todos: [] });
+      return c.json({ ...base, choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }] });
+    }
+    if (request.model === 'context-minimum') {
+      return c.json({ error: { message: 'Input must have at least 301 countable tokens' } }, 400);
+    }
+    const content = request.messages.some((m: { content: string }) => m.content.includes('orchid-73'))
+      ? 'The answer is orchid-73.' : 'Context reply.';
+    return streamSSE(c, async (stream) => {
+      await stream.writeSSE({ data: JSON.stringify({ ...base, choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] }) });
+      await stream.writeSSE({ data: '[DONE]' });
+    });
+  }
   if (!request.stream) return c.json({ ...base, object: 'chat.completion', choices: [{
     index: 0, message: { role: 'assistant', content: parts.join('') }, finish_reason: 'stop',
   }] });

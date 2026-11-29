@@ -17,7 +17,11 @@ function save() {
     error.value = '此供应商已有相同的模型 ID。';
     return;
   }
-  emit('save', provider.value.id, { ...model, name: model.name.trim(), upstreamModel: model.upstreamModel.trim() });
+  const { contextWindow, outputReserve, minimumInputTokens } = model;
+  emit('save', provider.value.id, { ...model, name: model.name.trim(), upstreamModel: model.upstreamModel.trim(),
+    contextWindow: typeof contextWindow === 'number' ? contextWindow : undefined,
+    outputReserve: typeof outputReserve === 'number' ? outputReserve : undefined,
+    minimumInputTokens: typeof minimumInputTokens === 'number' ? minimumInputTokens : undefined });
 }
 </script>
 
@@ -34,6 +38,27 @@ function save() {
       <label>模型 ID<input v-model="model.id" required :pattern="stableIdPattern" maxlength="128" :readonly="!!props.model" /></label>
       <label>显示名称<input v-model="model.name" required maxlength="200" /></label>
       <label>上游模型<input v-model="model.upstreamModel" required maxlength="200" /></label>
+      <label>上下文窗口（token）<input v-model="model.contextWindow" type="number" min="512" max="10000000" placeholder="自动" /></label>
+      <label>预留输出（token）<input v-model="model.outputReserve" type="number" min="1" max="100000" placeholder="自动" /></label>
+      <div class="stack-field">
+        <label :for="formId + '-tokenizer'">计数方式</label>
+        <select :id="formId + '-tokenizer'" v-model="model.tokenizer">
+          <option :value="undefined">自动</option>
+          <option value="o200k_base">o200k_base</option>
+          <option value="cl100k_base">cl100k_base</option>
+          <option value="utf8">UTF-8 字节估算</option>
+        </select>
+      </div>
+      <label>最少输入（token）<input v-model="model.minimumInputTokens" type="number" min="0" max="100000" placeholder="继承供应商设置" /></label>
+      <div class="stack-field">
+        <label :for="formId + '-minimum-scope'">最少输入的计数范围</label>
+        <select :id="formId + '-minimum-scope'" v-model="model.minimumInputScope">
+          <option :value="undefined">继承供应商设置</option>
+          <option value="upstream">使用供应商校验</option>
+          <option value="all">包含系统消息</option>
+          <option value="non-system">仅计算对话消息</option>
+        </select>
+      </div>
       <label class="checkbox-row"><input v-model="model.enabled" type="checkbox" />启用模型</label>
     </form>
     <template #footer>

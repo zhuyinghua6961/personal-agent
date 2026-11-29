@@ -1,10 +1,18 @@
-export interface Model {
+interface MinimumInput {
+  minimumInputTokens?: number;
+  minimumInputScope?: 'all' | 'non-system' | 'upstream';
+}
+
+export interface Model extends MinimumInput {
   id: string;
   name: string;
   upstreamModel: string;
   enabled: boolean;
+  contextWindow?: number;
+  outputReserve?: number;
+  tokenizer?: 'o200k_base' | 'cl100k_base' | 'utf8';
 }
-export interface Provider {
+export interface Provider extends MinimumInput {
   id: string;
   name: string;
   baseUrl: string;

@@ -180,6 +180,7 @@ services:
       RUNTIME_HOST: 0.0.0.0
       RUNTIME_PORT: "3001"
       RUNTIME_SERVICE_TOKEN: ${RUNTIME_SERVICE_TOKEN:?set RUNTIME_SERVICE_TOKEN}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       MODEL_CONFIG_BACKEND_URL: https://gateway:8443
       MODEL_CONFIG_READ_TOKEN: ${MODEL_CONFIG_READ_TOKEN:?set MODEL_CONFIG_READ_TOKEN}
       MODEL_CONFIG_SECRET_MODULE: /opt/model-credentials/resolve.mjs
@@ -192,7 +193,10 @@ services:
         read_only: true
         bind:
           create_host_path: false
-    networks: [app]
+    networks: [app, sessions]
+    depends_on:
+      redis:
+        condition: service_healthy
     healthcheck:
       test:
         - CMD

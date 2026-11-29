@@ -3,6 +3,7 @@ import { parse } from 'yaml';
 import { z } from 'zod';
 import { modelIdSegment } from './contracts.js';
 import type { OutboundPolicy } from './outbound.js';
+import { minimumInputFields, modelBudget, modelBudgetFields } from './model-budget.js';
 
 const identifier = z.string().regex(modelIdSegment);
 const name = z.string().trim().min(1);
@@ -14,11 +15,13 @@ const providerSchema = z.strictObject({
   apiKey: z.string().optional(),
   includeUsage: z.boolean().optional(),
   enabled: z.boolean().optional(),
+  ...minimumInputFields,
   models: z.array(z.strictObject({
     id: identifier,
     upstreamModel: name,
     name,
     enabled: z.boolean(),
+    ...modelBudgetFields,
   })),
 });
 const configSchema = z.strictObject({ providers: z.array(providerSchema) });
@@ -34,6 +37,7 @@ export interface ConfiguredModel {
   summary: ModelSummary;
   provider: ProviderConfig;
   upstreamModel: string;
+  budget: ReturnType<typeof modelBudget>;
 }
 export type ModelCatalog = ReadonlyMap<string, ConfiguredModel>;
 
@@ -67,7 +71,7 @@ export function compileModelCatalog(input: unknown, policy: OutboundPolicy): Mod
       modelIds.add(model.id);
       if (model.enabled) {
         const summary = { id, name: model.name, providerId: provider.id, providerName: provider.name };
-        catalog.set(id, { summary, provider, upstreamModel: model.upstreamModel });
+        catalog.set(id, { summary, provider, upstreamModel: model.upstreamModel, budget: modelBudget(model, provider) });
       }
     }
   }
