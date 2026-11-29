@@ -220,14 +220,21 @@ func (s *Service) deleteFile(r *request) error {
 	}
 	_, err = transaction(r.Context(), s.db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
 		var zero struct{}
-		tag, err := tx.Exec(r.Context(), `DELETE FROM conversation_files f USING conversations c
-			WHERE f.conversation_id=c.id AND c.account_id=$1 AND c.id=$2 AND f.object_id=$3`,
-			r.account.ID, id, fileID)
+		var messageID *string
+		err := tx.QueryRow(r.Context(), `DELETE FROM conversation_files f USING conversations c
+            WHERE f.conversation_id=c.id AND c.account_id=$1 AND c.id=$2 AND f.object_id=$3
+            RETURNING f.message_id`, r.account.ID, id, fileID).Scan(&messageID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return zero, fileMissing
+		}
 		if err != nil {
 			return zero, err
 		}
-		if tag.RowsAffected() == 0 {
-			return zero, fileMissing
+		if messageID != nil {
+			if err := appendEvent(r.Context(), tx, r.account.ID, "message.attachment_removed",
+				object{"conversationId": id, "attachmentId": fileID}); err != nil {
+				return zero, err
+			}
 		}
 		return zero, queueCleanup(r.Context(), tx, fileID)
 	})

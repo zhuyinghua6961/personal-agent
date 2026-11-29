@@ -93,6 +93,12 @@ go run ./cmd/prompts history
 go run ./cmd/prompts rollback <version>
 ```
 
+启用 OCR 或意图识别前，将 `ocr.txt` 与 `intent.txt` 加入当前的提示词发布目录，再通过上述命令发布。已有自定义提示词沿用现有目录。回滚到缺少这两个文件的版本时，本轮仍可走原有问答和文件解析流程。
+
+在管理后台的「模型配置」中可按供应商编辑模型。分别设置 OCR 或意图识别的优先级，数字越小越优先，留空时停用相应用途。可关闭「出现在问答模型目录」以配置专用模型。问答模型的思考协议和可选强度应与实际供应商、模型相符。配置随模型版本发布和回滚。
+
+迁移 `0120_agent_execution.sql` 保存本轮思考设置、执行步骤和 OCR 页结果。「对话轨迹」与「操作日志」沿用所有者权限。扫描件和图片在参与问答时识别，问答会使用已有文本层与时限内成功识别的内容。
+
 在模型编辑器、模型配置 API 或初始化 YAML 可设置模型的 `contextWindow`、`outputReserve` 和 `tokenizer`。Runtime 按实际的供应商和上游模型解析配置。已识别的 GPT 系列按模型默认窗口和对应 tokenizer 计算。其他模型默认采用 8192 的保守窗口和 UTF-8 字节估算，可按供应商公布的参数覆盖。输入预算扣除输出预留，并计入消息格式开销。Runtime 将输出上限传给供应商，Go 同时遵守 128 KiB 请求体和含系统消息的 50 条消息上限。
 
 `minimumInputTokens` 提供供应商默认值或模型级覆盖，0 表示关闭。模型的 `minimumInputScope` 可设为 `all`（含系统消息）、`non-system` 或 `upstream`。未知计数规则时使用默认的 `upstream`，由供应商做权威校验，并将最少输入的拒绝转换成界面可操作的错误。若 Lucoo 路由启用了历史 301 门槛，可配置 `minimumInputTokens: 301` 和 `minimumInputScope: upstream`。

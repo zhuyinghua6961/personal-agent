@@ -1,6 +1,8 @@
+import { publicReasoning } from './public-reasoning.js';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { z } from 'zod';
 import { apiError, upstreamErrorCode } from './contracts.js';
+import { thinkingParameters } from './thinking.js';
 import type { ModelStreamOptions } from './provider.js';
 
 const search = 'deepseek_web_search';
@@ -21,6 +23,8 @@ const annotationSchema = z.object({
 const choiceSchema = z.object({
   delta: z.object({
     content: z.string().nullish(),
+    reasoning_status: z.unknown().optional(),
+    reasoning_summary: z.unknown().optional(),
     annotations: z.array(z.unknown()).nullish(),
     server_tool_calls: z.array(z.object({ calls: z.array(z.unknown()) })).nullish(),
   }).optional(),
@@ -40,8 +44,10 @@ function safeSource(source: z.infer<typeof sourceSchema>) {
   return { url: url.href, title: source.title?.slice(0, 240) || url.hostname };
 }
 
-export function deepSeekTools(content: string, thinking: boolean) {
+export function deepSeekTools(content: string, thinking: boolean, intent?: ModelStreamOptions['intent']) {
   const hasLink = /https?:\/\/[^\s]+/iu.test(content);
+  if (intent === 'read' && hasLink) return [{ type: read }];
+  if (intent === 'search' && (!thinking || !hasLink)) return [{ type: search }];
   return (thinking && hasLink ? [read] : thinking ? [search] : [search, read]).map((type) => ({ type }));
 }
 
@@ -49,7 +55,9 @@ export async function openDeepSeekWebStream(options: ModelStreamOptions) {
   const { model, policy, messages, system, requestId, callerSignal, deadline, onEnd } = options;
   const cancel = new AbortController();
   const signal = AbortSignal.any([callerSignal, deadline, cancel.signal]);
-  const thinking = model.webThinking === true;
+  const configured = model.summary.thinking;
+  const parameters = configured?.protocol === 'deepseek' ? thinkingParameters(configured, options.thinkingMode, options.thinkingEffort) : {};
+  const thinking = parameters.thinking?.type === 'enabled' || (!parameters.thinking && model.webThinking === true);
   const provider = model.provider;
   const response = await policy.fetchFor(provider.baseUrl)(provider.baseUrl + '/chat/completions', {
     method: 'POST', signal,
@@ -57,8 +65,9 @@ export async function openDeepSeekWebStream(options: ModelStreamOptions) {
     body: JSON.stringify({
       model: model.upstreamModel, stream: true, max_tokens: model.budget.outputReserve,
       messages: [...(system ? [{ role: 'system', content: system }] : []), ...messages],
+      ...parameters,
       thinking: { type: thinking ? 'enabled' : 'disabled' },
-      tools: deepSeekTools(messages.at(-1)?.content ?? '', thinking),
+      tools: deepSeekTools(messages.at(-1)?.content ?? '', thinking, options.intent),
       ...(provider.includeUsage === false ? {} : { stream_options: { include_usage: true } }),
     }),
   });
@@ -74,6 +83,8 @@ export async function openDeepSeekWebStream(options: ModelStreamOptions) {
   const sources = new Map<string, { url: string; title: string; citations?: { start: number; end: number }[] }>();
   let usage: { inputTokens: number; outputTokens: number } | null = null;
   let finished = false;
+  let answering = false;
+  let reportedReasoning: string | undefined;
   let closed = false;
 
   function end(outcome: Parameters<typeof onEnd>[0]) {
@@ -88,7 +99,7 @@ export async function openDeepSeekWebStream(options: ModelStreamOptions) {
     const call = callSchema.safeParse(raw);
     if (!call.success) return;
     const { id, action, status, page, sources: results } = call.data;
-    if (calls.has(id) || calls.size < 50) calls.set(id, { id, action: action.type, status: status ?? 'running' });
+    if (calls.has(id) || calls.size < 50) calls.set(id, { id, action: action.type, status: status ?? calls.get(id)?.status ?? 'running' });
     for (const item of [...(page ? [page] : []), ...(results ?? [])]) {
       const source = safeSource(item);
       if (source && sources.size < 50 && !sources.has(source.url)) sources.set(source.url, source);
@@ -127,7 +138,15 @@ export async function openDeepSeekWebStream(options: ModelStreamOptions) {
           const choice = chunk.choices[0];
           if (!choice) continue;
           const { delta, server_tool_event: event, finish_reason: reason } = choice;
-          if (delta?.content) send('delta', { text: delta.content });
+          const reasoning = !answering && !delta?.content && publicReasoning(delta, provider.apiKey);
+          if (reasoning && (reasoning.summary ?? '') !== reportedReasoning) {
+            reportedReasoning = reasoning.summary ?? '';
+            send('reasoning', reasoning);
+          }
+          if (delta?.content) {
+            answering = true;
+            send('delta', { text: delta.content });
+          }
           if (event?.call) mergeCall(event.call);
           for (const step of delta?.server_tool_calls ?? []) for (const call of step.calls) mergeCall(call);
           for (const citation of (delta?.annotations ?? []).slice(0, 150)) mergeCitation(citation);
@@ -136,7 +155,7 @@ export async function openDeepSeekWebStream(options: ModelStreamOptions) {
           }
           if (reason && reason !== 'stop' && reason !== 'length') throw new Error('DeepSeek response was incomplete.');
           if (reason) finished = true;
-          if (delta?.content || event?.call || delta?.server_tool_calls || delta?.annotations) return;
+          if (reasoning || delta?.content || event?.call || delta?.server_tool_calls || delta?.annotations) return;
         }
       } catch (error) {
         if (closed) return;

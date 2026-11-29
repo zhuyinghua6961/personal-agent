@@ -12,8 +12,8 @@ function fileSize(size: number) {
   return size < 1024 ** 2 ? `${(size / 1024).toFixed(1)} KiB` : `${(size / 1024 ** 2).toFixed(1)} MiB`;
 }
 
-function ConversationFiles({ conversationId, api, active, target, turnCount, locate }: {
-  conversationId: string; api: Api; active: boolean; target?: DocumentLocation; turnCount?: number; locate: (id: string) => void;
+function ConversationFiles({ conversationId, api, active, target, messageRevision, locate }: {
+  conversationId: string; api: Api; active: boolean; target?: DocumentLocation; messageRevision?: string; locate: (id: string) => void;
 }) {
   const [files, setFiles] = useState<ConversationFile[]>([]);
   const [loading, setLoading] = useState(true);
@@ -23,7 +23,7 @@ function ConversationFiles({ conversationId, api, active, target, turnCount, loc
   const [source, setSource] = useState(target?.source);
   const [previewFailed, setPreviewFailed] = useState(false);
   const pending = useRef<AbortController | null>(null);
-  const previousCount = useRef(turnCount);
+  const previousCount = useRef(messageRevision);
   const root = '/v1/conversations/' + conversationId + '/files';
 
   async function load(manual = true) {
@@ -50,11 +50,11 @@ function ConversationFiles({ conversationId, api, active, target, turnCount, loc
   }, [api, root, active]);
 
   useEffect(() => {
-    if (previousCount.current !== undefined && turnCount !== undefined && turnCount !== previousCount.current) {
+    if (previousCount.current !== messageRevision) {
       void load(false);
     }
-    previousCount.current = turnCount;
-  }, [turnCount]);
+    previousCount.current = messageRevision;
+  }, [messageRevision]);
 
   const waiting = files.some(({ document }) => document?.status === 'queued' || document?.status === 'parsing');
   useEffect(() => {
@@ -130,7 +130,7 @@ function ConversationFiles({ conversationId, api, active, target, turnCount, loc
         {preview === id && document?.status === 'ready' &&
           <DocumentPreview api={api} path={root + '/' + id + '/document/segments'} document={document}
             name={name} targetedSource={source} conversation={conversationId} attachment={id} />}
-        {preview === id && !document && imageTypes.has(contentType) &&
+        {preview === id && !source && imageTypes.has(contentType) &&
           (previewFailed ? <p className="error" role="alert">无法预览此图片。</p> :
           <img className="attachment-preview" src={root + '/' + id + '?inline=1'} alt={name}
             onError={() => setPreviewFailed(true)} />)}
@@ -185,7 +185,7 @@ export function ConversationSidebar({ selected, api, messages, error, close, loc
     </div>
     <div id="sidebar-files" className="sidebar-content" role="tabpanel" aria-labelledby="sidebar-tab-files" hidden={tab !== 'files'}>
       {selected ? <ConversationFiles key={selected} conversationId={selected} api={api} active={!hidden && tab === 'files'}
-        turnCount={questions?.length} locate={locate}
+        messageRevision={messages?.map(({ id, status, attachments }) => [id, status, attachments?.length].join(':')).join(',')} locate={locate}
         target={documentTarget?.conversation === selected ? documentTarget : undefined} /> :
         <p className="muted">请选择一个对话。</p>}
     </div>

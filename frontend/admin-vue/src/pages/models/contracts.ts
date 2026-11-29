@@ -13,6 +13,10 @@ export interface Model extends MinimumInput {
   tokenizer?: 'o200k_base' | 'cl100k_base' | 'utf8';
   webTools?: boolean;
   webThinking?: boolean;
+  chatEnabled?: boolean;
+  ocrPriority?: number;
+  intentPriority?: number;
+  thinking?: { protocol: 'deepseek' | 'qwen' | 'openai'; modes: string[]; defaultMode?: string; efforts?: string[]; defaultEffort?: string };
 }
 export interface Provider extends MinimumInput {
   id: string;

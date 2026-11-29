@@ -43,6 +43,9 @@ func scanAttachmentFile(row rowScanner) (storedFile, error) {
 		return file, err
 	}
 	doc.Kind = documentKind(file.Name, file.ContentType)
+	if doc.Kind == "" && status != nil && rasterImage(file.ContentType) {
+		doc.Kind = "image"
+	}
 	if doc.Kind == "" {
 		return file, nil
 	}

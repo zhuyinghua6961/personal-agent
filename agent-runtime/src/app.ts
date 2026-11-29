@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { Hono, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -5,7 +6,7 @@ import { compileModelCatalog } from './config.js';
 import type { ModelCatalog } from './config.js';
 import { configVersionId, contextRequest, errorResponse, streamRequest, summaryRequest, titleRequest, upstreamErrorCode } from './contracts.js';
 import type { OutboundPolicy } from './outbound.js';
-import { createModelProbe, generateSummary, openModelStream } from './provider.js';
+import { createModelProbe, generateAuxiliary, generateSummary, openModelStream } from './provider.js';
 import type { PromptBundle } from './prompts.js';
 
 export type RuntimeEnv = { Variables: { requestId: string } };
@@ -158,6 +159,40 @@ export function createRuntimeApp(options: RuntimeOptions) {
     }
   });
 
+  const imageInput = contextRequest.extend({
+    image: z.string().max(4 * 1024 * 1024).regex(/^[A-Za-z0-9+/]+={0,2}$/),
+    mediaType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']),
+  });
+  const intentInput = contextRequest.extend({ question: z.string().min(1).max(18000), hasAttachments: z.boolean() });
+  const imageLimit = bodyLimit({ maxSize: 4 * 1024 * 1024 + 4096,
+    onError: (c) => errorResponse('PAYLOAD_TOO_LARGE', c.get('requestId')) });
+  for (const kind of ['intent', 'ocr'] as const) {
+    internal.post('/llm/' + kind, kind === 'ocr' ? imageLimit : limit, async (c) => {
+      const id = c.get('requestId');
+      const input = (kind === 'ocr' ? imageInput : intentInput).safeParse(await c.req.json().catch(() => undefined));
+      if (!input.success) return errorResponse('INVALID_REQUEST', id);
+      const { configVersionId: version, modelId, promptVersion } = input.data;
+      const deadline = AbortSignal.timeout(Math.min(timeoutMs, 9500));
+      const signal = AbortSignal.any([c.req.raw.signal, deadline]);
+      try {
+        const model = (await catalogFor(version, signal, modelId)).get(modelId);
+        if (!model || !(kind === 'ocr' ? model.summary.ocrPriority : model.summary.intentPriority)) return errorResponse('MODEL_NOT_FOUND', id);
+        const bundle = await promptsFor(promptVersion, signal);
+        const system = bundle[`${kind}.txt`];
+        if (!system) return errorResponse('INVALID_REQUEST', id);
+        const text = await generateAuxiliary(model, options.outbound, system, 'question' in input.data ? { question: input.data.question, hasAttachments: input.data.hasAttachments } : input.data, signal);
+        const value: unknown = JSON.parse(text.replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1'));
+        const result = (kind === 'ocr'
+          ? z.strictObject({ text: z.string().trim().min(1).max(16_000).refine((s) => !s.includes('\0')) })
+          : z.strictObject({ intent: z.enum(['chat', 'attachment', 'search', 'read']) })).safeParse(value);
+        if (!result.success) return errorResponse('UPSTREAM_ERROR', id);
+        return c.json(result.data, 200, { 'Cache-Control': 'no-store' });
+      } catch (error) {
+        return errorResponse(upstreamErrorCode(error, deadline), id);
+      }
+    });
+  }
+
   internal.post('/llm/stream', limit, async (c) => {
     const requestId = c.get('requestId');
     const contentType = c.req.header('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
@@ -165,7 +200,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
     const request = streamRequest.safeParse(await c.req.json().catch(() => undefined));
     if (!request.success) return errorResponse('INVALID_REQUEST', requestId);
 
-    const { modelId, messages, configVersionId: version, promptVersion, webEnabled } = request.data;
+    const { modelId, messages, configVersionId: version, promptVersion, webEnabled, thinkingMode, thinkingEffort, intent } = request.data;
     const started = Date.now();
     const callerSignal = c.req.raw.signal;
     const deadline = AbortSignal.timeout(timeoutMs);
@@ -179,11 +214,16 @@ export function createRuntimeApp(options: RuntimeOptions) {
       signal.throwIfAborted();
       const model = catalog.get(modelId);
       if (!model) return errorResponse('MODEL_NOT_FOUND', requestId);
-      if (webEnabled && !model.summary.webTools) return errorResponse('INVALID_REQUEST', requestId);
+      if (model.summary.chatEnabled === false) return errorResponse('MODEL_NOT_FOUND', requestId);
+      const thinking = model.summary.thinking;
+      if ((thinkingMode && thinkingMode !== 'default' && !thinking?.modes.includes(thinkingMode)) ||
+          (thinkingEffort && (thinkingMode === 'disabled' || !thinking?.efforts?.includes(thinkingEffort))) ||
+          (webEnabled && (!model.summary.webTools || (thinking && thinking.protocol !== 'deepseek' &&
+            ((thinkingMode && thinkingMode !== 'default') || thinkingEffort))))) return errorResponse('INVALID_REQUEST', requestId);
       minimum = model.budget.minimumInputTokens;
       const system = promptVersion ? (await promptsFor(promptVersion, signal))['system.txt'] : undefined;
       const body = await openModelStream({
-        model, policy: options.outbound, messages, system, webEnabled, requestId, callerSignal, deadline, onEnd,
+        model, policy: options.outbound, messages, system, webEnabled, thinkingMode, thinkingEffort, intent, requestId, callerSignal, deadline, onEnd,
       });
       return new Response(body, {
         headers: {

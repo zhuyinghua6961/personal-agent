@@ -12,6 +12,9 @@ if (process.env.NODE_ENV === 'production' || !key || !Number.isInteger(port) || 
 const app = new Hono();
 const keyFor = (provider: string) => provider === 'paired-b' ? key + '-b' : key;
 const contextCalls: unknown[] = [];
+const executionCalls: object[] = [];
+app.get('/execution-calls', (c) => c.req.header('Authorization') === 'Bearer ' + key
+  ? c.json(executionCalls) : c.notFound());
 let releaseContext: (() => void) | undefined;
 app.get('/context-calls', (c) => c.req.header('Authorization') === 'Bearer ' + key
   ? c.json(contextCalls) : c.notFound());
@@ -45,6 +48,54 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   const parts = [`Mock ${provider.toUpperCase()} / ${request.model}`, ' | first', ' | second', ' | third', ' | complete'];
   const latest = request.messages.at(-1).content as string;
   const system = request.messages[0]?.content;
+  if (String(request.model).startsWith('execution-')) {
+    const tools = request.tools?.map(({ type }: { type: string }) => type);
+    const imagePart = request.messages.at(-1).content?.[0]?.image_url?.url;
+    executionCalls.push({ model: request.model, thinking: request.thinking, effort: request.reasoning_effort, tools,
+      image: typeof imagePart === 'string' && /^data:image\//.test(imagePart) });
+    if (executionCalls.length > 100) executionCalls.shift();
+    if (request.model === 'execution-fail' && request.stream) return c.json({ error: { message: 'mock main model failed' } }, 503);
+    if (request.model === 'execution-bad') {
+      if (imagePart) return c.json({ error: { message: 'mock auxiliary error' } }, 503);
+      return c.json({ ...base, choices: [{ index: 0, message: { role: 'assistant', content: '{"intent":"invalid"}' }, finish_reason: 'stop' }] });
+    }
+    if (request.model === 'execution-good') {
+      const content = imagePart ? JSON.stringify({ text: '扫描页回归代号 Harbor OCR checkpoint' })
+        : JSON.stringify({ intent: latest.includes('example.com/read') ? 'read' :
+          latest.includes('web-search') ? 'search' : JSON.parse(latest).hasAttachments ? 'attachment' : 'chat' });
+      return c.json({ ...base, choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }] });
+    }
+    if (request.stream && !tools) {
+      const evidence = request.messages.flatMap(({ content }: { content: string }) => {
+        if (typeof content !== 'string' || !content.startsWith('Attachment excerpts')) return [];
+        return JSON.parse(content.slice(content.indexOf('\n') + 1)) as { url: string; page?: number; text: string }[];
+      }).find(({ text }: { text: string }) => text.includes('Harbor OCR checkpoint'));
+      const wide = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.repeat(9);
+      const texts = [
+        '## 文件性质\n\n这是一份**图稿的字号与尺寸校对预览**。\n\n## 能读到的规格\n\n',
+        '- 图题 · **Figure 1 · Method overview**\n- 成品宽度 · **184.70 mm**\n- 字号规范 · **Arial 9 pt**\n\n',
+        '| 规格 | 示例 | 备注 |\n| --- | --- | --- |\n| 正文参照 | 9.96 pt | ' + wide + ' |\n\n',
+        '```text\n' + wide + '\n```\n\n<script>hidden-script</script>\n\n[无效协议](javascript:bad)\n\n' +
+          (evidence ? '[OCR 来源 ' + (evidence.page ?? '图片') + '](' + evidence.url + ')' : ''),
+      ];
+      return streamSSE(c, async (stream) => {
+        const send = (delta: object, finish_reason: string | null = null) =>
+          stream.writeSSE({ data: JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason }] }) });
+        await send({ reasoning_content: 'mock-private-reasoning' });
+        await delay(250);
+        if (request.thinking?.type === 'enabled') {
+          await send({ reasoning_summary: '已核对可用的附件信息。' });
+          await delay(800);
+        }
+        for (const content of texts) {
+          await send({ content });
+          await delay(450);
+        }
+        await send({}, 'stop');
+        await stream.writeSSE({ data: '[DONE]' });
+      });
+    }
+  }
   if (request.stream && latest.startsWith('workspace-title ')) {
     const hasDocument = request.messages.some((message: { role: string; content: string }) =>
       message.role === 'user' && message.content.includes('待发送.txt') && message.content.includes('附件回归代号'));
@@ -66,10 +117,12 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   if (Array.isArray(request.tools)) {
     const canSearch = request.tools.some((tool: { type: string }) => tool.type === 'deepseek_web_search');
     const canRead = request.tools.some((tool: { type: string }) => tool.type === 'deepseek_read_url');
-    if (provider !== 'a' || !canSearch || !canRead || request.thinking?.type !== 'disabled') {
+    const execution = request.model === 'execution-chat';
+    const link = latest.includes('https://example.com/read');
+    if (provider !== 'a' || (execution ? (link ? !canRead || canSearch : !canSearch || canRead)
+      : !canSearch || !canRead || request.thinking?.type !== 'disabled')) {
       return c.json({ error: { message: 'Invalid mock web tool combination' } }, 400);
     }
-    const link = latest.includes('https://example.com/read');
     const url = link ? 'https://example.com/read' : 'https://example.com/search';
     const title = link ? '链接读取来源' : '网页搜索来源';
     const call = { id: 'srvtoolu_mock', type: link ? 'deepseek_read_url' : 'deepseek_web_search',

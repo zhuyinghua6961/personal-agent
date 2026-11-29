@@ -1,0 +1,256 @@
+package backend
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/minio/minio-go/v7"
+)
+
+const maxOCRImage = 3 << 20
+
+type turnAttachment struct {
+	id, key, name, mime, status, code string
+	pages                             int
+}
+
+func turnAttachments(ctx context.Context, db database, t *turn) ([]turnAttachment, error) {
+	return queryRows(ctx, db, `SELECT f.object_id,o.object_key,o.filename,o.content_type,COALESCE(d.status,''),
+        COALESCE(d.error_code,''),COALESCE(d.page_count,0)
+        FROM conversation_files f JOIN stored_objects o ON o.id=f.object_id
+        LEFT JOIN attachment_documents d ON d.attachment_id=f.object_id
+        WHERE f.conversation_id=$1 AND f.object_id=ANY(SELECT unnest(attachment_ids) FROM conversation_turns WHERE id=$2) AND NOT f.generated ORDER BY f.created_at,f.object_id`,
+		func(row rowScanner) (turnAttachment, error) {
+			var file turnAttachment
+			err := row.Scan(&file.id, &file.key, &file.name, &file.mime, &file.status, &file.code, &file.pages)
+			return file, err
+		}, t.conversationID, t.TurnID)
+}
+
+func (e turnExecution) recognizeAttachments(ctx context.Context, storage *objectStorage, models []modelSummary, files []turnAttachment) error {
+	candidates := orderedCandidates(models, func(m modelSummary) int { return m.OCRPriority })
+	if storage == nil || len(candidates) == 0 {
+		return nil
+	}
+	for _, file := range files {
+		if ctx.Err() != nil {
+			break
+		}
+		isPDF := documentKind(file.name, file.mime) == "pdf"
+		if isPDF && (file.status == "ready" || file.code == string(parseNoPDFText)) {
+			if err := e.recognizePDF(ctx, storage, file, candidates); err != nil {
+				return err
+			}
+		} else if rasterImage(file.mime) && file.status != "ready" {
+			body, _, _, err := storage.GetObject(ctx, storage.bucket, file.key, minio.GetObjectOptions{})
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				if err := e.ocrFailure(ctx, file, 0, "OCR_SOURCE_UNAVAILABLE"); err != nil {
+					return err
+				}
+				continue
+			}
+			image, err := io.ReadAll(io.LimitReader(body, maxOCRImage+1))
+			body.Close()
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				if err := e.ocrFailure(ctx, file, 0, "OCR_SOURCE_UNAVAILABLE"); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := e.recognizePage(ctx, file, 0, image, candidates); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (e turnExecution) recognizePDF(ctx context.Context, storage *objectStorage, file turnAttachment, candidates []modelSummary) error {
+	var missing []int
+	if file.pages > 0 {
+		err := e.db.QueryRow(ctx, `SELECT ARRAY(SELECT page FROM generate_series(1,$2::integer) page
+          WHERE NOT EXISTS(SELECT 1 FROM attachment_document_segments s WHERE s.attachment_id=$1 AND s.page=page.page)
+          ORDER BY page)`, file.id, file.pages).Scan(&missing)
+		if err != nil || len(missing) == 0 {
+			return err
+		}
+	}
+	body, _, _, err := storage.GetObject(ctx, storage.bucket, file.key, minio.GetObjectOptions{})
+	if err != nil {
+		return e.ocrFailure(ctx, file, 0, "OCR_SOURCE_UNAVAILABLE")
+	}
+	defer body.Close()
+	pdf, err := os.CreateTemp("", "agent-ocr-*.pdf")
+	if err != nil {
+		return e.ocrFailure(ctx, file, 0, "OCR_SOURCE_UNAVAILABLE")
+	}
+	defer os.Remove(pdf.Name())
+	n, copyErr := io.Copy(pdf, io.LimitReader(body, maxFileBytes+1))
+	closeErr := pdf.Close()
+	if copyErr != nil || closeErr != nil || n > maxFileBytes {
+		return e.ocrFailure(ctx, file, 0, "OCR_SOURCE_UNAVAILABLE")
+	}
+	if file.pages == 0 {
+		info, err := runPDFTool(ctx, 1<<20, "pdfinfo", pdf.Name())
+		if err != nil {
+			return e.ocrFailure(ctx, file, 0, "OCR_PDF_UNAVAILABLE")
+		}
+		match := pdfPages.FindStringSubmatch(info)
+		if match == nil {
+			return e.ocrFailure(ctx, file, 0, "OCR_PDF_UNAVAILABLE")
+		}
+		file.pages, _ = strconv.Atoi(match[1])
+		if file.pages < 1 || file.pages > maxDocumentPages {
+			return e.ocrFailure(ctx, file, 0, "OCR_PDF_UNAVAILABLE")
+		}
+		for page := 1; page <= file.pages; page++ {
+			missing = append(missing, page)
+		}
+	}
+	for _, page := range missing {
+		if ctx.Err() != nil {
+			break
+		}
+		number := strconv.Itoa(page)
+		data, err := runPDFTool(ctx, maxOCRImage, "pdftoppm", "-f", number, "-l", number, "-scale-to", "1800", "-singlefile", "-jpeg", pdf.Name())
+		if err != nil {
+			if ctx.Err() != nil {
+				break
+			}
+			if err := e.ocrFailure(ctx, file, page, "OCR_PDF_RENDER_FAILED"); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := e.recognizePage(ctx, file, page, []byte(data), candidates); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func ocrStep(file turnAttachment, page int) (string, string) {
+	key, summary := "ocr:"+file.id+":"+strconv.Itoa(page), "图片"
+	if page > 0 {
+		summary = fmt.Sprintf("PDF 第 %d 页", page)
+	}
+	if page == 0 && documentKind(file.name, file.mime) == "pdf" {
+		summary = "PDF"
+	}
+	return key, summary
+}
+
+func (e turnExecution) ocrFailure(ctx context.Context, file turnAttachment, page int, code string) error {
+	if ctx.Err() != nil {
+		return nil
+	}
+	key, summary := ocrStep(file, page)
+	return recordStep(ctx, e.db, e.turn, executionStep{key: key, kind: "ocr"}, "failed", summary, code)
+}
+
+func (e turnExecution) recognizePage(ctx context.Context, file turnAttachment, page int, data []byte, models []modelSummary) error {
+	if len(data) == 0 || len(data) > maxOCRImage {
+		return e.ocrFailure(ctx, file, page, "OCR_IMAGE_LIMIT")
+	}
+	mime := http.DetectContentType(data)
+	if !oneOf(mime, "image/png", "image/jpeg", "image/webp", "image/gif") {
+		return e.ocrFailure(ctx, file, page, "OCR_IMAGE_UNSUPPORTED")
+	}
+	key, summary := ocrStep(file, page)
+	text, err := e.auxiliary(ctx, "ocr", key, summary, models, func(attempt context.Context, input contextInput) (string, error) {
+		var result struct{ Text string }
+		err := e.client.postJSON(attempt, "/internal/v1/llm/ocr", e.turn.requestID, struct {
+			contextInput
+			Image     []byte `json:"image"`
+			MediaType string `json:"mediaType"`
+		}{input, data, mime}, &result)
+		if err != nil {
+			return "", err
+		}
+		text := strings.TrimSpace(strings.ReplaceAll(result.Text, "\r\n", "\n"))
+		if text == "" || !utf8.ValidString(text) || strings.ContainsRune(text, 0) || len(text) > 64<<10 {
+			return "", upstreamError
+		}
+		return text, nil
+	})
+	if err != nil || text == "" {
+		return err
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return e.saveOCRPage(writeCtx, file, page, text)
+}
+
+func (e turnExecution) saveOCRPage(ctx context.Context, file turnAttachment, page int, text string) error {
+	var parsed parsedDocument
+	var err error
+	if page == 0 {
+		parsed, err = parseDocument(ctx, "txt", bytes.NewBufferString(text))
+	} else {
+		err = parsed.appendSegments(text, &page, 0)
+		for i := range parsed.segments {
+			parsed.segments[i].SourceID = fmt.Sprintf("p%d-%d", page, i+1)
+		}
+	}
+	if err != nil || len(parsed.segments) == 0 {
+		return err
+	}
+	_, err = transaction(ctx, e.db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
+		var zero struct{}
+		var one int
+		err := tx.QueryRow(ctx, `SELECT 1 FROM conversation_files f JOIN conversation_turns t ON t.conversation_id=f.conversation_id
+            WHERE f.object_id=$1 AND t.id=$2 AND f.object_id=ANY(t.attachment_ids) FOR UPDATE OF f`, file.id, e.turn.TurnID).Scan(&one)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return zero, nil
+		}
+		if err != nil {
+			return zero, err
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO attachment_ocr_pages(attachment_id,page,content)
+            VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, file.id, page, text)
+		if err != nil || tag.RowsAffected() == 0 {
+			return zero, err
+		}
+		var pages *int
+		if file.pages > 0 {
+			pages = &file.pages
+		}
+		var count int
+		err = tx.QueryRow(ctx, `INSERT INTO attachment_documents AS d(attachment_id,status,page_count,segment_count)
+            VALUES($1,'ready',$2,$3) ON CONFLICT (attachment_id) DO UPDATE SET status='ready',
+                page_count=COALESCE(d.page_count,EXCLUDED.page_count),segment_count=COALESCE(d.segment_count,0)+EXCLUDED.segment_count,
+                error_code=NULL,lease_token=NULL,lease_until=NULL
+            WHERE d.status='ready' OR (d.status='failed' AND d.error_code='PDF_NO_TEXT')
+            RETURNING segment_count`, file.id, pages, len(parsed.segments)).Scan(&count)
+		if err != nil {
+			return zero, err
+		}
+		_, err = tx.CopyFrom(ctx, pgx.Identifier{"attachment_document_segments"},
+			[]string{"attachment_id", "ordinal", "source_id", "page", "line_start", "line_end", "content"},
+			pgx.CopyFromSlice(len(parsed.segments), func(i int) ([]any, error) {
+				s := parsed.segments[i]
+				return []any{file.id, count - len(parsed.segments) + i + 1, s.SourceID, s.Page, s.LineStart, s.LineEnd, s.Text}, nil
+			}))
+		return zero, err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	return err
+}

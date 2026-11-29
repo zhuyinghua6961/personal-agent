@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ChevronLeft, ChevronRight, Link } from 'lucide-react';
 import type { Api } from './conversations';
 
-type DocumentKind = 'pdf' | 'txt' | 'markdown';
+type DocumentKind = 'pdf' | 'txt' | 'markdown' | 'image';
 export type AttachmentDocument =
   | { kind: DocumentKind; status: 'unparsed' | 'queued' | 'parsing' }
   | { kind: DocumentKind; status: 'failed'; errorCode: string; errorMessage: string }
@@ -16,7 +16,7 @@ export function readDocumentLocation(): DocumentLocation | undefined {
   const attachment = query.get('attachment') ?? '';
   const source = query.get('source') ?? '';
   const id = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
-  if (id.test(conversation) && id.test(attachment) && /^[pl][1-9]\d{0,7}-[1-9]\d{0,7}$/.test(source)) {
+  if (id.test(conversation) && id.test(attachment) && (!source || /^[pl][1-9]\d{0,7}-[1-9]\d{0,7}$/.test(source))) {
     return { conversation, attachment, source };
   }
 }

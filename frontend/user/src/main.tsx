@@ -11,13 +11,15 @@ import { ConversationSidebar } from './ConversationSidebar';
 import { readDocumentLocation } from './DocumentPreview';
 import { ConversationHistory } from './ConversationHistory';
 import { SidebarResize, useSidebarWidths } from './SidebarResize';
+import { TurnProcess } from './TurnProcess';
+import { AnswerMarkdown } from './AnswerMarkdown';
 import { useDraftAttachments } from './useDraftAttachments';
 import '../../workspace.css';
 import './styles.css';
 
-type Model = { id: string; name: string; providerName: string; webTools?: boolean };
+type Model = { id: string; name: string; providerName: string; webTools?: boolean; thinking?: { protocol: string; modes: string[]; efforts?: string[]; defaultMode?: string; defaultEffort?: string } };
 const webAction = { search: '网页搜索', read_link: '读取链接', open_page: '打开搜索结果', find_in_page: '在网页中查找' } as Record<string, string>;
-const statusLabel = { queued: '排队中', generating: '生成中', completed: '已完成', failed: '生成失败' };
+const modeLabel: Record<string, string> = { default: '默认', enabled: '开启', disabled: '关闭' };
 const errorText = (error: unknown) => error instanceof Error ? error.message : '请求失败';
 const drawerQuery = '(max-width: 920px)';
 
@@ -124,7 +126,16 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [models, setModels] = useState<Model[]>([]);
   const [modelId, setModel] = useState('');
   const [webEnabled, setWebEnabled] = useState(false);
-  const webAvailable = !!models.find(({ id }) => id === modelId)?.webTools;
+  const currentModel = models.find(({ id }) => id === modelId);
+  const webAvailable = !!currentModel?.webTools;
+  const currentThinking = currentModel?.thinking;
+  const thinking = !webEnabled || currentThinking?.protocol === 'deepseek' ? currentThinking : undefined;
+  const [thinkingMode, setThinkingMode] = useState('default');
+  const [thinkingEffort, setThinkingEffort] = useState('');
+  const mode = thinking?.modes.includes(thinkingMode) ? thinkingMode : 'default';
+  const strengthAvailable = !!thinking?.efforts?.length && mode !== 'disabled' &&
+    (mode !== 'default' || thinking?.defaultMode !== 'disabled');
+  const effort = strengthAvailable && thinking?.efforts?.includes(thinkingEffort) ? thinkingEffort : '';
   const drafts = useDraftAttachments(api);
   const picker = useRef<HTMLInputElement>(null);
   const widths = useSidebarWidths();
@@ -236,9 +247,18 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   async function submit(event: FormEvent) {
     event.preventDefault();
     if ((selected && !detail) || !canSend || inFlight.current) return;
-    const content = prompt.trim();
+    await enqueue(prompt.trim(), drafts.files.flatMap(({ remote }) => remote ? [remote] : []));
+  }
+
+  async function retryTurn(turnId: string) {
+    if (!selected || !modelId || generating || sending || inFlight.current) return;
+    const query = detail?.messages.find((message) => message.turnId === turnId && message.role === 'user');
+    if (query) await enqueue(query.content, query.attachments?.map(({ id }) => id) ?? [], turnId);
+  }
+
+  async function enqueue(content: string, attachmentIds: string[], retryOf?: string) {
     const body = JSON.stringify({ content, modelId, webEnabled: webAvailable && webEnabled,
-      attachmentIds: drafts.files.map(({ remote }) => remote) });
+      thinkingMode: mode, thinkingEffort: effort || undefined, attachmentIds, retryOf });
     const prior = pendingSubmission.current;
     const key = prior?.body === body ? prior.key : crypto.randomUUID();
     pendingSubmission.current = { body, key };
@@ -252,9 +272,11 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       });
       if (!selected && result.id) select(result.id);
       pendingSubmission.current = null;
-      setPrompt('');
-      setWebEnabled(false);
-      drafts.clear(false);
+      if (!retryOf) {
+        setPrompt('');
+        setWebEnabled(false);
+        drafts.clear(false);
+      }
     } catch (error) {
       setFailure(error instanceof ApiError ? error.message : '发送未获确认，请重试。');
       if (error instanceof ApiError && error.code === 'MODEL_NOT_FOUND') await refreshModels().catch(() => undefined);
@@ -316,10 +338,18 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
             following.current = region.scrollHeight - region.clientHeight - region.scrollTop < 48;
           }}>
             <div className="messages" aria-label="对话消息" role="log">
-              {detail?.messages.map(({ id, role, status, content, error, web }) =>
-              <article key={id} id={'message-' + id} tabIndex={-1} className={role} data-highlighted={highlighted === id}>
-                {status && <header><span className="message-status" data-status={status}>{statusLabel[status]}</span></header>}
-                {content && <p>{content}</p>}
+              {detail?.messages.map((message) => {
+                const { id, role, status, content, error, web, attachments } = message;
+                return <article key={id} id={'message-' + id} tabIndex={-1} className={role} data-highlighted={highlighted === id}>
+                {role === 'assistant' && <TurnProcess message={message} />}
+                {role === 'user' && !!attachments?.length && <ul className="message-attachments" aria-label="本轮附件">
+                  {attachments.map(({ id: fileId, name, previewable }) => <li key={fileId}>
+                    <a href={previewable ? `/?conversation=${selected}&attachment=${fileId}` : `/v1/conversations/${selected}/files/${fileId}`} target="_blank" rel="noopener noreferrer">
+                      <Paperclip size={15} aria-hidden="true" />{name}
+                    </a>
+                  </li>)}
+                </ul>}
+                {content && (role === 'assistant' ? <AnswerMarkdown content={content} /> : <p>{content}</p>)}
                 {web && (web.calls.length > 0 || web.sources.length > 0) && <div className="web-activity">
                   {web.calls.length > 0 && <ul aria-label="联网工具">{web.calls.map(({ id, action, status: state }) =>
                     <li key={id}>{webAction[action] ?? action} · {state === 'completed' ? '已完成' :
@@ -329,7 +359,9 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
                       {citations?.length ? <small className="muted"> · 引用</small> : null}</li>)}</ol>}
                 </div>}
                 {error && <p className="message-status" data-status="failed">{error.message}</p>}
-              </article>)}
+                {status === 'failed' && <button type="button" disabled={!modelId || generating || sending}
+                  title="使用输入框当前选定的模型和设置" onClick={() => void retryTurn(message.turnId)}>重试本轮</button>}
+              </article>; })}
             </div>
           </div>
           <div className="composer-area">
@@ -364,15 +396,31 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
               <button type="button" className="icon-button web-toggle" disabled={!webAvailable || sending}
                 aria-label="本轮联网" aria-pressed={webAvailable && webEnabled}
                 title={webAvailable ? '本轮联网' : '当前模型未配置联网'}
-                onClick={() => setWebEnabled((enabled) => !enabled)}><Globe size={17} /></button>
+                onClick={() => {
+                  if (currentThinking?.protocol !== 'deepseek') { setThinkingMode('default'); setThinkingEffort(''); }
+                  setWebEnabled((enabled) => !enabled);
+                }}><Globe size={17} /></button>
               <label className="visually-hidden" htmlFor="conversation-model">模型</label>
               <select id="conversation-model" value={modelId} disabled={sending} onChange={(event) => {
                 setModel(event.target.value);
                 setWebEnabled(false);
+                setThinkingMode('default');
+                setThinkingEffort('');
               }}>
                 {!models.length && <option value="">暂无可用模型</option>}
                 {models.map(({ id, name, providerName }) => <option key={id} value={id}>{name} · {providerName}</option>)}
               </select>
+              {thinking && <select aria-label="本轮思考" value={mode} disabled={sending} onChange={(event) => {
+                setThinkingMode(event.target.value);
+                setThinkingEffort('');
+              }}>
+                <option value="default">思考 · 默认</option>
+                {thinking.modes.map((value) => <option key={value} value={value}>思考 · {modeLabel[value]}</option>)}
+              </select>}
+              {strengthAvailable && <select aria-label="推理强度" value={effort} disabled={sending} onChange={(event) => setThinkingEffort(event.target.value)}>
+                <option value="">强度 · 默认</option>
+                {thinking?.efforts?.map((value) => <option key={value} value={value}>强度 · {value}</option>)}
+              </select>}
               <button className="icon-button" type="button" aria-label="刷新模型目录" title="刷新模型目录"
                 onClick={() => void refreshModels().then(() => setFailure('')).catch((error) => setFailure(errorText(error)))}>
                 <RefreshCw size={17} />

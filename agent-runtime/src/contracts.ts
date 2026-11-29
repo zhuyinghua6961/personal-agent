@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { thinkingEffort, thinkingMode } from './thinking.js';
 
 export const modelIdSegment = /^[A-Za-z0-9._-]{1,128}$/;
 export const modelId = z.string().regex(/^[A-Za-z0-9._-]{1,128}\/[A-Za-z0-9._-]{1,128}$/);
@@ -11,6 +12,9 @@ export const streamRequest = z.strictObject({
   configVersionId: configVersionId.optional(),
   promptVersion: promptVersion.optional(),
   webEnabled: z.boolean().optional(),
+  thinkingMode: thinkingMode.optional(),
+  thinkingEffort: thinkingEffort.optional(),
+  intent: z.enum(['chat', 'attachment', 'search', 'read']).optional(),
   messages: z.array(z.strictObject({
     role: z.enum(['user', 'assistant']),
     content: z.string().refine((text) => text.trim().length > 0),

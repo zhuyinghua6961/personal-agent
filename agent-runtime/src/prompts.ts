@@ -3,7 +3,7 @@ import { createClient } from 'redis';
 import { z } from 'zod';
 
 const bundleSchema = z.object({ 'system.txt': z.string().min(1), 'context-summary.txt': z.string().min(1),
-  'conversation-title.txt': z.string().min(1).optional() });
+  'conversation-title.txt': z.string().min(1).optional(), 'intent.txt': z.string().min(1).optional(), 'ocr.txt': z.string().min(1).optional() });
 export type PromptBundle = z.infer<typeof bundleSchema>;
 
 export function redisPromptResolver(url: string) {

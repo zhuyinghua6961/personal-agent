@@ -261,7 +261,7 @@ func TestTurnLeaseRecoveryAndPinnedGeneration(t *testing.T) {
 	if err != nil || claimed.turn == nil || claimed.turn.conversationID != second {
 		t.Fatalf("second FIFO claim: %+v %v", claimed, err)
 	}
-	if err := generateTurn(ctx, db, client, claimed.turn); err != nil {
+	if err := generateTurn(ctx, db, client, nil, claimed.turn); err != nil {
 		t.Fatal(err)
 	}
 	var status, content string
@@ -271,8 +271,8 @@ func TestTurnLeaseRecoveryAndPinnedGeneration(t *testing.T) {
 		t.Fatalf("generation: %q %q %v", status, content, err)
 	}
 	events, err := service.eventPage(ctx, "test-account", 0)
-	if err != nil || len(events) != 7 || events[3].name != "turn.failed" || !strings.Contains(string(events[3].data), "GENERATION_INTERRUPTED") ||
-		events[5].name != "message.delta" || events[6].name != "turn.completed" {
+	if err != nil || len(events) != 10 || events[4].name != "turn.failed" || !strings.Contains(string(events[4].data), "GENERATION_INTERRUPTED") ||
+		events[7].name != "turn.step" || events[8].name != "message.delta" || events[9].name != "turn.completed" {
 		t.Fatalf("generation events: %v %v", events, err)
 	}
 }
@@ -357,7 +357,7 @@ func TestConcurrentFirstTurnAndGenerationFailure(t *testing.T) {
 	if err != nil || claimed.turn == nil || claimed.turn.TurnID != a.result.TurnID {
 		t.Fatalf("claim: %+v %v", claimed, err)
 	}
-	if err := generateTurn(ctx, db, client, claimed.turn); err != nil {
+	if err := generateTurn(ctx, db, client, nil, claimed.turn); err != nil {
 		t.Fatal(err)
 	}
 	var status, content string
@@ -367,7 +367,7 @@ func TestConcurrentFirstTurnAndGenerationFailure(t *testing.T) {
 		t.Fatalf("failed generation: %q %q %v", status, content, err)
 	}
 	events, err := service.eventPage(ctx, "first", 0)
-	if err != nil || len(events) != 4 || events[0].name != "conversation.created" || events[1].name != "turn.queued" || events[3].name != "turn.failed" {
+	if err != nil || len(events) != 5 || events[0].name != "conversation.created" || events[1].name != "turn.queued" || events[4].name != "turn.failed" {
 		t.Fatalf("first turn events: %v %v", events, err)
 	}
 	other, err := submit("second", "mock/chat")

@@ -12,8 +12,8 @@ func loginDestination(target, role string) string {
 	if len(target) <= 2048 {
 		u, err := url.ParseRequestURI(target)
 		if err == nil && !u.IsAbs() && u.Host == "" && !strings.ContainsAny(target, "\\#") &&
-			oneOf(u.EscapedPath(), "/admin/accounts", "/admin/models", "/admin/announcements", "/admin/audit", "/admin/mail") &&
-			(!oneOf(u.Path, "/admin/audit", "/admin/mail") || role == "owner") {
+			oneOf(u.EscapedPath(), "/admin/accounts", "/admin/models", "/admin/announcements", "/admin/audit", "/admin/mail", "/admin/conversation-traces") &&
+			(!oneOf(u.Path, "/admin/audit", "/admin/mail", "/admin/conversation-traces") || role == "owner") {
 			return u.RequestURI()
 		}
 	}
