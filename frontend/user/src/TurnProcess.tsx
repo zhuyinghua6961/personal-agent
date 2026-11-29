@@ -29,7 +29,7 @@ export function TurnProcess({ message }: { message: Message }) {
 
   return <div className="turn-process">
     {active && <div role="status" className="message-status" data-status={status}>{stage}</div>}
-    {status === 'completed' && <div className="visually-hidden">已完成</div>}
+    {status === 'completed' && <div className="message-status" data-status={status}>已完成</div>}
     {status === 'failed' && <div className="message-status" data-status={status}>生成失败</div>}
     {(!active || steps.length > 0) && <details>
       <summary>执行过程</summary>

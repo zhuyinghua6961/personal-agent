@@ -33,7 +33,7 @@ func orderedCandidates(models []modelSummary, priority func(modelSummary) int) [
 }
 
 func (e turnExecution) auxiliary(ctx context.Context, kind, key, summary string, candidates []modelSummary,
-	run func(context.Context, contextInput) (string, error)) (string, error) {
+	run func(context.Context, contextInput) (string, error), store func(context.Context, string) error) (string, error) {
 	for index, model := range candidates {
 		if ctx.Err() != nil {
 			break
@@ -68,6 +68,12 @@ func (e turnExecution) auxiliary(ctx context.Context, kind, key, summary string,
 			result = value
 		}
 		writeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		if err == nil && store != nil {
+			if storeErr := store(writeCtx, value); storeErr != nil {
+				stop()
+				return "", storeErr
+			}
+		}
 		writeErr := recordStep(writeCtx, e.db, e.turn, step, status, result, code)
 		stop()
 		if writeErr != nil {
@@ -97,5 +103,5 @@ func (e turnExecution) recognizeIntent(ctx context.Context, question string, att
 			return "", upstreamError
 		}
 		return result.Intent, nil
-	})
+	}, nil)
 }

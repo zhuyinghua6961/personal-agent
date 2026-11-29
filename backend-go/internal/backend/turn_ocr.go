@@ -173,7 +173,7 @@ func (e turnExecution) recognizePage(ctx context.Context, file turnAttachment, p
 		return e.ocrFailure(ctx, file, page, "OCR_IMAGE_UNSUPPORTED")
 	}
 	key, summary := ocrStep(file, page)
-	text, err := e.auxiliary(ctx, "ocr", key, summary, models, func(attempt context.Context, input contextInput) (string, error) {
+	_, err := e.auxiliary(ctx, "ocr", key, summary, models, func(attempt context.Context, input contextInput) (string, error) {
 		var result struct{ Text string }
 		err := e.client.postJSON(attempt, "/internal/v1/llm/ocr", e.turn.requestID, struct {
 			contextInput
@@ -188,13 +188,10 @@ func (e turnExecution) recognizePage(ctx context.Context, file turnAttachment, p
 			return "", upstreamError
 		}
 		return text, nil
+	}, func(writeCtx context.Context, text string) error {
+		return e.saveOCRPage(writeCtx, file, page, text)
 	})
-	if err != nil || text == "" {
-		return err
-	}
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	return e.saveOCRPage(writeCtx, file, page, text)
+	return err
 }
 
 func (e turnExecution) saveOCRPage(ctx context.Context, file turnAttachment, page int, text string) error {
