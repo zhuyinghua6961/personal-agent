@@ -216,13 +216,17 @@ func (s turnSummarizer) cover(ctx context.Context, summary conversationSummary, 
 func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClient, t *turn, storage *objectStorage) (input chatInput, resultErr error) {
 	input.contextInput = contextInput{t.modelID, t.version, t.promptVersion}
 	input.WebEnabled = t.webEnabled
-	if t.thinkingMode != "default" {
-		input.ThinkingMode = t.thinkingMode
-	}
-	input.ThinkingEffort = t.thinkingEffort
 	budget, err := client.budget(ctx, t.requestID, input.contextInput)
 	if err != nil {
 		return input, err
+	}
+	// Queued turns can predate automatic capability detection. Keep their saved
+	// settings for history and idempotency, and send only compatible parameters.
+	if budget.Thinking.supports(t.thinkingMode, "") && t.thinkingMode != "default" {
+		input.ThinkingMode = t.thinkingMode
+	}
+	if budget.Thinking.supports(input.ThinkingMode, t.thinkingEffort) {
+		input.ThinkingEffort = t.thinkingEffort
 	}
 	summary, err := readSummary(ctx, db, t.conversationID)
 	if err != nil {

@@ -35,8 +35,7 @@ try {
   };
   const candidate = (id, priority) => ({ id, name: id, upstreamModel: 'execution-' + id, enabled: true, chatEnabled: false,
     ocrPriority: priority, intentPriority: priority });
-  const chat = { id: 'execution', name: '执行验收', upstreamModel: 'execution-chat', enabled: true, webTools: true,
-    thinking: { protocol: 'deepseek', modes: ['enabled', 'disabled'], efforts: ['high', 'max'] } };
+  const chat = { id: 'execution', name: '执行验收', upstreamModel: 'deepseek-v4-pro', enabled: true, webTools: true };
   const config = (bad, good) => baseline.activeConfig.providers.map((provider) => ({
     ...provider, models: [...provider.models,
       ...(provider.id === 'mock-a' ? [chat, { ...chat, id: 'execution-fail', upstreamModel: 'execution-fail' }, ...(bad ? [candidate('bad', 1)] : [])] : []),
@@ -70,13 +69,26 @@ try {
     assert.fail('Turn did not finish');
   }
   const log = async () => (await fetch(mock + '/execution-calls', { headers: { Authorization: 'Bearer local-mock-key' } })).json();
+  const setCatalogMode = async (mode) => {
+    const response = await fetch(mock + '/catalog-fixture-mode', {
+      method: 'PUT', headers: { Authorization: 'Bearer local-mock-key', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode }),
+    });
+    assert.equal(response.status, 204);
+  };
   try {
+    await setCatalogMode('execution');
     await publish(config(true, true));
     const options = page.getByRole('combobox', { name: '模型' });
     await page.getByRole('button', { name: '刷新模型目录' }).click();
     await options.selectOption('mock-a/execution');
-    await page.getByRole('combobox', { name: '本轮思考' }).selectOption('enabled');
-    await page.getByRole('combobox', { name: '推理强度' }).selectOption('max');
+    const mode = page.getByRole('combobox', { name: '本轮思考' });
+    const strength = page.getByRole('combobox', { name: '推理强度' });
+    const none = strength.locator('option[value="none"]');
+    assert.equal(await none.count(), 1);
+    await mode.selectOption('enabled');
+    assert.equal(await none.count(), 0, 'Explicitly enabling thinking should hide the none effort');
+    await strength.selectOption('max');
     await options.selectOption('mock-b/chat');
     assert.equal(await page.getByRole('combobox', { name: '本轮思考' }).count(), 0);
     await options.selectOption('mock-a/execution');
@@ -143,16 +155,16 @@ try {
     await api(operator, user, traces + '/' + turn.turnId, { status: 403 });
     await json(owner, '/v1/admin/audit-events?action=conversation_trace.read&targetId=' + turn.turnId).then(({ items }) => assert.equal(items.length, 1));
 
-    for (const [prompt, mode, tool] of [
-      ['web-search', 'enabled', 'deepseek_web_search'],
+    for (const [prompt, mode, tool, effort] of [
+      ['web-search', 'enabled', 'deepseek_web_search', 'max'],
       ['请读 https://example.com/read', 'disabled', 'deepseek_read_url'],
     ]) {
-      const web = await finish(await ask(prompt, { webEnabled: true, thinkingMode: mode }));
+      const web = await finish(await ask(prompt, { webEnabled: true, thinkingMode: mode, thinkingEffort: effort }));
       assert.match(web.answer.content, /联网回答/);
-      assert.ok((await log()).some(({ tools, thinking }) => tools?.length === 1 && tools[0] === tool && thinking.type === mode));
+      assert.ok((await log()).some(({ tools, thinking, effort: sent }) => tools?.length === 1 && tools[0] === tool && thinking.type === mode && sent === effort));
     }
     assert.ok((await log()).some(({ model, thinking, effort, tools }) =>
-      model === 'execution-chat' && !tools && thinking?.type === 'enabled' && effort === 'max'));
+      model === 'deepseek-v4-pro' && !tools && thinking?.type === 'enabled' && effort === 'max'));
     assert.ok((await log()).some(({ model, image }) => model === 'execution-good' && image));
 
     await publish(config(false, true));
@@ -206,6 +218,7 @@ try {
     await api(writer, user, conversations + '/' + turn.id + '/files/' + file + '/document/segments/p1-1', { status: 404 });
     console.log('Passed desktop/mobile Markdown streaming, attachment visibility and deletion, OCR page citations, thinking parameters, auxiliary fallback, trace recovery and permissions.');
   } finally {
+    await setCatalogMode('full');
     if (activeVersionId !== baseline.activeVersionId) {
       await json(owner, root + '/rollback', { method: 'POST', status: 201,
         data: { targetVersionId: baseline.activeVersionId, expectedActiveVersionId: activeVersionId, reason: 'Restore agent execution fixture' } });

@@ -107,7 +107,7 @@ server {
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://agent_runtime;
     }
-    location ~ ^/internal/v1/(models|llm/(stream|context|summary|title|intent)|model-config/(validate|tests|discover))$ {
+    location ~ ^/internal/v1/(models|llm/(stream|context|summary|title|intent)|model-config/(validate|tests|discover|capabilities))$ {
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://agent_runtime;
     }

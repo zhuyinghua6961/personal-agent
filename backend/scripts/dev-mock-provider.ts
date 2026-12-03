@@ -13,6 +13,9 @@ const app = new Hono();
 const keyFor = (provider: string) => provider === 'paired-b' ? key + '-b' : key;
 const contextCalls: unknown[] = [];
 const executionCalls: object[] = [];
+const adaptiveCalls: object[] = [];
+app.get('/adaptive-calls', (c) => c.req.header('Authorization') === 'Bearer ' + key
+  ? c.json(adaptiveCalls) : c.notFound());
 app.get('/execution-calls', (c) => c.req.header('Authorization') === 'Bearer ' + key
   ? c.json(executionCalls) : c.notFound());
 let releaseContext: (() => void) | undefined;
@@ -20,7 +23,7 @@ let catalogMode = 'full';
 app.put('/catalog-fixture-mode', async (c) => {
   if (c.req.header('Authorization') !== 'Bearer ' + key) return c.notFound();
   const { mode } = await c.req.json();
-  if (!['full', 'trimmed', 'unavailable'].includes(mode)) return c.body(null, 400);
+  if (!['full', 'trimmed', 'unavailable', 'execution'].includes(mode)) return c.body(null, 400);
   catalogMode = mode;
   return c.body(null, 204);
 });
@@ -40,7 +43,7 @@ app.get('/responses-fixture-calls', (c) => c.req.header('Authorization') === 'Be
 
 app.get('/vendor/responses/v1/models', (c) => {
   if (c.req.header('Authorization') !== 'Bearer ' + responsesKey) return c.body(null, 401);
-  return c.json({ data: [{ id: 'responses-chat', name: 'Responses 模拟聊天模型' }] });
+  return c.json({ data: [{ id: 'responses-chat', name: 'Responses 模拟聊天模型', supported_reasoning_efforts: ['low', 'high'] }] });
 });
 
 app.post('/vendor/:variant/v1/responses', async (c) => {
@@ -81,23 +84,29 @@ app.post('/vendor/:variant/v1/responses', async (c) => {
 app.get('/healthz', (c) => c.json({ status: 'ok' }));
 app.get('/:provider/v1/models', async (c) => {
   const provider = c.req.param('provider');
-  if (!['a', 'b', 'paired-b', 'long', 'slow', 'empty'].includes(provider)) return c.notFound();
+  if (!['a', 'b', 'paired-b', 'long', 'slow', 'empty', 'adaptive'].includes(provider)) return c.notFound();
   if (c.req.header('Authorization') !== 'Bearer ' + keyFor(provider)) return c.json({ error: { message: 'Invalid mock credential' } }, 401);
   if (provider === 'a' && catalogMode === 'unavailable') return c.body(null, 503);
   if (provider === 'slow') await delay(12_000);
   const models = provider === 'long' ? Array.from({ length: 120 }, (_, i) => 'mock-catalog-' + (i + 1))
     : provider === 'empty' ? [] : provider === 'a' && catalogMode === 'trimmed' ? ['mock-chat-v2']
-      : ['mock-chat-v1', 'mock-chat-v2', 'mock-family/chat-v3'];
+      : ['mock-chat-v1', 'mock-chat-v2', 'mock-family/chat-v3',
+        ...(provider === 'a' && catalogMode === 'execution' ? ['deepseek-v4-pro'] : [])];
   const cursor = c.req.query('after');
   const offset = cursor ? models.indexOf(cursor) + 1 : 0;
   const page = models.slice(offset, offset + (provider === 'long' ? 20 : 2));
   return c.json({ object: 'list', data: page.map(id => ({ id,
-    ...(id === 'mock-chat-v1' && { name: '共享聊天模型' }) })), has_more: offset + page.length < models.length,
+    ...(id === 'mock-chat-v1' && { name: '共享聊天模型' }),
+    ...(provider === 'a' && id === 'deepseek-v4-pro' && {
+      capabilities: { reasoning: { efforts: ['none', 'high', 'max'], modes: ['enabled', 'disabled'] } },
+    }),
+    ...(provider === 'adaptive' && id === 'mock-chat-v1' && { supported_reasoning_efforts: ['low', 'medium'] }),
+    ...(provider === 'adaptive' && id === 'mock-chat-v2' && { capabilities: { reasoning: { efforts: ['medium', 'high'] } } }) })), has_more: offset + page.length < models.length,
     last_id: page.at(-1) });
 });
 app.post('/:provider/v1/chat/completions', async (c) => {
   const provider = c.req.param('provider');
-  if (!['a', 'b', 'paired-b'].includes(provider)) return c.notFound();
+  if (!['a', 'b', 'paired-b', 'adaptive'].includes(provider)) return c.notFound();
   if (c.req.header('Authorization') !== 'Bearer ' + keyFor(provider)) {
     return c.json({ error: { message: 'Invalid mock credential' } }, 401);
   }
@@ -106,7 +115,12 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   const parts = [`Mock ${provider.toUpperCase()} / ${request.model}`, ' | first', ' | second', ' | third', ' | complete'];
   const latest = request.messages.at(-1).content as string;
   const system = request.messages[0]?.content;
-  if (String(request.model).startsWith('execution-')) {
+  if (provider === 'adaptive') {
+    adaptiveCalls.push({ model: request.model, content: latest, stream: request.stream === true,
+      effort: request.reasoning_effort, reasoning: request.reasoning, thinking: request.thinking, enableThinking: request.enable_thinking });
+    if (adaptiveCalls.length > 100) adaptiveCalls.shift();
+  }
+  if ((request.model === 'deepseek-v4-pro' || String(request.model).startsWith('execution-'))) {
     const tools = request.tools?.map(({ type }: { type: string }) => type);
     const imagePart = request.messages.at(-1).content?.[0]?.image_url?.url;
     executionCalls.push({ model: request.model, thinking: request.thinking, effort: request.reasoning_effort, tools,
@@ -175,7 +189,7 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   if (Array.isArray(request.tools)) {
     const canSearch = request.tools.some((tool: { type: string }) => tool.type === 'deepseek_web_search');
     const canRead = request.tools.some((tool: { type: string }) => tool.type === 'deepseek_read_url');
-    const execution = request.model === 'execution-chat';
+    const execution = request.model === 'deepseek-v4-pro';
     const link = latest.includes('https://example.com/read');
     if (provider !== 'a' || (execution ? (link ? !canRead || canSearch : !canSearch || canRead)
       : !canSearch || !canRead || request.thinking?.type !== 'disabled')) {

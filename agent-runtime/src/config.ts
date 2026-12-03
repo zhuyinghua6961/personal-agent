@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { parse } from 'yaml';
 import { z } from 'zod';
 import { modelIdSegment } from './contracts.js';
-import { thinkingConfig, type ThinkingConfig } from './thinking.js';
+import { identifyReasoning, reasoningCapabilities, type ReasoningCapabilities } from './thinking.js';
 import type { OutboundPolicy } from './outbound.js';
 import { minimumInputFields, modelBudget, modelBudgetFields } from './model-budget.js';
 
@@ -21,7 +21,8 @@ export const providerModelSchema = z.strictObject({
   embedding: z.boolean().optional(),
   rerank: z.boolean().optional(),
   asr: z.boolean().optional(),
-  thinking: thinkingConfig.optional(),
+  thinking: z.unknown().optional(), // Published versions may still have the old model-level settings.
+  reasoning: reasoningCapabilities.optional(),
   ...modelBudgetFields,
 });
 export const responsesMinimumOutput = 16;
@@ -52,7 +53,7 @@ export interface ModelSummary {
   chatEnabled?: boolean;
   ocrPriority?: number;
   intentPriority?: number;
-  thinking?: ThinkingConfig;
+  thinking?: Pick<ReasoningCapabilities, 'efforts' | 'modes'>;
 }
 export interface ConfiguredModel {
   summary: ModelSummary;
@@ -60,6 +61,7 @@ export interface ConfiguredModel {
   upstreamModel: string;
   budget: ReturnType<typeof modelBudget>;
   webThinking?: boolean;
+  reasoning: ReasoningCapabilities;
 }
 export type ModelCatalog = ReadonlyMap<string, ConfiguredModel>;
 
@@ -94,17 +96,18 @@ export function compileModelCatalog(input: unknown, policy: OutboundPolicy): Mod
       if (model.enabled) {
         const responses = provider.protocol === 'openai-responses';
         const webTools = model.webTools === true && provider.webTools === (responses ? 'openai' : 'deepseek');
-        const thinking = !responses || model.thinking?.protocol === 'openai' ? model.thinking : undefined;
+        const reasoning = identifyReasoning(provider, model.upstreamModel, model.reasoning);
+        const { efforts, modes } = reasoning;
         const summary = { id, name: model.name, providerId: provider.id, providerName: provider.name, ...(webTools ? { webTools, ...(responses ? { webToolsProtocol: 'openai' as const } : {}) } : {}),
           ...(model.chatEnabled === false ? { chatEnabled: false } : {}),
           ...(model.ocrPriority ? { ocrPriority: model.ocrPriority } : {}),
           ...(model.intentPriority ? { intentPriority: model.intentPriority } : {}),
-          ...(thinking ? { thinking } : {}) };
+          ...(efforts.length || modes?.length ? { thinking: { efforts, modes } } : {}) };
         const budget = modelBudget(model, provider);
         if (responses && budget.outputReserve < responsesMinimumOutput) {
           throw new Error('Responses models require at least 16 output tokens.');
         }
-        catalog.set(id, { summary, provider, upstreamModel: model.upstreamModel, budget, webThinking: model.webThinking });
+        catalog.set(id, { summary, provider, upstreamModel: model.upstreamModel, budget, reasoning, webThinking: model.webThinking });
       }
     }
   }

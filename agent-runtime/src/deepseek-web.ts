@@ -49,9 +49,8 @@ export async function openDeepSeekWebStream(options: ModelStreamOptions) {
   const { model, policy, messages, system, requestId, callerSignal, deadline, onEnd } = options;
   const cancel = new AbortController();
   const signal = AbortSignal.any([callerSignal, deadline, cancel.signal]);
-  const configured = model.summary.thinking;
-  const parameters = configured?.protocol === 'deepseek' ? thinkingParameters(configured, options.thinkingMode, options.thinkingEffort) : {};
-  const thinking = parameters.thinking?.type === 'enabled' || (!parameters.thinking && model.webThinking === true);
+  const parameters = thinkingParameters(model, options.thinkingMode, options.thinkingEffort).chat;
+  const thinking = parameters?.thinking?.type === 'enabled' || (!parameters?.thinking && model.webThinking === true);
   const provider = model.provider;
   const response = await policy.fetchFor(provider.baseUrl)(provider.baseUrl + '/chat/completions', {
     method: 'POST', signal,

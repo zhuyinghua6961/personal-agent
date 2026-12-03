@@ -67,7 +67,8 @@ const config = {
     models: [
       { id: 'plain', enabled: true, upstreamModel: 'plain-model', name: 'Plain', ocrPriority: 1, intentPriority: 1 },
       { id: 'reasoning', enabled: true, upstreamModel: 'reasoning-model', name: 'Reasoning', webTools: true,
-        thinking: { protocol: 'openai', modes: ['enabled'], efforts: ['low'], summary: true } },
+        thinking: { protocol: 'deepseek', modes: ['enabled'], efforts: ['max'], defaultEffort: 'max' },
+        reasoning: { efforts: ['low'], summary: true } },
     ],
   }],
 };
@@ -134,6 +135,10 @@ try {
     { role: 'assistant', content: 'First assistant answer' },
     { role: 'user', content: 'normal' },
   ];
+  const countBeforeRejected = calls.length;
+  assert.equal((await post('/llm/stream', { ...session, messages, thinkingEffort: 'low' })).status, 400);
+  assert.equal((await post('/llm/stream', { ...session, modelId: 'responses/reasoning', messages, thinkingEffort: 'max' })).status, 400);
+  assert.equal(calls.length, countBeforeRejected);
   const stream = await post('/llm/stream', { ...session, modelId: 'responses/reasoning', messages, thinkingMode: 'enabled', thinkingEffort: 'low' });
   assert.equal(stream.status, 200);
   const frames = await stream.text();

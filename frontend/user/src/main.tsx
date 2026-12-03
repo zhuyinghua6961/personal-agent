@@ -19,7 +19,7 @@ import { useDraftAttachments } from './useDraftAttachments';
 import '../../workspace.css';
 import './styles.css';
 
-type Model = { id: string; name: string; providerName: string; webTools?: boolean; webToolsProtocol?: 'openai'; thinking?: { protocol: string; modes: string[]; efforts?: string[]; defaultMode?: string; defaultEffort?: string } };
+type Model = { id: string; name: string; providerName: string; webTools?: boolean; webToolsProtocol?: 'openai'; thinking?: { modes?: string[]; efforts: string[] } };
 const modeLabel: Record<string, string> = { default: '默认', enabled: '开启', disabled: '关闭' };
 const errorText = (error: unknown) => error instanceof Error ? error.message : '请求失败';
 const drawerQuery = '(max-width: 920px)';
@@ -130,15 +130,13 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [webEnabled, setWebEnabled] = useState(false);
   const currentModel = models.find(({ id }) => id === modelId);
   const webAvailable = !!currentModel?.webTools;
-  const currentThinking = currentModel?.thinking;
-  const webSupportsThinking = currentModel?.webToolsProtocol === 'openai' || currentThinking?.protocol === 'deepseek';
-  const thinking = !webEnabled || webSupportsThinking ? currentThinking : undefined;
+  const thinking = currentModel?.thinking;
   const [thinkingMode, setThinkingMode] = useState('default');
   const [thinkingEffort, setThinkingEffort] = useState('');
-  const mode = thinking?.modes.includes(thinkingMode) ? thinkingMode : 'default';
-  const strengthAvailable = !!thinking?.efforts?.length && mode !== 'disabled' &&
-    (mode !== 'default' || thinking?.defaultMode !== 'disabled');
-  const effort = strengthAvailable && thinking?.efforts?.includes(thinkingEffort) ? thinkingEffort : '';
+  const mode = thinking?.modes?.includes(thinkingMode) ? thinkingMode : 'default';
+  const availableEfforts = mode === 'disabled' ? [] :
+    (thinking?.efforts ?? []).filter((value) => mode !== 'enabled' || value !== 'none');
+  const effort = availableEfforts.includes(thinkingEffort) ? thinkingEffort : '';
   const drafts = useDraftAttachments(api);
   const widths = useSidebarWidths();
   const [prompt, setPrompt] = useState('');
@@ -356,10 +354,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
               <button type="button" className="icon-button web-toggle" disabled={!webAvailable || sending}
                 aria-label="本轮联网" aria-pressed={webAvailable && webEnabled}
                 title={webAvailable ? '本轮联网' : '当前模型未配置联网'}
-                onClick={() => {
-                  if (!webSupportsThinking) { setThinkingMode('default'); setThinkingEffort(''); }
-                  setWebEnabled((enabled) => !enabled);
-                }}><Globe size={17} /></button>
+                onClick={() => setWebEnabled((enabled) => !enabled)}><Globe size={17} /></button>
               <label className="visually-hidden" htmlFor="conversation-model">模型</label>
               <select id="conversation-model" value={modelId} disabled={sending} onChange={(event) => {
                 setModel(event.target.value);
@@ -370,16 +365,16 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
                 {!models.length && <option value="">暂无可用模型</option>}
                 {models.map(({ id, name, providerName }) => <option key={id} value={id}>{name} · {providerName}</option>)}
               </select>
-              {thinking && <select aria-label="本轮思考" value={mode} disabled={sending} onChange={(event) => {
+              {!!thinking?.modes?.length && <select aria-label="本轮思考" value={mode} disabled={sending} onChange={(event) => {
                 setThinkingMode(event.target.value);
                 setThinkingEffort('');
               }}>
                 <option value="default">思考 · 默认</option>
                 {thinking.modes.map((value) => <option key={value} value={value}>思考 · {modeLabel[value]}</option>)}
               </select>}
-              {strengthAvailable && <select aria-label="推理强度" value={effort} disabled={sending} onChange={(event) => setThinkingEffort(event.target.value)}>
+              {availableEfforts.length > 0 && <select aria-label="推理强度" value={effort} disabled={sending} onChange={(event) => setThinkingEffort(event.target.value)}>
                 <option value="">强度 · 默认</option>
-                {thinking?.efforts?.map((value) => <option key={value} value={value}>强度 · {value}</option>)}
+                {availableEfforts.map((value) => <option key={value} value={value}>强度 · {value}</option>)}
               </select>}
               <button className="icon-button" type="button" aria-label="刷新模型目录" title="刷新模型目录"
                 onClick={() => void refreshModels().then(() => setFailure('')).catch((error) => setFailure(errorText(error)))}>

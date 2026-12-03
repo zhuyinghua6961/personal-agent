@@ -29,22 +29,22 @@ var (
 )
 
 type providerModel struct {
-	ID             string          `json:"id"`
-	Name           string          `json:"name"`
-	UpstreamModel  string          `json:"upstreamModel"`
-	Enabled        bool            `json:"enabled"`
-	ContextWindow  *int            `json:"contextWindow,omitempty"`
-	OutputReserve  *int            `json:"outputReserve,omitempty"`
-	Tokenizer      string          `json:"tokenizer,omitempty"`
-	WebTools       *bool           `json:"webTools,omitempty"`
-	WebThinking    *bool           `json:"webThinking,omitempty"`
-	ChatEnabled    *bool           `json:"chatEnabled,omitempty"`
-	OCRPriority    *int            `json:"ocrPriority,omitempty"`
-	IntentPriority *int            `json:"intentPriority,omitempty"`
-	Embedding      *bool           `json:"embedding,omitempty"`
-	Rerank         *bool           `json:"rerank,omitempty"`
-	ASR            *bool           `json:"asr,omitempty"`
-	Thinking       *thinkingConfig `json:"thinking,omitempty"`
+	ID             string                 `json:"id"`
+	Name           string                 `json:"name"`
+	UpstreamModel  string                 `json:"upstreamModel"`
+	Enabled        bool                   `json:"enabled"`
+	ContextWindow  *int                   `json:"contextWindow,omitempty"`
+	OutputReserve  *int                   `json:"outputReserve,omitempty"`
+	Tokenizer      string                 `json:"tokenizer,omitempty"`
+	WebTools       *bool                  `json:"webTools,omitempty"`
+	WebThinking    *bool                  `json:"webThinking,omitempty"`
+	ChatEnabled    *bool                  `json:"chatEnabled,omitempty"`
+	OCRPriority    *int                   `json:"ocrPriority,omitempty"`
+	IntentPriority *int                   `json:"intentPriority,omitempty"`
+	Embedding      *bool                  `json:"embedding,omitempty"`
+	Rerank         *bool                  `json:"rerank,omitempty"`
+	ASR            *bool                  `json:"asr,omitempty"`
+	Reasoning      *reasoningCapabilities `json:"reasoning,omitempty"`
 	inputMinimum
 }
 
@@ -256,7 +256,7 @@ func parseProviderModels(value any) ([]providerModel, error) {
 		body, ok := item.(map[string]any)
 		id, name, upstream := textValue(body["id"]), modelText(body["name"], 200), modelText(body["upstreamModel"], 200)
 		enabled, hasEnabled := body["enabled"].(bool)
-		if !ok || !allowedFields(body, "id", "name", "upstreamModel", "enabled", "contextWindow", "outputReserve", "tokenizer", "minimumInputTokens", "minimumInputScope", "webTools", "webThinking", "chatEnabled", "ocrPriority", "intentPriority", "embedding", "rerank", "asr", "thinking") ||
+		if !ok || !allowedFields(body, "id", "name", "upstreamModel", "enabled", "contextWindow", "outputReserve", "tokenizer", "minimumInputTokens", "minimumInputScope", "webTools", "webThinking", "chatEnabled", "ocrPriority", "intentPriority", "embedding", "rerank", "asr", "thinking", "reasoning") ||
 			!hasEnabled || !stableIDPattern.MatchString(id) || seen[id] || name == "" || upstream == "" {
 			return nil, modelInvalid
 		}
@@ -283,15 +283,9 @@ func parseProviderModels(value any) ([]providerModel, error) {
 		if !ocrOK || !intentOK {
 			return nil, modelInvalid
 		}
-		var thinking *thinkingConfig
-		if raw, found := body["thinking"]; found {
-			if thinking, ok = parseThinking(raw); !ok {
-				return nil, modelInvalid
-			}
-		}
 		out = append(out, providerModel{ID: id, Name: name, UpstreamModel: upstream, Enabled: enabled,
 			ContextWindow: window, OutputReserve: reserve, Tokenizer: tokenizer, WebTools: flags["webTools"], WebThinking: flags["webThinking"], ChatEnabled: flags["chatEnabled"],
-			OCRPriority: ocr, IntentPriority: intent, Embedding: flags["embedding"], Rerank: flags["rerank"], ASR: flags["asr"], Thinking: thinking, inputMinimum: minimum})
+			OCRPriority: ocr, IntentPriority: intent, Embedding: flags["embedding"], Rerank: flags["rerank"], ASR: flags["asr"], inputMinimum: minimum})
 	}
 	return out, nil
 }

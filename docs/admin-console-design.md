@@ -42,6 +42,7 @@
 保留现有 YAML 字段和稳定的 `modelId`。启用管理后台时，用部署指定的 YAML 初始化第一份配置。后续由 `backend` 保存草稿、不可变的已发布版本和当前版本指针，`agent-runtime` 按版本从私网接口加载配置。实现时沿用现有 `protocol`、`baseUrl`、`upstreamModel` 和 `enabled` 字段。
 
 - **编辑。** 所有者可以增加供应商、设置自定义 `baseUrl`、添加模型和切换启用状态。协议可选 OpenAI Chat Completions（`openai-compatible`）或 OpenAI Responses（`openai-responses`）。两种协议可在同一版本发布。浏览器提交配置时用各条目的稳定 ID，保存草稿用 `revision` 避免覆盖其他管理员的更新。
+- **推理强度。** 管理员在供应商上选择一次 API 协议。目录添加和手动添加的模型都在保存草稿时按上游模型 ID 识别能力。Runtime 优先读取目录中明确声明的 `capabilities.reasoning` 或 `supported_reasoning_efforts`，再应用已验证的供应商和模型规则。发布版本记录识别结果，用户可在对话中选择当前模型支持的档位或沿用供应商默认值。
 - **密钥。** 配置版本只保存版本化的密钥引用。提交新 API Key 后写入密钥管理器，Runtime 使用部署身份解析。管理界面只收到 `hasApiKey`，管理 API 和审计都省略密钥及引用。密钥与供应商及 HTTPS 源绑定。修改供应商源时需为新源配置密钥。已有 YAML 密钥在导入时转换为引用。
 - **测试。** Runtime 使用草稿版本对指定模型发起一次固定输入、低用量且有超时的调用。测试结果只返回成功状态、耗时和归一化错误码。测试与正式调用使用同一出站网络策略。禁止重定向，生产默认仅访问公网 HTTPS 供应商地址，连接时检查实际目标地址。私有端点由部署侧显式授权。
 - **发布。** 发布时校验协议、模型 ID、上游地址和密钥引用，要求当前草稿版本与发布请求中的 `revision` 一致。校验成功后在同一事务创建版本、更新当前版本指针并写审计。发布响应返回生效的 `versionId`。
@@ -55,7 +56,7 @@
 | `POST /v1/admin/model-config/draft/discover` | 所有者提交 `{revision,providerId,baseUrl,apiKey?}`，`200` 返回 `{models}`。省略密钥时使用同供应商 ID 与同源的已存密钥。发现只读取目录 |
 | `PUT /v1/admin/model-config/draft` | 提交 `{revision,providers,credentials?}`，`200` 返回脱敏草稿。`credentials` 可按供应商 ID 传新密钥。省略新密钥时，供应商源和 ID 保持一致即沿用已配置的密钥 |
 | `PUT /v1/admin/model-config/draft/providers/{id}/credential` | 提交 `{revision,apiKey}`，`200` 返回新草稿 `revision` 和 `hasApiKey` |
-| `POST /v1/admin/model-config/draft/tests` | 提交 `{revision,modelId}`，`200` 返回 `{ok,latencyMs,errorCode?}` |
+| `POST /v1/admin/model-config/draft/tests` | 提交 `{revision,modelId,thinkingEffort?}`，`200` 返回 `{ok,latencyMs,errorCode?}` |
 | `POST /v1/admin/model-config/publish` | 提交 `{revision,expectedActiveVersionId,reason}`，`201` 返回 `{versionId,publishedAt}` |
 | `GET /v1/admin/model-config/versions` | 返回版本分页，摘要含 `versionId`、`publishedAt`、`publishedBy`、`reason`、`rollbackOf` |
 | `POST /v1/admin/model-config/rollback` | 提交 `{targetVersionId,expectedActiveVersionId,reason}`，`201` 返回新版本 ID |

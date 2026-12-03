@@ -76,6 +76,9 @@ jobs:
           ACCOUNT_CODE_HMAC_KEY: ci-only-account-code-key
         run: docker compose --env-file deploy/docker/.env.example -f deploy/docker/compose.yaml config --quiet
 
+      - name: Verify internal Docker gateway routing
+        run: sh deploy/docker/verify-gateway.sh
+
       - name: Verify Go, frontend builds, login and model administration
         run: npm run local:verify
 
@@ -95,6 +98,7 @@ jobs:
           node backend-go/scripts/verify-agent-execution.mjs
           node backend-go/scripts/verify-multi-provider.mjs
           node backend-go/scripts/verify-openai-responses.mjs
+          node backend-go/scripts/verify-adaptive-reasoning.mjs
 
       - name: Show test service logs on failure
         if: failure()
