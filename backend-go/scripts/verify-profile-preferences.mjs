@@ -5,7 +5,7 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
-import { api, clearLoginLimits, login } from './app-login-fixture.mjs';
+import { api, clearLoginLimits, login, setBuiltinFixtureKey } from './app-login-fixture.mjs';
 import { goRoot, localConfig, pgBin } from './local-config.mjs';
 import { until } from '../../deploy/local/support.mjs';
 
@@ -215,6 +215,7 @@ try {
     assert.equal(queuedCall.messages[0].content, expected);
     assertBudget(queued, expected, [queuedQuestion]);
 
+    await setBuiltinFixtureKey(owner, user);
     const webQuestion = 'profile web search ' + fixture;
     const web = await submit(webQuestion, { webEnabled: true }, held.id);
     await finish(held.id, web);
@@ -222,7 +223,8 @@ try {
     const en = (await source('profile-language-en.txt')).trim();
     const updated = await render({ responseStyle: professional, replyLanguage: en });
     assert.equal(webCall.messages[0].content, updated);
-    assert.ok(webCall.tools.some(({ type }) => type === 'deepseek_web_search'));
+    assert.equal(webCall.tools, undefined);
+    assert.ok(webCall.messages.some(({ content }) => content.includes('DeepSeek fixture search evidence')));
     assertBudget(web, updated, webCall.messages.slice(1).map(({ content }) => content));
 
     const responsePreferences = { ...changed, formOfAddress: '小林' };
@@ -235,7 +237,8 @@ try {
       .find(({ stream, input }) => stream && input.at(-1).content === nextQuestion));
     assert.equal(responseCall.instructions, responsePrompt);
     assert.ok(responseCall.instructions.includes("current message explicitly requests a language or style"));
-    assert.deepEqual(responseCall.tools, [{ type: 'web_search' }]);
+    assert.equal(responseCall.tools, undefined);
+    assert.ok(responseCall.input.some(({ content }) => content.includes('DeepSeek fixture search evidence')));
     assert.ok(responseCall.input.some(({ content }) => content === heldQuestion));
     assertBudget(next, responsePrompt, responseCall.input.map(({ content }) => content));
 

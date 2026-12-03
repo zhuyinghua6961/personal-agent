@@ -46,11 +46,6 @@ function save() {
       <label v-if="editable">API Key<input v-model="apiKey" type="password" autocomplete="new-password" maxlength="8192" pattern="[!-~]+"
         :required="!props.provider" :placeholder="hasKey || pendingKey ? '留空保留当前密钥' : '输入 API Key'" /></label>
       <span v-if="props.provider" class="muted">API Key · {{ pendingKey ? '待保存' : hasKey ? '已配置' : '未配置' }}</span>
-      <label v-if="props.provider || provider.protocol === 'openai-responses'">联网协议<select v-model="provider.webTools" :disabled="!editable">
-        <option :value="undefined">未启用</option>
-        <option v-if="provider.protocol === 'openai-compatible'" value="deepseek">DeepSeek Web Tools</option>
-        <option v-else value="openai">OpenAI Web Search</option>
-      </select></label>
       <label v-if="props.provider && editable" class="checkbox-row"><input type="checkbox" :checked="provider.enabled !== false"
         @change="provider.enabled = ($event.target as HTMLInputElement).checked" />启用供应商</label>
     </form>

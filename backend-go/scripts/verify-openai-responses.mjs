@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright';
-import { api, clearLoginLimits, login } from './app-login-fixture.mjs';
+import { api, clearLoginLimits, login, setBuiltinFixtureKey } from './app-login-fixture.mjs';
 import { localConfig } from './local-config.mjs';
 
 const target = localConfig('auth-test');
@@ -33,7 +33,6 @@ async function addProvider(id, path, expectedStatus) {
   await dialog.getByLabel('供应商 ID').fill(id);
   await dialog.getByLabel('显示名称').fill(id);
   await dialog.getByLabel('协议', { exact: true }).selectOption('openai-responses');
-  if (id === listed) await dialog.getByLabel('联网协议').selectOption('openai');
   await dialog.getByLabel('Base URL').fill(mock + path);
   await dialog.getByLabel('API Key').fill(key);
   const discovered = responseFor('/draft/discover', 'POST');
@@ -67,6 +66,7 @@ try {
   clearLoginLimits(target);
   await login(admin, target, 'owner', { entry: '/models', destination: '/models' });
   await login(chat, target, 'user');
+  await setBuiltinFixtureKey(owner, user);
   baseline = await state();
   const initial = await publicIds();
 
@@ -75,15 +75,12 @@ try {
   await dialog.getByRole('searchbox').fill('Responses 模拟');
   await dialog.getByRole('checkbox', { name: '选择 responses-chat · ' + listed, exact: true }).check();
   await dialog.getByRole('button', { name: '添加所选' }).click();
-  await group('聊天模型').getByRole('button', { name: '编辑 ' + chatId, exact: true }).click();
-  await dialog.getByLabel('支持联网').check();
-  await dialog.getByRole('button', { name: '应用到草稿' }).click();
 
   await addProvider(manual, '/vendor/manual/v1', 422);
   await row(manual).getByRole('alert').getByText('手动', { exact: false }).waitFor();
-  await addModels('OCR').click();
+  await addModels('OCR（旧版）').click();
   await dialog.getByRole('button', { name: '手动添加' }).click();
-  const manualDialog = admin.getByRole('dialog', { name: '手动添加 · OCR' });
+  const manualDialog = admin.getByRole('dialog', { name: '手动添加 · OCR（旧版）' });
   await manualDialog.getByLabel('供应商').selectOption(manual);
   await manualDialog.getByLabel('上游模型 ID').fill('responses-manual');
   await manualDialog.getByRole('button', { name: '添加到草稿' }).click();
@@ -107,7 +104,7 @@ try {
   const edited = await save();
   assert.equal(edited.providers.find((entry) => entry.id === listed).hasApiKey, true);
   await probe('聊天模型', 'Responses 模拟聊天模型', chatId);
-  await probe('OCR', 'responses-manual', manualId);
+  await probe('OCR（旧版）', 'responses-manual', manualId);
 
   await admin.getByRole('button', { name: '发布配置', exact: true }).click();
   await dialog.getByLabel('发布原因').fill('Responses 端到端验证');
@@ -146,7 +143,8 @@ try {
   assert.equal(second.path, '/vendor/responses/v1/responses');
   assert.equal(second.store, false);
   assert.equal(second.reasoning, undefined);
-  assert.deepEqual(second.tools, [{ type: 'web_search' }]);
+  assert.equal(second.tools, undefined);
+  assert.ok(second.input.some(({ content }) => content.includes('DeepSeek fixture search evidence')));
   const first = calls.find(({ stream, input }) => stream && input.at(-1).content === 'responses first turn');
   assert.equal(first.tools, undefined);
   assert.deepEqual(first.reasoning, { effort: 'low' });

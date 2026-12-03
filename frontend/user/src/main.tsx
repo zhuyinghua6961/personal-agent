@@ -19,7 +19,7 @@ import { useDraftAttachments } from './useDraftAttachments';
 import '../../workspace.css';
 import './styles.css';
 
-type Model = { id: string; name: string; providerName: string; webTools?: boolean; webToolsProtocol?: 'openai'; thinking?: { modes?: string[]; efforts: string[] } };
+type Model = { id: string; name: string; providerName: string; thinking?: { modes?: string[]; efforts: string[] } };
 const modeLabel: Record<string, string> = { default: '默认', enabled: '开启', disabled: '关闭' };
 const errorText = (error: unknown) => error instanceof Error ? error.message : '请求失败';
 const drawerQuery = '(max-width: 920px)';
@@ -129,7 +129,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [modelId, setModel] = useState('');
   const [webEnabled, setWebEnabled] = useState(false);
   const currentModel = models.find(({ id }) => id === modelId);
-  const webAvailable = !!currentModel?.webTools;
+  const [webAvailable, setWebAvailable] = useState(false);
   const thinking = currentModel?.thinking;
   const [thinkingMode, setThinkingMode] = useState('default');
   const [thinkingEffort, setThinkingEffort] = useState('');
@@ -238,8 +238,9 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   }
 
   async function refreshModels() {
-    const { models } = await api<{ models: Model[] }>('/v1/models');
+    const { models, webAvailable } = await api<{ models: Model[]; webAvailable?: boolean }>('/v1/models');
     setModels(models);
+    setWebAvailable(webAvailable ?? false);
     if (!models.some(({ id }) => id === modelId)) {
       setModel(models[0]?.id ?? '');
       setWebEnabled(false);
@@ -353,7 +354,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
             onSubmit={(event) => void submit(event)} drafts={drafts}>
               <button type="button" className="icon-button web-toggle" disabled={!webAvailable || sending}
                 aria-label="本轮联网" aria-pressed={webAvailable && webEnabled}
-                title={webAvailable ? '本轮联网' : '当前模型未配置联网'}
+                title={webAvailable ? '本轮联网' : '平台尚未配置 DeepSeek 联网能力'}
                 onClick={() => setWebEnabled((enabled) => !enabled)}><Globe size={17} /></button>
               <label className="visually-hidden" htmlFor="conversation-model">模型</label>
               <select id="conversation-model" value={modelId} disabled={sending} onChange={(event) => {

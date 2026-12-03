@@ -1,3 +1,4 @@
+import { deepSeekBinding } from '../../builtin-tools.js';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -70,7 +71,7 @@ async function loadResolver(env: NodeJS.ProcessEnv): Promise<CredentialResolver>
 
 export async function modelConfigRuntimeOptions(
   env: NodeJS.ProcessEnv = process.env,
-): Promise<Pick<RuntimeOptions, 'resolveConfigVersion' | 'registerModelConfigRoutes'>> {
+): Promise<Pick<RuntimeOptions, 'resolveConfigVersion' | 'registerModelConfigRoutes' | 'resolveBuiltinKey'>> {
   const backend = env.MODEL_CONFIG_BACKEND_URL;
   const token = env.MODEL_CONFIG_READ_TOKEN;
   if (!backend && !token) return {};
@@ -93,6 +94,15 @@ export async function modelConfigRuntimeOptions(
   }
 
   return {
+    async resolveBuiltinKey(callerSignal) {
+      const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(5_000)]);
+      const response = await fetch(new URL('/internal/v1/builtin-tools/credential', url), {
+        headers: { Authorization: `Bearer ${token}` }, redirect: 'error', signal,
+      });
+      if (!response.ok) throw new Error('Built-in credential lookup failed.');
+      const { credentialRef } = z.object({ credentialRef: z.string().nullable() }).parse(await response.json());
+      return credentialRef ? resolve(deepSeekBinding, credentialRef, signal) : undefined;
+    },
     async resolveConfigVersion(versionId, callerSignal, modelId) {
       const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(5_000)]);
       const response = await fetch(new URL(`/internal/v1/model-config/versions/${encodeURIComponent(versionId)}`, url), {

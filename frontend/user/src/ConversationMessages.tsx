@@ -2,7 +2,7 @@ import type { RefObject } from 'react';
 import { Paperclip } from 'lucide-react';
 import type { Message } from './conversations';
 import { AnswerMarkdown } from './AnswerMarkdown';
-import { TurnProcess } from './TurnProcess';
+import { builtinFailure, TurnProcess } from './TurnProcess';
 
 const webAction = { search: '网页搜索', read_link: '读取链接', open_page: '打开搜索结果', find_in_page: '在网页中查找' } as Record<string, string>;
 
@@ -41,9 +41,10 @@ export function ConversationMessages({ selected, messages, highlighted, canRetry
             </ul>}
             {content && (role === 'assistant' ? <AnswerMarkdown content={content} /> : <p>{content}</p>)}
             {web && (web.calls.length > 0 || web.sources.length > 0) && <div className="web-activity">
-              {web.calls.length > 0 && <ul aria-label="联网工具">{web.calls.map(({ id, action, status: state }) =>
+              {web.calls.length > 0 && <ul aria-label="联网工具">{web.calls.map(({ id, action, status: state, errorCode }) =>
                 <li key={id}>{webAction[action] ?? action} · {state === 'completed' ? '已完成' :
-                  state === 'failed' || status === 'failed' ? '失败' : '进行中'}</li>)}</ul>}
+                  state === 'failed' || status === 'failed' ? '失败' : '进行中'}
+                  {state === 'failed' && errorCode && ' · ' + builtinFailure(errorCode)}</li>)}</ul>}
               {web.sources.length > 0 && <ol aria-label="来源">{web.sources.map(({ url, title, citations }) =>
                 /^https?:\/\//i.test(url) && <li key={url}><a href={url} target="_blank" rel="noopener noreferrer">{title}</a>
                   {citations?.length ? <small className="muted"> · 引用</small> : null}</li>)}</ol>}

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
-import { api, clearLoginLimits, login } from './app-login-fixture.mjs';
+import { api, clearLoginLimits, login, setBuiltinFixtureKey } from './app-login-fixture.mjs';
 import { localConfig, pgBin } from './local-config.mjs';
 
 const target = localConfig('auth-test');
@@ -26,12 +26,15 @@ const sql = (command) => execFileSync(join(pgBin(), 'psql'), [target.dsn, '-v', 
 try {
   clearLoginLimits(target);
   const first = await device(), second = await device();
+  const owner = await device();
+  await login(await owner.newPage(), target, 'owner', { entry: '/builtin-tools', destination: '/builtin-tools' });
+  await setBuiltinFixtureKey(owner, user);
   const page = await first.newPage(), peer = await second.newPage();
   await login(page, target, 'user');
   await login(peer, target, 'user');
   const selection = page.getByRole('combobox', { name: '模型' });
   await selection.selectOption('mock-b/chat');
-  assert.equal(await web(page).isDisabled(), true);
+  assert.equal(await web(page).isDisabled(), false);
   await selection.selectOption('mock-a/chat');
   assert.equal(await web(page).getAttribute('aria-pressed'), 'false');
 

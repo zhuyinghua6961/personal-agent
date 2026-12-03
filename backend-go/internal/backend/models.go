@@ -290,6 +290,7 @@ func (s *Service) modelRoutes(handle func(string, string, endpoint)) {
 	handle("POST", root+"/publish", ownerOnly(m.publish(false)))
 	handle("POST", root+"/rollback", ownerOnly(m.publish(true)))
 	handle("GET", "/internal/v1/model-config/versions/{id}", m.internalVersion)
+	m.builtinRoutes(handle)
 }
 
 func modelBody(r *request, fields ...string) (object, error) {
@@ -303,8 +304,7 @@ func modelBody(r *request, fields ...string) (object, error) {
 	return body, nil
 }
 
-func (m *modelConfig) internalVersion(r *request) error {
-	r.ResponseWriter.Header().Set("Cache-Control", "no-store")
+func (m *modelConfig) authorizeConfigRead(r *request) error {
 	match := readBearer.FindStringSubmatch(r.Request.Header.Get("Authorization"))
 	if match == nil {
 		return problem(401, "UNAUTHENTICATED", "服务身份验证失败")
@@ -312,6 +312,14 @@ func (m *modelConfig) internalVersion(r *request) error {
 	hash := sha256.Sum256([]byte(match[1]))
 	if subtle.ConstantTimeCompare(m.readToken[:], hash[:]) != 1 {
 		return problem(401, "UNAUTHENTICATED", "服务身份验证失败")
+	}
+	return nil
+}
+
+func (m *modelConfig) internalVersion(r *request) error {
+	r.ResponseWriter.Header().Set("Cache-Control", "no-store")
+	if err := m.authorizeConfigRead(r); err != nil {
+		return err
 	}
 	id := modelVersionID(r.param("id"))
 	if id == "" {

@@ -1,14 +1,16 @@
 import { createRouter, createWebHistory } from 'vue-router';
-import { FileText, Layers3, Mail, Megaphone, UserRound } from 'lucide-vue-next';
+import { FileText, Layers3, Wrench, Mail, Megaphone, UserRound } from 'lucide-vue-next';
 import Accounts from './pages/Accounts.vue';
 import Announcements from './pages/Announcements.vue';
 import ConversationTraces from './pages/ConversationTraces.vue';
 import Audit from './pages/Audit.vue';
 import Models from './pages/Models.vue';
+import BuiltinTools from './pages/BuiltinTools.vue';
 import MailSettings from './pages/MailSettings.vue';
 export const pages = [
   { path: '/accounts', label: '账号', icon: UserRound, component: Accounts, ownerOnly: false },
   { path: '/models', label: '模型配置', icon: Layers3, component: Models, ownerOnly: false },
+  { path: '/builtin-tools', label: '内置能力', icon: Wrench, component: BuiltinTools, ownerOnly: false },
   { path: '/announcements', label: '站内公告', icon: Megaphone, component: Announcements, ownerOnly: false },
   { path: '/conversation-traces', label: '对话轨迹', icon: FileText, component: ConversationTraces, ownerOnly: true },
   { path: '/audit', label: '操作日志', icon: FileText, component: Audit, ownerOnly: true },

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
-import { api, clearLoginLimits, login } from './app-login-fixture.mjs';
+import { api, clearLoginLimits, login, setBuiltinFixtureKey } from './app-login-fixture.mjs';
 import { localConfig } from './local-config.mjs';
 
 const target = localConfig('auth-test');
@@ -78,6 +78,7 @@ try {
   };
   try {
     await setCatalogMode('execution');
+    await setBuiltinFixtureKey(owner, user);
     await publish(config(true, true));
     const options = page.getByRole('combobox', { name: '模型' });
     await page.getByRole('button', { name: '刷新模型目录' }).click();
@@ -108,10 +109,10 @@ try {
     await mobile.getByRole('button', { name: conversation.title, exact: true }).click();
     const { answer, query } = await finish(turn);
     assert.equal(query.attachments[0].name, '扫描件验收.pdf');
-    for (const kind of ['intent', 'ocr']) {
-      assert.deepEqual(answer.steps.filter((step) => step.kind === kind).map(({ status }) => status), ['failed', 'completed']);
-    }
-    assert.equal(answer.steps.filter(({ kind }) => kind === 'fallback').length, 2);
+    assert.deepEqual(answer.steps.filter(({ kind }) => kind === 'intent').map(({ status }) => status), ['failed', 'completed']);
+    const ocr = answer.steps.filter(({ kind }) => kind === 'ocr');
+    assert.ok(ocr.length > 0 && ocr.every(({ status, providerId }) => status === 'completed' && providerId === 'builtin-deepseek'));
+    assert.equal(answer.steps.filter(({ kind }) => kind === 'fallback').length, 1);
     assert.ok(answer.steps.some(({ kind, summary }) => kind === 'reasoning' && summary.includes('核对')));
     assert.doesNotMatch(JSON.stringify(answer.steps), /mock-private-reasoning|local-mock-key/);
     assert.match(answer.content, /source=p1-1/);
@@ -159,16 +160,18 @@ try {
     await json(owner, '/v1/admin/audit-events?action=conversation_trace.read&targetId=' + turn.turnId).then(({ items }) => assert.equal(items.length, 1));
 
     for (const [prompt, mode, tool, effort] of [
-      ['web-search', 'enabled', 'deepseek_web_search', 'max'],
-      ['请读 https://example.com/read', 'disabled', 'deepseek_read_url'],
+      ['web-search', 'enabled', 'web_search', 'max'],
+      ['请读 https://example.com/read', 'disabled', 'web_fetch'],
     ]) {
       const web = await finish(await ask(prompt, { webEnabled: true, thinkingMode: mode, thinkingEffort: effort }));
       assert.match(web.answer.content, /联网回答/);
-      assert.ok((await log()).some(({ tools, thinking, effort: sent }) => tools?.length === 1 && tools[0] === tool && thinking.type === mode && sent === effort));
+      assert.ok((await log()).some(({ latest, tools, hasWebSources, thinking, effort: sent }) =>
+        latest === prompt && !tools && hasWebSources && thinking.type === mode && sent === effort));
+      assert.equal(web.answer.steps.filter(({ kind }) => kind === tool).length, 1);
     }
     assert.ok((await log()).some(({ model, thinking, effort, tools }) =>
       model === 'deepseek-v4-pro' && !tools && thinking?.type === 'enabled' && effort === 'max'));
-    assert.ok((await log()).some(({ model, image }) => model === 'execution-good' && image));
+    assert.ok(!(await log()).some(({ image }) => image));
 
     await publish(config(false, true));
     const first = await finish(await ask('图片问答 首选成功', { attachmentIds: [await attach('图片.png', 'image/png', png)] }));
@@ -209,13 +212,16 @@ try {
     assert.ok(retrySnapshot.messages.find(({ id }) => id === retried.userMessageId).attachments.some(({ id }) => id === retryFile));
 
     await publish(config(true, false));
+    await setBuiltinFixtureKey(owner, user, 'local-mock-key-builtin-next');
     const failed = await finish(await ask('图片问答 全部失败', { attachmentIds: [await attach('图片失败.png', 'image/png', png)] }));
     assert.deepEqual(failed.answer.steps.filter(({ kind }) => ['intent', 'ocr'].includes(kind))
       .map(({ kind, status }) => [kind, status]), [['intent', 'failed'], ['ocr', 'failed']]);
 
     await publish(config(false, false));
     const missing = await finish(await ask('图片问答 未配置', { attachmentIds: [await attach('图片未配置.png', 'image/png', png)] }));
-    assert.ok(!missing.answer.steps.some(({ kind }) => ['intent', 'ocr'].includes(kind)));
+    assert.ok(!missing.answer.steps.some(({ kind }) => kind === 'intent'));
+    assert.equal(missing.answer.steps.find(({ kind }) => kind === 'ocr')?.errorCode, 'BUILTIN_TIMEOUT');
+    await setBuiltinFixtureKey(owner, user);
     await api(writer, user, conversations + '/' + turn.id + '/files/' + file, { method: 'DELETE', status: 204 });
     assert.equal((await detail(writer, turn.id)).messages[0].attachments.length, 0);
     await api(writer, user, conversations + '/' + turn.id + '/files/' + file + '/document/segments/p1-1', { status: 404 });

@@ -24,12 +24,18 @@ cat > "$fixture/runtime.conf" <<'NGINX'
 server {
     listen 3001;
     location = /internal/v1/model-config/capabilities { return 204; }
+    location ~ ^/internal/v1/builtin-tools/(ocr|search|fetch)$ { return 204; }
+    location / { return 404; }
+}
+server {
+    listen 3000;
+    location = /internal/v1/builtin-tools/credential { return 204; }
     location / { return 404; }
 }
 NGINX
 
 docker network create "$network" >/dev/null
-docker run -d --name "$container" --network "$network" --network-alias runtime \
+docker run -d --name "$container" --network "$network" --network-alias runtime --network-alias api \
     -e PUBLIC_USER_HOST=localhost -e 'NGINX_ENVSUBST_FILTER=^PUBLIC_USER_HOST$' \
     -v "$deploy_dir/nginx/personal-agent.conf.template:/etc/nginx/templates/default.conf.template:ro" \
     -v "$deploy_dir/nginx:/etc/nginx/snippets:ro" \
@@ -41,15 +47,26 @@ internal=$(docker port "$container" 8443/tcp)
 public=$(docker port "$container" 443/tcp)
 route=/internal/v1/model-config/capabilities
 status() {
-    curl --noproxy '*' -ksS --max-time 3 -H 'Host: localhost' -d '{}' -o /dev/null -w '%{http_code}' "https://$1$route"
+    curl --noproxy '*' -ksS --max-time 3 -H 'Host: localhost' -X "$2" -o /dev/null -w '%{http_code}' "https://$1$route"
 }
 for attempt in 1 2 3 4 5 6 7 8 9 10; do
-    internal_status=$(status "$internal" 2>/dev/null) && [ "$internal_status" = 204 ] && break
+    internal_status=$(status "$internal" POST 2>/dev/null) && [ "$internal_status" = 204 ] && break
     sleep 1
 done
-if [ "$internal_status" != 204 ] || [ "$(status "$public")" != 404 ]; then
+if [ "$internal_status" != 204 ] || [ "$(status "$public" POST)" != 404 ]; then
     docker logs "$container"
     printf 'Internal capabilities route returned %s, expected 204 and public 404\n' "$internal_status" >&2
     exit 1
 fi
 printf '%s\n' 'PASS capabilities route is forwarded internally and returns 404 publicly'
+for tool in credential ocr search fetch; do
+    route=/internal/v1/builtin-tools/$tool
+    method=POST
+    if [ "$tool" = credential ]; then method=GET; fi
+    if [ "$(status "$internal" "$method")" != 204 ] || [ "$(status "$public" "$method")" != 404 ]; then
+        docker logs "$container"
+        printf 'Unexpected gateway status for %s\n' "$route" >&2
+        exit 1
+    fi
+    printf 'PASS %s is forwarded internally and returns 404 publicly\n' "$route"
+done
