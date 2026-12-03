@@ -173,7 +173,7 @@ func parseProviders(value any, fromYAML bool) ([]provider, []string, error) {
 	for _, item := range raw {
 		body, ok := item.(map[string]any)
 		id, name, protocol := textValue(body["id"]), modelText(body["name"], 200), textValue(body["protocol"])
-		if !ok || !allowedFields(body, fields...) || !stableIDPattern.MatchString(id) || seen[id] || name == "" || protocol != "openai-compatible" {
+		if !ok || !allowedFields(body, fields...) || !stableIDPattern.MatchString(id) || seen[id] || name == "" || !oneOf(protocol, "openai-compatible", "openai-responses") {
 			return nil, nil, modelInvalid
 		}
 		seen[id] = true
@@ -218,6 +218,9 @@ func parseProviders(value any, fromYAML bool) ([]provider, []string, error) {
 			return nil, nil, err
 		}
 		for _, model := range models {
+			if protocol == "openai-responses" && model.OutputReserve != nil && *model.OutputReserve < 16 {
+				return nil, nil, modelInvalid
+			}
 			tokens := model.MinimumInputTokens
 			if tokens == nil {
 				tokens = minimum.MinimumInputTokens
@@ -232,7 +235,7 @@ func parseProviders(value any, fromYAML bool) ([]provider, []string, error) {
 				}
 			}
 		}
-		web, webOK := optionalBudgetChoice(body, "webTools", "deepseek")
+		web, webOK := optionalBudgetChoice(body, "webTools", "deepseek", "openai")
 		if !webOK {
 			return nil, nil, modelInvalid
 		}

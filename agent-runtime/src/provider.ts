@@ -5,9 +5,10 @@ import { apiError, upstreamErrorCode } from './contracts.js';
 import type { ChatMessage, Usage, UpstreamErrorCode } from './contracts.js';
 import type { OutboundPolicy } from './outbound.js';
 import { thinkingParameters, type ThinkingMode, type ThinkingEffort } from './thinking.js';
+import { generateResponsesText, ResponsesError, streamResponses } from './openai-responses.js';
 import { openDeepSeekWebStream } from './deepseek-web.js';
 
-function adapter(model: ConfiguredModel, policy: OutboundPolicy, streaming = false, parameters: object = {}) {
+function chatCompletions(model: ConfiguredModel, policy: OutboundPolicy, streaming = false, parameters: object = {}) {
   const { provider } = model;
   const providerFetch = policy.fetchFor(provider.baseUrl);
   return createOpenAICompatible({
@@ -28,29 +29,56 @@ function adapter(model: ConfiguredModel, policy: OutboundPolicy, streaming = fal
   }).chatModel(model.upstreamModel);
 }
 
-export async function generateSummary(model: ConfiguredModel, policy: OutboundPolicy, system: string,
-  content: string, maxOutputTokens: number, abortSignal: AbortSignal) {
-  const result = await adapter(model, policy).doGenerate({
-    prompt: [{ role: 'system', content: system }, { role: 'user', content: [{ type: 'text', text: content }] }],
+async function generateText(model: ConfiguredModel, policy: OutboundPolicy, system: string | undefined,
+  content: string | { image: string; mediaType: string }, maxOutputTokens: number, abortSignal: AbortSignal, probe = false) {
+  if (model.provider.protocol === 'openai-responses') {
+    return generateResponsesText(model, policy, system, content, maxOutputTokens, abortSignal,
+      responsesReasoning(model, undefined, undefined, false));
+  }
+  const part = typeof content === 'string' ? { type: 'text' as const, text: content } :
+    { type: 'file' as const, data: { type: 'data' as const, data: content.image }, mediaType: content.mediaType };
+  const result = await chatCompletions(model, policy).doGenerate({
+    prompt: [...(system ? [{ role: 'system' as const, content: system }] : []), { role: 'user', content: [part] }],
     maxOutputTokens,
     abortSignal,
   });
-  if (result.finishReason.unified !== 'stop') throw new Error('Summary generation did not complete.');
+  if (probe ? result.finishReason.unified === 'error' : result.finishReason.unified !== 'stop') {
+    throw new Error('Provider generation did not complete.');
+  }
   return result.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('');
+}
+
+export function generateSummary(model: ConfiguredModel, policy: OutboundPolicy, system: string,
+  content: string, maxOutputTokens: number, abortSignal: AbortSignal) {
+  return generateText(model, policy, system, content, maxOutputTokens, abortSignal);
 }
 
 export async function generateAuxiliary(model: ConfiguredModel, policy: OutboundPolicy, system: string,
   input: { question: string; hasAttachments: boolean } | { image: string; mediaType: string }, signal: AbortSignal) {
-  const part = 'question' in input
-    ? { type: 'text' as const, text: JSON.stringify(input) }
-    : { type: 'file' as const, data: { type: 'data' as const, data: input.image }, mediaType: input.mediaType };
-  const result = await adapter(model, policy).doGenerate({
-    prompt: [{ role: 'system', content: system }, { role: 'user', content: [part] }],
-    maxOutputTokens: Math.min('question' in input ? 80 : 4096, model.budget.outputReserve),
-    abortSignal: signal,
-  });
-  if (result.finishReason.unified !== 'stop') throw new Error('Auxiliary generation did not complete.');
-  return result.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('').trim();
+  const intent = 'question' in input;
+  const text = await generateText(model, policy, system, intent ? JSON.stringify(input) : input,
+    Math.min(intent ? 80 : 4096, model.budget.outputReserve), signal);
+  return text.trim();
+}
+
+function responsesReasoning(model: ConfiguredModel, mode?: ThinkingMode, strength?: ThinkingEffort, summaries = true) {
+  const config = model.summary.thinking;
+  if (config?.protocol !== 'openai') return;
+  const resolved = mode === 'default' || mode === undefined ? config.defaultMode : mode;
+  const effort = resolved === 'disabled' ? 'none' : strength ?? config.defaultEffort ??
+    (resolved === 'enabled' ? config.efforts?.[0] : undefined);
+  const summary = summaries && config.summary && effort !== 'none' ? 'auto' as const : undefined;
+  if (effort || summary) return { effort, summary };
+}
+
+function probeError(error: unknown, deadline: AbortSignal) {
+  const code = upstreamErrorCode(error, deadline);
+  if (code !== 'UPSTREAM_ERROR' || !(error instanceof ResponsesError)) return code;
+  if (error.statusCode === 401 || error.statusCode === 403) return 'MODEL_CREDENTIAL_REJECTED';
+  if (error.statusCode === 404) return 'MODEL_ENDPOINT_NOT_FOUND';
+  if (error.statusCode === 429) return 'MODEL_UPSTREAM_RATE_LIMITED';
+  if (error.incomplete) return 'MODEL_RESPONSE_INCOMPLETE';
+  return code;
 }
 
 export function createModelProbe(policy: OutboundPolicy, timeoutMs: number) {
@@ -59,19 +87,15 @@ export function createModelProbe(policy: OutboundPolicy, timeoutMs: number) {
     const deadline = AbortSignal.timeout(timeoutMs);
     const abortSignal = AbortSignal.any([callerSignal, deadline]);
     try {
-      const result = await adapter(model, policy).doGenerate({
-        prompt: [{ role: 'user', content: [{ type: 'text', text: 'Reply with OK.' }] }],
-        maxOutputTokens: 8,
-        abortSignal,
-      });
-      if (result.finishReason.unified === 'error') throw new Error('Provider probe failed.');
+      const maxOutputTokens = model.provider.protocol === 'openai-responses' ? model.budget.outputReserve : 8;
+      await generateText(model, policy, undefined, 'Reply with OK.', maxOutputTokens, abortSignal, true);
       return { ok: true as const, latencyMs: Date.now() - started };
     } catch (error) {
       callerSignal.throwIfAborted();
       return {
         ok: false as const,
         latencyMs: Date.now() - started,
-        errorCode: upstreamErrorCode(error, deadline),
+        errorCode: probeError(error, deadline),
       };
     }
   };
@@ -98,20 +122,24 @@ export interface ModelStreamOptions {
 }
 
 export async function openModelStream(options: ModelStreamOptions) {
-  if (options.webEnabled) return openDeepSeekWebStream(options);
+  if (options.webEnabled && options.model.provider.protocol === 'openai-compatible') return openDeepSeekWebStream(options);
   const { model, policy, messages, system, requestId, callerSignal, deadline, onEnd } = options;
   const cancel = new AbortController();
   const abortSignal = AbortSignal.any([callerSignal, deadline, cancel.signal]);
-  const upstream = await adapter(model, policy, true, thinkingParameters(model.summary.thinking, options.thinkingMode, options.thinkingEffort)).doStream({
-    includeRawChunks: true,
-    prompt: [
-      ...(system ? [{ role: 'system' as const, content: system }] : []),
-      ...messages.map(({ role, content }) => ({ role, content: [{ type: 'text' as const, text: content }] })),
-    ],
-    maxOutputTokens: model.budget.outputReserve,
-    abortSignal,
-  });
-  const reader = upstream.stream.getReader();
+  const { thinkingMode, thinkingEffort } = options;
+  const stream = model.provider.protocol === 'openai-responses'
+    ? await streamResponses(model, policy, messages, system, abortSignal, options.webEnabled === true,
+      responsesReasoning(model, thinkingMode, thinkingEffort))
+    : (await chatCompletions(model, policy, true, thinkingParameters(model.summary.thinking, thinkingMode, thinkingEffort)).doStream({
+      includeRawChunks: true,
+      prompt: [
+        ...(system ? [{ role: 'system' as const, content: system }] : []),
+        ...messages.map(({ role, content }) => ({ role, content: [{ type: 'text' as const, text: content }] })),
+      ],
+      maxOutputTokens: model.budget.outputReserve,
+      abortSignal,
+    })).stream;
+  const reader = stream.getReader();
   const encoder = new TextEncoder();
   let ended = false;
   let answering = false;
@@ -125,7 +153,7 @@ export async function openModelStream(options: ModelStreamOptions) {
     onEnd(outcome);
   }
 
-  function event(name: 'delta' | 'done' | 'error' | 'reasoning', data: object) {
+  function event(name: 'delta' | 'done' | 'error' | 'reasoning' | 'web', data: object) {
     return encoder.encode(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
   }
 
@@ -139,9 +167,14 @@ export async function openModelStream(options: ModelStreamOptions) {
           abortSignal.throwIfAborted();
           if (done) throw new Error('Provider stream closed prematurely.');
           if (value.type === 'error') throw value.error;
-          if (value.type === 'raw' && !answering && value.rawValue && typeof value.rawValue === 'object') {
-            const choices: unknown = Reflect.get(value.rawValue, 'choices');
-            const delta = Array.isArray(choices) ? choices[0]?.delta : undefined;
+          if (!answering && (value.type === 'raw' || value.type === 'reasoning-summary')) {
+            let delta: unknown;
+            if (value.type === 'reasoning-summary') {
+              delta = { reasoning_summary: value.summary };
+            } else if (value.rawValue && typeof value.rawValue === 'object') {
+              const choices: unknown = Reflect.get(value.rawValue, 'choices');
+              if (Array.isArray(choices)) delta = choices[0]?.delta;
+            }
             const update = publicReasoning(delta, model.provider.apiKey);
             if (update && (update.summary ?? '') !== reportedReasoning) {
               reportedReasoning = update.summary ?? '';
@@ -154,13 +187,18 @@ export async function openModelStream(options: ModelStreamOptions) {
             controller.enqueue(event('delta', { text: value.delta }));
             return;
           }
-          if (value.type === 'finish') {
-            if (value.finishReason.unified === 'error') throw new Error('Provider stream failed.');
-            const inputTokens = value.usage.inputTokens.total;
-            const outputTokens = value.usage.outputTokens.total;
-            const usage = typeof inputTokens === 'number' && typeof outputTokens === 'number'
-              ? { inputTokens, outputTokens }
-              : null;
+          if (value.type === 'web') {
+            controller.enqueue(event('web', value.activity));
+            return;
+          }
+          if (value.type === 'finish' || value.type === 'responses-completed') {
+            let usage = value.type === 'responses-completed' ? value.usage : null;
+            if (value.type === 'finish') {
+              if (value.finishReason.unified === 'error') throw new Error('Provider stream failed.');
+              const inputTokens = value.usage.inputTokens.total;
+              const outputTokens = value.usage.outputTokens.total;
+              if (typeof inputTokens === 'number' && typeof outputTokens === 'number') usage = { inputTokens, outputTokens };
+            }
             controller.enqueue(event('done', { usage }));
             controller.close();
             end({ status: 'done', usage });

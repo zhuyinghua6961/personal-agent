@@ -39,6 +39,15 @@ const stale = ref(false);
 const error = ref('');
 const notice = ref('');
 const testResult = shallowRef<{ modelId: string; result: TestResult }>();
+const testErrors: Record<string, string> = {
+  MODEL_CREDENTIAL_REQUIRED: '请配置供应商 API Key。',
+  MODEL_CREDENTIAL_REJECTED: '供应商拒绝了 API Key，请检查密钥及模型访问权限。',
+  MODEL_ENDPOINT_NOT_FOUND: '供应商未找到请求的接口或模型，请检查 Base URL 和上游模型 ID。',
+  MODEL_PROVIDER_URL_REJECTED: '供应商 Base URL 不符合出站网络设置。',
+  MODEL_UPSTREAM_RATE_LIMITED: '供应商限制了请求频率或额度，请检查配额后重试。',
+  MODEL_RESPONSE_INCOMPLETE: '供应商返回了不完整的响应，请检查模型及预留输出额度。',
+  UPSTREAM_TIMEOUT: '模型调用超时。',
+};
 const controller = new AbortController();
 const versions = usePage<Version>(root + '/versions');
 const { items: history, loading: historyLoading, error: historyError, number, hasPrevious, hasNext, previous, next, refresh: refreshHistory } = versions;
@@ -403,7 +412,7 @@ function shortVersion(id: string) {
       </section>
 
       <Feedback v-if="testResult && editable"
-        :error="testResult.result.ok ? '' : testResult.modelId + ' 连接失败 · ' + (testResult.result.errorCode ?? 'UPSTREAM_ERROR') + ' · ' + testResult.result.latencyMs + ' 毫秒'"
+        :error="testResult.result.ok ? '' : testResult.modelId + ' 连接失败 · ' + (testErrors[testResult.result.errorCode ?? ''] ?? '模型暂时不可用。') + ' · ' + testResult.result.latencyMs + ' 毫秒'"
         :notice="testResult.result.ok ? testResult.modelId + ' 连接成功 · ' + testResult.result.latencyMs + ' 毫秒' : ''" />
 
       <section v-for="{ purpose, rows } in groups" :key="purpose.key" class="model-panel" :aria-labelledby="'heading-' + purpose.key">

@@ -24,14 +24,17 @@ export const providerModelSchema = z.strictObject({
   thinking: thinkingConfig.optional(),
   ...modelBudgetFields,
 });
+export const responsesMinimumOutput = 16;
+export const providerProtocol = z.enum(['openai-compatible', 'openai-responses']);
+export const webToolsProtocol = z.enum(['deepseek', 'openai']);
 const providerSchema = z.strictObject({
   id: identifier,
   name,
-  protocol: z.literal('openai-compatible'),
+  protocol: providerProtocol,
   baseUrl: z.string().min(1),
   apiKey: z.string().optional(),
   includeUsage: z.boolean().optional(),
-  webTools: z.literal('deepseek').optional(),
+  webTools: webToolsProtocol.optional(),
   enabled: z.boolean().optional(),
   ...minimumInputFields,
   models: z.array(providerModelSchema),
@@ -45,6 +48,7 @@ export interface ModelSummary {
   providerId: string;
   providerName: string;
   webTools?: boolean;
+  webToolsProtocol?: 'openai';
   chatEnabled?: boolean;
   ocrPriority?: number;
   intentPriority?: number;
@@ -88,14 +92,19 @@ export function compileModelCatalog(input: unknown, policy: OutboundPolicy): Mod
       if (modelIds.has(model.id)) throw new Error(`Duplicate model ID: ${id}.`);
       modelIds.add(model.id);
       if (model.enabled) {
-        const webTools = provider.webTools === 'deepseek' && model.webTools === true;
-        const summary = { id, name: model.name, providerId: provider.id, providerName: provider.name, ...(webTools ? { webTools } : {}),
+        const responses = provider.protocol === 'openai-responses';
+        const webTools = model.webTools === true && provider.webTools === (responses ? 'openai' : 'deepseek');
+        const thinking = !responses || model.thinking?.protocol === 'openai' ? model.thinking : undefined;
+        const summary = { id, name: model.name, providerId: provider.id, providerName: provider.name, ...(webTools ? { webTools, ...(responses ? { webToolsProtocol: 'openai' as const } : {}) } : {}),
           ...(model.chatEnabled === false ? { chatEnabled: false } : {}),
           ...(model.ocrPriority ? { ocrPriority: model.ocrPriority } : {}),
           ...(model.intentPriority ? { intentPriority: model.intentPriority } : {}),
-          ...(model.thinking ? { thinking: model.thinking } : {}) };
-        catalog.set(id, { summary, provider, upstreamModel: model.upstreamModel, budget: modelBudget(model, provider),
-          webThinking: model.webThinking });
+          ...(thinking ? { thinking } : {}) };
+        const budget = modelBudget(model, provider);
+        if (responses && budget.outputReserve < responsesMinimumOutput) {
+          throw new Error('Responses models require at least 16 output tokens.');
+        }
+        catalog.set(id, { summary, provider, upstreamModel: model.upstreamModel, budget, webThinking: model.webThinking });
       }
     }
   }

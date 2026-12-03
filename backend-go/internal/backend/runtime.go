@@ -60,15 +60,16 @@ type message struct {
 }
 
 type modelSummary struct {
-	ID             string          `json:"id"`
-	Name           string          `json:"name"`
-	ProviderID     string          `json:"providerId"`
-	ProviderName   string          `json:"providerName"`
-	WebTools       bool            `json:"webTools,omitempty"`
-	ChatEnabled    *bool           `json:"chatEnabled,omitempty"`
-	OCRPriority    int             `json:"ocrPriority,omitempty"`
-	IntentPriority int             `json:"intentPriority,omitempty"`
-	Thinking       *thinkingConfig `json:"thinking,omitempty"`
+	ID               string          `json:"id"`
+	Name             string          `json:"name"`
+	ProviderID       string          `json:"providerId"`
+	ProviderName     string          `json:"providerName"`
+	WebTools         bool            `json:"webTools,omitempty"`
+	WebToolsProtocol string          `json:"webToolsProtocol,omitempty"`
+	ChatEnabled      *bool           `json:"chatEnabled,omitempty"`
+	OCRPriority      int             `json:"ocrPriority,omitempty"`
+	IntentPriority   int             `json:"intentPriority,omitempty"`
+	Thinking         *thinkingConfig `json:"thinking,omitempty"`
 }
 
 func (m modelSummary) chatAvailable() bool { return m.ChatEnabled == nil || *m.ChatEnabled }
