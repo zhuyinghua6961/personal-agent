@@ -85,6 +85,14 @@ func (s *Service) listTurnTraces(r *request) error {
 	if err != nil || (from != nil && to != nil && !from.Before(*to)) {
 		return invalid("Invalid trace date range")
 	}
+	direction := r.query("direction")
+	cursorOperator, sortOrder := "<", "DESC"
+	if direction != nil {
+		if *direction != "newer" || conversation == nil || r.query("cursor") == nil {
+			return invalid("Newer trace pages require a conversation and cursor")
+		}
+		cursorOperator, sortOrder = ">", "ASC"
+	}
 	var before *time.Time
 	var beforeID *string
 	if cursor := r.query("cursor"); cursor != nil {
@@ -110,8 +118,8 @@ func (s *Service) listTurnTraces(r *request) error {
             WHERE ($1::text IS NULL OR c.account_id=$1) AND ($2::uuid IS NULL OR c.id=$2)
               AND ($3::text IS NULL OR t.status=$3) AND ($4::timestamptz IS NULL OR t.queued_at>=$4)
               AND ($5::timestamptz IS NULL OR t.queued_at<$5)
-              AND ($6::timestamptz IS NULL OR (t.queued_at,t.id)<($6,$7::uuid))
-            ORDER BY t.queued_at DESC,t.id DESC LIMIT $8`, func(row rowScanner) (object, error) {
+              AND ($6::timestamptz IS NULL OR (t.queued_at,t.id)`+cursorOperator+`($6,$7::uuid))
+            ORDER BY t.queued_at `+sortOrder+`,t.id `+sortOrder+` LIMIT $8`, func(row rowScanner) (object, error) {
 			var id, account, conversation, status, userID, assistantID, query, answer string
 			var at time.Time
 			err := row.Scan(&id, &account, &conversation, &status, &at, &userID, &assistantID, &query, &answer)
@@ -137,18 +145,27 @@ func (s *Service) getTurnTrace(r *request) error {
 	ctx := r.Context()
 	item, err := transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (object, error) {
 		var userID, assistantID, query, answer, status string
+		var conversationID string
+		var queuedAt time.Time
+		var number int
+		var failureCode *string
 		var steps json.RawMessage
-		err := tx.QueryRow(ctx, `SELECT u.id,a.id,u.content,a.content,t.status,`+turnStepsJSON+`
+		err := tx.QueryRow(ctx, `SELECT u.id,a.id,u.content,a.content,t.status,t.conversation_id,t.queued_at,t.failure_code,
+            (SELECT count(*) FROM conversation_turns earlier WHERE earlier.conversation_id=t.conversation_id
+              AND (earlier.queued_at,earlier.id)<=(t.queued_at,t.id)),`+turnStepsJSON+`
             FROM conversation_turns t JOIN conversation_messages u ON u.id=t.user_message_id
             JOIN conversation_messages a ON a.id=t.assistant_message_id WHERE t.id=$1`, id).
-			Scan(&userID, &assistantID, &query, &answer, &status, &steps)
+			Scan(&userID, &assistantID, &query, &answer, &status, &conversationID, &queuedAt, &failureCode, &number, &steps)
 		if err == pgx.ErrNoRows {
 			return nil, conversationMissing
 		}
 		if err != nil {
 			return nil, err
 		}
-		return object{"id": id, "userMessageId": userID, "assistantMessageId": assistantID, "query": query, "answer": answer, "status": status, "steps": steps},
+		at := queuedAt.UTC().Format(time.RFC3339Nano)
+		return object{"id": id, "userMessageId": userID, "assistantMessageId": assistantID, "query": query, "answer": answer,
+				"status": status, "steps": steps, "conversationId": conversationID, "queuedAt": at, "number": number,
+				"cursor": encodeCursor([]any{at, id}), "failureCode": failureCode},
 			audit(ctx, tx, r.account.ID, r.id, "conversation_trace.read", id, "success", nil, nil)
 	})
 	if err != nil {
