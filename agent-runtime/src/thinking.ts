@@ -8,7 +8,9 @@ export const thinkingConfig = z.strictObject({
   defaultMode: thinkingMode.optional(),
   efforts: z.array(thinkingEffort).max(6).optional(),
   defaultEffort: thinkingEffort.optional(),
-}).refine(({ protocol, modes, defaultMode, efforts, defaultEffort }) =>
+  summary: z.boolean().optional(),
+}).refine(({ protocol, modes, defaultMode, efforts, defaultEffort, summary }) =>
+  (summary === undefined || protocol === 'openai') &&
   (!defaultMode || defaultMode === 'default' || modes.includes(defaultMode)) &&
   (!defaultEffort || efforts?.includes(defaultEffort)) &&
   (protocol === 'deepseek' ? (efforts ?? []).every((effort) => effort === 'high' || effort === 'max') :

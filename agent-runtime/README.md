@@ -33,6 +33,35 @@ Provider requests and connection tests use public HTTPS by default and filter DN
 
 `createRuntimeApp` accepts `resolveConfigVersion(versionId, signal, modelId?)`, which returns `{ providers }` with resolved keys. The catalog includes enabled suppliers with available credentials. Generation resolves only the supplier named by the stable `modelId`. `registerModelConfigRoutes` gives the model configuration module access to catalog validation and the fixed-input `probeModel`. The standard launcher enables the management integration with `MODEL_CONFIG_BACKEND_URL` and a separate `MODEL_CONFIG_READ_TOKEN`. See the [management design](../docs/admin-console-design.md#模型配置).
 
+## OpenAI Responses API
+
+In the Vue admin console, choose **OpenAI Responses** when adding the provider. Enter the API root in **Base URL**. Use `https://api.openai.com/v1` for OpenAI or the complete API prefix from a compatible provider, such as `https://provider.example/gateway/openai/v1`. Runtime appends `/models` for discovery and `/responses` for generation. Providers configured as `openai-compatible` use `/chat/completions`.
+
+Enter the provider API key, then select models from the catalog or add upstream model IDs manually. Save the draft, test the models, and publish. An empty key field on an existing provider retains the stored credential for the same origin. Assign models to **聊天模型** to offer them in the user picker after publication. Assign image-capable models to **OCR** for image input.
+
+The same provider can be configured in an initialization or standalone Runtime YAML file.
+
+```yaml
+providers:
+  - id: openai-responses
+    name: OpenAI Responses
+    protocol: openai-responses
+    baseUrl: https://api.openai.com/v1
+    apiKey: "${OPENAI_API_KEY}"
+    models:
+      - id: gpt-4.1-mini
+        upstreamModel: gpt-4.1-mini
+        name: GPT-4.1 mini
+        enabled: true
+        chatEnabled: true
+```
+
+Runtime sends the system prompt as `instructions`, replays the conversation selected by the backend in `input`, and sets `store: false`. Models that support configurable reasoning can use `thinking.protocol: openai` with the model's supported modes and efforts. Set `thinking.summary: true` to request the provider's public summary where supported. Responses requires a minimum output budget of 16 tokens. Reasoning tokens count toward the output budget, so choose an appropriate budget when assigning reasoning models to short generation tasks.
+
+For providers that support the Responses Web Search tool, set `webTools: openai` on the provider and `webTools: true` on each supported model. The user enables it for each turn. Search activity and citations are shown with the answer. [OpenAI Responses API reference](https://developers.openai.com/api/reference/resources/responses/methods/create) · [OpenAI Web Search guide](https://developers.openai.com/api/docs/guides/tools-web-search)
+
+Run `npm run verify:responses --prefix agent-runtime` for the Runtime fixture and `node backend-go/scripts/verify-openai-responses.mjs` against the `auth-test` stack for the Chromium workflow.
+
 ## DeepSeek Web Tools
 
 For the official API, configure provider base URL `https://api.deepseek.com`, provider `webTools: deepseek`, and an enabled model with `upstreamModel: deepseek-flash` and `webTools: true`. In the management console these are **联网协议** and **支持联网**. Enable `webThinking: true` on that model to use deep thinking search. In thinking mode a question containing a URL enables URL reading for that round. Enable the protocol on a compatible provider only after verifying its support for both server tools and the streaming extensions. The user opts in separately for each turn. [DeepSeek Web Tools](https://api-docs.deepseek.com/guides/web_tools/)

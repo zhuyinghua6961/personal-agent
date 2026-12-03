@@ -311,7 +311,7 @@ func (s *Service) prepareTurn(ctx context.Context, requestID string, submission 
 			if submission.web && !item.WebTools {
 				return config, problem(422, "WEB_TOOLS_UNAVAILABLE", "当前模型未配置联网功能。")
 			}
-			if !item.Thinking.supports(submission.thinkingMode, submission.thinkingEffort, submission.web) {
+			if !item.Thinking.supports(submission.thinkingMode, submission.thinkingEffort, submission.web && item.WebToolsProtocol != "openai") {
 				return config, problem(422, "THINKING_UNAVAILABLE", "当前模型不支持本轮思考设置。")
 			}
 			return turnConfig{version, promptVersion}, nil

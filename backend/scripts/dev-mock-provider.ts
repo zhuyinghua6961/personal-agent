@@ -31,6 +31,53 @@ app.post('/context-release', (c) => {
   releaseContext?.();
   return c.body(null, 204);
 });
+
+const responsesKey = key + '-responses';
+const responsesCalls: { path: string; input: { role: string; content: unknown }[]; instructions: unknown;
+  reasoning: unknown; stream: boolean; store: unknown; tools: unknown }[] = [];
+app.get('/responses-fixture-calls', (c) => c.req.header('Authorization') === 'Bearer ' + key
+  ? c.json(responsesCalls) : c.notFound());
+
+app.get('/vendor/responses/v1/models', (c) => {
+  if (c.req.header('Authorization') !== 'Bearer ' + responsesKey) return c.body(null, 401);
+  return c.json({ data: [{ id: 'responses-chat', name: 'Responses 模拟聊天模型' }] });
+});
+
+app.post('/vendor/:variant/v1/responses', async (c) => {
+  if (!['responses', 'manual'].includes(c.req.param('variant'))) return c.notFound();
+  if (c.req.header('Authorization') !== 'Bearer ' + responsesKey) {
+    return c.json({ error: { message: 'mock private Responses diagnostics' } }, 401);
+  }
+  const { model, input, instructions, reasoning, stream, store, previous_response_id, tools } = await c.req.json();
+  if (!Array.isArray(input) || previous_response_id !== undefined || store !== false) return c.body(null, 400);
+  if (!['responses-chat', 'responses-manual'].includes(model)) return c.notFound();
+  responsesCalls.push({ path: c.req.path, input, instructions, reasoning, stream, store, tools });
+  if (responsesCalls.length > 100) responsesCalls.shift();
+  const result = (text: string) => ({
+    status: 'completed', usage: { input_tokens: 12, output_tokens: 6 },
+    output: [
+      ...(tools?.some(({ type }: { type: string }) => type === 'web_search')
+        ? [{ type: 'web_search_call', id: 'mock-search', status: 'completed', action: { type: 'search' } }] : []),
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text,
+        ...(tools && { annotations: [{ type: 'url_citation', url: 'https://example.com/responses', title: '模拟联网来源',
+          start_index: 0, end_index: 9 }] }) }] },
+    ],
+  });
+  if (!stream) return c.json(result('OK'));
+
+  const latest = input.at(-1)?.content;
+  const text = latest === 'responses second turn'
+    ? input.some(({ role, content }) => role === 'assistant' && content === 'Responses first answer') &&
+      input.some(({ role, content }) => role === 'user' && content === 'responses first turn')
+      ? 'Responses remembered both earlier messages' : 'Responses history missing'
+    : 'Responses first answer';
+  return streamSSE(c, async (sse) => {
+    const send = (type: string, fields: object) => sse.writeSSE({ event: type, data: JSON.stringify({ type, ...fields }) });
+    await send('response.output_text.delta', { delta: text });
+    await send('response.completed', { response: result(text) });
+  });
+});
+
 app.get('/healthz', (c) => c.json({ status: 'ok' }));
 app.get('/:provider/v1/models', async (c) => {
   const provider = c.req.param('provider');

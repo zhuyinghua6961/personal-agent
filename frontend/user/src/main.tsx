@@ -19,7 +19,7 @@ import { useDraftAttachments } from './useDraftAttachments';
 import '../../workspace.css';
 import './styles.css';
 
-type Model = { id: string; name: string; providerName: string; webTools?: boolean; thinking?: { protocol: string; modes: string[]; efforts?: string[]; defaultMode?: string; defaultEffort?: string } };
+type Model = { id: string; name: string; providerName: string; webTools?: boolean; webToolsProtocol?: 'openai'; thinking?: { protocol: string; modes: string[]; efforts?: string[]; defaultMode?: string; defaultEffort?: string } };
 const modeLabel: Record<string, string> = { default: '默认', enabled: '开启', disabled: '关闭' };
 const errorText = (error: unknown) => error instanceof Error ? error.message : '请求失败';
 const drawerQuery = '(max-width: 920px)';
@@ -131,7 +131,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const currentModel = models.find(({ id }) => id === modelId);
   const webAvailable = !!currentModel?.webTools;
   const currentThinking = currentModel?.thinking;
-  const thinking = !webEnabled || currentThinking?.protocol === 'deepseek' ? currentThinking : undefined;
+  const webSupportsThinking = currentModel?.webToolsProtocol === 'openai' || currentThinking?.protocol === 'deepseek';
+  const thinking = !webEnabled || webSupportsThinking ? currentThinking : undefined;
   const [thinkingMode, setThinkingMode] = useState('default');
   const [thinkingEffort, setThinkingEffort] = useState('');
   const mode = thinking?.modes.includes(thinkingMode) ? thinkingMode : 'default';
@@ -356,7 +357,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
                 aria-label="本轮联网" aria-pressed={webAvailable && webEnabled}
                 title={webAvailable ? '本轮联网' : '当前模型未配置联网'}
                 onClick={() => {
-                  if (currentThinking?.protocol !== 'deepseek') { setThinkingMode('default'); setThinkingEffort(''); }
+                  if (!webSupportsThinking) { setThinkingMode('default'); setThinkingEffort(''); }
                   setWebEnabled((enabled) => !enabled);
                 }}><Globe size={17} /></button>
               <label className="visually-hidden" htmlFor="conversation-model">模型</label>

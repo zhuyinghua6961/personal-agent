@@ -1,3 +1,4 @@
+import { safeSource } from './public-web.js';
 import { publicReasoning } from './public-reasoning.js';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { z } from 'zod';
@@ -36,13 +37,6 @@ const chunkSchema = z.object({
   choices: z.array(choiceSchema).default([]),
   usage: z.object({ prompt_tokens: z.number(), completion_tokens: z.number() }).nullish(),
 });
-
-function safeSource(source: z.infer<typeof sourceSchema>) {
-  if (source.url.length > 2048) return undefined;
-  const url = URL.parse(source.url);
-  if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password) return undefined;
-  return { url: url.href, title: source.title?.slice(0, 240) || url.hostname };
-}
 
 export function deepSeekTools(content: string, thinking: boolean, intent?: ModelStreamOptions['intent']) {
   const hasLink = /https?:\/\/[^\s]+/iu.test(content);

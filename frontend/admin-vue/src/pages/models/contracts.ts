@@ -19,16 +19,16 @@ export interface Model extends MinimumInput {
   embedding?: boolean;
   rerank?: boolean;
   asr?: boolean;
-  thinking?: { protocol: 'deepseek' | 'qwen' | 'openai'; modes: string[]; defaultMode?: string; efforts?: string[]; defaultEffort?: string };
+  thinking?: { protocol: 'deepseek' | 'qwen' | 'openai'; modes: string[]; defaultMode?: string; efforts?: string[]; defaultEffort?: string; summary?: boolean };
 }
 export interface Provider extends MinimumInput {
   id: string;
   name: string;
   baseUrl: string;
-  protocol: 'openai-compatible';
+  protocol: 'openai-compatible' | 'openai-responses';
   models: Model[];
   includeUsage?: boolean;
-  webTools?: 'deepseek';
+  webTools?: 'deepseek' | 'openai';
   enabled?: boolean;
   hasApiKey: boolean;
 }
