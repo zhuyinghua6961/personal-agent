@@ -99,7 +99,7 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
         <div className="attachment-row">
           <div className="attachment-info">
             <span title={name}>{name}</span>
-            <small className="muted">{fileSize(size)}{document && <> · <span aria-live="polite">{documentStatus[document.status]}</span></>}</small>
+            <small className="muted"><span>{fileSize(size)}</span>{document && <> · <span aria-live="polite">{documentStatus[document.status]}</span></>}</small>
           </div>
           <div className="attachment-actions">
             {messageId && <button type="button" className="icon-button" aria-label={`定位 ${name} 的来源消息`}
@@ -197,7 +197,8 @@ export function ConversationSidebar({ selected, api, messages, error, close, loc
       {selected ? <ConversationFiles key={selected} conversationId={selected} api={api} active={!hidden && tab === 'files'}
         messageRevision={messages?.flatMap(({ attachments, steps }) => [
           ...(attachments?.map(({ id }) => id) ?? []),
-          ...(steps?.filter(({ kind, status }) => kind === 'ocr' && status === 'completed').map(({ id }) => id) ?? []),
+          ...(steps?.filter(({ kind, status, errorCode }) => kind === 'ocr' &&
+            (status === 'completed' || errorCode === 'OCR_OUTPUT_TRUNCATED')).map(({ id }) => id) ?? []),
         ]).join(',')} locate={locate}
         target={documentTarget?.conversation === selected ? documentTarget : undefined} /> :
         <p className="muted">开始对话后，可在这里查看相关内容。</p>}
