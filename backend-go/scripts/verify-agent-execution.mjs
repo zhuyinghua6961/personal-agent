@@ -165,6 +165,21 @@ try {
     const retryResult = await finish({ ...retried, id: original.id });
     assert.ok(retryResult.answer.steps.some(({ kind, summary }) => kind === 'retry' && summary === original.turnId));
     assert.ok(!retryResult.answer.steps.some(({ kind }) => kind === 'ocr'));
+    const retryTrace = await json(owner, traces + '/' + retried.turnId);
+    const originalTrace = await json(owner, traces + '/' + original.turnId);
+    assert.equal(retryTrace.conversationId, original.id);
+    assert.equal(retryTrace.number, 2);
+    assert.equal(originalTrace.number, 1);
+    const tracePage = (cursor, direction = '') => traces + '?' + new URLSearchParams({
+      conversationId: original.id, cursor, limit: '1', ...(direction ? { direction } : {}),
+    });
+    const olderTracePage = await json(owner, tracePage(retryTrace.cursor));
+    assert.deepEqual(olderTracePage.items.map(({ id }) => id), [original.turnId]);
+    const newerPath = tracePage(originalTrace.cursor, 'newer');
+    const newerTracePage = await json(owner, newerPath);
+    assert.deepEqual(newerTracePage.items.map(({ id }) => id), [retried.turnId]);
+    assert.equal(newerTracePage.nextCursor, null);
+    await api(operator, user, newerPath, { status: 403 });
     assert.match(retryResult.answer.content, /source=l1-1/);
     const retrySnapshot = await detail(writer, original.id);
     assert.ok(retrySnapshot.messages.find(({ id }) => id === retried.userMessageId).attachments.some(({ id }) => id === retryFile));
