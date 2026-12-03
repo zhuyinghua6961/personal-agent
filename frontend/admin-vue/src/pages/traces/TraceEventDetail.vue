@@ -40,7 +40,9 @@ const metadata = computed(() => {
   return event.step ? [
     { label: '步骤名称', value: event.step.kind, copy: true },
     { label: '步骤 ID', value: event.step.id, copy: true },
-    { label: '供应商 ID', value: event.step.providerId, copy: true },
+    event.step.providerId === 'builtin-deepseek'
+      ? { label: '能力来源', value: 'DeepSeek 官方' }
+      : { label: '供应商 ID', value: event.step.providerId, copy: true },
     { label: '模型 ID', value: event.step.modelId, copy: true },
     { label: '开始时间', value: dateTime(event.start, true) },
     { label: '结束时间', value: dateTime(event.finish, true) },

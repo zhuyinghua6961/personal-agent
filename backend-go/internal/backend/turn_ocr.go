@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -36,9 +37,8 @@ func turnAttachments(ctx context.Context, db database, t *turn) ([]turnAttachmen
 		}, t.conversationID, t.TurnID)
 }
 
-func (e turnExecution) recognizeAttachments(ctx context.Context, storage *objectStorage, models []modelSummary, files []turnAttachment) error {
-	candidates := orderedCandidates(models, func(m modelSummary) int { return m.OCRPriority })
-	if storage == nil || len(candidates) == 0 {
+func (e turnExecution) recognizeAttachments(ctx context.Context, storage *objectStorage, files []turnAttachment) error {
+	if storage == nil {
 		return nil
 	}
 	for _, file := range files {
@@ -47,8 +47,8 @@ func (e turnExecution) recognizeAttachments(ctx context.Context, storage *object
 		}
 		isPDF := documentKind(file.name, file.mime) == "pdf"
 		if isPDF && (file.status == "ready" || file.code == string(parseNoPDFText)) {
-			if err := e.recognizePDF(ctx, storage, file, candidates); err != nil {
-				return err
+			if err := e.recognizePDF(ctx, storage, file); err != nil {
+				return ocrStageError(err)
 			}
 		} else if rasterImage(file.mime) && file.status != "ready" {
 			body, _, _, err := storage.GetObject(ctx, storage.bucket, file.key, minio.GetObjectOptions{})
@@ -72,19 +72,29 @@ func (e turnExecution) recognizeAttachments(ctx context.Context, storage *object
 				}
 				continue
 			}
-			if err := e.recognizePage(ctx, file, 0, image, candidates); err != nil {
-				return err
+			if err := e.recognizePage(ctx, file, 0, image); err != nil {
+				return ocrStageError(err)
 			}
 		}
 	}
 	return nil
 }
 
-func (e turnExecution) recognizePDF(ctx context.Context, storage *objectStorage, file turnAttachment, candidates []modelSummary) error {
+var stopOCRStage = errors.New("stop OCR stage")
+
+func ocrStageError(err error) error {
+	if errors.Is(err, stopOCRStage) {
+		return nil
+	}
+	return err
+}
+
+func (e turnExecution) recognizePDF(ctx context.Context, storage *objectStorage, file turnAttachment) error {
 	var missing []int
 	if file.pages > 0 {
 		err := e.db.QueryRow(ctx, `SELECT ARRAY(SELECT page FROM generate_series(1,$2::integer) page
           WHERE NOT EXISTS(SELECT 1 FROM attachment_document_segments s WHERE s.attachment_id=$1 AND s.page=page.page)
+          AND NOT EXISTS(SELECT 1 FROM attachment_ocr_pages o WHERE o.attachment_id=$1 AND o.page=page.page)
           ORDER BY page)`, file.id, file.pages).Scan(&missing)
 		if err != nil || len(missing) == 0 {
 			return err
@@ -137,7 +147,7 @@ func (e turnExecution) recognizePDF(ctx context.Context, storage *objectStorage,
 			}
 			continue
 		}
-		if err := e.recognizePage(ctx, file, page, []byte(data), candidates); err != nil {
+		if err := e.recognizePage(ctx, file, page, []byte(data)); err != nil {
 			return err
 		}
 	}
@@ -160,10 +170,10 @@ func (e turnExecution) ocrFailure(ctx context.Context, file turnAttachment, page
 		return nil
 	}
 	key, summary := ocrStep(file, page)
-	return recordStep(ctx, e.db, e.turn, executionStep{key: key, kind: "ocr"}, "failed", summary, code)
+	return recordStep(ctx, e.db, e.turn, executionStep{key: key, kind: "ocr", provider: builtinProvider}, "failed", summary, code)
 }
 
-func (e turnExecution) recognizePage(ctx context.Context, file turnAttachment, page int, data []byte, models []modelSummary) error {
+func (e turnExecution) recognizePage(ctx context.Context, file turnAttachment, page int, data []byte) error {
 	if len(data) == 0 || len(data) > maxOCRImage {
 		return e.ocrFailure(ctx, file, page, "OCR_IMAGE_LIMIT")
 	}
@@ -172,25 +182,60 @@ func (e turnExecution) recognizePage(ctx context.Context, file turnAttachment, p
 		return e.ocrFailure(ctx, file, page, "OCR_IMAGE_UNSUPPORTED")
 	}
 	key, summary := ocrStep(file, page)
-	_, err := e.auxiliary(ctx, "ocr", key, summary, models, func(attempt context.Context, input contextInput) (string, error) {
-		var result struct{ Text string }
-		err := e.client.postJSON(attempt, "/internal/v1/llm/ocr", e.turn.requestID, struct {
-			contextInput
-			Image     []byte `json:"image"`
-			MediaType string `json:"mediaType"`
-		}{input, data, mime}, &result)
-		if err != nil {
-			return "", err
+	step := executionStep{key: key, kind: "ocr", provider: builtinProvider}
+	if err := recordStep(ctx, e.db, e.turn, step, "running", summary, ""); err != nil {
+		return err
+	}
+	image := builtinImage{data, mime}
+	result := e.client.builtinTool(ctx, e.turn.requestID, "ocr", image)
+	// Explicit service unavailability is retryable. A disconnected or timed-out
+	// recognition may still be running upstream and is never retried automatically.
+	if result.ErrorCode == "BUILTIN_UNAVAILABLE" && ctx.Err() == nil {
+		pause(ctx, time.Second)
+		if ctx.Err() == nil {
+			result = e.client.builtinTool(ctx, e.turn.requestID, "ocr", image)
 		}
-		text := strings.TrimSpace(strings.ReplaceAll(result.Text, "\r\n", "\n"))
-		if text == "" || !utf8.ValidString(text) || strings.ContainsRune(text, 0) || len(text) > 64<<10 {
-			return "", upstreamError
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		result.ErrorCode = "BUILTIN_TIMEOUT"
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return ctx.Err()
+	}
+	if result.ErrorCode == "" {
+		if len(result.Pages) != 1 || result.Pages[0].Index != 0 {
+			result.ErrorCode = "BUILTIN_INVALID_RESPONSE"
+		} else {
+			recognized := result.Pages[0]
+			text := strings.TrimSpace(strings.ReplaceAll(recognized.Text, "\r\n", "\n"))
+			if !utf8.ValidString(text) || strings.ContainsRune(text, 0) || len(text) > 64<<10 {
+				result.ErrorCode = "BUILTIN_INVALID_RESPONSE"
+			} else {
+				if text != "" {
+					if err := e.saveOCRPage(writeCtx, file, page, text); err != nil {
+						return err
+					}
+				}
+				if recognized.FinishReason == "length" {
+					result.ErrorCode = "OCR_OUTPUT_TRUNCATED"
+				}
+			}
 		}
-		return text, nil
-	}, func(writeCtx context.Context, text string) error {
-		return e.saveOCRPage(writeCtx, file, page, text)
-	})
-	return err
+	}
+	status := "completed"
+	if result.ErrorCode != "" {
+		status = "failed"
+	}
+	if err := recordStep(writeCtx, e.db, e.turn, step, status, summary, result.ErrorCode); err != nil {
+		return err
+	}
+	if oneOf(result.ErrorCode, "BUILTIN_KEY_REQUIRED", "BUILTIN_CREDENTIAL_UNAVAILABLE", "BUILTIN_AUTH_FAILED",
+		"BUILTIN_INSUFFICIENT_BALANCE", "BUILTIN_RATE_LIMITED", "BUILTIN_UNAVAILABLE") {
+		return stopOCRStage
+	}
+	return nil
 }
 
 func (e turnExecution) saveOCRPage(ctx context.Context, file turnAttachment, page int, text string) error {
@@ -209,8 +254,12 @@ func (e turnExecution) saveOCRPage(ctx context.Context, file turnAttachment, pag
 	}
 	_, err = transaction(ctx, e.db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
 		var zero struct{}
+		active, err := lockGenerating(ctx, tx, e.turn)
+		if err != nil || !active {
+			return zero, err
+		}
 		var one int
-		err := tx.QueryRow(ctx, `SELECT 1 FROM conversation_files f JOIN conversation_turns t ON t.conversation_id=f.conversation_id
+		err = tx.QueryRow(ctx, `SELECT 1 FROM conversation_files f JOIN conversation_turns t ON t.conversation_id=f.conversation_id
             WHERE f.object_id=$1 AND t.id=$2 AND f.object_id=ANY(t.attachment_ids) FOR UPDATE OF f`, file.id, e.turn.TurnID).Scan(&one)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return zero, nil

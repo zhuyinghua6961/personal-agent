@@ -5,7 +5,7 @@ import { Agent } from 'undici';
 
 const globalUnicast = ipaddr.IPv6.parse('2000::');
 
-function isPublicAddress(address: string): boolean {
+export function isPublicAddress(address: string): boolean {
   const ip = ipaddr.process(address);
   if (ip.range() !== 'unicast') return false;
   return !(ip instanceof ipaddr.IPv6) || ip.match(globalUnicast, 3);

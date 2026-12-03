@@ -12,7 +12,7 @@ const suffix = randomUUID().slice(0, 8);
 const a = 'catalog-a-' + suffix;
 const b = 'catalog-b-' + suffix;
 const model = 'mock-chat-v1';
-const labels = ['聊天模型', 'OCR', 'Embedding', 'Rerank', '意图识别（Intent）', '语音识别（ASR）'];
+const labels = ['聊天模型', 'OCR（旧版）', 'Embedding', 'Rerank', '意图识别（Intent）', '语音识别（ASR）'];
 const browser = await chromium.launch({ executablePath: process.env.LOCAL_BROWSER_EXECUTABLE || undefined });
 const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 820 } });
 const writer = await browser.newContext({ ignoreHTTPSErrors: true });
@@ -212,7 +212,7 @@ try {
 
   await page.getByRole('button', { name: '草稿', exact: true }).click();
   await group('聊天模型').getByRole('button', { name: '从聊天模型移除 ' + a + '/' + model }).click();
-  await group('OCR').getByText('更新后的模型名', { exact: true }).waitFor();
+  await group('OCR（旧版）').getByText('更新后的模型名', { exact: true }).waitFor();
   await group('意图识别（Intent）').getByText('更新后的模型名', { exact: true }).waitFor();
   const secondDraft = (await save()).providers.find(({ id }) => id === a);
   assert.deepEqual(secondDraft.models.find(({ id }) => id === model), { ...savedModel, chatEnabled: false });

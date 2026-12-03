@@ -1,3 +1,4 @@
+import { maxOCRImage, runBuiltinTool, toolKinds } from './builtin-tools.js';
 import { z } from 'zod';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { Hono, type MiddlewareHandler } from 'hono';
@@ -23,6 +24,7 @@ export interface RuntimeOptions {
   yamlCatalog: ModelCatalog;
   outbound: OutboundPolicy;
   timeoutMs?: number;
+  resolveBuiltinKey?: (signal: AbortSignal) => Promise<string | undefined>;
   resolvePrompts?: (version: string, signal: AbortSignal) => Promise<PromptBundle>;
   resolveConfigVersion?: (versionId: string, signal: AbortSignal, modelId?: string) => Promise<unknown>;
   registerModelConfigRoutes?: (
@@ -101,6 +103,16 @@ export function createRuntimeApp(options: RuntimeOptions) {
       return errorResponse('PAYLOAD_TOO_LARGE', c.get('requestId'));
     },
   })(c, next);
+
+  const builtinImageLimit = bodyLimit({ maxSize: maxOCRImage * 4 / 3 + 1024,
+    onError: (c) => errorResponse('PAYLOAD_TOO_LARGE', c.get('requestId')) });
+  for (const kind of toolKinds) {
+    internal.post('/builtin-tools/' + kind, kind === 'ocr' ? builtinImageLimit : limit, async (c) => {
+      const input = await c.req.json().catch(() => undefined);
+      const result = await runBuiltinTool(kind, input, options.outbound, options.resolveBuiltinKey, c.req.raw.signal, timeoutMs);
+      return c.json(result, 200, { 'Cache-Control': 'no-store' });
+    });
+  }
 
   internal.post('/llm/context', limit, async (c) => {
     const id = c.get('requestId');

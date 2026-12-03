@@ -247,7 +247,8 @@ async function supervise() {
     service('mock provider', node, ['--import', 'tsx', 'scripts/dev-mock-provider.ts'], workspace('backend'));
     await health(origins.mock + '/healthz', shutdown);
     if (!target.go) await health(origins.identity + '/.well-known/openid-configuration', shutdown);
-    service('TypeScript Runtime', node, ['--import', 'tsx', 'src/index.ts'], workspace('agent-runtime'));
+    const toolFixture = profile === 'auth-test' ? ['--import', new URL('./builtin-tools-fixture.mjs', import.meta.url).href] : [];
+    service('TypeScript Runtime', node, ['--import', 'tsx', ...toolFixture, 'src/index.ts'], workspace('agent-runtime'));
     await health(origins.runtime + '/internal/v1/models', shutdown, runtimeToken);
     if (target.go) service('Go API', bin('api'), [], goRoot);
     else service('TS API', node, ['--import', 'tsx', 'src/server.ts'], workspace('backend'));

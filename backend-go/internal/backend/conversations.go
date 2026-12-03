@@ -43,9 +43,16 @@ type turn struct {
 	version                                       *string
 	promptVersion                                 string
 	preferences                                   *chatPreferences
-	webEnabled                                    bool
+	webEnabled, hasAttachments                    bool
 	thinkingMode, thinkingEffort                  string
 	retryOf                                       *string
+}
+
+func (t turn) attachmentAllowance() time.Duration {
+	if t.hasAttachments {
+		return builtinOCRLimit
+	}
+	return 0
 }
 
 func (t turn) event() object {
@@ -309,9 +316,6 @@ func (s *Service) prepareTurn(ctx context.Context, requestID string, submission 
 	}
 	for _, item := range models {
 		if item.ID == submission.model && item.chatAvailable() {
-			if submission.web && !item.WebTools {
-				return config, problem(422, "WEB_TOOLS_UNAVAILABLE", "当前模型未配置联网功能。")
-			}
 			if !item.Thinking.supports(submission.thinkingMode, submission.thinkingEffort) {
 				return config, problem(422, "THINKING_UNAVAILABLE", "当前模型不支持本轮思考设置。")
 			}
@@ -513,7 +517,7 @@ func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, 
 	if err != nil {
 		return turnIDs{}, err
 	}
-	data, _ := marshalJSON(chatInput{contextInput: contextInput{submission.model, config.modelVersion, config.promptVersion}, Preferences: personalization, Messages: []message{{"user", submission.content}}, WebEnabled: submission.web, ThinkingMode: submission.thinkingMode, ThinkingEffort: submission.thinkingEffort})
+	data, _ := marshalJSON(chatInput{contextInput: contextInput{submission.model, config.modelVersion, config.promptVersion}, Preferences: personalization, Messages: []message{{"user", submission.content}}, ThinkingMode: submission.thinkingMode, ThinkingEffort: submission.thinkingEffort})
 	if len(data) > runtimeBodyLimit {
 		return turnIDs{}, conversationTooLarge
 	}

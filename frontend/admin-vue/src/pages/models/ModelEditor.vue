@@ -57,10 +57,6 @@ function save() {
             <option value="non-system">仅计算对话消息</option>
           </select>
         </div>
-        <template v-if="provider.webTools === (responses ? 'openai' : 'deepseek')">
-          <label class="checkbox-row"><input v-model="model.webTools" type="checkbox" />支持联网</label>
-          <label v-if="!responses && model.webTools" class="checkbox-row"><input v-model="model.webThinking" type="checkbox" />联网时启用深度思考</label>
-        </template>
         <label v-if="model.upstreamModel === props.model.upstreamModel && model.reasoning?.efforts.length">
           推理强度<input :value="model.reasoning.efforts.join('、')" readonly />
         </label>

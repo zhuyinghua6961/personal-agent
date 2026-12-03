@@ -27,9 +27,9 @@ func nextTurn(ctx context.Context, tx pgx.Tx, expired bool) (*turn, error) {
 	var t turn
 	var promptVersion *string
 	err := tx.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.conversation_id,c.account_id,
-		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.web_enabled,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
+		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.web_enabled,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences,cardinality(t.attachment_ids)>0 FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
 		`+filter+" LIMIT 1 FOR UPDATE OF t SKIP LOCKED").
-		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.webEnabled, &t.thinkingMode, &t.thinkingEffort, &t.retryOf, &t.preferences)
+		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.webEnabled, &t.thinkingMode, &t.thinkingEffort, &t.retryOf, &t.preferences, &t.hasAttachments)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -67,7 +67,7 @@ func claimTurn(ctx context.Context, db *pgxpool.Pool, lease time.Duration) (clai
 		}
 		_, err = tx.Exec(ctx, `UPDATE conversation_turns SET status='generating',
 			lease_expires_at=clock_timestamp()+($2::double precision*interval '1 millisecond'),prompt_version=$3 WHERE id=$1`,
-			t.TurnID, float64(lease.Milliseconds()), t.promptVersion)
+			t.TurnID, float64((lease + t.attachmentAllowance()).Milliseconds()), t.promptVersion)
 		if err != nil {
 			return claimed, err
 		}
@@ -238,7 +238,7 @@ func readTurnStream(body io.Reader, yield func(string) error, web, reasoning fun
 }
 
 func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeClient, storage *objectStorage, t *turn) error {
-	ctx, cancel := context.WithTimeout(shutdown, client.timeout)
+	ctx, cancel := context.WithTimeout(shutdown, client.timeout+t.attachmentAllowance())
 	defer cancel()
 	type result struct {
 		text string
@@ -269,9 +269,7 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 					case <-ctx.Done():
 						return ctx.Err()
 					}
-				}, func(web object) error {
-					return persistWebEvent(ctx, db, t, web)
-				}, func(reasoning object) error {
+				}, nil, func(reasoning object) error {
 					summary := strings.ReplaceAll(textValue(reasoning["summary"]), "\x00", "")
 					if !validText(summary, 600) {
 						summary = ""
@@ -351,9 +349,6 @@ generating:
 	} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		failure = upstreamTimeout
 	}
-	if t.webEnabled && failure == upstreamError {
-		failure = problem(502, "WEB_TOOLS_FAILED", "联网请求失败。可重试或关闭联网后继续。")
-	}
 	if ok, err := flush(); err != nil || !ok {
 		return err
 	}
@@ -365,49 +360,6 @@ generating:
 			err = finishLocked(writeCtx, tx, t, failure)
 		}
 		return struct{}{}, err
-	})
-	return err
-}
-
-func persistWebEvent(ctx context.Context, db *pgxpool.Pool, t *turn, web object) error {
-	if !t.webEnabled {
-		return upstreamError
-	}
-	_, err := transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
-		var zero struct{}
-		active, err := lockGenerating(ctx, tx, t)
-		if err != nil || !active {
-			return zero, err
-		}
-		if _, err = tx.Exec(ctx, "UPDATE conversation_messages SET web=$2 WHERE id=$1", t.AssistantID, web); err != nil {
-			return zero, err
-		}
-		provider, _, _ := strings.Cut(t.modelID, "/")
-		calls, _ := web["calls"].([]any)
-		for _, raw := range calls {
-			call, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			id, action, status := textValue(call["id"]), textValue(call["action"]), textValue(call["status"])
-			if !validText(id, 200) || !oneOf(action, "search", "read_link", "open_page", "find_in_page") ||
-				!oneOf(status, "running", "completed", "failed") {
-				continue
-			}
-			kind, code := "web_fetch", ""
-			if action == "search" {
-				kind = "web_search"
-			}
-			if status == "failed" {
-				code = "WEB_TOOL_FAILED"
-			}
-			if err := writeStep(ctx, tx, t, executionStep{"web:" + id, kind, provider, t.modelID}, status, "", code); err != nil {
-				return zero, err
-			}
-		}
-		payload := t.event()
-		payload["web"] = web
-		return zero, appendEvent(ctx, tx, t.accountID, "message.web", payload)
 	})
 	return err
 }

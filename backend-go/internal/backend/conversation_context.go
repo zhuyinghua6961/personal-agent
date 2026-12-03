@@ -215,7 +215,6 @@ func (s turnSummarizer) cover(ctx context.Context, summary conversationSummary, 
 
 func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClient, t *turn, storage *objectStorage) (input chatInput, resultErr error) {
 	input.contextInput = contextInput{t.modelID, t.version, t.promptVersion}
-	input.WebEnabled = t.webEnabled
 	input.Preferences = t.preferences
 	budget, err := client.budget(ctx, t.requestID, input)
 	if err != nil {
@@ -267,7 +266,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	models, _ := client.list(modelsCtx, t.requestID, t.version)
 	cancelModels()
 	intentCtx, cancelIntent := context.WithTimeout(ctx, 20*time.Second)
-	input.Intent, err = execution.recognizeIntent(intentCtx, question.Content, len(files) > 0, models)
+	intent, err := execution.recognizeIntent(intentCtx, question.Content, len(files) > 0, models)
 	cancelIntent()
 	if err != nil {
 		return input, err
@@ -276,8 +275,8 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	if err != nil {
 		return input, err
 	}
-	ocrCtx, cancelOCR := context.WithTimeout(ctx, 35*time.Second)
-	err = execution.recognizeAttachments(ocrCtx, storage, models, files)
+	ocrCtx, cancelOCR := context.WithTimeout(ctx, builtinOCRLimit)
+	err = execution.recognizeAttachments(ocrCtx, storage, files)
 	expired := errors.Is(ocrCtx.Err(), context.DeadlineExceeded)
 	cancelOCR()
 	if err != nil && !(expired && ctx.Err() == nil) {
@@ -298,6 +297,12 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 		return input, err
 	}
 	input.Messages = current
+	if t.webEnabled {
+		if err := execution.researchWeb(ctx, budget, &input, question.Content, intent); err != nil {
+			return input, err
+		}
+	}
+	current = input.Messages
 	recent, err := readHistoryTurns(ctx, db, t.conversationID, summary.Through, position, maxModelMessages/2+1, true)
 	if err != nil {
 		return input, err

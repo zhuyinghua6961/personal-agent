@@ -84,10 +84,8 @@ type chatInput struct {
 	contextInput
 	Preferences    *chatPreferences `json:"preferences,omitempty"`
 	Messages       []message        `json:"messages"`
-	WebEnabled     bool             `json:"webEnabled,omitempty"`
 	ThinkingMode   string           `json:"thinkingMode,omitempty"`
 	ThinkingEffort string           `json:"thinkingEffort,omitempty"`
-	Intent         string           `json:"intent,omitempty"`
 }
 
 func (c *runtimeClient) call(ctx context.Context, path, id string, body any) (*http.Response, error) {
@@ -147,7 +145,11 @@ func runtimeStatus(res *http.Response) error {
 }
 
 func (c *runtimeClient) postJSON(ctx context.Context, path, id string, input, output any) error {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	return c.postJSONWithTimeout(ctx, path, id, input, output, c.timeout)
+}
+
+func (c *runtimeClient) postJSONWithTimeout(ctx context.Context, path, id string, input, output any, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	res, err := c.call(ctx, path, id, input)
 	if err == nil {
@@ -260,7 +262,11 @@ func (s *Service) llmRoutes(handle func(string, string, endpoint)) {
 				visible = append(visible, model)
 			}
 		}
-		return r.json(200, object{"models": visible})
+		configured, err := builtinCredentialStatus(r.Context(), s.db)
+		if err != nil {
+			return err
+		}
+		return r.json(200, object{"models": visible, "webAvailable": configured && s.models != nil})
 	})
 	handle("POST", "/v1/chat/stream", s.streamChat)
 }

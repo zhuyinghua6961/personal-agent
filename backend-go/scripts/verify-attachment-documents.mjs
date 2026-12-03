@@ -85,7 +85,7 @@ try {
   const answer = await askWithPDF('读取内容.pdf', pdfBytes);
   assert.equal(answer.status, 'completed', JSON.stringify(answer.error));
   assert.match(answer.content, /Harbor checkpoint/);
-  const unreadable = await askWithPDF('不可读取.pdf', await fixture('scan.pdf'));
+  const unreadable = await askWithPDF('不可读取.pdf', await fixture('encrypted.pdf'));
   assert.equal(unreadable.status, 'completed', JSON.stringify(unreadable.error));
   assert.ok(unreadable.steps.some(({ errorCode }) => errorCode === 'ATTACHMENT_CONTEXT_UNAVAILABLE'));
   const pdf = await upload(pdfName, 'application/pdf', pdfBytes);

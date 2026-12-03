@@ -1,3 +1,4 @@
+import { registerBuiltinToolFixture } from './dev-builtin-tools.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
@@ -10,6 +11,7 @@ if (process.env.NODE_ENV === 'production' || !key || !Number.isInteger(port) || 
 }
 
 const app = new Hono();
+registerBuiltinToolFixture(app, key);
 const keyFor = (provider: string) => provider === 'paired-b' ? key + '-b' : key;
 const contextCalls: unknown[] = [];
 const executionCalls: object[] = [];
@@ -127,7 +129,9 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   if ((request.model === 'deepseek-v4-pro' || String(request.model).startsWith('execution-'))) {
     const tools = request.tools?.map(({ type }: { type: string }) => type);
     const imagePart = request.messages.at(-1).content?.[0]?.image_url?.url;
-    executionCalls.push({ model: request.model, thinking: request.thinking, effort: request.reasoning_effort, tools,
+    const hasWebSources = request.messages.some(({ content }: { content: unknown }) =>
+      typeof content === 'string' && content.includes('DeepSeek fixture') && content.startsWith('External web sources'));
+    executionCalls.push({ latest, hasWebSources, model: request.model, thinking: request.thinking, effort: request.reasoning_effort, tools,
       image: typeof imagePart === 'string' && /^data:image\//.test(imagePart) });
     if (executionCalls.length > 100) executionCalls.shift();
     if (request.model === 'execution-fail' && request.stream) return c.json({ error: { message: 'mock main model failed' } }, 503);
@@ -147,7 +151,7 @@ app.post('/:provider/v1/chat/completions', async (c) => {
         return JSON.parse(content.slice(content.indexOf('\n') + 1)) as { url: string; page?: number; text: string }[];
       }).find(({ text }: { text: string }) => text.includes('Harbor OCR checkpoint'));
       const wide = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.repeat(9);
-      const texts = [
+      const texts = hasWebSources ? ['联网回答'] : [
         '## 文件性质\n\n这是一份**图稿的字号与尺寸校对预览**。\n\n## 能读到的规格\n\n',
         '- 图题 · **Figure 1 · Method overview**\n- 成品宽度 · **184.70 mm**\n- 字号规范 · **Arial 9 pt**\n\n',
         '| 规格 | 示例 | 备注 |\n| --- | --- | --- |\n| 正文参照 | 9.96 pt | ' + wide + ' |\n\n',

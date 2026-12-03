@@ -61,3 +61,9 @@ export async function api(context, origin, path, { method = 'GET', data, status 
   assert.equal(response.status(), status, path + ' ' + (response.status() === status ? '' : await response.text()));
   return response;
 }
+
+
+export const builtinPath = '/v1/admin/builtin-tools';
+export const builtinFixtureKey = 'local-mock-key-builtin';
+export const setBuiltinFixtureKey = (context, origin, apiKey = builtinFixtureKey) =>
+  api(context, origin, builtinPath + '/credential', { method: 'PUT', data: { apiKey } });
