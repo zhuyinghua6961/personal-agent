@@ -115,6 +115,10 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   const parts = [`Mock ${provider.toUpperCase()} / ${request.model}`, ' | first', ' | second', ' | third', ' | complete'];
   const latest = request.messages.at(-1).content as string;
   const system = request.messages[0]?.content;
+  if (String(request.model).startsWith('context-')) {
+    contextCalls.push(request);
+    if (contextCalls.length > 100) contextCalls.shift();
+  }
   if (provider === 'adaptive') {
     adaptiveCalls.push({ model: request.model, content: latest, stream: request.stream === true,
       effort: request.reasoning_effort, reasoning: request.reasoning, thinking: request.thinking, enableThinking: request.enable_thinking });
@@ -211,8 +215,6 @@ app.post('/:provider/v1/chat/completions', async (c) => {
     });
   }
   if (typeof request.model === 'string' && request.model.startsWith('context-')) {
-    contextCalls.push(request);
-    if (contextCalls.length > 100) contextCalls.shift();
     const question = request.messages.at(-1).content as string;
     if (question.startsWith('context-hold ')) {
       const gate = Promise.withResolvers<void>();

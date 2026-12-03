@@ -5,12 +5,21 @@ export const modelIdSegment = /^[A-Za-z0-9._-]{1,128}$/;
 export const modelId = z.string().regex(/^[A-Za-z0-9._-]{1,128}\/[A-Za-z0-9._-]{1,128}$/);
 export const configVersionId = z.string().regex(/^[A-Za-z0-9._-]{1,128}$/);
 export const promptVersion = z.string().regex(/^[0-9a-f]{64}$/);
-export const contextRequest = z.strictObject({ modelId, configVersionId: configVersionId.optional(), promptVersion });
+export const profilePreferences = z.strictObject({
+  formOfAddress: z.string().refine((name) => [...name].length <= 40 && !/[^\p{L}\p{M}\p{N} .·・'’‐‑-]/u.test(name)),
+  responseStyle: z.enum(['default', 'concise', 'professional', 'detailed', 'casual']),
+  replyLanguage: z.enum(['follow', 'zh-CN', 'en']),
+  defaultPromptVersion: promptVersion,
+});
+export type ProfilePreferences = z.infer<typeof profilePreferences>;
+const versionedModel = z.strictObject({ modelId, configVersionId: configVersionId.optional(), promptVersion });
+export const contextRequest = versionedModel.extend({ preferences: profilePreferences.optional() });
 
 export const streamRequest = z.strictObject({
   modelId,
   configVersionId: configVersionId.optional(),
   promptVersion: promptVersion.optional(),
+  preferences: profilePreferences.optional(),
   webEnabled: z.boolean().optional(),
   thinkingMode: thinkingMode.optional(),
   thinkingEffort: thinkingEffort.optional(),
@@ -19,12 +28,12 @@ export const streamRequest = z.strictObject({
     role: z.enum(['user', 'assistant']),
     content: z.string().refine((text) => text.trim().length > 0),
   })).min(1).max(50).refine((messages) => messages.at(-1)?.role === 'user'),
-});
-export const summaryRequest = contextRequest.extend({
+}).refine(({ preferences, promptVersion }) => !preferences || !!promptVersion);
+export const summaryRequest = versionedModel.extend({
   content: z.string().min(1),
   maxOutputTokens: z.number().int().positive(),
 });
-export const titleRequest = contextRequest.extend({
+export const titleRequest = versionedModel.extend({
   defaultPromptVersion: promptVersion,
   content: z.string().min(1),
 });

@@ -56,7 +56,7 @@ button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accen
 .account-form, .account-form label { display: grid; gap: 6px; }
 .account-form { gap: 15px; }
 .account-form label { font-weight: 600; }
-.account-form input { width: 100%; min-height: 44px; font-weight: 400; }
+.account-form :is(input, select) { width: 100%; min-height: 44px; font-weight: 400; }
 .account-form input[readonly] { background: var(--canvas); }
 .account-form input[aria-invalid="true"] { border-color: var(--danger-ink); }
 .account-form small { color: var(--muted); font-weight: 400; }
@@ -168,6 +168,9 @@ button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accen
   width: min(420px, calc(100% - 32px)); max-height: calc(100dvh - 32px); padding: 20px;
   color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: var(--control-radius);
 }
+.preferences-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
+.preferences-actions button { min-height: 44px; }
+.preferences-status:empty { display: none; }
 .profile-dialog::backdrop { background: var(--backdrop); }
 .profile-heading, .avatar-settings { display: flex; align-items: center; gap: 12px; }
 .profile-heading { justify-content: space-between; margin-bottom: 14px; }

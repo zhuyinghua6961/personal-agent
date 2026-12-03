@@ -42,6 +42,7 @@ type turn struct {
 	conversationID, accountID, modelID, requestID string
 	version                                       *string
 	promptVersion                                 string
+	preferences                                   *chatPreferences
 	webEnabled                                    bool
 	thinkingMode, thinkingEffort                  string
 	retryOf                                       *string
@@ -504,7 +505,15 @@ func (s *Service) enqueueTurn(r *request) error {
 }
 
 func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, submission turnSubmission, config turnConfig) (turnIDs, error) {
-	data, _ := marshalJSON(chatInput{contextInput: contextInput{submission.model, config.modelVersion, config.promptVersion}, Messages: []message{{"user", submission.content}}, WebEnabled: submission.web, ThinkingMode: submission.thinkingMode, ThinkingEffort: submission.thinkingEffort})
+	preferences, err := readProfilePreferences(ctx, tx, accountID)
+	if err != nil {
+		return turnIDs{}, err
+	}
+	personalization, err := preferences.forChat()
+	if err != nil {
+		return turnIDs{}, err
+	}
+	data, _ := marshalJSON(chatInput{contextInput: contextInput{submission.model, config.modelVersion, config.promptVersion}, Preferences: personalization, Messages: []message{{"user", submission.content}}, WebEnabled: submission.web, ThinkingMode: submission.thinkingMode, ThinkingEffort: submission.thinkingEffort})
 	if len(data) > runtimeBodyLimit {
 		return turnIDs{}, conversationTooLarge
 	}
@@ -515,9 +524,9 @@ func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, 
 	}
 	ids := turnIDs{uuid.NewString(), uuid.NewString(), uuid.NewString()}
 	if _, err := tx.Exec(ctx, `INSERT INTO conversation_turns
-		(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,prompt_version,status,web_enabled,attachment_ids,thinking_mode,thinking_effort,retry_of)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued',$10,COALESCE($11::text[]::uuid[],'{}'),$12,$13,NULLIF($14,'')::uuid)`, ids.TurnID, id, submission.key, ids.UserID, ids.AssistantID,
-		submission.model, config.modelVersion, requestID, config.promptVersion, submission.web, submission.attachments, submission.thinkingMode, submission.thinkingEffort, submission.retryOf); err != nil {
+		(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,prompt_version,status,web_enabled,attachment_ids,thinking_mode,thinking_effort,retry_of,profile_preferences)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued',$10,COALESCE($11::text[]::uuid[],'{}'),$12,$13,NULLIF($14,'')::uuid,$15)`, ids.TurnID, id, submission.key, ids.UserID, ids.AssistantID,
+		submission.model, config.modelVersion, requestID, config.promptVersion, submission.web, submission.attachments, submission.thinkingMode, submission.thinkingEffort, submission.retryOf, personalization); err != nil {
 		return turnIDs{}, err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO conversation_messages (id,conversation_id,turn_id,role,content)

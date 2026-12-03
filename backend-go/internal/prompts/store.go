@@ -63,6 +63,25 @@ func readBundle(dir fs.FS) (string, string, error) {
 			return "", "", fmt.Errorf("missing %s", name)
 		}
 	}
+	// Older releases may omit the entire group. A release that includes it must
+	// supply every option so changing an account setting cannot break a turn.
+	preferenceFiles := []string{"profile-preferences.txt", "profile-style-concise.txt",
+		"profile-style-professional.txt", "profile-style-detailed.txt", "profile-style-casual.txt",
+		"profile-language-zh-CN.txt", "profile-language-en.txt"}
+	for _, name := range preferenceFiles {
+		if bundle[name] == "" {
+			continue
+		}
+		for _, required := range preferenceFiles {
+			if bundle[required] == "" {
+				return "", "", fmt.Errorf("missing %s", required)
+			}
+		}
+		if strings.Count(bundle["profile-preferences.txt"], "{{preferences}}") != 1 {
+			return "", "", fmt.Errorf("profile-preferences.txt must contain exactly one {{preferences}} placeholder")
+		}
+		break
+	}
 	data, err := json.Marshal(bundle)
 	return fmt.Sprintf("%x", sha256.Sum256(data)), string(data), err
 }

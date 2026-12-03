@@ -80,6 +80,14 @@ VITE_ACCOUNT_SELF_SERVICE=true npm run build --prefix frontend/user
 
 `POST /v1/conversations` 接收首条消息的 `content` 和 `modelId`，要求 `Idempotency-Key`，成功时返回 HTTP 202、对话 ID 和首轮消息 ID。变更标题、置顶或归档时使用 `PATCH /v1/conversations/{id}`。迁移 `0080_conversation_history.sql` 由现有迁移器应用，已有对话默认未置顶、未归档。
 
+## 个人偏好
+
+`GET /v1/profile/preferences` 读取当前账号的 `formOfAddress`、`responseStyle` 和 `replyLanguage`。`PATCH` 只更新传入字段，称呼传空字符串即可清除。默认值依次为空字符串、`default`、`follow`。可用风格为 `default`、`concise`、`professional`、`detailed`、`casual`，可用语言为 `follow`、`zh-CN`、`en`。
+
+迁移 `0130_profile_preferences.sql` 扩展账号资料，并为每个新轮次保存提交时的偏好。旧轮次与全默认偏好省略渲染。主对话的上下文预算和模型请求共同使用生效的 `profile-*.txt` 文件。发布自定义文案时，把这些文件整组放入现有提示词目录。历史版本缺少整组文件时，Runtime 使用本轮固定的内置偏好文案版本。
+
+在已启动的 `auth-test` 环境运行 `node backend-go/scripts/verify-profile-preferences.mjs`，验证浏览器设置、跨会话同步和模拟供应商收到的主对话请求。
+
 ## 提示词和模型上下文
 
 提示词源文件位于 [internal/prompts](internal/prompts)。Go API 在接收新一轮对话时将生效的提示词版本和模型配置版本写入 PostgreSQL。同一个幂等键的重发会返回已接收的原轮次。Runtime 读取对应 Redis 版本，并将 `system.txt` 注入第一条消息。队列中升级前的旧轮次会固定到随应用内置的初始版本。
