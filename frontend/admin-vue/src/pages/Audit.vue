@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RecordTable from '../components/RecordTable.vue';
+import PageHeading from '../components/PageHeading.vue';
 import { ref, shallowRef } from 'vue';
 import { Search } from 'lucide-vue-next';
 import { dateLabel } from '../api';
@@ -74,7 +76,7 @@ function formatChange(key: string, value: unknown): string {
 
 <template>
   <section>
-    <header class="page-heading"><h1>操作日志</h1></header>
+    <PageHeading title="操作日志" />
     <div class="split-page audit-layout" :class="{ 'with-side': selected }">
       <div class="split-main">
         <form class="filters audit-filters surface" @submit.prevent="filter">
@@ -88,23 +90,23 @@ function formatChange(key: string, value: unknown): string {
           <button class="primary" type="submit"><Search :size="16" />查询</button>
         </form>
         <Feedback :error="filterError" />
-        <div class="surface audit-table-frame" :aria-busy="loading">
-          <div class="table-scroll" tabindex="0" role="region" aria-label="操作日志列表">
+        <RecordTable label="操作日志列表" :loading="loading" sticky-actions>
             <table class="audit-table">
-              <thead><tr><th>时间</th><th>操作者</th><th>操作</th><th>目标</th><th>结果</th><th>详情</th></tr></thead>
+              <thead><tr><th scope="col">时间</th><th scope="col">操作者</th><th scope="col">操作</th><th scope="col">目标</th><th scope="col">结果</th><th scope="col">详情</th></tr></thead>
               <tbody>
-                <tr v-for="item in items" :key="item.id" :class="{ selected: selected?.id === item.id }" @click="selected = item">
+                <tr v-for="item in items" :key="item.id" :class="{ selected: selected?.id === item.id }">
                   <td class="date-cell">{{ dateLabel(item.createdAt) }}</td><td>{{ item.actorId }}</td>
                   <td>{{ actions[item.action] ?? item.action }}</td><td class="audit-target" :title="item.targetId">{{ item.targetId }}</td>
                   <td><span class="badge" :class="item.result === 'success' ? 'green' : 'red'">{{ item.result === 'success' ? '成功' : '失败' }}</span></td>
-                  <td><button class="text-button link" @click.stop="selected = item">查看</button></td>
+                  <td><button class="text-button link" @click="selected = item">查看</button></td>
                 </tr>
               </tbody>
             </table>
-          </div>
-          <ListState :loading="loading" :error="error" :empty="!items.length" empty-text="没有匹配的操作日志" @retry="refresh" />
-          <Pager :number="number" :has-previous="hasPrevious" :has-next="hasNext" :loading="loading" @previous="previous" @next="next" />
-        </div>
+          <template #footer>
+            <ListState :loading="loading" :error="error" :empty="!items.length" empty-text="没有匹配的操作日志" @retry="refresh" />
+            <Pager :number="number" :has-previous="hasPrevious" :has-next="hasNext" :loading="loading" @previous="previous" @next="next" />
+          </template>
+        </RecordTable>
       </div>
       <SidePanel v-if="selected" title="操作详情" @close="selected = undefined">
         <div class="audit-detail">

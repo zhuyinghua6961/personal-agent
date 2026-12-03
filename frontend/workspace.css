@@ -1,25 +1,93 @@
 :root {
-  --workspace-font: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-  --ink: #192422;
-  --secondary: #52615d;
-  --accent: #126653;
-  --accent-hover: #0d5142;
-  --accent-soft: #e6f1ed;
+  --workspace-font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --ink: #242940;
+  --secondary: #555f76;
+  --accent: #414b93;
+  --accent-hover: #303975;
+  --accent-soft: #e7eafa;
   --paper: #fff;
-  --rail: #f3f6f5;
-  --divider: #dce4e1;
-  --control-border: #adbcb6;
-  --focus-ring: #087d72;
-  --control-radius: 6px;
+  --canvas: #f8f9fc;
+  --rail: #eef0f8;
+  --divider: #dce0ec;
+  --control-border: #afb7cc;
+  --focus-ring: #505db0;
+  --control-radius: 7px;
+  --panel-radius: 13px;
+  --danger-ink: #912e43;
+  --danger-surface: #fff1f3;
+  --success-ink: #286549;
+  --success-surface: #edf7f0;
+  --backdrop: #20274565;
+  --overlay-shadow: 0 12px 36px #222b4d25;
+  --top-height: 56px;
+  color-scheme: light;
+  accent-color: var(--accent);
+}
+
+:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+::selection { background: var(--accent-soft); color: var(--accent-hover); }
+button, a, input, select, textarea { -webkit-tap-highlight-color: #414b9329; }
+button, a { touch-action: manipulation; }
+input, textarea { caret-color: var(--accent); }
+h1, h2, h3 { text-wrap: pretty; }
+[hidden] { display: none !important; }
+
+.skip-link {
+  position: fixed;
+  inset: 8px auto auto 8px;
+  z-index: 20;
+  padding: 8px 14px;
+  border-radius: var(--control-radius);
+  background: var(--paper);
+  color: var(--accent-hover);
+  transform: translateY(calc(-100% - 12px));
+}
+.skip-link:focus { transform: none; }
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 650;
+  white-space: nowrap;
 }
 
 .workspace-mark {
   display: inline-grid;
   flex: none;
-  width: 30px;
-  height: 30px;
+  inline-size: 31px;
+  block-size: 31px;
   place-items: center;
-  border-radius: var(--control-radius);
+  border-radius: 9px 9px 9px 3px;
   color: white;
   background: var(--accent);
+}
+.workspace-mark::before {
+  content: "";
+  width: 13px;
+  height: 10px;
+  border: 1.5px solid currentColor;
+  border-radius: 3px 3px 3px 0;
+  box-shadow: 3px 4px 0 -2px currentColor;
+}
+
+.connection-dot, .state-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.connection-dot::before, .state-dot::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+@media (pointer: coarse) {
+  input, select, textarea { font-size: 16px; }
 }

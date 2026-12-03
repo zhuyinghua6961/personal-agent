@@ -51,7 +51,7 @@ export async function login(page, target, username, { entry = '/', destination =
   await page.getByRole('button', { name: '登录', exact: true }).click();
   await page.waitForURL((url) => url.origin === origins.user && url.pathname === (admin ? '/admin' + destination : destination));
   await (admin ? page.getByRole('navigation', { name: '管理后台' }) :
-    page.getByRole('button', { name: '新建对话' }).or(page.getByRole('button', { name: '会话列表' }))).waitFor();
+    page.getByRole('button', { name: '会话列表', exact: true })).waitFor();
 }
 
 export async function api(context, origin, path, { method = 'GET', data, status = 200, headers = {} } = {}) {

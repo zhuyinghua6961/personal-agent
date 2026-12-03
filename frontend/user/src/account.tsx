@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { ArrowLeft } from 'lucide-react';
 import { PasswordField } from './PasswordField';
 
 export const selfServiceEnabled = import.meta.env.VITE_ACCOUNT_SELF_SERVICE === 'true';
@@ -17,7 +18,8 @@ export function AccountForm({ purpose, finished, close }: {
   const [code, setCode] = useState('');
   const [sent, setSent] = useState(false);
   const [remaining, setRemaining] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const [action, setAction] = useState<'send' | 'save'>();
+  const busy = !!action;
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const change = purpose === 'change';
@@ -46,7 +48,8 @@ export function AccountForm({ purpose, finished, close }: {
   }, [remaining]);
 
   async function submit(send: boolean) {
-    setBusy(true);
+    if (busy) return;
+    setAction(send ? 'send' : 'save');
     setError('');
     setNotice('');
     try {
@@ -73,7 +76,7 @@ export function AccountForm({ purpose, finished, close }: {
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '操作失败，请重试。');
     } finally {
-      setBusy(false);
+      setAction(undefined);
     }
   }
 
@@ -94,23 +97,23 @@ export function AccountForm({ purpose, finished, close }: {
   return <section aria-label={titles[purpose]} className="account-section">
     <h1>{titles[purpose]}</h1>
     <form className="account-form" onSubmit={confirm}>
-      {register && <label>用户名<input autoComplete="username" value={username}
+      {register && <label>用户名<input name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} value={username}
         onChange={(event) => setUsername(event.target.value)} minLength={3} maxLength={64} required /></label>}
-      <label>{change ? '已验证邮箱' : '邮箱'}<input id="account-email" type="email" autoComplete="email" required
+      <label>{change ? '已验证邮箱' : '邮箱'}<input id="account-email" name="email" type="email" spellCheck={false} autoComplete="email" required
         value={email} maxLength={254} readOnly={change} onChange={(event) => setEmail(event.target.value)} /></label>
       <div className="account-code">
-        <label>邮箱验证码<input autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}"
+        <label>邮箱验证码<input name="code" autoComplete="one-time-code" spellCheck={false} inputMode="numeric" pattern="[0-9]{6}"
           value={code} maxLength={6} onChange={(event) => setCode(event.target.value)} required /></label>
         <button type="button" disabled={busy || remaining > 0 || !email}
           onClick={(event) => sendCode(event.currentTarget.form)}>
-          {remaining ? `重新发送（${remaining} 秒）` : sent ? '重新发送' : '发送验证码'}
+          {action === 'send' ? '正在发送…' : remaining ? `重新发送（${remaining} 秒）` : sent ? '重新发送' : '发送验证码'}
         </button>
       </div>
-      <PasswordField id="account-password" label={register ? '密码' : '新密码'} autoComplete="new-password" value={password}
+      <PasswordField id="account-password" name="password" label={register ? '密码' : '新密码'} autoComplete="new-password" value={password}
         aria-describedby="account-password-length" minLength={12} maxLength={128} required
         onChange={(event) => setPassword(event.target.value)}
         description={<small id="account-password-length">密码长度为 12–128 个字符。</small>} />
-      {register && <PasswordField ref={confirmationField} id="account-confirmation" label="确认密码" autoComplete="new-password"
+      {register && <PasswordField ref={confirmationField} id="account-confirmation" name="passwordConfirmation" label="确认密码" autoComplete="new-password"
         value={confirmation} maxLength={128} required
         onChange={(event) => setConfirmation(event.target.value)}
         onBlur={() => { if (confirmation) setShowMismatch(true); }}
@@ -119,8 +122,8 @@ export function AccountForm({ purpose, finished, close }: {
       {notice && <p role="status" className="account-notice">{notice}</p>}
       {error && <p role="alert" className="error">{error}</p>}
       <div className="account-actions">
-        <button className="primary" disabled={busy || !email}>{register ? '注册账号' : '更新密码'}</button>
-        {close ? <button type="button" onClick={close}>返回对话</button> : <a href="/?signedOut=1">返回登录</a>}
+        <button className="primary" disabled={busy || (change && !email)}>{action === 'save' ? '正在提交…' : register ? '注册账号' : '更新密码'}</button>
+        {close ? <button type="button" className="account-back" onClick={close}><ArrowLeft size={15} aria-hidden="true" />返回对话</button> : <a className="account-back" href="/?signedOut=1"><ArrowLeft size={15} aria-hidden="true" />返回登录</a>}
       </div>
     </form>
   </section>;

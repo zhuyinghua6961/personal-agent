@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import RecordTable from '../components/RecordTable.vue';
+import PageHeading from '../components/PageHeading.vue';
+import { onBeforeRouteLeave, useRoute } from 'vue-router';
 import { computed, onMounted, onUnmounted, ref, shallowReactive, shallowRef, watch } from 'vue';
 import { FlaskConical, Pencil, Plus, RefreshCw, RotateCcw, Save, Send, Settings2, Trash2 } from 'lucide-vue-next';
 import { ApiError, dateLabel, errorMessage, payload } from '../api';
@@ -15,6 +18,7 @@ import { modelKey, providerOrigin, root, type CatalogModel, type ConfigState, ty
 import { addPurpose, hasPurpose, purposes, removePurpose, type Purpose } from './models/purposes';
 
 const owner = computed(() => account.value?.role === 'owner');
+const route = useRoute();
 const tabs = { active: '当前配置', draft: '草稿', history: '发布历史' } as const;
 const view = ref<keyof typeof tabs>(owner.value ? 'draft' : 'active');
 const data = shallowRef<ConfigState>();
@@ -82,6 +86,15 @@ const renderedProviders = computed(() => view.value === 'draft' ? providers.valu
 const editable = computed(() => view.value === 'draft' && owner.value);
 const dirty = computed(() => !!data.value && (pendingKeys.value.size > 0 ||
   JSON.stringify(providers.value) !== JSON.stringify(data.value.draft.providers)));
+function confirmLeaving(event: BeforeUnloadEvent) {
+  if (dirty.value) event.preventDefault();
+}
+watch(dirty, (value) => {
+  if (value) window.addEventListener('beforeunload', confirmLeaving);
+  else window.removeEventListener('beforeunload', confirmLeaving);
+});
+onUnmounted(() => window.removeEventListener('beforeunload', confirmLeaving));
+onBeforeRouteLeave(() => !dirty.value || window.confirm('草稿有未保存的更改。要离开模型配置吗？'));
 const locked = computed(() => busy.value || loading.value || stale.value);
 const allModels = computed(() => renderedProviders.value.flatMap((provider) => provider.models.map((model) =>
   ({ provider, model, id: provider.id + '/' + model.id }))));
@@ -342,12 +355,10 @@ function shortVersion(id: string) {
 
 <template>
   <section class="models-page">
-    <header class="page-heading"><h1>模型配置</h1>
-      <div class="heading-actions">
-        <span v-if="data" class="header-version" :title="data.activeVersionId">当前版本 <strong class="mono">{{ shortVersion(data.activeVersionId) }}</strong></span>
+    <PageHeading title="模型配置">
+      <span v-if="data" class="header-version" :title="data.activeVersionId">当前版本 <strong class="mono">{{ shortVersion(data.activeVersionId) }}</strong></span>
         <button class="icon-button bordered" aria-label="刷新模型配置" title="刷新模型配置" :disabled="busy || loading || (dirty && !stale)" @click="reload"><RefreshCw :size="16" /></button>
-      </div>
-    </header>
+    </PageHeading>
     <nav class="tabs" aria-label="模型配置视图">
       <button v-for="(label, key) in tabs" :key="key" :aria-pressed="view === key" @click="view = key">{{ label }}</button>
     </nav>
@@ -356,7 +367,12 @@ function shortVersion(id: string) {
 
     <template v-if="data && view !== 'history'">
       <p v-if="view === 'active' && activeVersion" class="published-time muted">发布于 {{ dateLabel(activeVersion.publishedAt) }}</p>
-      <section class="model-panel provider-panel">
+      <nav class="purpose-index" aria-label="跳转到配置区">
+        <RouterLink :to="{ path: route.path, query: route.query, hash: '#providers' }">供应商</RouterLink>
+        <RouterLink v-for="purpose in purposes" :key="purpose.key"
+          :to="{ path: route.path, query: route.query, hash: '#heading-' + purpose.key }">{{ purpose.label }}</RouterLink>
+      </nav>
+      <section id="providers" class="model-panel provider-panel">
         <header class="section-heading"><h2>供应商</h2>
           <button v-if="editable" :disabled="locked" @click="providerEditor = {}"><Plus :size="16" />添加供应商</button>
         </header>
@@ -366,7 +382,7 @@ function shortVersion(id: string) {
               <div class="provider-identity">
                 <strong>{{ entry.name }}</strong><small v-if="entry.name !== entry.id" class="mono">{{ entry.id }}</small>
               </div>
-              <span class="status" :class="{ published: entry.enabled !== false }">{{ entry.enabled === false ? '已停用' : '已启用' }}</span>
+              <span class="status state-dot" :class="{ published: entry.enabled !== false }">{{ entry.enabled === false ? '已停用' : '已启用' }}</span>
               <span v-if="editable" class="muted" aria-live="polite">
                 {{ directoryFor(entry)?.loading ? '正在获取…' : directoryFor(entry)?.models.length ? directoryFor(entry)?.models.length + ' 个目录模型' : '' }}
               </span>
@@ -398,16 +414,16 @@ function shortVersion(id: string) {
           </div>
           <button v-if="editable" :disabled="locked || !providers.length" @click="openPicker(purpose)"><Plus :size="16" />添加模型</button>
         </header>
-        <div v-if="rows.length" class="table-scroll model-table" tabindex="0" role="region" :aria-label="purpose.label + '列表'">
+        <div v-if="rows.length" class="table-scroll model-table" :class="{ 'sticky-actions': editable }" tabindex="0" role="region" :aria-label="purpose.label + '列表'">
           <table>
-            <thead><tr><th scope="col">模型</th><th scope="col">供应商</th><th v-if="purpose.priority" scope="col">优先级</th>
-              <th scope="col">状态</th><th v-if="editable" scope="col">操作</th></tr></thead>
+            <thead><tr><th scope="col">模型</th><th scope="col">供应商</th><th scope="col" v-if="purpose.priority">优先级</th>
+              <th scope="col">状态</th><th scope="col" v-if="editable">操作</th></tr></thead>
             <tbody>
               <tr v-for="row in rows" :key="row.id">
                 <td><strong class="table-model-id">{{ row.model.name }}</strong><small class="mono">{{ row.model.upstreamModel }}</small></td>
                 <td>{{ row.provider.name }}<small v-if="row.provider.name !== row.provider.id" class="mono">{{ row.provider.id }}</small></td>
                 <td v-if="purpose.priority">{{ row.model[purpose.key] }}</td>
-                <td><span class="status" :class="{ published: row.model.enabled && row.provider.enabled !== false }">
+                <td><span class="status state-dot" :class="{ published: row.model.enabled && row.provider.enabled !== false }">
                   {{ row.provider.enabled === false ? '供应商已停用' : row.model.enabled ? '已启用' : '已停用' }}
                 </span></td>
                 <td v-if="editable">
@@ -428,20 +444,21 @@ function shortVersion(id: string) {
         </div>
         <p v-else class="group-empty muted">暂无配置</p>
       </section>
-      <footer v-if="editable" class="draft-toolbar">
-        <div class="draft-status" aria-live="polite">草稿修订 {{ data.draft.revision }}<span v-if="dirty" class="status pending">· 未保存</span></div>
-        <div class="heading-actions">
-          <button v-if="dirty" type="button" :disabled="locked" aria-label="放弃更改" title="放弃更改" @click="adopt(data)"><RotateCcw :size="15" /></button>
-          <button type="button" :disabled="locked || !dirty" :class="{ primary: dirty }" @click="saveDraft"><Save :size="15" />保存草稿</button>
-          <button type="button" :disabled="locked || dirty" class="primary" @click="open({ kind: 'publish' })"><Send :size="15" />发布配置</button>
-        </div>
-      </footer>
+      <Teleport v-if="editable" to="#admin-actions">
+        <footer class="draft-toolbar">
+          <div class="draft-status" aria-live="polite">草稿修订 {{ data.draft.revision }}<span v-if="dirty" class="status state-dot pending">未保存</span></div>
+          <div class="heading-actions">
+            <button v-if="dirty" type="button" :disabled="locked" aria-label="放弃更改" title="放弃更改" @click="adopt(data)"><RotateCcw :size="15" /></button>
+            <button type="button" :disabled="locked || !dirty" :class="{ primary: dirty }" @click="saveDraft"><Save :size="15" />保存草稿</button>
+            <button type="button" :disabled="locked || dirty" class="primary" @click="open({ kind: 'publish' })"><Send :size="15" />发布配置</button>
+          </div>
+        </footer>
+      </Teleport>
     </template>
 
-    <div v-if="data && view === 'history'" class="surface" :aria-busy="historyLoading">
-      <div class="table-scroll" tabindex="0" role="region" aria-label="模型发布历史">
+    <RecordTable v-if="data && view === 'history'" label="模型发布历史" :loading="historyLoading" :sticky-actions="owner">
         <table class="versions-table">
-          <thead><tr><th>版本</th><th>发布时间</th><th>操作者</th><th>原因</th><th v-if="owner">操作</th></tr></thead>
+          <thead><tr><th scope="col">版本</th><th scope="col">发布时间</th><th scope="col">操作者</th><th scope="col">原因</th><th scope="col" v-if="owner">操作</th></tr></thead>
           <tbody><tr v-for="entry in history" :key="entry.versionId">
             <td>
               <span class="mono" :title="entry.versionId">{{ shortVersion(entry.versionId) }}</span>
@@ -453,10 +470,11 @@ function shortVersion(id: string) {
               @click="open({ kind: 'rollback', id: entry.versionId })"><RotateCcw :size="15" />回滚</button></td>
           </tr></tbody>
         </table>
-      </div>
-      <ListState :loading="historyLoading" :error="historyError" :empty="!history.length" empty-text="暂无发布历史" @retry="refreshHistory" />
-      <Pager :number="number" :has-previous="hasPrevious" :has-next="hasNext" :loading="historyLoading" @previous="previous" @next="next" />
-    </div>
+      <template #footer>
+        <ListState :loading="historyLoading" :error="historyError" :empty="!history.length" empty-text="暂无发布历史" @retry="refreshHistory" />
+        <Pager :number="number" :has-previous="hasPrevious" :has-next="hasNext" :loading="historyLoading" @previous="previous" @next="next" />
+      </template>
+    </RecordTable>
 
     <ProviderEditor v-if="providerEditor" :providers="providers" :provider="providerEditor.provider" :editable="editable"
       :has-key="providerEditor.provider && hasKey(providerEditor.provider)"

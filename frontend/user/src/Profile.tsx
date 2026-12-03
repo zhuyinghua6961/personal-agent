@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { ChevronUp, KeyRound, LogOut, Pencil, Upload, UserRound, X } from 'lucide-react';
 import type { Api } from './conversations';
 import { selfServiceEnabled } from './account';
@@ -8,12 +8,12 @@ type Profile = { nickname: string; avatarUrl: string };
 function Avatar({ src }: { src?: string }) {
   const [failed, setFailed] = useState('');
   return <span className="avatar" aria-hidden="true">
-    {src && failed !== src ? <img src={src} alt="" onError={() => setFailed(src)} /> : <UserRound size={18} />}
+    {src && failed !== src ? <img src={src} alt="" width={54} height={54} onError={() => setFailed(src)} /> : <UserRound size={18} />}
   </span>;
 }
 
-export function AccountMenu({ api, changePassword, signOut }: {
-  api: Api; changePassword: () => void; signOut: () => Promise<void>;
+export function AccountMenu({ api, changePassword, signOut, toggleRef: toggle }: {
+  toggleRef: RefObject<HTMLButtonElement | null>; api: Api; changePassword: () => void; signOut: () => Promise<void>;
 }) {
   const [profile, setProfile] = useState<Profile>();
   const [open, setOpen] = useState(false);
@@ -23,7 +23,6 @@ export function AccountMenu({ api, changePassword, signOut }: {
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
-  const toggle = useRef<HTMLButtonElement>(null);
   const pending = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -96,6 +95,12 @@ export function AccountMenu({ api, changePassword, signOut }: {
         toggle.current?.focus();
       }
     }}>
+    {loadError && <p className="field-error" role="alert">{loadError}</p>}
+    <button ref={toggle} type="button" className="account-toggle" aria-label="账号菜单"
+      aria-controls={open ? "account-menu" : undefined} aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+      <Avatar src={profile?.avatarUrl} /><span className="account-name" title={profile?.nickname}>{profile?.nickname ?? '当前账号'}</span>
+      <ChevronUp size={16} aria-hidden="true" />
+    </button>
     {open && <div className="account-menu" id="account-menu">
       <button type="button" onClick={() => void edit()}><Pencil size={16} /> 编辑资料</button>
       {selfServiceEnabled && <button type="button" onClick={changePassword}><KeyRound size={16} /> 修改密码</button>}
@@ -103,12 +108,6 @@ export function AccountMenu({ api, changePassword, signOut }: {
         <LogOut size={16} /> 退出登录
       </button>
     </div>}
-    {loadError && <p className="field-error" role="alert">{loadError}</p>}
-    <button ref={toggle} type="button" className="account-toggle" aria-label="账号菜单"
-      aria-controls="account-menu" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-      <Avatar src={profile?.avatarUrl} /><span className="account-name" title={profile?.nickname}>{profile?.nickname ?? '当前账号'}</span>
-      <ChevronUp size={16} aria-hidden="true" />
-    </button>
     <dialog ref={dialog} className="profile-dialog" aria-labelledby="profile-title" onClose={() => toggle.current?.focus()}
       onCancel={(event) => { event.stopPropagation(); if (busy) event.preventDefault(); }}
       onKeyDown={(event) => event.stopPropagation()}>
@@ -133,7 +132,7 @@ export function AccountMenu({ api, changePassword, signOut }: {
         <small className="muted">JPEG、PNG、GIF、WebP，最大 5 MiB</small>
       </div>
       <form className="account-form" onSubmit={saveNickname}>
-        <label>昵称<input value={nickname} onChange={(event) => setNickname(event.target.value)} maxLength={64} required disabled={busy} /></label>
+        <label>昵称<input name="nickname" autoComplete="nickname" value={nickname} onChange={(event) => setNickname(event.target.value)} maxLength={64} required disabled={busy} /></label>
         {error && <p className="error" role="alert">{error}</p>}
         {notice && <p className="account-notice" role="status">{notice}</p>}
         <button className="primary" disabled={busy || !nickname.trim()}>保存昵称</button>

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Download, FileImage, FileText, Files, List, LocateFixed, PanelRightClose, RefreshCw, Trash2 } from 'lucide-react';
+import { keepDrawerFocus } from './drawerFocus';
 import type { Api, Message } from './conversations';
 import { DocumentPreview, type AttachmentDocument, type DocumentLocation } from './DocumentPreview';
 
@@ -134,7 +135,7 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
             name={name} targetedSource={source} conversation={conversationId} attachment={id} />}
         {preview === id && !source && imageTypes.has(contentType) &&
           (previewFailed ? <p className="error" role="alert">无法预览此图片。</p> :
-          <img className="attachment-preview" src={root + '/' + id + '?inline=1'} alt={name}
+          <img className="attachment-preview" src={root + '/' + id + '?inline=1'} alt={name} width={240} height={160} loading="lazy"
             onError={() => setPreviewFailed(true)} />)}
       </li>)}
     </ul>;
@@ -161,15 +162,23 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
   </>;
 }
 
-export function ConversationSidebar({ selected, api, messages, error, close, locate, hidden, documentTarget }: {
+export function ConversationSidebar({ selected, api, messages, error, close, locate, hidden, drawer, documentTarget }: {
   selected: string; api: Api; messages?: Message[]; error: string;
-  close: () => void; locate: (id: string) => void; hidden: boolean;
+  close: () => void; locate: (id: string) => void; hidden: boolean; drawer: boolean;
   documentTarget?: DocumentLocation;
 }) {
   const [tab, setTab] = useState<'files' | 'questions'>('files');
   const questions = messages?.filter(({ role }) => role === 'user');
   return <aside className="conversation-sidebar" id="conversation-sidebar" aria-label="对话侧栏" hidden={hidden}
-    onKeyDown={(event) => { if (event.key === 'Escape') close(); }}>
+    role={drawer ? 'dialog' : undefined} aria-modal={drawer && !hidden || undefined}
+    onKeyDown={(event) => {
+      if (event.key === 'Escape') close();
+      if (drawer) keepDrawerFocus(event);
+    }}>
+    <header className="conversation-sidebar-heading">
+      <h2>对话详情</h2>
+      <button type="button" className="icon-button" aria-label="收起对话侧栏" title="收起对话侧栏" onClick={close}><PanelRightClose size={18} /></button>
+    </header>
     <div className="conversation-sidebar-header">
       <div className="sidebar-tabs" role="tablist" aria-label="对话信息" onKeyDown={(event) => {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
@@ -183,7 +192,6 @@ export function ConversationSidebar({ selected, api, messages, error, close, loc
         <button id="sidebar-tab-questions" role="tab" aria-controls="sidebar-questions" aria-selected={tab === 'questions'}
           tabIndex={tab === 'questions' ? 0 : -1} onClick={() => setTab('questions')}><List size={16} /> 问题</button>
       </div>
-      <button type="button" className="icon-button" aria-label="收起对话侧栏" title="收起对话侧栏" onClick={close}><PanelRightClose size={18} /></button>
     </div>
     <div id="sidebar-files" className="sidebar-content" role="tabpanel" aria-labelledby="sidebar-tab-files" hidden={tab !== 'files'}>
       {selected ? <ConversationFiles key={selected} conversationId={selected} api={api} active={!hidden && tab === 'files'}
@@ -192,10 +200,10 @@ export function ConversationSidebar({ selected, api, messages, error, close, loc
           ...(steps?.filter(({ kind, status }) => kind === 'ocr' && status === 'completed').map(({ id }) => id) ?? []),
         ]).join(',')} locate={locate}
         target={documentTarget?.conversation === selected ? documentTarget : undefined} /> :
-        <p className="muted">请选择一个对话。</p>}
+        <p className="muted">开始对话后，可在这里查看相关内容。</p>}
     </div>
     <div id="sidebar-questions" className="sidebar-content" role="tabpanel" aria-labelledby="sidebar-tab-questions" hidden={tab !== 'questions'}>
-      {!selected ? <p className="muted">请选择一个对话。</p> : !questions ? (
+      {!selected ? <p className="muted">开始对话后，可在这里查看相关内容。</p> : !questions ? (
         error ? <p className="error" role="alert">无法加载问题列表。</p> : <p className="muted" role="status">正在加载问题…</p>
       ) : questions.length ? <ol className="question-list">
         {questions.map(({ id, content }) => <li key={id}>

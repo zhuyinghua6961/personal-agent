@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RecordTable from '../components/RecordTable.vue';
+import PageHeading from '../components/PageHeading.vue';
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { Plus, RefreshCw } from 'lucide-vue-next';
 import { ApiError, dateLabel, errorMessage, payload } from '../api';
@@ -77,9 +79,9 @@ async function update(suffix: string, method: 'POST' | 'PATCH', input: object, m
 <template>
   <section class="split-page" :class="{ 'with-side': selected }">
     <div class="split-main">
-      <header class="page-heading"><h1>站内公告</h1>
-        <button class="primary" @click="edit()"><Plus :size="16" />新建公告</button>
-      </header>
+      <PageHeading title="站内公告">
+      <button class="primary" @click="edit()"><Plus :size="16" />新建公告</button>
+    </PageHeading>
       <div class="filters">
         <select v-model="status" aria-label="公告状态">
           <option value="">全部状态</option>
@@ -88,10 +90,9 @@ async function update(suffix: string, method: 'POST' | 'PATCH', input: object, m
         <button class="icon-button bordered" type="button" aria-label="刷新列表" title="刷新列表" :disabled="loading" @click="refresh"><RefreshCw :size="16" /></button>
       </div>
       <Feedback v-if="!editor" :error="error" :notice="notice" />
-      <div class="surface" :aria-busy="loading">
-        <div class="table-scroll" tabindex="0" role="region" aria-label="公告列表">
+      <RecordTable label="公告列表" :loading="loading" sticky-actions>
           <table class="announcement-table">
-            <thead><tr><th>标题</th><th>状态</th><th>生效时间</th><th>到期时间</th><th>操作</th></tr></thead>
+            <thead><tr><th scope="col">标题</th><th scope="col">状态</th><th scope="col">生效时间</th><th scope="col">到期时间</th><th scope="col">操作</th></tr></thead>
             <tbody>
               <tr v-for="item in items" :key="item.id" :class="{ selected: selected?.id === item.id }">
                 <td><button class="text-button row-title" @click="selected = item">{{ item.title }}</button></td>
@@ -105,10 +106,11 @@ async function update(suffix: string, method: 'POST' | 'PATCH', input: object, m
               </tr>
             </tbody>
           </table>
-        </div>
-        <ListState :loading="loading" :error="listError" :empty="!items.length" empty-text="没有匹配的公告" @retry="refresh" />
-        <Pager :number="number" :has-previous="hasPrevious" :has-next="hasNext" :loading="loading" @previous="previous" @next="next" />
-      </div>
+        <template #footer>
+          <ListState :loading="loading" :error="listError" :empty="!items.length" empty-text="没有匹配的公告" @retry="refresh" />
+          <Pager :number="number" :has-previous="hasPrevious" :has-next="hasNext" :loading="loading" @previous="previous" @next="next" />
+        </template>
+      </RecordTable>
     </div>
 
     <SidePanel v-if="selected && previewStatus" title="预览" @close="selected = undefined">
