@@ -73,9 +73,13 @@ export function timeValue(raw?: string | null) {
 const dateFormat = new Intl.DateTimeFormat('sv-SE', {
   year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
 });
-export const dateTime = (raw?: string | null) => {
+const preciseDateFormat = new Intl.DateTimeFormat('sv-SE', {
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  fractionalSecondDigits: 3, hourCycle: 'h23',
+});
+export const dateTime = (raw?: string | null, precise = false) => {
   const value = timeValue(raw);
-  return value === undefined ? missing : dateFormat.format(value);
+  return value === undefined ? missing : (precise ? preciseDateFormat : dateFormat).format(value);
 };
 const numberFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
 export function durationLabel(value?: number | null) {

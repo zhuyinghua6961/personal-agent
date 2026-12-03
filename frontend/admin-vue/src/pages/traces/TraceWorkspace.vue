@@ -257,12 +257,12 @@ function summary(event: TraceEvent) {
             </button>
           </template>
         </div>
+        <template v-for="direction in directions" :key="direction">
+          <Feedback v-if="more[direction].error" class="edge-error"
+            :error="(direction === 'older' ? '更早轮次加载失败。' : '较新轮次加载失败。') + more[direction].error" />
+        </template>
       </div>
       <div ref="eventList" class="trace-event-list" role="region" aria-labelledby="trace-event-list-title" tabindex="0">
-        <div v-if="more.older.error || more.newer.error" class="round-error">
-          <Feedback :error="more.older.error" />
-          <Feedback :error="more.newer.error" />
-        </div>
         <p v-if="!shownEvents" class="event-empty">没有匹配的事件。可调整搜索或事件类型。</p>
         <template v-for="group in visibleGroups" :key="group.id">
           <section v-if="group.events.length || group.error || !filtered" class="event-group" :data-round-id="group.id" :class="{ current: group.id === activeRound }">
@@ -366,6 +366,7 @@ function summary(event: TraceEvent) {
 .event-row[aria-expanded="true"] .event-chevron { transform: rotate(90deg); }
 .edge-control { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-inline-start: auto; }
 .edge-control button { color: var(--accent-hover); }
+.edge-error { flex-basis: 100%; margin: 0; }
 .event-empty, .round-error { padding: 12px 20px; }
 .event-empty { color: var(--muted); }
 @media (max-width: 720px) {

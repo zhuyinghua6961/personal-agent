@@ -38,17 +38,17 @@ const metadata = computed(() => {
     { label: '轮次 ID', value: turn.id, copy: true },
   ];
   return event.step ? [
-    { label: '步骤名称', value: event.label },
+    { label: '步骤名称', value: event.step.kind, copy: true },
     { label: '步骤 ID', value: event.step.id, copy: true },
     { label: '供应商 ID', value: event.step.providerId, copy: true },
     { label: '模型 ID', value: event.step.modelId, copy: true },
-    { label: '开始时间', value: dateTime(event.start) },
-    { label: '结束时间', value: dateTime(event.finish) },
+    { label: '开始时间', value: dateTime(event.start, true) },
+    { label: '结束时间', value: dateTime(event.finish, true) },
     { label: '耗时', value: durationLabel(event.duration) },
     { label: '错误码', value: event.errorCode, copy: true }, ...ids,
   ] : [
     { label: '消息 ID', value: event.messageId, copy: true },
-    { label: '记录时间', value: dateTime(event.start) },
+    { label: '记录时间', value: dateTime(event.start, true) },
     ...(event.type === 'answer' && event.status === 'failed' ? [{ label: '错误码', value: event.errorCode, copy: true }] : []),
     ...ids,
   ];

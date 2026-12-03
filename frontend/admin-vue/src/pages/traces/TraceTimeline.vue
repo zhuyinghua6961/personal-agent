@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { AlertCircle, Clock3, Dot } from 'lucide-vue-next';
+import { AlertCircle, Clock3 } from 'lucide-vue-next';
 import { dateTime, durationLabel, lanes, statusLabel, timeValue, type TraceEvent } from './trace';
 
 const props = defineProps<{
@@ -86,15 +86,18 @@ const eventLabel = (event: TraceEvent) => [event.label, event.status && statusLa
         </div>
         <div v-for="lane in segment.positions" :key="lane.id" class="timeline-lane" :data-lane="lane.id">
           <div class="timeline-plot" :style="{ '--rows': lane.rows }">
-            <button v-for="bar in lane.bars" v-show="visibleEvents.has(bar.event.id)" :key="bar.event.id" type="button" class="timeline-bar"
+            <div v-for="bar in lane.bars" v-show="visibleEvents.has(bar.event.id)" :key="bar.event.id"
+              class="timeline-interval"
               :class="{ failed: bar.event.status === 'failed', running: bar.event.status === 'running', 'point-event': !bar.width }"
-              :style="{ '--start': bar.x + '%', '--extent': bar.width + '%', '--row': bar.row }"
-              :aria-label="eventLabel(bar.event)" :title="eventLabel(bar.event)"
-              :aria-current="bar.event.id === activeEvent ? 'true' : undefined" @click="$emit('event', bar.event.id)">
-              <AlertCircle v-if="bar.event.status === 'failed'" :size="13" aria-hidden="true" />
-              <Dot v-else-if="bar.width < 9" :size="16" aria-hidden="true" />
-              <span v-if="bar.width >= 22">{{ bar.event.label }}<template v-if="bar.width >= 42 && ['failed', 'running'].includes(bar.event.status ?? '')"> · {{ statusLabel(bar.event.status) }}</template></span>
-            </button>
+              :style="{ '--start': bar.x + '%', '--extent': bar.width + '%', '--row': bar.row }">
+              <button type="button" class="timeline-bar" :aria-label="eventLabel(bar.event)" :title="eventLabel(bar.event)"
+                :aria-current="bar.event.id === activeEvent ? 'true' : undefined" @click="$emit('event', bar.event.id)">
+                <AlertCircle v-if="bar.event.status === 'failed'" :size="13" aria-hidden="true" />
+                <span v-if="bar.width >= 22">
+                  {{ bar.event.label }}<template v-if="bar.width >= 42 && ['failed', 'running'].includes(bar.event.status ?? '')"> · {{ statusLabel(bar.event.status) }}</template>
+                </span>
+              </button>
+            </div>
           </div>
         </div>
         <div class="timeline-untimed">
@@ -144,20 +147,24 @@ const eventLabel = (event: TraceEvent) => [event.label, event.status && statusLa
   border-inline: 1px solid var(--divider);
   background: linear-gradient(to right, transparent calc(50% - .5px), var(--divider) 50%, transparent calc(50% + .5px));
 }
-.timeline-bar {
+.timeline-interval {
   position: absolute; inset-inline-start: var(--start); inset-block-start: calc(var(--row) * 27px + 1px);
-  justify-content: start; gap: 4px; width: max(24px, var(--extent)); height: 25px; min-height: 25px; padding: 0 5px;
-  border-color: transparent; border-radius: 4px; background: var(--lane-fill); color: var(--lane-ink); font-size: 11px;
+  width: var(--extent); height: 25px; border-radius: 4px; background: var(--lane-fill); color: var(--lane-ink);
+}
+.timeline-interval.point-event::before { content: ''; position: absolute; inset: 6px auto 6px 0; width: 2px; background: currentColor; }
+.timeline-interval.running { outline: 1px dashed currentColor; outline-offset: -1px; }
+.timeline-bar {
+  position: absolute; inset: 0 auto 0 0; justify-content: start; gap: 4px; width: max(24px, 100%);
+  height: 25px; min-height: 25px; padding: 0 5px; border-color: transparent;
+  border-radius: 4px; background: transparent; color: inherit; font-size: 11px;
 }
 .timeline-bar span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.timeline-bar.point-event { background: transparent; padding-inline: 3px; }
-.timeline-bar.point-event::before { content: ''; position: absolute; inset: 6px auto 6px 0; width: 2px; background: currentColor; }
-.timeline-bar.running { border-color: currentColor; border-style: dashed; }
-.timeline-bar:hover:enabled, .timeline-untimed button:hover:enabled { border-color: currentColor; background: var(--lane-fill); }
+.timeline-bar:hover:enabled { border-color: currentColor; background: transparent; }
+.timeline-untimed button:hover:enabled { border-color: currentColor; background: var(--lane-fill); }
 .timeline-bar[aria-current], .timeline-untimed button[aria-current] { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .timeline-untimed { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-height: 35px; padding: 4px 14px; background: var(--canvas); }
 .timeline-untimed button { min-height: 25px; padding-block: 2px; font-size: 11px; color: var(--lane-ink); background: var(--lane-fill); border-color: transparent; }
-.timeline-bar.failed, .timeline-untimed button.failed { color: var(--danger-ink); background: var(--danger-surface); }
+.timeline-interval.failed, .timeline-untimed button.failed { color: var(--danger-ink); background: var(--danger-surface); }
 @media (max-width: 720px) {
   .timeline-heading { padding-inline: 12px; }
   .timeline-scroll { grid-auto-columns: 305px; grid-template-columns: 78px; scroll-padding-inline-start: 82px; }
