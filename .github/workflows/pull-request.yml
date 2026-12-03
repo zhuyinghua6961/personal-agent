@@ -87,12 +87,14 @@ jobs:
           export TEST_DATABASE_URL
           npm run check --prefix agent-runtime
           npm run verify:local --prefix agent-runtime
+          npm run verify:responses --prefix agent-runtime
           node backend-go/scripts/verify-workspace-storage.mjs
           node backend-go/scripts/verify-attachment-documents.mjs
           node backend-go/scripts/verify-conversation-history.mjs
           node backend-go/scripts/verify-chat-workspace.mjs
           node backend-go/scripts/verify-agent-execution.mjs
           node backend-go/scripts/verify-multi-provider.mjs
+          node backend-go/scripts/verify-openai-responses.mjs
 
       - name: Show test service logs on failure
         if: failure()

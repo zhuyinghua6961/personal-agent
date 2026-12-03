@@ -7,15 +7,15 @@ import type { RuntimeOptions } from '../../app.js';
 import { modelId, modelIdSegment, errorResponse } from '../../contracts.js';
 import { listProviderModels } from './directory.js';
 import { minimumInputFields } from '../../model-budget.js';
-import { providerModelSchema } from '../../config.js';
+import { providerModelSchema, providerProtocol, webToolsProtocol } from '../../config.js';
 
 const storedProvider = z.strictObject({
   id: z.string().regex(modelIdSegment),
   name: z.string().min(1),
-  protocol: z.literal('openai-compatible'),
+  protocol: providerProtocol,
   baseUrl: z.string().min(1),
   includeUsage: z.boolean().optional(),
-  webTools: z.literal('deepseek').optional(),
+  webTools: webToolsProtocol.optional(),
   enabled: z.boolean().optional(),
   credentialRef: z.string().min(1).optional(),
   ...minimumInputFields,
@@ -129,11 +129,11 @@ export async function modelConfigRuntimeOptions(
       });
 
       internal.post('/model-config/validate', limit, async (c) => {
-        const input = z.strictObject({ baseUrl: z.string() }).safeParse(await c.req.json().catch(() => undefined));
+        const input = z.strictObject({ baseUrl: z.string(), protocol: providerProtocol }).safeParse(await c.req.json().catch(() => undefined));
         if (!input.success) return errorResponse('INVALID_REQUEST', c.get('requestId'));
         try {
-          compileCatalog({ providers: [{ id: 'validation', name: 'Validation', protocol: 'openai-compatible',
-            baseUrl: input.data.baseUrl, models: [] }] });
+          compileCatalog({ providers: [{ id: 'validation', name: 'Validation',
+            ...input.data, models: [] }] });
           return c.body(null, 204);
         } catch {
           return errorResponse('INVALID_REQUEST', c.get('requestId'));

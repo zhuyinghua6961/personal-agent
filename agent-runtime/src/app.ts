@@ -218,7 +218,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
       const thinking = model.summary.thinking;
       if ((thinkingMode && thinkingMode !== 'default' && !thinking?.modes.includes(thinkingMode)) ||
           (thinkingEffort && (thinkingMode === 'disabled' || !thinking?.efforts?.includes(thinkingEffort))) ||
-          (webEnabled && (!model.summary.webTools || (thinking && thinking.protocol !== 'deepseek' &&
+          (webEnabled && (!model.summary.webTools || (model.summary.webToolsProtocol !== 'openai' && thinking && thinking.protocol !== 'deepseek' &&
             ((thinkingMode && thinkingMode !== 'default') || thinkingEffort))))) return errorResponse('INVALID_REQUEST', requestId);
       minimum = model.budget.minimumInputTokens;
       const system = promptVersion ? (await promptsFor(promptVersion, signal))['system.txt'] : undefined;

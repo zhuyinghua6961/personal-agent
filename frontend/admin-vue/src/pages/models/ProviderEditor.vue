@@ -21,7 +21,9 @@ function save() {
     error.value = '请输入有效的 HTTP 或 HTTPS Base URL。';
     return;
   }
-  if (provider.name.trim()) emit('save', { ...provider, name: provider.name.trim(), baseUrl: provider.baseUrl.trim() }, apiKey.value);
+  const webTools = provider.webTools === (provider.protocol === 'openai-responses' ? 'openai' : 'deepseek')
+    ? provider.webTools : undefined;
+  if (provider.name.trim()) emit('save', { ...provider, webTools, name: provider.name.trim(), baseUrl: provider.baseUrl.trim() }, apiKey.value);
 }
 </script>
 
@@ -35,17 +37,19 @@ function save() {
         :data-initial-focus="!!props.provider && editable || undefined" /></label>
       <div class="stack-field">
         <label :for="formId + '-protocol'">协议</label>
-        <select :id="formId + '-protocol'" v-model="provider.protocol" :disabled="!editable">
-          <option value="openai-compatible">OpenAI Compatible</option>
+        <select :id="formId + '-protocol'" v-model="provider.protocol" :disabled="!editable" @change="provider.webTools = undefined">
+          <option value="openai-compatible">OpenAI Chat Completions</option>
+          <option value="openai-responses">OpenAI Responses</option>
         </select>
       </div>
       <label>Base URL<input v-model="provider.baseUrl" type="url" required maxlength="2048" :readonly="!editable" /></label>
       <label v-if="editable">API Key<input v-model="apiKey" type="password" autocomplete="new-password" maxlength="8192" pattern="[!-~]+"
-        :required="!props.provider" :placeholder="hasKey || pendingKey ? '输入新密钥以更新' : '输入 API Key'" /></label>
+        :required="!props.provider" :placeholder="hasKey || pendingKey ? '留空保留当前密钥' : '输入 API Key'" /></label>
       <span v-if="props.provider" class="muted">API Key · {{ pendingKey ? '待保存' : hasKey ? '已配置' : '未配置' }}</span>
-      <label v-if="props.provider">联网协议<select v-model="provider.webTools" :disabled="!editable">
+      <label v-if="props.provider || provider.protocol === 'openai-responses'">联网协议<select v-model="provider.webTools" :disabled="!editable">
         <option :value="undefined">未启用</option>
-        <option value="deepseek">DeepSeek Web Tools</option>
+        <option v-if="provider.protocol === 'openai-compatible'" value="deepseek">DeepSeek Web Tools</option>
+        <option v-else value="openai">OpenAI Web Search</option>
       </select></label>
       <label v-if="props.provider && editable" class="checkbox-row"><input type="checkbox" :checked="provider.enabled !== false"
         @change="provider.enabled = ($event.target as HTMLInputElement).checked" />启用供应商</label>

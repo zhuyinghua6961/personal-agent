@@ -165,7 +165,7 @@ func (m *modelConfig) initialize(ctx context.Context) error {
 func (m *modelConfig) validateProvider(ctx context.Context, p provider) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	res, err := m.runtime.call(ctx, "/internal/v1/model-config/validate", "", object{"baseUrl": p.BaseURL})
+	res, err := m.runtime.call(ctx, "/internal/v1/model-config/validate", "", object{"baseUrl": p.BaseURL, "protocol": p.Protocol})
 	if err != nil {
 		return configRuntimeUnavailable
 	}
@@ -592,7 +592,8 @@ func (m *modelConfig) runTest(ctx context.Context, requestID, id string, p provi
 			out := modelTest{OK: *result.OK, LatencyMS: *result.LatencyMS}
 			if !out.OK {
 				out.ErrorCode = result.ErrorCode
-				if !oneOf(out.ErrorCode, "UPSTREAM_TIMEOUT", "MODEL_CREDENTIAL_REQUIRED", "MODEL_PROVIDER_URL_REJECTED") {
+				if !oneOf(out.ErrorCode, "UPSTREAM_TIMEOUT", "MODEL_CREDENTIAL_REQUIRED", "MODEL_PROVIDER_URL_REJECTED",
+					"MODEL_CREDENTIAL_REJECTED", "MODEL_ENDPOINT_NOT_FOUND", "MODEL_UPSTREAM_RATE_LIMITED", "MODEL_RESPONSE_INCOMPLETE") {
 					out.ErrorCode = upstreamError.Code
 				}
 			}
