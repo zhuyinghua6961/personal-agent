@@ -218,6 +218,9 @@ func parseProviders(value any, fromYAML bool) ([]provider, []string, error) {
 			return nil, nil, err
 		}
 		for _, model := range models {
+			if protocol == "openai-responses" && model.OutputReserve != nil && *model.OutputReserve < 16 {
+				return nil, nil, modelInvalid
+			}
 			tokens := model.MinimumInputTokens
 			if tokens == nil {
 				tokens = minimum.MinimumInputTokens

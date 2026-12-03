@@ -24,6 +24,7 @@ export const providerModelSchema = z.strictObject({
   thinking: thinkingConfig.optional(),
   ...modelBudgetFields,
 });
+export const responsesMinimumOutput = 16;
 export const providerProtocol = z.enum(['openai-compatible', 'openai-responses']);
 export const webToolsProtocol = z.enum(['deepseek', 'openai']);
 const providerSchema = z.strictObject({
@@ -99,8 +100,11 @@ export function compileModelCatalog(input: unknown, policy: OutboundPolicy): Mod
           ...(model.ocrPriority ? { ocrPriority: model.ocrPriority } : {}),
           ...(model.intentPriority ? { intentPriority: model.intentPriority } : {}),
           ...(thinking ? { thinking } : {}) };
-        catalog.set(id, { summary, provider, upstreamModel: model.upstreamModel, budget: modelBudget(model, provider),
-          webThinking: model.webThinking });
+        const budget = modelBudget(model, provider);
+        if (responses && budget.outputReserve < responsesMinimumOutput) {
+          throw new Error('Responses models require at least 16 output tokens.');
+        }
+        catalog.set(id, { summary, provider, upstreamModel: model.upstreamModel, budget, webThinking: model.webThinking });
       }
     }
   }

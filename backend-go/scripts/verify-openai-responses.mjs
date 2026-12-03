@@ -146,7 +146,7 @@ try {
   assert.equal(calls.find(({ stream, input }) => stream && input.at(-1).content === 'responses first turn').tools, undefined);
   assert.ok(second.instructions.trim());
   assert.ok(calls.some(({ path, stream }) => path === '/vendor/manual/v1/responses' && !stream));
-  console.log('PASS Chromium Responses discovery, manual entry, stored key, model probes, publishing alongside Chat Completions, model selection two-turn chat and Web Search citations.');
+  console.log('PASS Chromium Responses discovery, manual entry, stored key, model probes, publishing alongside Chat Completions, model selection, two-turn chat and Web Search citations.');
 } finally {
   try {
     if (baseline) {

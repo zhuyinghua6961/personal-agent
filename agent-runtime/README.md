@@ -56,7 +56,7 @@ providers:
         chatEnabled: true
 ```
 
-Runtime sends the system prompt as `instructions`, replays the conversation selected by the backend in `input`, and sets `store: false`. Models that support configurable reasoning can use `thinking.protocol: openai` with the model's supported modes and efforts. Set `thinking.summary: true` to request the provider's public summary where supported. Reasoning tokens count toward the output budget, so choose an appropriate budget when assigning reasoning models to short generation tasks.
+Runtime sends the system prompt as `instructions`, replays the conversation selected by the backend in `input`, and sets `store: false`. Models that support configurable reasoning can use `thinking.protocol: openai` with the model's supported modes and efforts. Set `thinking.summary: true` to request the provider's public summary where supported. Responses requires a minimum output budget of 16 tokens. Reasoning tokens count toward the output budget, so choose an appropriate budget when assigning reasoning models to short generation tasks.
 
 For providers that support the Responses Web Search tool, set `webTools: openai` on the provider and `webTools: true` on each supported model. The user enables it for each turn. Search activity and citations are shown with the answer. [OpenAI Responses API reference](https://developers.openai.com/api/reference/resources/responses/methods/create) · [OpenAI Web Search guide](https://developers.openai.com/api/docs/guides/tools-web-search)
 

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { Hono, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import { compileModelCatalog } from './config.js';
+import { compileModelCatalog, responsesMinimumOutput } from './config.js';
 import type { ModelCatalog } from './config.js';
 import { configVersionId, contextRequest, errorResponse, streamRequest, summaryRequest, titleRequest, upstreamErrorCode } from './contracts.js';
 import type { OutboundPolicy } from './outbound.js';
@@ -129,7 +129,10 @@ export function createRuntimeApp(options: RuntimeOptions) {
       const { modelId, configVersionId: version, promptVersion, content, maxOutputTokens } = input.data;
       const model = (await catalogFor(version, signal, modelId)).get(modelId);
       if (!model) return errorResponse('MODEL_NOT_FOUND', id);
-      if (maxOutputTokens > model.budget.outputReserve) return errorResponse('INVALID_REQUEST', id);
+      if (maxOutputTokens > model.budget.outputReserve ||
+          (model.provider.protocol === 'openai-responses' && maxOutputTokens < responsesMinimumOutput)) {
+        return errorResponse('INVALID_REQUEST', id);
+      }
       const prompts = await promptsFor(promptVersion, signal);
       const summary = await generateSummary(model, options.outbound, prompts['context-summary.txt'], content,
         maxOutputTokens, signal);

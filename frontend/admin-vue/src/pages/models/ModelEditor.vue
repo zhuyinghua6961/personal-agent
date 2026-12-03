@@ -57,7 +57,7 @@ function save() {
       <label>上游模型<input v-model="model.upstreamModel" required maxlength="200" /></label>
       <template v-if="purpose.connected">
         <label>上下文窗口（token）<input v-model="model.contextWindow" type="number" min="512" max="10000000" placeholder="自动" /></label>
-        <label>预留输出（token）<input v-model="model.outputReserve" type="number" min="1" max="100000" placeholder="自动" /></label>
+        <label>预留输出（token）<input v-model="model.outputReserve" type="number" :min="responses ? 16 : 1" max="100000" placeholder="自动" /></label>
         <div class="stack-field">
           <label :for="formId + '-tokenizer'">计数方式</label>
           <select :id="formId + '-tokenizer'" v-model="model.tokenizer">

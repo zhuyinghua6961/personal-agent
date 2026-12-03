@@ -127,6 +127,7 @@ try {
   }]);
   assert(calls.every(({ body, url }) =>
     url === '/regional/api/v1/responses' && body.store === false && body.reasoning === undefined && !body.stream));
+  assert.equal((await post('/llm/summary', { ...session, content: 'transcript', maxOutputTokens: 15 })).status, 400);
 
   const messages = [
     { role: 'user', content: 'First user message' },
