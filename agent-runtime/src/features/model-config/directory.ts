@@ -1,7 +1,31 @@
 import { z } from 'zod';
+import { thinkingEffort, type ReasoningCapabilities } from '../../thinking.js';
+
+const reportedReasoning = z.object({
+  efforts: z.array(z.string()).optional(),
+  modes: z.array(z.string()).optional(),
+  summary: z.boolean().optional(),
+});
+
+function directoryReasoning(entry: { capabilities?: unknown; supported_reasoning_efforts?: unknown }): ReasoningCapabilities | undefined {
+  const capabilities = z.object({ reasoning: z.unknown().optional() }).safeParse(entry.capabilities);
+  const reasoning = capabilities.data?.reasoning;
+  if (reasoning === false) return { efforts: [] };
+  const declared = reportedReasoning.safeParse(reasoning ?? { efforts: entry.supported_reasoning_efforts }).data;
+  if (!declared || (!declared.efforts && !declared.modes && declared.summary === undefined)) return;
+  return {
+    efforts: (declared.efforts ?? []).flatMap((effort) => {
+      const parsed = thinkingEffort.safeParse(effort);
+      return parsed.success ? [parsed.data] : [];
+    }),
+    modes: declared.modes?.filter((mode) => mode === 'enabled' || mode === 'disabled'),
+    summary: declared.summary,
+  };
+}
 
 const directoryPage = z.object({
-  data: z.array(z.object({ id: z.string().trim().min(1).max(200).regex(/^[^\x00-\x1f\x7f]+$/u), name: z.unknown().optional() })),
+  data: z.array(z.object({ id: z.string().trim().min(1).max(200).regex(/^[^\x00-\x1f\x7f]+$/u), name: z.unknown().optional(),
+    capabilities: z.unknown().optional(), supported_reasoning_efforts: z.unknown().optional() })),
   has_more: z.boolean().optional(),
   last_id: z.string().min(1).max(2048).nullish(),
   next_cursor: z.string().min(1).max(2048).nullish(),
@@ -40,6 +64,7 @@ export async function listProviderModels(fetchProvider: typeof fetch, base: URL,
   let url = endpoint;
   const visited = new Set<string>();
   const models = new Map<string, string>();
+  const reasoning = new Map<string, ReasoningCapabilities>();
   const tooLarge = { errorCode: 'MODEL_DIRECTORY_LIMIT' };
   while (visited.size < 50) {
     if (visited.has(url.href)) return tooLarge;
@@ -53,7 +78,10 @@ export async function listProviderModels(fetchProvider: typeof fetch, base: URL,
     }
     const { page, errorCode } = await readPage(response);
     if (!page) return { errorCode };
-    for (const { id, name } of page.data) {
+    for (const entry of page.data) {
+      const { id, name } = entry;
+      const capabilities = directoryReasoning(entry);
+      if (capabilities) reasoning.set(id, capabilities);
       const label = typeof name === 'string' ? name.trim() : '';
       const validLabel = label.length <= 200 && /^[^\x00-\x1f\x7f]+$/u.test(label);
       if (!models.has(id) || validLabel) models.set(id, validLabel ? label : id);
@@ -77,7 +105,7 @@ export async function listProviderModels(fetchProvider: typeof fetch, base: URL,
     } else {
       if (!models.size) return { errorCode: 'MODEL_DIRECTORY_EMPTY' };
       const names = Object.fromEntries([...models].filter(([id, name]) => id !== name));
-      return { models: [...models.keys()], ...(Object.keys(names).length && { names }) };
+      return { models: [...models.keys()], ...(Object.keys(names).length && { names }), reasoning };
     }
   }
   return tooLarge;

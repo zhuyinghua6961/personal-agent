@@ -7,6 +7,7 @@ import type { RuntimeOptions } from '../../app.js';
 import { modelId, modelIdSegment, errorResponse } from '../../contracts.js';
 import { listProviderModels } from './directory.js';
 import { minimumInputFields } from '../../model-budget.js';
+import { identifyReasoning, supportsThinking, thinkingEffort } from '../../thinking.js';
 import { providerModelSchema, providerProtocol, webToolsProtocol } from '../../config.js';
 
 const storedProvider = z.strictObject({
@@ -22,7 +23,12 @@ const storedProvider = z.strictObject({
   models: z.array(providerModelSchema),
 });
 const storedVersion = z.strictObject({ versionId: z.string(), providers: z.array(storedProvider) });
-const testRequest = z.strictObject({ provider: storedProvider, modelId });
+const testRequest = z.strictObject({ provider: storedProvider, modelId, thinkingEffort: thinkingEffort.optional() });
+const capabilityRequest = storedProvider.pick({
+  id: true, baseUrl: true, protocol: true, webTools: true, credentialRef: true, enabled: true,
+}).extend({
+  models: z.array(providerModelSchema.pick({ id: true, upstreamModel: true, reasoning: true })).max(200),
+});
 const discoveryRequest = z.strictObject({
   providerId: z.string().regex(modelIdSegment),
   baseUrl: z.string().max(2048),
@@ -122,10 +128,33 @@ export async function modelConfigRuntimeOptions(
         try {
           const apiKey = input.data.apiKey ?? await resolve({ providerId, origin: url.origin }, credentialRef!, signal);
           if (!apiKey || !/^[\x21-\x7e]+$/.test(apiKey)) return c.json({ errorCode: 'MODEL_CREDENTIAL_REQUIRED' });
-          return c.json(await listProviderModels(outbound.fetchFor(baseUrl), url, apiKey, signal));
+          const directory = await listProviderModels(outbound.fetchFor(baseUrl), url, apiKey, signal);
+          if ('errorCode' in directory) return c.json(directory);
+          return c.json({ models: directory.models, names: directory.names });
         } catch {
           return c.json({ errorCode: deadline.aborted ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_ERROR' });
         }
+      });
+
+      internal.post('/model-config/capabilities', limit, async (c) => {
+        const input = capabilityRequest.safeParse(await c.req.json().catch(() => undefined));
+        if (!input.success) return errorResponse('INVALID_REQUEST', c.get('requestId'));
+        const { models, ...provider } = input.data;
+        const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(4_000)]);
+        // Manual entry works with providers that have no catalog or no catalog permission.
+        const directory = provider.enabled !== false && provider.credentialRef
+          ? await (async () => {
+            const url = outbound.validateBaseUrl(provider.baseUrl);
+            const resolved = await resolveProvider({ ...provider, name: provider.id, models: [] }, signal);
+            if (resolved) return listProviderModels(outbound.fetchFor(provider.baseUrl), url, resolved.apiKey, signal);
+          })().catch(() => undefined)
+          : undefined;
+        const reported = directory && 'reasoning' in directory ? directory.reasoning : undefined;
+        const detected = models.map((model) => {
+          const metadata = reported ? reported.get(model.upstreamModel) : model.reasoning;
+          return [model.id, identifyReasoning(provider, model.upstreamModel, metadata)];
+        });
+        return c.json(Object.fromEntries(detected), 200, { 'Cache-Control': 'no-store' });
       });
 
       internal.post('/model-config/validate', limit, async (c) => {
@@ -162,7 +191,9 @@ export async function modelConfigRuntimeOptions(
           }
           const configured = catalog.get(id);
           if (!configured) return errorResponse('MODEL_NOT_FOUND', c.get('requestId'));
-          const result = await probeModel(configured, signal);
+          const effort = input.data.thinkingEffort;
+          if (!supportsThinking(configured.reasoning, 'default', effort)) return failed('THINKING_UNAVAILABLE');
+          const result = await probeModel(configured, signal, effort);
           return c.json({ ...result, latencyMs: Math.round(performance.now() - started) }, 200, { 'Cache-Control': 'no-store' });
         } catch {
           return failed(deadline.aborted ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_ERROR');

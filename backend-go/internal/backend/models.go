@@ -152,6 +152,7 @@ func (m *modelConfig) initialize(ctx context.Context) error {
 		if err := m.validateVersion(ctx, providers); err != nil {
 			return done, err
 		}
+		m.identifyReasoning(ctx, providers, nil)
 		if _, err := tx.Exec(ctx, "INSERT INTO model_config_draft (revision, providers) VALUES (1, $1)", providers); err != nil {
 			return done, err
 		}
@@ -454,6 +455,7 @@ func (m *modelConfig) saveDraft(r *request) error {
 				}
 			}
 		}
+		m.identifyReasoning(ctx, providers, old)
 		return replaceDraft(ctx, tx, providers)
 	})
 	if err != nil {
@@ -517,11 +519,15 @@ func (m *modelConfig) credential(r *request) error {
 }
 
 func (m *modelConfig) test(r *request) error {
-	body, err := modelBody(r, "revision", "modelId")
+	body, err := modelBody(r, "revision", "modelId", "thinkingEffort")
 	if err != nil {
 		return err
 	}
 	want, id := integer(body["revision"], 1<<31-1), modelText(body["modelId"], 257)
+	effort := textValue(body["thinkingEffort"])
+	if _, supplied := body["thinkingEffort"]; supplied && !validThinkingEffort(effort) {
+		return modelInvalid
+	}
 	if want == 0 || !modelIDPattern.MatchString(id) {
 		return modelInvalid
 	}
@@ -549,7 +555,10 @@ func (m *modelConfig) test(r *request) error {
 				continue
 			}
 			p.Models = []providerModel{model}
-			out := m.runTest(ctx, r.id, id, p)
+			out := m.runTest(ctx, r.id, id, p, effort)
+			if out.ErrorCode == "THINKING_UNAVAILABLE" {
+				return problem(422, "THINKING_UNAVAILABLE", "当前模型不支持该推理强度。")
+			}
 			result := "failure"
 			changes := object{"providerId": providerID, "modelId": id, "latencyMs": out.LatencyMS}
 			if out.OK {
@@ -572,14 +581,18 @@ type modelTest struct {
 	ErrorCode string `json:"errorCode,omitempty"`
 }
 
-func (m *modelConfig) runTest(ctx context.Context, requestID, id string, p provider) modelTest {
+func (m *modelConfig) runTest(ctx context.Context, requestID, id string, p provider, effort string) modelTest {
 	if p.CredentialRef == "" {
 		return modelTest{ErrorCode: credentialRequired.Code}
 	}
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	res, err := m.runtime.call(ctx, "/internal/v1/model-config/tests", requestID, object{"modelId": id, "provider": p})
+	input := object{"modelId": id, "provider": p}
+	if effort != "" {
+		input["thinkingEffort"] = effort
+	}
+	res, err := m.runtime.call(ctx, "/internal/v1/model-config/tests", requestID, input)
 	if err == nil {
 		defer res.Body.Close()
 		var result struct {
@@ -593,7 +606,7 @@ func (m *modelConfig) runTest(ctx context.Context, requestID, id string, p provi
 			if !out.OK {
 				out.ErrorCode = result.ErrorCode
 				if !oneOf(out.ErrorCode, "UPSTREAM_TIMEOUT", "MODEL_CREDENTIAL_REQUIRED", "MODEL_PROVIDER_URL_REJECTED",
-					"MODEL_CREDENTIAL_REJECTED", "MODEL_ENDPOINT_NOT_FOUND", "MODEL_UPSTREAM_RATE_LIMITED", "MODEL_RESPONSE_INCOMPLETE") {
+					"MODEL_CREDENTIAL_REJECTED", "MODEL_ENDPOINT_NOT_FOUND", "MODEL_UPSTREAM_RATE_LIMITED", "MODEL_RESPONSE_INCOMPLETE", "THINKING_UNAVAILABLE") {
 					out.ErrorCode = upstreamError.Code
 				}
 			}
@@ -651,6 +664,9 @@ func (m *modelConfig) publish(rollback bool) endpoint {
 			}
 			if err := m.validateVersion(ctx, providers); err != nil {
 				return nil, err
+			}
+			if !rollback {
+				m.identifyReasoning(ctx, providers, nil)
 			}
 			out, err := publishModelVersion(ctx, tx, providers, r.account.ID, r.id, reason, current, rollbackOf)
 			if rollback && err == nil {

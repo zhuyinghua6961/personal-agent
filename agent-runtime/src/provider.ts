@@ -30,14 +30,15 @@ function chatCompletions(model: ConfiguredModel, policy: OutboundPolicy, streami
 }
 
 async function generateText(model: ConfiguredModel, policy: OutboundPolicy, system: string | undefined,
-  content: string | { image: string; mediaType: string }, maxOutputTokens: number, abortSignal: AbortSignal, probe = false) {
+  content: string | { image: string; mediaType: string }, maxOutputTokens: number, abortSignal: AbortSignal, probe = false, effort?: ThinkingEffort) {
+  const parameters = thinkingParameters(model, undefined, effort, false);
   if (model.provider.protocol === 'openai-responses') {
     return generateResponsesText(model, policy, system, content, maxOutputTokens, abortSignal,
-      responsesReasoning(model, undefined, undefined, false));
+      parameters.responses);
   }
   const part = typeof content === 'string' ? { type: 'text' as const, text: content } :
     { type: 'file' as const, data: { type: 'data' as const, data: content.image }, mediaType: content.mediaType };
-  const result = await chatCompletions(model, policy).doGenerate({
+  const result = await chatCompletions(model, policy, false, parameters.chat).doGenerate({
     prompt: [...(system ? [{ role: 'system' as const, content: system }] : []), { role: 'user', content: [part] }],
     maxOutputTokens,
     abortSignal,
@@ -61,16 +62,6 @@ export async function generateAuxiliary(model: ConfiguredModel, policy: Outbound
   return text.trim();
 }
 
-function responsesReasoning(model: ConfiguredModel, mode?: ThinkingMode, strength?: ThinkingEffort, summaries = true) {
-  const config = model.summary.thinking;
-  if (config?.protocol !== 'openai') return;
-  const resolved = mode === 'default' || mode === undefined ? config.defaultMode : mode;
-  const effort = resolved === 'disabled' ? 'none' : strength ?? config.defaultEffort ??
-    (resolved === 'enabled' ? config.efforts?.[0] : undefined);
-  const summary = summaries && config.summary && effort !== 'none' ? 'auto' as const : undefined;
-  if (effort || summary) return { effort, summary };
-}
-
 function probeError(error: unknown, deadline: AbortSignal) {
   const code = upstreamErrorCode(error, deadline);
   if (code !== 'UPSTREAM_ERROR' || !(error instanceof ResponsesError)) return code;
@@ -82,13 +73,13 @@ function probeError(error: unknown, deadline: AbortSignal) {
 }
 
 export function createModelProbe(policy: OutboundPolicy, timeoutMs: number) {
-  return async (model: ConfiguredModel, callerSignal: AbortSignal) => {
+  return async (model: ConfiguredModel, callerSignal: AbortSignal, effort?: ThinkingEffort) => {
     const started = Date.now();
     const deadline = AbortSignal.timeout(timeoutMs);
     const abortSignal = AbortSignal.any([callerSignal, deadline]);
     try {
-      const maxOutputTokens = model.provider.protocol === 'openai-responses' ? model.budget.outputReserve : 8;
-      await generateText(model, policy, undefined, 'Reply with OK.', maxOutputTokens, abortSignal, true);
+      const maxOutputTokens = model.provider.protocol === 'openai-responses' || effort ? model.budget.outputReserve : 8;
+      await generateText(model, policy, undefined, 'Reply with OK.', maxOutputTokens, abortSignal, true, effort);
       return { ok: true as const, latencyMs: Date.now() - started };
     } catch (error) {
       callerSignal.throwIfAborted();
@@ -126,11 +117,11 @@ export async function openModelStream(options: ModelStreamOptions) {
   const { model, policy, messages, system, requestId, callerSignal, deadline, onEnd } = options;
   const cancel = new AbortController();
   const abortSignal = AbortSignal.any([callerSignal, deadline, cancel.signal]);
-  const { thinkingMode, thinkingEffort } = options;
+  const parameters = thinkingParameters(model, options.thinkingMode, options.thinkingEffort);
   const stream = model.provider.protocol === 'openai-responses'
     ? await streamResponses(model, policy, messages, system, abortSignal, options.webEnabled === true,
-      responsesReasoning(model, thinkingMode, thinkingEffort))
-    : (await chatCompletions(model, policy, true, thinkingParameters(model.summary.thinking, thinkingMode, thinkingEffort)).doStream({
+      parameters.responses)
+    : (await chatCompletions(model, policy, true, parameters.chat).doStream({
       includeRawChunks: true,
       prompt: [
         ...(system ? [{ role: 'system' as const, content: system }] : []),

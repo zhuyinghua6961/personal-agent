@@ -123,6 +123,9 @@ try {
   await chat.getByRole('button', { name: '刷新模型目录' }).click();
   const models = chat.getByRole('combobox', { name: '模型' });
   await models.selectOption(chatId);
+  const strength = chat.getByRole('combobox', { name: '推理强度' });
+  assert.deepEqual(await strength.locator('option').evaluateAll(options => options.map(option => option.value)), ['', 'low', 'high']);
+  await strength.selectOption('low');
   const input = chat.getByRole('textbox', { name: '消息' });
   const send = chat.getByRole('button', { name: '发送', exact: true });
   const replies = chat.getByRole('log');
@@ -130,6 +133,7 @@ try {
   await send.click();
   await replies.getByText('Responses first answer', { exact: true }).waitFor();
   await chat.getByRole('button', { name: '本轮联网' }).click();
+  await strength.selectOption('');
   await input.fill('responses second turn');
   await send.click();
   await replies.getByText('Responses remembered both earlier messages', { exact: true }).waitFor();
@@ -143,7 +147,9 @@ try {
   assert.equal(second.store, false);
   assert.equal(second.reasoning, undefined);
   assert.deepEqual(second.tools, [{ type: 'web_search' }]);
-  assert.equal(calls.find(({ stream, input }) => stream && input.at(-1).content === 'responses first turn').tools, undefined);
+  const first = calls.find(({ stream, input }) => stream && input.at(-1).content === 'responses first turn');
+  assert.equal(first.tools, undefined);
+  assert.deepEqual(first.reasoning, { effort: 'low' });
   assert.ok(second.instructions.trim());
   assert.ok(calls.some(({ path, stream }) => path === '/vendor/manual/v1/responses' && !stream));
   console.log('PASS Chromium Responses discovery, manual entry, stored key, model probes, publishing alongside Chat Completions, model selection, two-turn chat and Web Search citations.');

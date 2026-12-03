@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, useId } from 'vue';
+import { reactive, ref, useId } from 'vue';
 import Modal from '../../components/Modal.vue';
 import Feedback from '../../components/Feedback.vue';
 import { stableIdPattern, type Provider, type Model } from './contracts';
@@ -9,21 +9,9 @@ import type { Purpose } from './purposes';
 const props = defineProps<{ provider: Provider; model: Model; purpose: Purpose }>();
 const emit = defineEmits<{ close: []; save: [providerId: string, model: Model] }>();
 const responses = props.provider.protocol === 'openai-responses';
-const thinking = !responses || props.model.thinking?.protocol === 'openai' ? props.model.thinking : undefined;
-const model = reactive<Model>({ ...props.model, thinking: thinking && {
-  ...thinking, modes: [...thinking.modes], efforts: thinking.efforts && [...thinking.efforts],
-} });
+const model = reactive<Model>({ ...props.model });
 const error = ref('');
 const formId = useId();
-const thinkingProtocol = computed({
-  get: () => model.thinking?.protocol ?? '',
-  set: (protocol: '' | NonNullable<Model['thinking']>['protocol']) => {
-    model.thinking = protocol ? { protocol, modes: responses ? ['enabled'] : ['enabled', 'disabled'], efforts: [] } : undefined;
-  },
-});
-const efforts = computed(() => model.thinking?.protocol === 'deepseek' ? ['high', 'max']
-  : model.thinking?.protocol === 'openai' ? ['minimal', 'low', 'medium', 'high', 'xhigh'] : []);
-const thinkingModes = [{ value: 'enabled', label: '开启' }, { value: 'disabled', label: '关闭' }];
 function save() {
   const upstreamModel = model.upstreamModel.trim();
   if (!model.name.trim() || !upstreamModel) return;
@@ -31,16 +19,8 @@ function save() {
     error.value = '此供应商已配置该上游模型。';
     return;
   }
-  const { thinking } = model;
-  if (thinking && !thinking.modes.length) {
-    error.value = '请选择至少一种支持的思考模式。';
-    return;
-  }
   const { contextWindow, outputReserve, minimumInputTokens } = model;
   emit('save', props.provider.id, { ...model, name: model.name.trim(), upstreamModel,
-    thinking: thinking && { ...thinking,
-      defaultMode: thinking.defaultMode && thinking.modes.includes(thinking.defaultMode) ? thinking.defaultMode : undefined,
-      defaultEffort: thinking.defaultEffort && thinking.efforts?.includes(thinking.defaultEffort) ? thinking.defaultEffort : undefined },
     contextWindow: typeof contextWindow === 'number' ? contextWindow : undefined,
     outputReserve: typeof outputReserve === 'number' ? outputReserve : undefined,
     minimumInputTokens: typeof minimumInputTokens === 'number' ? minimumInputTokens : undefined });
@@ -81,32 +61,9 @@ function save() {
           <label class="checkbox-row"><input v-model="model.webTools" type="checkbox" />支持联网</label>
           <label v-if="!responses && model.webTools" class="checkbox-row"><input v-model="model.webThinking" type="checkbox" />联网时启用深度思考</label>
         </template>
-        <fieldset class="stack-form">
-          <legend>每轮思考</legend>
-          <label>供应商参数协议<select v-model="thinkingProtocol">
-            <option value="">沿用模型设置</option>
-            <option v-if="!responses" value="deepseek">DeepSeek · thinking</option>
-            <option v-if="!responses" value="qwen">通义千问 · enable_thinking</option>
-            <option value="openai">{{ responses ? 'OpenAI · reasoning.effort' : 'OpenAI · reasoning_effort' }}</option>
-          </select></label>
-          <template v-if="model.thinking">
-            <label v-if="responses" class="checkbox-row"><input v-model="model.thinking.summary" type="checkbox" />请求供应商公开推理摘要</label>
-            <label v-for="item in thinkingModes" :key="item.value" class="checkbox-row">
-              <input v-model="model.thinking.modes" type="checkbox" :value="item.value" />允许用户{{ item.label }}
-            </label>
-            <label>默认思考模式<select v-model="model.thinking.defaultMode">
-              <option :value="undefined">供应商／联网默认</option>
-              <option v-for="item in thinkingModes.filter(({ value }) => model.thinking?.modes.includes(value))" :key="item.value" :value="item.value">{{ item.label }}</option>
-            </select></label>
-            <label v-for="effort in efforts" :key="effort" class="checkbox-row">
-              <input v-model="model.thinking.efforts" type="checkbox" :value="effort" />允许强度 {{ effort }}
-            </label>
-            <label v-if="model.thinking.efforts?.length">默认推理强度<select v-model="model.thinking.defaultEffort">
-              <option :value="undefined">供应商默认</option>
-              <option v-for="effort in model.thinking.efforts" :key="effort" :value="effort">{{ effort }}</option>
-            </select></label>
-          </template>
-        </fieldset>
+        <label v-if="model.upstreamModel === props.model.upstreamModel && model.reasoning?.efforts.length">
+          推理强度<input :value="model.reasoning.efforts.join('、')" readonly />
+        </label>
       </template>
       <label v-if="purpose.key === 'ocrPriority'">OCR 优先级<input v-model="model.ocrPriority" type="number" required min="1" max="1000" /></label>
       <label v-if="purpose.key === 'intentPriority'">意图识别优先级<input v-model="model.intentPriority" type="number" required min="1" max="1000" /></label>

@@ -8,6 +8,7 @@ import { configVersionId, contextRequest, errorResponse, streamRequest, summaryR
 import type { OutboundPolicy } from './outbound.js';
 import { createModelProbe, generateAuxiliary, generateSummary, openModelStream } from './provider.js';
 import type { PromptBundle } from './prompts.js';
+import { supportsThinking } from './thinking.js';
 
 export type RuntimeEnv = { Variables: { requestId: string } };
 export type RuntimeLog = {
@@ -111,7 +112,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
       const model = (await catalogFor(version, signal, modelId)).get(modelId);
       if (!model) return errorResponse('MODEL_NOT_FOUND', id);
       const prompts = await promptsFor(promptVersion, signal);
-      return c.json({ ...model.budget, upstreamModel: model.upstreamModel,
+      return c.json({ ...model.budget, upstreamModel: model.upstreamModel, thinking: model.summary.thinking,
         systemPrompt: prompts['system.txt'], summaryPrompt: prompts['context-summary.txt'] },
       200, { 'Cache-Control': 'no-store' });
     } catch (error) {
@@ -218,11 +219,9 @@ export function createRuntimeApp(options: RuntimeOptions) {
       const model = catalog.get(modelId);
       if (!model) return errorResponse('MODEL_NOT_FOUND', requestId);
       if (model.summary.chatEnabled === false) return errorResponse('MODEL_NOT_FOUND', requestId);
-      const thinking = model.summary.thinking;
-      if ((thinkingMode && thinkingMode !== 'default' && !thinking?.modes.includes(thinkingMode)) ||
-          (thinkingEffort && (thinkingMode === 'disabled' || !thinking?.efforts?.includes(thinkingEffort))) ||
-          (webEnabled && (!model.summary.webTools || (model.summary.webToolsProtocol !== 'openai' && thinking && thinking.protocol !== 'deepseek' &&
-            ((thinkingMode && thinkingMode !== 'default') || thinkingEffort))))) return errorResponse('INVALID_REQUEST', requestId);
+      if ((webEnabled && !model.summary.webTools) || !supportsThinking(model.reasoning, thinkingMode, thinkingEffort)) {
+        return errorResponse('INVALID_REQUEST', requestId);
+      }
       minimum = model.budget.minimumInputTokens;
       const system = promptVersion ? (await promptsFor(promptVersion, signal))['system.txt'] : undefined;
       const body = await openModelStream({

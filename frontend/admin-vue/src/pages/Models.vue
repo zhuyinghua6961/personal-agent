@@ -311,7 +311,9 @@ function saveDraft() {
   void perform(async () => {
     const draft = await api<Draft>(root + '/draft', payload('PUT', {
       revision: current.draft.revision,
-      providers: providers.value.map(({ hasApiKey: _, ...entry }) => entry),
+      providers: providers.value.map(({ hasApiKey: _, models, ...entry }) => ({
+        ...entry, models: models.map(({ reasoning: _, ...model }) => model),
+      })),
       credentials: Object.fromEntries([...pendingKeys.value].map(([id, entry]) => [id, entry.key])),
     }));
     adopt({ ...current, draft });

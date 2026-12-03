@@ -95,6 +95,7 @@ jobs:
           node backend-go/scripts/verify-agent-execution.mjs
           node backend-go/scripts/verify-multi-provider.mjs
           node backend-go/scripts/verify-openai-responses.mjs
+          node backend-go/scripts/verify-adaptive-reasoning.mjs
 
       - name: Show test service logs on failure
         if: failure()

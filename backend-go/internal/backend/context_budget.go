@@ -8,14 +8,15 @@ import (
 const maxModelMessages = 50
 
 type modelBudget struct {
-	ContextWindow     int    `json:"contextWindow"`
-	OutputReserve     int    `json:"outputReserve"`
-	Tokenizer         string `json:"tokenizer"`
-	MinimumInput      int    `json:"minimumInputTokens"`
-	MinimumInputScope string `json:"minimumInputScope"`
-	UpstreamModel     string `json:"upstreamModel"`
-	SystemPrompt      string `json:"systemPrompt"`
-	SummaryPrompt     string `json:"summaryPrompt"`
+	ContextWindow     int                    `json:"contextWindow"`
+	OutputReserve     int                    `json:"outputReserve"`
+	Tokenizer         string                 `json:"tokenizer"`
+	MinimumInput      int                    `json:"minimumInputTokens"`
+	MinimumInputScope string                 `json:"minimumInputScope"`
+	UpstreamModel     string                 `json:"upstreamModel"`
+	SystemPrompt      string                 `json:"systemPrompt"`
+	SummaryPrompt     string                 `json:"summaryPrompt"`
+	Thinking          *reasoningCapabilities `json:"thinking,omitempty"`
 	codec             tokenizer.Codec
 }
 

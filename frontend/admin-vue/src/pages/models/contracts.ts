@@ -19,7 +19,7 @@ export interface Model extends MinimumInput {
   embedding?: boolean;
   rerank?: boolean;
   asr?: boolean;
-  thinking?: { protocol: 'deepseek' | 'qwen' | 'openai'; modes: string[]; defaultMode?: string; efforts?: string[]; defaultEffort?: string; summary?: boolean };
+  reasoning?: { efforts: string[] };
 }
 export interface Provider extends MinimumInput {
   id: string;
