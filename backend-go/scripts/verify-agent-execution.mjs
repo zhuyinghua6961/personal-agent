@@ -69,13 +69,26 @@ try {
     assert.fail('Turn did not finish');
   }
   const log = async () => (await fetch(mock + '/execution-calls', { headers: { Authorization: 'Bearer local-mock-key' } })).json();
+  const setCatalogMode = async (mode) => {
+    const response = await fetch(mock + '/catalog-fixture-mode', {
+      method: 'PUT', headers: { Authorization: 'Bearer local-mock-key', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode }),
+    });
+    assert.equal(response.status, 204);
+  };
   try {
+    await setCatalogMode('execution');
     await publish(config(true, true));
     const options = page.getByRole('combobox', { name: '模型' });
     await page.getByRole('button', { name: '刷新模型目录' }).click();
     await options.selectOption('mock-a/execution');
-    await page.getByRole('combobox', { name: '本轮思考' }).selectOption('enabled');
-    await page.getByRole('combobox', { name: '推理强度' }).selectOption('max');
+    const mode = page.getByRole('combobox', { name: '本轮思考' });
+    const strength = page.getByRole('combobox', { name: '推理强度' });
+    const none = strength.locator('option[value="none"]');
+    assert.equal(await none.count(), 1);
+    await mode.selectOption('enabled');
+    assert.equal(await none.count(), 0, 'Explicitly enabling thinking should hide the none effort');
+    await strength.selectOption('max');
     await options.selectOption('mock-b/chat');
     assert.equal(await page.getByRole('combobox', { name: '本轮思考' }).count(), 0);
     await options.selectOption('mock-a/execution');
@@ -205,6 +218,7 @@ try {
     await api(writer, user, conversations + '/' + turn.id + '/files/' + file + '/document/segments/p1-1', { status: 404 });
     console.log('Passed desktop/mobile Markdown streaming, attachment visibility and deletion, OCR page citations, thinking parameters, auxiliary fallback, trace recovery and permissions.');
   } finally {
+    await setCatalogMode('full');
     if (activeVersionId !== baseline.activeVersionId) {
       await json(owner, root + '/rollback', { method: 'POST', status: 201,
         data: { targetVersionId: baseline.activeVersionId, expectedActiveVersionId: activeVersionId, reason: 'Restore agent execution fixture' } });

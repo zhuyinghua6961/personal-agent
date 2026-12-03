@@ -1,0 +1,55 @@
+#!/bin/sh
+set -eu
+
+deploy_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+fixture=$(mktemp -d)
+network="personal-agent-gateway-test-$$"
+container="personal-agent-gateway-test-$$"
+cleanup() {
+    if docker container inspect "$container" >/dev/null 2>&1; then
+        docker container rm -f "$container" >/dev/null
+    fi
+    if docker network inspect "$network" >/dev/null 2>&1; then
+        docker network rm "$network" >/dev/null
+    fi
+    rm -r "$fixture"
+}
+trap cleanup EXIT
+
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+    -keyout "$fixture/internal-key.pem" -out "$fixture/internal-fullchain.pem" 2>/dev/null
+cp "$fixture/internal-key.pem" "$fixture/public-key.pem"
+cp "$fixture/internal-fullchain.pem" "$fixture/public-fullchain.pem"
+cat > "$fixture/runtime.conf" <<'NGINX'
+server {
+    listen 3001;
+    location = /internal/v1/model-config/capabilities { return 204; }
+    location / { return 404; }
+}
+NGINX
+
+docker network create "$network" >/dev/null
+docker run -d --name "$container" --network "$network" --network-alias runtime \
+    -e PUBLIC_USER_HOST=localhost -e 'NGINX_ENVSUBST_FILTER=^PUBLIC_USER_HOST$' \
+    -v "$deploy_dir/nginx/personal-agent.conf.template:/etc/nginx/templates/default.conf.template:ro" \
+    -v "$deploy_dir/nginx:/etc/nginx/snippets:ro" \
+    -v "$fixture:/etc/nginx/tls:ro" \
+    -v "$fixture/runtime.conf:/etc/nginx/conf.d/runtime.conf:ro" \
+    -p 127.0.0.1::8443 -p 127.0.0.1::443 nginx:1.28-alpine >/dev/null
+
+internal=$(docker port "$container" 8443/tcp)
+public=$(docker port "$container" 443/tcp)
+route=/internal/v1/model-config/capabilities
+status() {
+    curl --noproxy '*' -ksS --max-time 3 -H 'Host: localhost' -d '{}' -o /dev/null -w '%{http_code}' "https://$1$route"
+}
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    internal_status=$(status "$internal" 2>/dev/null) && [ "$internal_status" = 204 ] && break
+    sleep 1
+done
+if [ "$internal_status" != 204 ] || [ "$(status "$public")" != 404 ]; then
+    docker logs "$container"
+    printf 'Internal capabilities route returned %s, expected 204 and public 404\n' "$internal_status" >&2
+    exit 1
+fi
+printf '%s\n' 'PASS capabilities route is forwarded internally and returns 404 publicly'

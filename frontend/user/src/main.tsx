@@ -134,8 +134,9 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [thinkingMode, setThinkingMode] = useState('default');
   const [thinkingEffort, setThinkingEffort] = useState('');
   const mode = thinking?.modes?.includes(thinkingMode) ? thinkingMode : 'default';
-  const strengthAvailable = !!thinking?.efforts?.length && mode !== 'disabled';
-  const effort = strengthAvailable && thinking?.efforts.includes(thinkingEffort) ? thinkingEffort : '';
+  const availableEfforts = mode === 'disabled' ? [] :
+    (thinking?.efforts ?? []).filter((value) => mode !== 'enabled' || value !== 'none');
+  const effort = availableEfforts.includes(thinkingEffort) ? thinkingEffort : '';
   const drafts = useDraftAttachments(api);
   const widths = useSidebarWidths();
   const [prompt, setPrompt] = useState('');
@@ -371,9 +372,9 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
                 <option value="default">思考 · 默认</option>
                 {thinking.modes.map((value) => <option key={value} value={value}>思考 · {modeLabel[value]}</option>)}
               </select>}
-              {strengthAvailable && <select aria-label="推理强度" value={effort} disabled={sending} onChange={(event) => setThinkingEffort(event.target.value)}>
+              {availableEfforts.length > 0 && <select aria-label="推理强度" value={effort} disabled={sending} onChange={(event) => setThinkingEffort(event.target.value)}>
                 <option value="">强度 · 默认</option>
-                {thinking?.efforts.map((value) => <option key={value} value={value}>强度 · {value}</option>)}
+                {availableEfforts.map((value) => <option key={value} value={value}>强度 · {value}</option>)}
               </select>}
               <button className="icon-button" type="button" aria-label="刷新模型目录" title="刷新模型目录"
                 onClick={() => void refreshModels().then(() => setFailure('')).catch((error) => setFailure(errorText(error)))}>

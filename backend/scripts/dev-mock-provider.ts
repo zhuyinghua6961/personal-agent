@@ -23,7 +23,7 @@ let catalogMode = 'full';
 app.put('/catalog-fixture-mode', async (c) => {
   if (c.req.header('Authorization') !== 'Bearer ' + key) return c.notFound();
   const { mode } = await c.req.json();
-  if (!['full', 'trimmed', 'unavailable'].includes(mode)) return c.body(null, 400);
+  if (!['full', 'trimmed', 'unavailable', 'execution'].includes(mode)) return c.body(null, 400);
   catalogMode = mode;
   return c.body(null, 204);
 });
@@ -90,12 +90,16 @@ app.get('/:provider/v1/models', async (c) => {
   if (provider === 'slow') await delay(12_000);
   const models = provider === 'long' ? Array.from({ length: 120 }, (_, i) => 'mock-catalog-' + (i + 1))
     : provider === 'empty' ? [] : provider === 'a' && catalogMode === 'trimmed' ? ['mock-chat-v2']
-      : ['mock-chat-v1', 'mock-chat-v2', 'mock-family/chat-v3'];
+      : ['mock-chat-v1', 'mock-chat-v2', 'mock-family/chat-v3',
+        ...(provider === 'a' && catalogMode === 'execution' ? ['deepseek-v4-pro'] : [])];
   const cursor = c.req.query('after');
   const offset = cursor ? models.indexOf(cursor) + 1 : 0;
   const page = models.slice(offset, offset + (provider === 'long' ? 20 : 2));
   return c.json({ object: 'list', data: page.map(id => ({ id,
     ...(id === 'mock-chat-v1' && { name: '共享聊天模型' }),
+    ...(provider === 'a' && id === 'deepseek-v4-pro' && {
+      capabilities: { reasoning: { efforts: ['none', 'high', 'max'], modes: ['enabled', 'disabled'] } },
+    }),
     ...(provider === 'adaptive' && id === 'mock-chat-v1' && { supported_reasoning_efforts: ['low', 'medium'] }),
     ...(provider === 'adaptive' && id === 'mock-chat-v2' && { capabilities: { reasoning: { efforts: ['medium', 'high'] } } }) })), has_more: offset + page.length < models.length,
     last_id: page.at(-1) });
