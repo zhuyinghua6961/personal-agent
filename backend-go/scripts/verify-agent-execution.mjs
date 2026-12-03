@@ -107,6 +107,7 @@ try {
     assert.equal(segment.segment.page, 1);
     assert.match(segment.segment.text, /Harbor OCR checkpoint/);
     const answerNode = mobile.locator('.assistant');
+    await answerNode.getByRole('link', { name: 'OCR 来源 1', exact: true }).waitFor();
     assert.equal(await answerNode.locator('h2').count(), 2);
     assert.equal(await answerNode.locator('strong').count(), 4);
     assert.equal(await answerNode.locator('ul li').count(), 3);
@@ -114,7 +115,15 @@ try {
     assert.equal(await answerNode.getByRole('link', { name: '无效协议' }).count(), 0);
     assert.equal(await answerNode.getByText('hidden-script').count(), 0);
     for (const sel of ['.markdown-scroll', 'pre']) {
-      assert.ok(await answerNode.locator(sel).evaluate((el) => el.scrollWidth > el.clientWidth && el.getBoundingClientRect().right <= innerWidth));
+      const scroller = answerNode.locator(sel);
+      await scroller.scrollIntoViewIfNeeded();
+      const bounds = await scroller.evaluate((el) => ({
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+        right: el.getBoundingClientRect().right,
+        viewport: innerWidth,
+      }));
+      assert.ok(bounds.scrollWidth > bounds.clientWidth && bounds.right <= bounds.viewport, sel + ' ' + JSON.stringify(bounds));
     }
     assert.equal(await mobile.getByRole('link', { name: '扫描件验收.pdf' }).count(), 1);
     await answerNode.getByText('执行过程', { exact: true }).click();
