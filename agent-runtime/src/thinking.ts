@@ -37,6 +37,9 @@ function modelRule(provider: Provider, id: string): ReasoningCapabilities {
   } else if (format === 'qwen') {
     // The verified DashScope compatible request uses enable_thinking.
     if (id === 'qwen-plus') return { efforts: [], modes };
+  } else if (format === 'chat-completions' && new URL(provider.baseUrl).origin === 'https://api.lucoo.net' &&
+    id === 'deepseek-v4.1-flash') {
+    return { efforts: ['low', 'high', 'max'] };
   } else if (new URL(provider.baseUrl).hostname === 'api.openai.com') {
     if (/^gpt-5(?:-mini|-nano)?(?:-2025-08-07)?$/.test(id)) return { efforts: ['minimal', ...standard] };
     if (/^gpt-5\.1(?:-2025-11-13)?$/.test(id)) return { efforts: ['none', ...standard] };

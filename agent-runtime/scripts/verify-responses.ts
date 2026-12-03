@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { getRequestListener } from '@hono/node-server';
 import { createRuntimeApp, type RuntimeLog } from '../src/app.js';
 import { compileModelCatalog } from '../src/config.js';
+import { thinkingParameters } from '../src/thinking.js';
 import { createOutboundPolicy } from '../src/outbound.js';
 
 const key = 'responses-test-secret';
@@ -72,6 +73,20 @@ const config = {
     ],
   }],
 };
+const lucoo = {
+  id: 'lucoo', name: 'Lucoo', protocol: 'openai-compatible', baseUrl: 'https://api.lucoo.net/v1',
+  apiKey: 'fixture-key', models: [
+    { id: 'chat', name: 'DeepSeek V4.1 Flash', upstreamModel: 'deepseek-v4.1-flash', enabled: true },
+  ],
+};
+const lucooModel = compileModelCatalog({ providers: [lucoo] }, outbound).get('lucoo/chat');
+assert.deepEqual(lucooModel?.summary.thinking?.efforts, ['low', 'high', 'max']);
+assert.deepEqual(thinkingParameters(lucooModel!, 'default', 'max'), { chat: { reasoning_effort: 'max' } });
+const otherProvider = { ...lucoo, baseUrl: 'https://example.com/v1' };
+assert.equal(compileModelCatalog({ providers: [otherProvider] }, outbound).get('lucoo/chat')?.summary.thinking, undefined);
+const declared = { ...lucoo, models: [{ ...lucoo.models[0], reasoning: { efforts: ['high'] } }] };
+assert.deepEqual(compileModelCatalog({ providers: [declared] }, outbound).get('lucoo/chat')?.summary.thinking?.efforts, ['high']);
+
 const yamlCatalog = compileModelCatalog(config, outbound);
 const serviceToken = 'runtime-verification';
 const promptVersion = 'a'.repeat(64);
