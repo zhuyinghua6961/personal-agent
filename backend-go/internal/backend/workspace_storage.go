@@ -13,6 +13,8 @@ import (
 func (s *Service) storageRoutes(handle func(string, string, endpoint)) {
 	handle("GET", "/v1/profile", s.getProfile)
 	handle("PATCH", "/v1/profile", s.updateProfile)
+	handle("GET", "/v1/profile/preferences", s.getProfilePreferences)
+	handle("PATCH", "/v1/profile/preferences", s.updateProfilePreferences)
 	handle("PUT", "/v1/profile/avatar", s.limitUploads(s.updateAvatar))
 	handle("GET", "/v1/profile/avatar/{id}", s.getAvatar)
 	handle("POST", "/v1/attachments/drafts", s.limitUploads(s.stageAttachment))

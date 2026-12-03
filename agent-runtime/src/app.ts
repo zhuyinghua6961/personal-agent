@@ -7,6 +7,7 @@ import type { ModelCatalog } from './config.js';
 import { configVersionId, contextRequest, errorResponse, streamRequest, summaryRequest, titleRequest, upstreamErrorCode } from './contracts.js';
 import type { OutboundPolicy } from './outbound.js';
 import { createModelProbe, generateAuxiliary, generateSummary, openModelStream } from './provider.js';
+import { mainSystemPrompt } from './profile-preferences.js';
 import type { PromptBundle } from './prompts.js';
 import { supportsThinking } from './thinking.js';
 
@@ -108,12 +109,13 @@ export function createRuntimeApp(options: RuntimeOptions) {
     const deadline = AbortSignal.timeout(timeoutMs);
     const signal = AbortSignal.any([c.req.raw.signal, deadline]);
     try {
-      const { modelId, configVersionId: version, promptVersion } = input.data;
+      const { modelId, configVersionId: version, promptVersion, preferences } = input.data;
       const model = (await catalogFor(version, signal, modelId)).get(modelId);
       if (!model) return errorResponse('MODEL_NOT_FOUND', id);
       const prompts = await promptsFor(promptVersion, signal);
+      const systemPrompt = await mainSystemPrompt(prompts, preferences, (version) => promptsFor(version, signal));
       return c.json({ ...model.budget, upstreamModel: model.upstreamModel, thinking: model.summary.thinking,
-        systemPrompt: prompts['system.txt'], summaryPrompt: prompts['context-summary.txt'] },
+        systemPrompt, summaryPrompt: prompts['context-summary.txt'] },
       200, { 'Cache-Control': 'no-store' });
     } catch (error) {
       return errorResponse(upstreamErrorCode(error, deadline), id);
@@ -204,7 +206,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
     const request = streamRequest.safeParse(await c.req.json().catch(() => undefined));
     if (!request.success) return errorResponse('INVALID_REQUEST', requestId);
 
-    const { modelId, messages, configVersionId: version, promptVersion, webEnabled, thinkingMode, thinkingEffort, intent } = request.data;
+    const { modelId, messages, configVersionId: version, promptVersion, webEnabled, thinkingMode, thinkingEffort, intent, preferences } = request.data;
     const started = Date.now();
     const callerSignal = c.req.raw.signal;
     const deadline = AbortSignal.timeout(timeoutMs);
@@ -223,7 +225,8 @@ export function createRuntimeApp(options: RuntimeOptions) {
         return errorResponse('INVALID_REQUEST', requestId);
       }
       minimum = model.budget.minimumInputTokens;
-      const system = promptVersion ? (await promptsFor(promptVersion, signal))['system.txt'] : undefined;
+      const system = promptVersion ? await mainSystemPrompt(await promptsFor(promptVersion, signal),
+        preferences, (version) => promptsFor(version, signal)) : undefined;
       const body = await openModelStream({
         model, policy: options.outbound, messages, system, webEnabled, thinkingMode, thinkingEffort, intent, requestId, callerSignal, deadline, onEnd,
       });

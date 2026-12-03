@@ -82,11 +82,12 @@ type contextInput struct {
 
 type chatInput struct {
 	contextInput
-	Messages       []message `json:"messages"`
-	WebEnabled     bool      `json:"webEnabled,omitempty"`
-	ThinkingMode   string    `json:"thinkingMode,omitempty"`
-	ThinkingEffort string    `json:"thinkingEffort,omitempty"`
-	Intent         string    `json:"intent,omitempty"`
+	Preferences    *chatPreferences `json:"preferences,omitempty"`
+	Messages       []message        `json:"messages"`
+	WebEnabled     bool             `json:"webEnabled,omitempty"`
+	ThinkingMode   string           `json:"thinkingMode,omitempty"`
+	ThinkingEffort string           `json:"thinkingEffort,omitempty"`
+	Intent         string           `json:"intent,omitempty"`
 }
 
 func (c *runtimeClient) call(ctx context.Context, path, id string, body any) (*http.Response, error) {
@@ -300,7 +301,15 @@ func (s *Service) streamChat(r *request) error {
 	if err != nil {
 		return err
 	}
-	budget, err := s.runtime.budget(r.Context(), r.id, input.contextInput)
+	preferences, err := readProfilePreferences(r.Context(), s.db, r.account.ID)
+	if err != nil {
+		return err
+	}
+	input.Preferences, err = preferences.forChat()
+	if err != nil {
+		return err
+	}
+	budget, err := s.runtime.budget(r.Context(), r.id, input)
 	if err != nil {
 		return err
 	}

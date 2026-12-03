@@ -20,9 +20,13 @@ type modelBudget struct {
 	codec             tokenizer.Codec
 }
 
-func (c *runtimeClient) budget(ctx context.Context, id string, input contextInput) (modelBudget, error) {
+func (c *runtimeClient) budget(ctx context.Context, id string, input chatInput) (modelBudget, error) {
 	var budget modelBudget
-	if err := c.postJSON(ctx, "/internal/v1/llm/context", id, input, &budget); err != nil {
+	payload := struct {
+		contextInput
+		Preferences *chatPreferences `json:"preferences,omitempty"`
+	}{input.contextInput, input.Preferences}
+	if err := c.postJSON(ctx, "/internal/v1/llm/context", id, payload, &budget); err != nil {
 		return budget, err
 	}
 	if budget.ContextWindow <= budget.OutputReserve || budget.OutputReserve <= 0 ||
