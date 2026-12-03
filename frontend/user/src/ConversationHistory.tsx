@@ -104,6 +104,7 @@ export function ConversationHistory({ list, selected, disabled, api, open }: {
     <section className="history-group">
       <h2 className="history-label">会话</h2>
       <nav aria-label="云端对话">{rows(recent)}</nav>
+      {recent.length === 0 && <p className="history-empty muted">暂无最近会话</p>}
     </section>
     <button className="history-archive-toggle" type="button" aria-expanded={showArchive} aria-controls="archived-conversations"
       onClick={() => { setMenu(''); setShowArchive(!showArchive); }}>
@@ -118,7 +119,7 @@ export function ConversationHistory({ list, selected, disabled, api, open }: {
       onClose={() => { suggestionRequest.current?.abort(); setRenaming(''); setError(''); }}>
       <h2 id="rename-title">重命名对话</h2>
       <form className="account-form rename-form" onSubmit={rename}>
-        <label>对话标题<input ref={renameInput} value={title} maxLength={200} disabled={busy} aria-invalid={!!error}
+        <label>对话标题<input ref={renameInput} name="title" autoComplete="off" value={title} maxLength={200} disabled={busy} aria-invalid={!!error}
           onChange={(event) => { setTitle(event.target.value); setError(''); }} /></label>
         {suggestionStatus && <small className="muted" role="status">{suggestionStatus}</small>}
         {suggestion && <div className="title-suggestion"><small className="muted">参考标题</small>

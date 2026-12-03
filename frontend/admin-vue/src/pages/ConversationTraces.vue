@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RecordTable from '../components/RecordTable.vue';
+import PageHeading from '../components/PageHeading.vue';
 import { onBeforeUnmount, ref } from 'vue';
 import { Search } from 'lucide-vue-next';
 import { adminRequest, dateLabel, errorMessage } from '../api';
@@ -19,13 +21,13 @@ interface Turn {
   id: string; accountId: string; conversationId: string; status: string; queuedAt: string; query: string; answer: string;
 }
 interface Detail {
-  query: string; answer: string;
+  query: string; answer: string; status: string; userMessageId: string; assistantMessageId: string;
   steps: { id: string; kind: string; status: string; providerId?: string; modelId?: string; summary?: string;
     errorCode?: string; startedAt: string; finishedAt?: string; durationMs?: number }[];
 }
 const form = ref({ accountId: '', conversationId: '', status: '', from: '', to: '' });
 const filterError = ref('');
-const selected = ref('');
+const selected = ref<Turn>();
 const detail = ref<Detail>();
 const detailError = ref('');
 let pending: AbortController | undefined;
@@ -33,7 +35,7 @@ const { items, loading, error, number, hasPrevious, hasNext, previous, next, ref
 
 function close() {
   pending?.abort();
-  selected.value = '';
+  selected.value = undefined;
   detail.value = undefined;
   detailError.value = '';
 }
@@ -55,25 +57,29 @@ function filter() {
   reset(params.toString());
 }
 
-async function open(id: string) {
+async function open(turn: Turn) {
   close();
-  selected.value = id;
+  selected.value = turn;
   const controller = new AbortController();
   pending = controller;
   try {
-    const result = await adminRequest<Detail>(route + '/' + id, { signal: controller.signal });
-    if (!controller.signal.aborted) detail.value = result;
+    const result = await adminRequest<Detail>(route + '/' + turn.id, { signal: controller.signal });
+    if (!controller.signal.aborted) {
+      const steps = [...result.steps].sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+      detail.value = { ...result, steps };
+    }
   } catch (error) {
     if (!controller.signal.aborted) detailError.value = errorMessage(error);
   }
 }
 
-const timestamp = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false });
+const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+const timestamp = (value: string) => clock.format(new Date(value));
 </script>
 
 <template>
   <section>
-    <header class="page-heading"><h1>对话轨迹</h1></header>
+    <PageHeading title="对话轨迹" />
     <div class="split-page audit-layout" :class="{ 'with-side': selected }">
       <div class="split-main">
         <form class="filters audit-filters surface" @submit.prevent="filter">
@@ -88,42 +94,63 @@ const timestamp = (value: string) => new Date(value).toLocaleString('zh-CN', { h
           <button class="primary" type="submit"><Search :size="16" />查询</button>
         </form>
         <Feedback :error="filterError" />
-        <div class="surface audit-table-frame" :aria-busy="loading">
-          <div class="table-scroll" tabindex="0" role="region" aria-label="对话轨迹列表">
+        <RecordTable label="对话轨迹列表" :loading="loading" sticky-actions>
             <table class="audit-table">
-              <thead><tr><th>时间</th><th>用户</th><th>对话</th><th>问题</th><th>状态</th><th>详情</th></tr></thead>
+              <thead><tr><th scope="col">时间</th><th scope="col">用户</th><th scope="col">对话</th><th scope="col">问题</th><th scope="col">状态</th><th scope="col">详情</th></tr></thead>
               <tbody>
-                <tr v-for="item in items" :key="item.id" :class="{ selected: selected === item.id }">
+                <tr v-for="item in items" :key="item.id" :class="{ selected: selected?.id === item.id }">
                   <td class="date-cell">{{ dateLabel(item.queuedAt) }}</td><td>{{ item.accountId }}</td>
-                  <td class="audit-target" :title="item.conversationId">{{ item.conversationId }}</td>
-                  <td class="audit-target" :title="item.query">{{ item.query }}</td><td>{{ states[item.status] }}</td>
-                  <td><button class="text-button link" @click="open(item.id)">查看</button></td>
+                  <td class="audit-target mono" :title="item.conversationId">{{ item.conversationId }}</td>
+                  <td class="audit-target" :title="item.query">{{ item.query }}</td>
+                  <td><span class="badge state-dot" :class="item.status === 'failed' ? 'red' : item.status === 'completed' ? 'green' : 'amber'">{{ states[item.status] }}</span></td>
+                  <td><button class="text-button link" @click="open(item)">查看</button></td>
                 </tr>
               </tbody>
             </table>
-          </div>
-          <ListState :loading="loading" :error="error" :empty="!items.length" empty-text="没有匹配的对话" @retry="refresh" />
-          <Pager :number="number" :has-previous="hasPrevious" :has-next="hasNext" :loading="loading" @previous="previous" @next="next" />
-        </div>
+          <template #footer>
+            <ListState :loading="loading" :error="error" :empty="!items.length" empty-text="没有匹配的对话" @retry="refresh" />
+            <Pager :number="number" :has-previous="hasPrevious" :has-next="hasNext" :loading="loading" @previous="previous" @next="next" />
+          </template>
+        </RecordTable>
       </div>
       <SidePanel v-if="selected" title="轮次详情" @close="close">
         <Feedback :error="detailError" />
-        <p v-if="!detail && !detailError" role="status">正在加载…</p>
+        <button v-if="detailError" type="button" @click="open(selected)">重试加载</button>
+        <p v-else-if="!detail" role="status">正在加载轮次…</p>
         <div v-if="detail" class="audit-detail">
-          <div><h3>问题</h3><div class="detail-field trace-text">{{ detail.query }}</div></div>
-          <div><h3>回答</h3><div class="detail-field trace-text">{{ detail.answer || '暂无回答' }}</div></div>
-          <div><h3>执行过程</h3>
-            <p v-if="!detail.steps.length" class="muted">暂无执行记录</p>
-            <ol v-else class="trace-steps">
-              <li v-for="step in detail.steps" :key="step.id">
-                <strong>{{ kinds[step.kind] || step.kind }}</strong> · {{ states[step.status] }}
-                <div v-if="step.modelId">{{ step.modelId }}</div>
-                <small>{{ timestamp(step.startedAt) }}<template v-if="step.finishedAt"> → {{ timestamp(step.finishedAt) }} · {{ step.durationMs }} ms</template></small>
-                <div v-if="step.summary" class="trace-text">{{ step.summary }}</div>
-                <div v-if="step.errorCode" class="trace-text">{{ step.errorCode }}</div>
-              </li>
-            </ol>
-          </div>
+          <dl class="metadata trace-meta">
+            <dt>开始时间</dt><dd><time :datetime="selected.queuedAt">{{ dateLabel(selected.queuedAt) }}</time></dd>
+            <dt>状态</dt><dd>{{ states[detail.status] }}</dd>
+            <dt>对话 ID</dt><dd class="mono" translate="no">{{ selected.conversationId }}</dd>
+          </dl>
+          <ol class="trace-timeline">
+            <li>
+              <h3>用户提问</h3>
+              <small class="mono muted trace-id" translate="no">{{ detail.userMessageId }}</small>
+              <p class="trace-text">{{ detail.query }}</p>
+            </li>
+            <li>
+              <h3>执行过程</h3>
+              <p v-if="!detail.steps.length" class="muted">暂无执行记录</p>
+              <ol v-else class="trace-steps">
+                <li v-for="step in detail.steps" :key="step.id">
+                  <div class="trace-step-heading">
+                    <strong>{{ kinds[step.kind] || step.kind }}</strong>
+                    <span class="badge" :class="step.status === 'failed' ? 'red' : 'gray'">{{ states[step.status] }}</span>
+                  </div>
+                  <small class="muted"><time :datetime="step.startedAt">{{ timestamp(step.startedAt) }}</time><template v-if="step.finishedAt"> 至 <time :datetime="step.finishedAt">{{ timestamp(step.finishedAt) }}</time> · {{ step.durationMs }}&nbsp;ms</template></small>
+                  <div v-if="step.modelId" class="mono muted" translate="no">{{ step.modelId }}</div>
+                  <p v-if="step.summary" class="trace-text">{{ step.summary }}</p>
+                  <p v-if="step.errorCode" class="trace-error mono" translate="no">{{ step.errorCode }}</p>
+                </li>
+              </ol>
+            </li>
+            <li>
+              <h3>助手回答</h3>
+              <small class="mono muted trace-id" translate="no">{{ detail.assistantMessageId }}</small>
+              <p class="trace-text">{{ detail.answer || (detail.status === 'failed' ? '此轮未生成回答。' : '暂无回答。') }}</p>
+            </li>
+          </ol>
         </div>
       </SidePanel>
     </div>
@@ -131,7 +158,18 @@ const timestamp = (value: string) => new Date(value).toLocaleString('zh-CN', { h
 </template>
 
 <style scoped>
+.trace-meta { padding-block-end: 13px; border-block-end: 1px solid var(--divider); }
+.trace-timeline, .trace-steps { list-style: none; margin: 0; padding: 0; overflow-wrap: anywhere; }
+.trace-timeline > li { position: relative; padding: 0 0 16px 15px; border-inline-start: 1px solid var(--divider); }
+.trace-timeline > li::before {
+  content: ""; position: absolute; inset: 5px auto auto -4px;
+  width: 7px; height: 7px; border-radius: 50%; background: var(--accent);
+}
+.trace-timeline > li:last-child { padding-block-end: 0; }
 .trace-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.trace-steps { padding-inline-start: 1.4rem; overflow-wrap: anywhere; }
-.trace-steps li { padding-block: .4rem; }
+.trace-id { display: block; margin-block-end: 6px; }
+.trace-steps li { padding-block: 8px; border-block-end: 1px solid var(--divider); }
+.trace-step-heading { display: flex; flex-wrap: wrap; gap: 5px 9px; align-items: baseline; }
+.trace-error { margin-top: 4px; color: var(--danger-ink); }
+time { font-variant-numeric: tabular-nums; }
 </style>

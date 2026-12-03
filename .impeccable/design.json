@@ -1,0 +1,367 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-03T09:31:25.818Z",
+  "title": "Personal Agent 设计规范",
+  "extensions": {
+    "colorMeta": {
+      "accent": {
+        "role": "primary",
+        "displayName": "深靛",
+        "tonalRamp": [
+          "oklch(15% 0.029 275)",
+          "oklch(27% 0.059 275)",
+          "oklch(39% 0.088 275)",
+          "oklch(51% 0.117 275)",
+          "oklch(63% 0.112 275)",
+          "oklch(75% 0.088 275)",
+          "oklch(87% 0.059 275)",
+          "oklch(95% 0.029 275)"
+        ]
+      },
+      "accent-hover": {
+        "role": "primary",
+        "displayName": "加深靛色",
+        "tonalRamp": [
+          "oklch(15% 0.026 274)",
+          "oklch(27% 0.051 274)",
+          "oklch(39% 0.077 274)",
+          "oklch(51% 0.102 274)",
+          "oklch(63% 0.097 274)",
+          "oklch(75% 0.077 274)",
+          "oklch(87% 0.051 274)",
+          "oklch(95% 0.026 274)"
+        ]
+      },
+      "accent-soft": {
+        "role": "primary",
+        "displayName": "浅靛",
+        "tonalRamp": [
+          "oklch(15% 0.005 277)",
+          "oklch(27% 0.011 277)",
+          "oklch(39% 0.016 277)",
+          "oklch(51% 0.022 277)",
+          "oklch(63% 0.021 277)",
+          "oklch(75% 0.016 277)",
+          "oklch(87% 0.011 277)",
+          "oklch(95% 0.005 277)"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "墨蓝",
+        "tonalRamp": [
+          "oklch(15% 0.011 274)",
+          "oklch(27% 0.021 274)",
+          "oklch(39% 0.032 274)",
+          "oklch(51% 0.043 274)",
+          "oklch(63% 0.041 274)",
+          "oklch(75% 0.032 274)",
+          "oklch(87% 0.021 274)",
+          "oklch(95% 0.011 274)"
+        ]
+      },
+      "secondary": {
+        "role": "neutral",
+        "displayName": "靛灰",
+        "tonalRamp": [
+          "oklch(15% 0.010 267)",
+          "oklch(27% 0.020 267)",
+          "oklch(39% 0.029 267)",
+          "oklch(51% 0.039 267)",
+          "oklch(63% 0.037 267)",
+          "oklch(75% 0.029 267)",
+          "oklch(87% 0.020 267)",
+          "oklch(95% 0.010 267)"
+        ]
+      },
+      "paper": {
+        "role": "neutral",
+        "displayName": "白色",
+        "tonalRamp": [
+          "oklch(15% 0.000 0)",
+          "oklch(27% 0.000 0)",
+          "oklch(39% 0.000 0)",
+          "oklch(51% 0.000 0)",
+          "oklch(63% 0.000 0)",
+          "oklch(75% 0.000 0)",
+          "oklch(87% 0.000 0)",
+          "oklch(95% 0.000 0)"
+        ]
+      },
+      "canvas": {
+        "role": "neutral",
+        "displayName": "浅灰白",
+        "tonalRamp": [
+          "oklch(15% 0.001 271)",
+          "oklch(27% 0.002 271)",
+          "oklch(39% 0.003 271)",
+          "oklch(51% 0.004 271)",
+          "oklch(63% 0.004 271)",
+          "oklch(75% 0.003 271)",
+          "oklch(87% 0.002 271)",
+          "oklch(95% 0.001 271)"
+        ]
+      },
+      "rail": {
+        "role": "neutral",
+        "displayName": "浅靛灰",
+        "tonalRamp": [
+          "oklch(15% 0.003 275)",
+          "oklch(27% 0.005 275)",
+          "oklch(39% 0.008 275)",
+          "oklch(51% 0.011 275)",
+          "oklch(63% 0.010 275)",
+          "oklch(75% 0.008 275)",
+          "oklch(87% 0.005 275)",
+          "oklch(95% 0.003 275)"
+        ]
+      },
+      "divider": {
+        "role": "neutral",
+        "displayName": "弱边框",
+        "tonalRamp": [
+          "oklch(15% 0.004 271)",
+          "oklch(27% 0.008 271)",
+          "oklch(39% 0.013 271)",
+          "oklch(51% 0.017 271)",
+          "oklch(63% 0.016 271)",
+          "oklch(75% 0.013 271)",
+          "oklch(87% 0.008 271)",
+          "oklch(95% 0.004 271)"
+        ]
+      },
+      "control-border": {
+        "role": "neutral",
+        "displayName": "清晰边线",
+        "tonalRamp": [
+          "oklch(15% 0.008 269)",
+          "oklch(27% 0.016 269)",
+          "oklch(39% 0.023 269)",
+          "oklch(51% 0.031 269)",
+          "oklch(63% 0.030 269)",
+          "oklch(75% 0.023 269)",
+          "oklch(87% 0.016 269)",
+          "oklch(95% 0.008 269)"
+        ]
+      },
+      "focus-ring": {
+        "role": "primary",
+        "displayName": "焦点靛色",
+        "tonalRamp": [
+          "oklch(15% 0.033 274)",
+          "oklch(27% 0.066 274)",
+          "oklch(39% 0.098 274)",
+          "oklch(51% 0.131 274)",
+          "oklch(63% 0.125 274)",
+          "oklch(75% 0.098 274)",
+          "oklch(87% 0.066 274)",
+          "oklch(95% 0.033 274)"
+        ]
+      },
+      "danger-ink": {
+        "role": "secondary",
+        "displayName": "错误文字",
+        "tonalRamp": [
+          "oklch(15% 0.033 12)",
+          "oklch(27% 0.067 12)",
+          "oklch(39% 0.100 12)",
+          "oklch(51% 0.133 12)",
+          "oklch(63% 0.127 12)",
+          "oklch(75% 0.100 12)",
+          "oklch(87% 0.067 12)",
+          "oklch(95% 0.033 12)"
+        ]
+      },
+      "danger-surface": {
+        "role": "secondary",
+        "displayName": "错误背景",
+        "tonalRamp": [
+          "oklch(15% 0.004 7)",
+          "oklch(27% 0.008 7)",
+          "oklch(39% 0.011 7)",
+          "oklch(51% 0.015 7)",
+          "oklch(63% 0.015 7)",
+          "oklch(75% 0.011 7)",
+          "oklch(87% 0.008 7)",
+          "oklch(95% 0.004 7)"
+        ]
+      },
+      "success-ink": {
+        "role": "tertiary",
+        "displayName": "成功文字",
+        "tonalRamp": [
+          "oklch(15% 0.020 161)",
+          "oklch(27% 0.039 161)",
+          "oklch(39% 0.059 161)",
+          "oklch(51% 0.079 161)",
+          "oklch(63% 0.075 161)",
+          "oklch(75% 0.059 161)",
+          "oklch(87% 0.039 161)",
+          "oklch(95% 0.020 161)"
+        ]
+      },
+      "success-surface": {
+        "role": "tertiary",
+        "displayName": "成功背景",
+        "tonalRamp": [
+          "oklch(15% 0.004 156)",
+          "oklch(27% 0.007 156)",
+          "oklch(39% 0.011 156)",
+          "oklch(51% 0.014 156)",
+          "oklch(63% 0.013 156)",
+          "oklch(75% 0.011 156)",
+          "oklch(87% 0.007 156)",
+          "oklch(95% 0.004 156)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "登录标题",
+        "purpose": "单列账户入口的主标题。"
+      },
+      "headline": {
+        "displayName": "管理页标题",
+        "purpose": "标出后台的当前页面。"
+      },
+      "title": {
+        "displayName": "分区标题",
+        "purpose": "标出配置和管理面板分区。"
+      },
+      "body": {
+        "displayName": "界面正文",
+        "purpose": "用于表单、表格和其他界面正文。"
+      },
+      "message": {
+        "displayName": "聊天消息",
+        "purpose": "为对话正文保留较大的行距。"
+      },
+      "label": {
+        "displayName": "简短标签",
+        "purpose": "用于导航分组和记录状态。"
+      }
+    },
+    "shadows": [
+      {
+        "name": "overlay",
+        "value": "0 12px 36px #222b4d25",
+        "purpose": "账户菜单、管理对话框和窄屏聊天抽屉。"
+      },
+      {
+        "name": "admin-detail-drawer",
+        "value": "-8px 0 35px #1f345228",
+        "purpose": "管理端右侧详情抽屉。"
+      }
+    ],
+    "motion": [
+      {
+        "name": "admin-spin",
+        "value": "900ms linear infinite",
+        "purpose": "管理加载图标转动。减少动态效果时停止转动。"
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "admin-detail-panel",
+        "value": "1220px"
+      },
+      {
+        "name": "admin-detail-drawer",
+        "value": "1030px"
+      },
+      {
+        "name": "chat-drawers",
+        "value": "920px"
+      },
+      {
+        "name": "admin-navigation-drawer",
+        "value": "720px"
+      },
+      {
+        "name": "chat-narrow-layout",
+        "value": "600px"
+      },
+      {
+        "name": "admin-compact-heading",
+        "value": "410px"
+      },
+      {
+        "name": "chat-compact-toolbar",
+        "value": "370px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "主按钮",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "用于发送、保存或发布等主要动作。",
+      "html": "<button type=\"button\" class=\"ds-btn-primary\">保存</button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 6px 13px; border: 1px solid var(--accent, #414b93); border-radius: var(--control-radius, 7px); background: var(--accent, #414b93); color: var(--paper, #fff); font: 550 14px/1.5 var(--workspace-font, -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", system-ui, sans-serif); white-space: nowrap; cursor: pointer; }\n.ds-btn-primary:hover:enabled { background: var(--accent-hover, #303975); border-color: var(--accent-hover, #303975); }\n.ds-btn-primary:disabled { opacity: .5; cursor: default; }\n.ds-btn-primary:focus-visible { outline: 2px solid var(--focus-ring, #505db0); outline-offset: 2px; }"
+    },
+    {
+      "name": "普通按钮",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "用于取消、筛选和其他辅助操作。",
+      "html": "<button type=\"button\" class=\"ds-btn-secondary\">取消</button>",
+      "css": ".ds-btn-secondary { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 6px 13px; border: 1px solid var(--control-border, #afb7cc); border-radius: var(--control-radius, 7px); background: var(--paper, #fff); color: var(--ink, #242940); font: 550 14px/1.5 var(--workspace-font, -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", system-ui, sans-serif); white-space: nowrap; cursor: pointer; }\n.ds-btn-secondary:hover:enabled { background: var(--rail, #eef0f8); }\n.ds-btn-secondary:disabled { opacity: .5; cursor: default; }\n.ds-btn-secondary:focus-visible { outline: 2px solid var(--focus-ring, #505db0); outline-offset: 2px; }"
+    },
+    {
+      "name": "文本输入框",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "带标签的标准字段。",
+      "html": "<label class=\"ds-field\">邮箱<input type=\"email\" placeholder=\"输入邮箱\"></label>",
+      "css": ".ds-field { display: grid; gap: 6px; color: var(--ink, #242940); font: 550 14px/1.5 var(--workspace-font, -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", system-ui, sans-serif); }\n.ds-field input { box-sizing: border-box; width: 100%; min-height: 36px; padding: 7px 10px; border: 1px solid var(--control-border, #afb7cc); border-radius: var(--control-radius, 7px); background: var(--paper, #fff); color: inherit; font: inherit; font-weight: 400; }\n.ds-field input::placeholder { color: var(--secondary, #555f76); opacity: 1; }\n.ds-field input:disabled, .ds-field input:read-only { background: var(--canvas, #f8f9fc); }\n.ds-field input:focus-visible { outline: 2px solid var(--focus-ring, #505db0); outline-offset: 2px; }\n@media (pointer: coarse) { .ds-field input { font-size: 16px; } }"
+    },
+    {
+      "name": "管理导航",
+      "kind": "nav",
+      "refersTo": "nav-link",
+      "description": "浅靛底标出当前位置。",
+      "html": "<nav class=\"ds-nav\" aria-label=\"管理后台\"><span>管理后台</span><a href=\"#\" aria-current=\"page\"><svg aria-hidden=\"true\" width=\"17\" height=\"17\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M16 3.13a4 4 0 0 1 0 7.75M22 21v-2a4 4 0 0 0-3-3.87\"/><circle cx=\"9\" cy=\"7\" r=\"4\"/></svg>账号管理</a><a href=\"#\"><svg aria-hidden=\"true\" width=\"17\" height=\"17\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01\"/></svg>公告管理</a></nav>",
+      "css": ".ds-nav { display: grid; gap: 3px; max-width: 210px; padding: 15px 10px; background: var(--rail, #eef0f8); color: var(--ink, #242940); font: 13px/1.5 var(--workspace-font, -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", system-ui, sans-serif); }\n.ds-nav > span { padding: 0 9px 5px; color: var(--secondary, #555f76); font-size: 12px; font-weight: 650; }\n.ds-nav a { display: flex; align-items: center; gap: 9px; box-sizing: border-box; min-height: 38px; padding: 6px 9px; border: 1px solid transparent; border-radius: var(--control-radius, 7px); text-decoration: none; color: inherit; font-weight: 550; }\n.ds-nav a:hover { background: var(--paper, #fff); }\n.ds-nav a[aria-current] { background: var(--accent-soft, #e7eafa); color: var(--accent-hover, #303975); font-weight: 700; }\n.ds-nav a:focus-visible { outline: 2px solid var(--focus-ring, #505db0); outline-offset: 2px; }"
+    },
+    {
+      "name": "消息附件",
+      "kind": "chip",
+      "refersTo": "attachment",
+      "description": "细边线围住附件链接。",
+      "html": "<a class=\"ds-attachment\" href=\"#\"><svg aria-hidden=\"true\" width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m21.44 11.05-8.92 8.92a5.5 5.5 0 0 1-7.78-7.78l9.97-9.97a3.67 3.67 0 0 1 5.19 5.19L9.91 17.4a1.83 1.83 0 0 1-2.59-2.59l8.92-8.92\"/></svg>会议纪要.pdf</a>",
+      "css": ".ds-attachment { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--divider, #dce0ec); border-radius: 5px; padding: 3px 7px; color: var(--accent, #414b93); font: 15px/1.7 var(--workspace-font, -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", system-ui, sans-serif); overflow-wrap: anywhere; }\n.ds-attachment:focus-visible { outline: 2px solid var(--focus-ring, #505db0); outline-offset: 2px; }"
+    },
+    {
+      "name": "管理记录表",
+      "kind": "card",
+      "refersTo": "record-panel",
+      "description": "表头和行分隔线为密集记录提供阅读顺序。",
+      "html": "<div class=\"ds-records\" tabindex=\"0\" role=\"region\" aria-label=\"账号记录\"><table><thead><tr><th scope=\"col\">账号</th><th scope=\"col\">状态</th></tr></thead><tbody><tr><td>user@example.com</td><td><span class=\"ds-record-state\">启用</span></td></tr></tbody></table></div>",
+      "css": ".ds-records { overflow: auto; max-height: min(62dvh, 640px); border: 1px solid var(--divider, #dce0ec); border-radius: var(--panel-radius, 13px); background: var(--paper, #fff); color: var(--ink, #242940); font: 14px/1.5 var(--workspace-font, -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", system-ui, sans-serif); }\n.ds-records table { width: 100%; border-collapse: separate; border-spacing: 0; text-align: left; }\n.ds-records th, .ds-records td { padding: 9px 13px; border-bottom: 1px solid var(--divider, #dce0ec); }\n.ds-records th { position: sticky; top: 0; background: var(--rail, #eef0f8); font-size: 13px; font-weight: 650; }\n.ds-records td { box-sizing: border-box; height: 43px; }\n.ds-records tbody tr:hover { background: var(--canvas, #f8f9fc); }\n.ds-record-state { display: inline-flex; align-items: center; gap: 6px; color: var(--success-ink, #286549); font-size: 12px; font-weight: 650; }\n.ds-record-state::before { content: \"\"; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }\n.ds-records:focus-visible { outline: 2px solid var(--focus-ring, #505db0); outline-offset: 2px; }"
+    },
+    {
+      "name": "聊天输入框",
+      "kind": "custom",
+      "refersTo": "composer",
+      "description": "消息字段下方保留附件和发送操作。",
+      "html": "<div class=\"ds-composer\"><textarea rows=\"2\" aria-label=\"消息\" placeholder=\"输入消息…\"></textarea><div class=\"ds-composer-actions\"><button type=\"button\" aria-label=\"添加附件\" class=\"ds-composer-attachment\"><svg aria-hidden=\"true\" width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M5 12h14M12 5v14\"/></svg></button><button type=\"button\" class=\"ds-composer-send\"><svg aria-hidden=\"true\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m22 2-7 20-4-9-9-4Z\"/><path d=\"M22 2 11 13\"/></svg><span>发送</span></button></div></div>",
+      "css": ".ds-composer { display: grid; border: 1px solid var(--control-border, #afb7cc); border-radius: 14px; background: var(--paper, #fff); color: var(--ink, #242940); font: 14px/1.5 var(--workspace-font, -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", system-ui, sans-serif); }\n.ds-composer:focus-within { border-color: var(--focus-ring, #505db0); }\n.ds-composer textarea { box-sizing: border-box; width: 100%; min-height: 56px; max-height: 28dvh; padding: 11px 13px; border: 0; border-radius: 12px 12px 0 0; background: transparent; color: inherit; font: inherit; resize: vertical; }\n.ds-composer textarea::placeholder { color: var(--secondary, #555f76); opacity: 1; }\n.ds-composer textarea:focus-visible { outline: 2px solid var(--focus-ring, #505db0); outline-offset: -2px; }\n.ds-composer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 7px 7px; }\n.ds-composer-actions button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; border: 1px solid transparent; border-radius: var(--control-radius, 7px); font: inherit; font-weight: 600; cursor: pointer; }\n.ds-composer-attachment { width: 34px; min-height: 34px; padding: 0; background: var(--rail, #eef0f8); color: var(--accent, #414b93); }\n.ds-composer-attachment:hover { background: var(--accent-soft, #e7eafa); }\n.ds-composer-send { margin-left: auto; min-height: 36px; padding: 7px 10px; background: var(--accent, #414b93); color: var(--paper, #fff); }\n.ds-composer-send:hover { background: var(--accent-hover, #303975); }\n.ds-composer button:focus-visible { outline: 2px solid var(--focus-ring, #505db0); outline-offset: 2px; }"
+    },
+    {
+      "name": "工作台品牌标记",
+      "kind": "custom",
+      "description": "登录、导航和助手回复共用的折角形状。",
+      "html": "<span class=\"ds-brand\"><span class=\"ds-brand-mark\" aria-hidden=\"true\"></span>Personal Agent</span>",
+      "css": ".ds-brand { display: flex; align-items: center; gap: 9px; color: var(--ink, #242940); font: 650 16px/1.5 var(--workspace-font, -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", system-ui, sans-serif); white-space: nowrap; }\n.ds-brand-mark { display: inline-grid; flex: none; width: 31px; height: 31px; place-items: center; border-radius: 9px 9px 9px 3px; color: var(--paper, #fff); background: var(--accent, #414b93); }\n.ds-brand-mark::before { content: \"\"; box-sizing: border-box; width: 13px; height: 10px; border: 1.5px solid currentColor; border-radius: 3px 3px 3px 0; box-shadow: 3px 4px 0 -2px currentColor; }"
+    }
+  ],
+  "narrative": {
+    "overview": "白色工作区承载表单、回答和记录。浅靛灰侧栏保留当前位置，深靛色标出主要操作和当前选项。登录品牌、聊天侧栏和助手回复共用同一个折角标记。",
+    "dos": [
+      "两个前端的共用颜色、圆角和焦点样式沿用 `frontend/workspace.css`。",
+      "用圆点辅助状态文字，保留控件的键盘焦点轮廓。",
+      "让长表格在表格区内滚动，保持表头与固定操作可见。"
+    ]
+  }
+}

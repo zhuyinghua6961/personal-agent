@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RecordTable from '../components/RecordTable.vue';
+import PageHeading from '../components/PageHeading.vue';
 import { computed, ref } from 'vue';
 import { Ellipsis, Search } from 'lucide-vue-next';
 import { dateLabel } from '../api';
@@ -27,8 +29,7 @@ function filter() {
 
 <template>
   <section>
-    <header class="page-heading"><h1>账号管理</h1>
-    </header>
+    <PageHeading title="账号管理" />
     <form class="filters account-filters" @submit.prevent="filter">
       <label class="search-field"><Search :size="18" />
         <input v-model="q" type="search" aria-label="搜索邮箱或账号 ID" placeholder="搜索邮箱或账号 ID" maxlength="256" @search="filter">
@@ -41,27 +42,27 @@ function filter() {
         <option value="">全部状态</option>
         <option v-for="(label, value) in statusLabels" :key="value" :value="value">{{ label }}</option>
       </select>
-      <button type="submit">查询</button>
+      <button class="primary" type="submit">查询</button>
     </form>
 
-    <div class="surface" :aria-busy="loading">
-      <div class="table-scroll" tabindex="0" role="region" aria-label="账号列表">
+    <RecordTable label="账号列表" :loading="loading" sticky-actions>
         <table class="account-table">
-          <thead><tr><th>邮箱</th><th>角色</th><th>状态</th><th>最近登录</th><th class="row-action">操作</th></tr></thead>
+          <thead><tr><th scope="col">账号</th><th scope="col">角色</th><th scope="col">状态</th><th scope="col">最近登录</th><th scope="col" class="row-action">操作</th></tr></thead>
           <tbody>
             <tr v-for="item in items" :key="item.id">
               <td><button class="text-button row-title" @click="selected = item.id">{{ item.email ?? item.id }}</button></td>
               <td>{{ roleLabels[item.role] }}</td>
               <td><span class="badge" :class="item.status === 'active' ? 'green' : 'amber'">{{ statusLabels[item.status] }}</span></td>
               <td class="date-cell">{{ dateLabel(item.lastLoginAt) }}</td>
-              <td class="row-action"><button class="icon-button" :aria-label="'查看 ' + (item.email ?? item.id) + ' 详情'" title="账号详情" @click="selected = item.id"><Ellipsis :size="19" /></button></td>
+              <td class="row-action"><button class="icon-button" :aria-label="'查看 ' + (item.email ?? item.id) + ' 详情'" title="账号详情" @click="selected = item.id"><Ellipsis :size="19" aria-hidden="true" /></button></td>
             </tr>
           </tbody>
         </table>
-      </div>
-      <ListState :loading="loading" :error="error" :empty="!items.length" empty-text="没有匹配的账号" @retry="refresh" />
-      <Pager :number="number" :has-previous="hasPrevious" :has-next="hasNext" :loading="loading" @previous="previous" @next="next" />
-    </div>
+      <template #footer>
+        <ListState :loading="loading" :error="error" :empty="!items.length" empty-text="没有匹配的账号" @retry="refresh" />
+        <Pager :number="number" :has-previous="hasPrevious" :has-next="hasNext" :loading="loading" @previous="previous" @next="next" />
+      </template>
+    </RecordTable>
     <AccountDetail v-if="selected" :key="selected" :id="selected" :owner="owner" @close="selected = undefined" @updated="refresh" />
   </section>
 </template>

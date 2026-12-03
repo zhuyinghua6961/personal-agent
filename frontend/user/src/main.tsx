@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Archive, Check, CircleAlert, Globe, Megaphone, PanelLeft, PanelRight, Paperclip, Plus, RefreshCw, Send, Terminal, X } from 'lucide-react';
+import { Archive, Check, CircleAlert, Globe, Megaphone, PanelLeft, PanelRight, Plus, RefreshCw, X } from 'lucide-react';
 import { ApiError, requireOk, useConversations, type Api, type Request } from './conversations';
 import { createAnnouncementsClient, type Announcement } from './features/announcements/index.mts';
 import { Login } from './Login';
+import { Brand } from './Brand';
+import { ConversationMessages } from './ConversationMessages';
+import { Composer } from './Composer';
 import { trackSessionActivity } from '../../session-activity';
 import { AccountForm, selfServiceEnabled } from './account';
 import { AccountMenu } from './Profile';
@@ -11,14 +14,12 @@ import { ConversationSidebar } from './ConversationSidebar';
 import { readDocumentLocation } from './DocumentPreview';
 import { ConversationHistory } from './ConversationHistory';
 import { SidebarResize, useSidebarWidths } from './SidebarResize';
-import { TurnProcess } from './TurnProcess';
-import { AnswerMarkdown } from './AnswerMarkdown';
+import { keepDrawerFocus } from './drawerFocus';
 import { useDraftAttachments } from './useDraftAttachments';
 import '../../workspace.css';
 import './styles.css';
 
 type Model = { id: string; name: string; providerName: string; webTools?: boolean; thinking?: { protocol: string; modes: string[]; efforts?: string[]; defaultMode?: string; defaultEffort?: string } };
-const webAction = { search: '网页搜索', read_link: '读取链接', open_page: '打开搜索结果', find_in_page: '在网页中查找' } as Record<string, string>;
 const modeLabel: Record<string, string> = { default: '默认', enabled: '开启', disabled: '关闭' };
 const errorText = (error: unknown) => error instanceof Error ? error.message : '请求失败';
 const drawerQuery = '(max-width: 920px)';
@@ -26,12 +27,13 @@ const drawerQuery = '(max-width: 920px)';
 const publicAccountPurpose = selfServiceEnabled && ({ '/register': 'register', '/forgot-password': 'reset' } as const)
   [location.pathname as '/register' | '/forgot-password'];
 
-function Brand() {
-  return <div className="brand"><span className="workspace-mark" aria-hidden="true"><Terminal size={17} /></span><strong>Personal Agent</strong></div>;
-}
-
 function AccountLayout({ children }: { children: ReactNode }) {
-  return <main className="login"><header className="login-brand"><Brand /></header><div className="login-content">{children}</div></main>;
+  return <main className="login">
+    <div className="login-content">
+      <Brand />
+      {children}
+    </div>
+  </main>;
 }
 
 function App() {
@@ -84,14 +86,14 @@ function App() {
   }} />;
   return <AccountLayout>
     <h1>登录</h1>
+    {error && <p role="alert" className="error"><CircleAlert size={17} /> {error}</p>}
+    {!loading && accountNotice && <p role="status" className="account-notice">{accountNotice}</p>}
     {loading ? <p role="status">正在验证登录…</p> : <Login signedIn={() => {
       if (!readDocumentLocation()) history.replaceState(null, '', '/');
       setError('');
       setAccountNotice('');
       setUser(true);
     }} />}
-    {error && <p role="alert" className="error"><CircleAlert size={17} /> {error}</p>}
-    {!loading && accountNotice && <p role="status" className="account-notice">{accountNotice}</p>}
     {selfServiceEnabled && !loading && <nav className="account-actions" aria-label="账号">
       <a href="/register">注册账号</a><a href="/forgot-password">忘记密码</a>
     </nav>}
@@ -137,7 +139,6 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     (mode !== 'default' || thinking?.defaultMode !== 'disabled');
   const effort = strengthAvailable && thinking?.efforts?.includes(thinkingEffort) ? thinkingEffort : '';
   const drafts = useDraftAttachments(api);
-  const picker = useRef<HTMLInputElement>(null);
   const widths = useSidebarWidths();
   const [prompt, setPrompt] = useState('');
   const [sending, setSending] = useState(false);
@@ -147,13 +148,15 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [failure, setFailure] = useState('');
   const [showAnnouncements, setShowAnnouncements] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(false);
   const [narrow, setNarrow] = useState(() => matchMedia(drawerQuery).matches);
+  const [historyOpen, setHistoryOpen] = useState(!narrow);
   const [detailsOpen, setDetailsOpen] = useState(!narrow || !!documentTarget);
   const [highlighted, setHighlighted] = useState('');
   const historyToggle = useRef<HTMLButtonElement>(null);
   const historyClose = useRef<HTMLButtonElement>(null);
   const detailsToggle = useRef<HTMLButtonElement>(null);
+  const accountToggle = useRef<HTMLButtonElement>(null);
+  const modalDrawer = narrow && (historyOpen || (detailsOpen && !showAnnouncements));
   const highlightTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const locateFrame = useRef(0);
   const messageList = useRef<HTMLDivElement>(null);
@@ -167,7 +170,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     const viewport = matchMedia(drawerQuery);
     function resized() {
       setNarrow(viewport.matches);
-      setHistoryOpen(false);
+      setHistoryOpen(!viewport.matches);
       setDetailsOpen(!viewport.matches);
     }
     viewport.addEventListener('change', resized);
@@ -205,19 +208,19 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     select(id);
     setHighlighted('');
     setShowAnnouncements(false);
-    setHistoryOpen(false);
+    if (narrow) setHistoryOpen(false);
     if (!id) requestAnimationFrame(() => composer.current?.focus());
-    else if (historyOpen && historyToggle.current?.getClientRects().length) historyToggle.current.focus();
+    else if (narrow && historyOpen) requestAnimationFrame(() => historyToggle.current?.focus());
   }
 
   function closeHistory() {
     setHistoryOpen(false);
-    historyToggle.current?.focus();
+    requestAnimationFrame(() => historyToggle.current?.focus());
   }
 
   function closeDetails() {
     setDetailsOpen(false);
-    detailsToggle.current?.focus();
+    requestAnimationFrame(() => detailsToggle.current?.focus());
   }
 
   function locateMessage(id: string) {
@@ -292,17 +295,20 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   }
 
   if (showPassword) return <AccountLayout>
-    <AccountForm purpose="change" close={() => setShowPassword(false)} finished={(message) => void passwordChanged(message)} />
+    <AccountForm purpose="change" close={() => {
+      setShowPassword(false);
+      requestAnimationFrame(() => (narrow ? historyToggle.current : accountToggle.current)?.focus());
+    }} finished={(message) => void passwordChanged(message)} />
   </AccountLayout>;
 
   const sidebarVisible = detailsOpen && !showAnnouncements;
   return <div className="workspace" data-history-open={historyOpen} data-details-open={sidebarVisible}
     style={{ '--left-width': widths.left + 'px', '--right-width': widths.right + 'px' } as CSSProperties}>
-    <div className="workspace-brand"><Brand /></div>
-    <header className="top">
+    <a className="skip-link" href="#workspace-main" hidden={modalDrawer}>跳到工作区</a>
+    <header className="top" inert={modalDrawer}>
       <button ref={historyToggle} className="icon-button history-toggle" type="button" aria-label="会话列表"
         aria-controls="conversation-history" aria-expanded={historyOpen}
-        onClick={() => { setHistoryOpen(!historyOpen); setDetailsOpen(false); }}><PanelLeft size={18} /></button>
+        onClick={() => { setHistoryOpen(!historyOpen); if (narrow) setDetailsOpen(false); }}><PanelLeft size={18} /></button>
       <h1 title={showAnnouncements ? undefined : detail?.conversation.title}>
         {showAnnouncements ? '站内公告' : detail?.conversation.title ?? (selected ? '云端对话' : '新对话')}
       </h1>
@@ -310,94 +316,42 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
         {!showAnnouncements && detail?.conversation.archived && <span className="archived-status" role="status">
           <Archive size={14} /> 已归档
         </span>}
-        {!showAnnouncements && <span className="sync-status" role="status" data-connected={connection === '实时同步'}>{connection}</span>}
+        {!showAnnouncements && <span className="sync-status connection-dot" role="status" data-connected={connection === '实时同步'}>{connection}</span>}
         <button className="icon-button" aria-label="公告" title="公告" aria-pressed={showAnnouncements}
-          onClick={() => { setHistoryOpen(false); setShowAnnouncements((value) => !value); }}>
+          onClick={() => { if (narrow) setHistoryOpen(false); setShowAnnouncements((value) => !value); }}>
           <Megaphone size={17} />
         </button>
         {!showAnnouncements && <button ref={detailsToggle} className="icon-button" type="button" aria-label="对话侧栏" title="对话侧栏"
           aria-controls="conversation-sidebar" aria-expanded={sidebarVisible}
-          onClick={() => { setDetailsOpen(!detailsOpen); setHistoryOpen(false); }}><PanelRight size={18} /></button>}
+          onClick={() => { setDetailsOpen(!detailsOpen); if (narrow) setHistoryOpen(false); }}><PanelRight size={18} /></button>}
       </div>
     </header>
-    <aside id="conversation-history" className="sidebar" aria-label="对话列表" onKeyDown={(event) => {
-      if (event.key === 'Escape' && historyOpen) closeHistory();
-    }}>
-      <div className="drawer-history-heading">
+    <aside id="conversation-history" className="sidebar" aria-label="对话列表" hidden={!historyOpen}
+      role={narrow ? 'dialog' : undefined} aria-modal={narrow && historyOpen || undefined}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && historyOpen && (narrow || event.target === historyClose.current)) closeHistory();
+        if (narrow) keepDrawerFocus(event);
+      }}>
+      <div className="history-heading">
         <Brand />
         <button ref={historyClose} className="icon-button" type="button" aria-label="收起会话列表" onClick={closeHistory}><X size={18} /></button>
       </div>
-      <button className="new-chat" disabled={sending} onClick={() => { setFailure(''); openConversation(''); }}><Plus size={17} /> 新建对话</button>
+      <button className="new-chat primary" disabled={sending} onClick={() => { setFailure(''); openConversation(''); }}><Plus size={17} /> 新建对话</button>
       <ConversationHistory list={list} selected={selected} disabled={sending} api={api}
         open={(id) => { setFailure(''); openConversation(id); }} />
-      <AccountMenu api={api} signOut={signOut} changePassword={() => setShowPassword(true)} />
+      <AccountMenu toggleRef={accountToggle} api={api} signOut={signOut} changePassword={() => setShowPassword(true)} />
     </aside>
-    {!narrow && <SidebarResize side="left" width={widths.left} maximum={widths.limit('left')} change={(width) => widths.set('left', width)} />}
+    {!narrow && historyOpen && <SidebarResize side="left" width={widths.left} maximum={widths.limit('left')} change={(width) => widths.set('left', width)} />}
     {!narrow && sidebarVisible && <SidebarResize side="right" width={widths.right} maximum={widths.limit('right')} change={(width) => widths.set('right', width)} />}
-    <main className="main" inert={narrow && (historyOpen || sidebarVisible)}>
+    <main id="workspace-main" tabIndex={-1} className="main" inert={modalDrawer}>
       {(failure || error) && <p role="alert" className="error workspace-error"><CircleAlert size={17} /> {failure || error}</p>}
       {showAnnouncements ? <div className="announcement-area"><Announcements client={announcements} /></div> : <>
         {detail || !selected ? <>
-          <div className="message-scroll" ref={messageList} onScroll={(event) => {
-            const region = event.currentTarget;
-            following.current = region.scrollHeight - region.clientHeight - region.scrollTop < 48;
-          }}>
-            <div className="messages" aria-label="对话消息" role="log">
-              {detail?.messages.map((message) => {
-                const { id, role, status, content, error, web, attachments } = message;
-                return <article key={id} id={'message-' + id} tabIndex={-1} className={role} data-highlighted={highlighted === id}>
-                {role === 'assistant' && <TurnProcess message={message} />}
-                {role === 'user' && !!attachments?.length && <ul className="message-attachments" aria-label="本轮附件">
-                  {attachments.map(({ id: fileId, name, previewable }) => <li key={fileId}>
-                    <a href={previewable ? `/?conversation=${selected}&attachment=${fileId}` : `/v1/conversations/${selected}/files/${fileId}`} target="_blank" rel="noopener noreferrer">
-                      <Paperclip size={15} aria-hidden="true" />{name}
-                    </a>
-                  </li>)}
-                </ul>}
-                {content && (role === 'assistant' ? <AnswerMarkdown content={content} /> : <p>{content}</p>)}
-                {web && (web.calls.length > 0 || web.sources.length > 0) && <div className="web-activity">
-                  {web.calls.length > 0 && <ul aria-label="联网工具">{web.calls.map(({ id, action, status: state }) =>
-                    <li key={id}>{webAction[action] ?? action} · {state === 'completed' ? '已完成' :
-                      state === 'failed' || status === 'failed' ? '失败' : '进行中'}</li>)}</ul>}
-                  {web.sources.length > 0 && <ol aria-label="来源">{web.sources.map(({ url, title, citations }) =>
-                    /^https?:\/\//i.test(url) && <li key={url}><a href={url} target="_blank" rel="noopener noreferrer">{title}</a>
-                      {citations?.length ? <small className="muted"> · 引用</small> : null}</li>)}</ol>}
-                </div>}
-                {error && <p className="message-status" data-status="failed">{error.message}</p>}
-                {status === 'failed' && <button type="button" disabled={!modelId || generating || sending}
-                  title="使用输入框当前选定的模型和设置" onClick={() => void retryTurn(message.turnId)}>重试本轮</button>}
-              </article>; })}
-            </div>
-          </div>
-          <div className="composer-area">
-          <form onSubmit={(event) => void submit(event)} className="composer">
-            <div className="input-label">
-              <label className="visually-hidden" htmlFor="conversation-message">消息</label>
-              <textarea ref={composer} id="conversation-message" rows={3} placeholder="输入消息" value={prompt} readOnly={sending}
-                onChange={(event) => setPrompt(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
-                  event.preventDefault();
-                  event.currentTarget.form?.requestSubmit();
-                }} />
-            </div>
-            {drafts.files.length > 0 && <ul className="draft-attachments" aria-label="待发送附件">
-              {drafts.files.map((draft) => <li key={draft.key}>
-                <Paperclip size={15} /><span title={draft.file.name}>{draft.file.name}</span>
-                {draft.error ? <><small className="field-error">{draft.error}</small>
-                  <button type="button" disabled={sending} onClick={() => void drafts.upload(draft)}>重试上传</button></>
-                  : <small className="muted" role="status">{draft.remote ? '待发送' : '上传中…'}</small>}
-                <button type="button" className="icon-button" disabled={sending} aria-label={`移除 ${draft.file.name}`}
-                  onClick={() => drafts.remove(draft)}><X size={15} /></button>
-              </li>)}
-            </ul>}
-            <div className="composer-actions">
-              <input ref={picker} type="file" multiple hidden aria-label="选择附件" onChange={(event) => {
-                if (event.target.files?.length) drafts.add(event.target.files);
-                event.target.value = '';
-              }} />
-              <button type="button" className="icon-button" disabled={sending || drafts.files.length >= 8}
-                aria-label="添加附件" title="添加附件" onClick={() => picker.current?.click()}><Plus size={18} /></button>
+          <ConversationMessages selected={selected} messages={detail?.messages} highlighted={highlighted}
+            canRetry={!!modelId && !generating && !sending} retryTurn={retryTurn}
+            scrollRegion={messageList} following={following} />
+          <Composer composer={composer} prompt={prompt} onPromptChange={setPrompt} sending={sending} canSend={canSend}
+            onSubmit={(event) => void submit(event)} drafts={drafts}>
               <button type="button" className="icon-button web-toggle" disabled={!webAvailable || sending}
                 aria-label="本轮联网" aria-pressed={webAvailable && webEnabled}
                 title={webAvailable ? '本轮联网' : '当前模型未配置联网'}
@@ -430,18 +384,16 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
                 onClick={() => void refreshModels().then(() => setFailure('')).catch((error) => setFailure(errorText(error)))}>
                 <RefreshCw size={17} />
               </button>
-              <button className="primary send" disabled={!canSend}><Send size={16} /> 发送</button>
-            </div>
-          </form>
-          </div>
+          </Composer>
         </> : <div className="empty-conversation">
           <p role={detailError ? 'alert' : 'status'} className={detailError ? 'error' : 'muted'}>{detailError || '正在加载对话…'}</p>
         </div>}
       </>}
     </main>
-    <div className="drawer-backdrop" aria-hidden="true" onClick={() => historyOpen ? closeHistory() : closeDetails()} />
+    {modalDrawer && <button className="drawer-backdrop" type="button" tabIndex={-1} aria-hidden="true"
+      onClick={() => historyOpen ? closeHistory() : closeDetails()} />}
     <ConversationSidebar selected={selected} api={api} messages={detail?.messages} error={detailError}
-      hidden={!sidebarVisible} close={closeDetails} locate={locateMessage} documentTarget={documentTarget} />
+      hidden={!sidebarVisible} drawer={narrow} close={closeDetails} locate={locateMessage} documentTarget={documentTarget} />
   </div>;
 }
 
