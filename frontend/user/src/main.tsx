@@ -138,6 +138,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const drafts = useDraftAttachments(api);
   const widths = useSidebarWidths();
   const [prompt, setPrompt] = useState('');
+  const [newDraft, setNewDraft] = useState(0);
   const [sending, setSending] = useState(false);
   const inFlight = useRef(false);
   const pendingSubmission = useRef<{ body: string; key: string } | null>(null);
@@ -198,6 +199,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     }
     if (id !== selected || !id) {
       pendingSubmission.current = null;
+      if (!id) setNewDraft((draft) => draft + 1);
       setPrompt('');
       drafts.clear(true);
     }
@@ -344,7 +346,9 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
           <ConversationMessages selected={selected} messages={detail?.messages} highlighted={highlighted}
             canRetry={!!modelId && !generating && !sending} retryTurn={retryTurn}
             scrollRegion={messageList} following={following} />
-          <Composer composer={composer} prompt={prompt} onPromptChange={setPrompt} sending={sending} canSend={canSend}
+          <Composer key={selected || `new-${newDraft}`} composer={composer} prompt={prompt} onPromptChange={setPrompt}
+            api={api} onTranscript={(text) => setPrompt((draft) => draft + (draft && !/\s$/u.test(draft) ? '\n' : '') + text)}
+            sending={sending} canSend={canSend}
             onSubmit={(event) => void submit(event)} drafts={drafts}>
               <label className="visually-hidden" htmlFor="conversation-model">模型</label>
               <select id="conversation-model" value={modelId} disabled={sending} onChange={(event) => {

@@ -371,3 +371,28 @@ button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accen
 .turn-process summary { cursor: pointer; }
 .turn-process ol { padding-inline-start: 1.5em; }
 .composer-actions { flex-wrap: wrap; }
+
+.composer-submit-actions { display: flex; gap: 6px; align-items: center; margin-inline-start: auto; }
+.composer-submit-actions .send { margin: 0; }
+.composer-actions .composer-mic { color: var(--accent); }
+.composer-actions .composer-mic:hover, .composer-mic[data-active="true"] { background: var(--accent-soft); }
+.composer-mic[aria-disabled="true"] { cursor: default; }
+.composer-voice {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px;
+  min-width: 0; font-size: 13px;
+}
+.composer-voice[data-visible="true"] { margin: 0 7px 3px; padding: 4px 6px; border-radius: 7px; background: var(--canvas); }
+.composer-voice[data-error="true"] { color: var(--danger-ink); background: var(--danger-surface); }
+.composer-voice-status:empty, .composer-voice-error:empty { position: absolute; }
+.composer-voice[data-phase="recording"] .composer-voice-status::before {
+  content: ""; display: inline-block; width: 7px; height: 7px; margin-inline-end: 6px;
+  border-radius: 50%; background: var(--danger-ink); vertical-align: 1px;
+}
+.composer-voice-time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.composer-voice-actions { display: flex; gap: 4px; margin-inline-start: auto; }
+.composer-voice-actions[hidden], .composer-voice-actions [hidden] { display: none; }
+.composer-mic, .composer-voice-actions button { touch-action: manipulation; }
+.composer-voice-actions button { min-height: 32px; padding: 2px 9px; font-size: 13px; }
+@media (max-width: 600px), (pointer: coarse) {
+  .composer-actions .composer-mic, .composer-submit-actions .send, .composer-voice-actions button { min-width: 44px; min-height: 44px; }
+}

@@ -23,13 +23,16 @@ cp "$fixture/internal-fullchain.pem" "$fixture/public-fullchain.pem"
 cat > "$fixture/runtime.conf" <<'NGINX'
 server {
     listen 3001;
+    client_max_body_size 0;
     location = /internal/v1/model-config/capabilities { return 204; }
-    location ~ ^/internal/v1/builtin-tools/(ocr|search|fetch)$ { return 204; }
+    location ~ ^/internal/v1/builtin-tools/(ocr|search|fetch|asr)$ { return 204; }
     location / { return 404; }
 }
 server {
     listen 3000;
+    client_max_body_size 0;
     location = /internal/v1/builtin-tools/credential { return 204; }
+    location = /v1/speech/transcriptions { return 204; }
     location / { return 404; }
 }
 NGINX
@@ -59,7 +62,7 @@ if [ "$internal_status" != 204 ] || [ "$(status "$public" POST)" != 404 ]; then
     exit 1
 fi
 printf '%s\n' 'PASS capabilities route is forwarded internally and returns 404 publicly'
-for tool in credential ocr search fetch; do
+for tool in credential ocr search fetch asr; do
     route=/internal/v1/builtin-tools/$tool
     method=POST
     if [ "$tool" = credential ]; then method=GET; fi
@@ -70,3 +73,14 @@ for tool in credential ocr search fetch; do
     fi
     printf 'PASS %s is forwarded internally and returns 404 publicly\n' "$route"
 done
+
+truncate -s 8388608 "$fixture/asr.bin"
+asr_status() {
+    curl --noproxy '*' -ksS --max-time 10 -H 'Host: localhost' -o /dev/null -w '%{http_code}' "$@"
+}
+[ "$(asr_status --data-binary "@$fixture/asr.bin" "https://$internal/internal/v1/builtin-tools/asr")" = 204 ]
+[ "$(asr_status -F "file=@$fixture/asr.bin" "https://$public/v1/speech/transcriptions")" = 204 ]
+truncate -s 8404993 "$fixture/asr.bin"
+[ "$(asr_status --data-binary "@$fixture/asr.bin" "https://$internal/internal/v1/builtin-tools/asr")" = 413 ]
+[ "$(asr_status -F "file=@$fixture/asr.bin" "https://$public/v1/speech/transcriptions")" = 413 ]
+printf '%s\n' 'PASS the internal and public ASR gateways route 8 MiB uploads and enforce body limits'

@@ -312,6 +312,7 @@ func (s *Service) Handler() http.Handler {
 	s.llmRoutes(handle)
 	s.conversationRoutes(handle)
 	s.storageRoutes(handle)
+	handle("POST", "/v1/speech/transcriptions", s.transcribeSpeech)
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		r := &request{ResponseWriter: w, Request: req, id: uuid.NewString()}
 		w.Header().Set("X-Request-Id", r.id)

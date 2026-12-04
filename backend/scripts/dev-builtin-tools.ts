@@ -10,7 +10,7 @@ export function registerBuiltinToolFixture(app: Hono, fixtureKey: string) {
     const authorization = c.req.header('Authorization');
     const revision = authorization === 'Bearer ' + fixtureKey + '-builtin' ? 1
       : authorization === 'Bearer ' + fixtureKey + '-builtin-next' ? 2 : 0;
-    const failure = (code: string, status: 200 | 400 | 401 | 404 | 429) => c.json({
+    const failure = (code: string, status: 200 | 400 | 401 | 404 | 429 | 504) => c.json({
       error: { type: code, code, message: 'Private fixture diagnostic ' + authorization },
     }, status);
     if (!revision) return failure('authentication_error', 401);
@@ -31,6 +31,24 @@ export function registerBuiltinToolFixture(app: Hono, fixtureKey: string) {
         : { page_count: 1, pages: [{ index: 0, text: '<｜ref｜>Title<｜/ref｜><｜box｜>[[0,0,100,100]]<｜/box｜>\nHarbor OCR checkpoint',
           finish_reason: 'stop' }] };
       return c.text('\n\n' + JSON.stringify(payload), 200, { 'Content-Type': 'application/json' });
+    }
+    if (kind === 'asr') {
+      const form = await c.req.formData();
+      const file = form.get('file');
+      if (Array.from(form.keys()).join(',') !== 'file' || !(file instanceof File) ||
+          !file.size || !['recording.wav', 'recording.ogg'].includes(file.name)) {
+        return failure('invalid_request_error', 400);
+      }
+      const audio = Buffer.from(await file.arrayBuffer());
+      const wav = file.type === 'audio/wav' && audio.subarray(0, 4).toString() === 'RIFF';
+      if (!wav && !(file.type === 'audio/ogg' && audio.subarray(0, 4).toString() === 'OggS')) {
+        return failure('invalid_request_error', 400);
+      }
+      record({ mediaType: file.type, size: file.size });
+      const testMarker = audio.subarray(44, 48).toString();
+      if (wav && testMarker === 'RATE') return failure('rate_limit_error', 429);
+      if (wav && testMarker === 'TIME') return failure('gateway_timeout_error', 504);
+      return c.json({ request_id: 'asr-fixture', text: testMarker === 'NONE' ? '' : '请整理今天的笔记。', duration_ms: 800 });
     }
     const input = await c.req.json();
     record(input);
