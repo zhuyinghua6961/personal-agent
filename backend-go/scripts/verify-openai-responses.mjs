@@ -134,7 +134,9 @@ try {
   await input.fill('responses second turn');
   await send.click();
   await replies.getByText('Responses remembered both earlier messages', { exact: true }).waitFor();
-  await replies.getByRole('link', { name: '模拟联网来源' }).waitFor();
+  const process = replies.locator('.turn-process').last();
+  await process.locator('summary').click();
+  await process.locator('.turn-stage').filter({ hasText: '采用网页资料' }).getByRole('link', { name: '模拟联网来源' }).waitFor();
 
   const response = await fetch(mock + '/responses-fixture-calls', { headers: { Authorization: 'Bearer local-mock-key' } });
   assert.equal(response.status, 200);

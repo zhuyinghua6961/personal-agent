@@ -97,7 +97,7 @@ export function TurnProcess({ message }: { message: Message }) {
   return <details className="turn-process" data-state={status}>
     <summary>
       <ListTree size={16} aria-hidden="true" /><span>执行过程</span>
-      <span className="turn-overview" role="status" aria-live="polite">{state}</span>
+      <span className="turn-overview message-status" data-status={status} role="status" aria-live="polite">{state}</span>
       {elapsed && <span className="turn-time">{elapsed}</span>}
       <ChevronDown className="disclosure-chevron" size={15} aria-hidden="true" />
     </summary>
