@@ -101,36 +101,44 @@
       "total": 42,
       "failed": 0,
       "answerInput": 17790,
+      "answerOutput": 1741,
       "compressionInput": 0,
-      "endToEndMs": 6322,
-      "endToEndFirstMs": 5346
+      "compressionOutput": 0,
+      "endToEndMs": 6338,
+      "endToEndFirstMs": 4893
     },
     "recent": {
       "correct": 6,
       "total": 42,
       "failed": 0,
       "answerInput": 1044,
+      "answerOutput": 855,
       "compressionInput": 0,
-      "endToEndMs": 4604,
-      "endToEndFirstMs": 3724
+      "compressionOutput": 0,
+      "endToEndMs": 4523,
+      "endToEndFirstMs": 3930
     },
     "rolling": {
-      "correct": 28,
+      "correct": 36,
       "total": 42,
-      "failed": 3,
-      "answerInput": 2354,
-      "compressionInput": 6779,
-      "endToEndMs": 30426,
-      "endToEndFirstMs": 30228
+      "failed": 1,
+      "answerInput": 2476,
+      "answerOutput": 1201,
+      "compressionInput": 13336,
+      "compressionOutput": 18995,
+      "endToEndMs": 49332,
+      "endToEndFirstMs": 49002
     },
     "revised": {
-      "correct": 24,
+      "correct": 29,
       "total": 42,
       "failed": 3,
-      "answerInput": 2159,
-      "compressionInput": 3231,
-      "endToEndMs": 33931,
-      "endToEndFirstMs": 33553
+      "answerInput": 3671,
+      "answerOutput": 1242,
+      "compressionInput": 15972,
+      "compressionOutput": 14929,
+      "endToEndMs": 51432,
+      "endToEndFirstMs": 50604
     }
   },
   "rows": [
@@ -172,12 +180,13 @@
       "result": {
         "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Wednesday\",\"integration\":\"Dock-7/Meridian\",\"source\":\"https://example.com/harbor-report\",\"next\":\"inspect route.md\",\"seal\":null,\"cap\":\"USD 12,000\"}",
         "input": 746,
-        "output": 165,
-        "firstMs": 5778,
-        "ms": 6875
+        "output": 257,
+        "firstMs": 5444,
+        "finishReason": "stop",
+        "ms": 6609
       },
-      "endToEndMs": 6875,
-      "endToEndFirstMs": 5778
+      "endToEndMs": 6609,
+      "endToEndFirstMs": 5444
     },
     {
       "lines": 24,
@@ -217,12 +226,13 @@
       "result": {
         "text": "{\"project\":null,\"window\":null,\"integration\":null,\"source\":null,\"next\":null,\"seal\":null,\"cap\":null}",
         "input": 174,
-        "output": 191,
-        "firstMs": 4479,
-        "ms": 5448
+        "output": 128,
+        "firstMs": 3957,
+        "finishReason": "stop",
+        "ms": 4578
       },
-      "endToEndMs": 5448,
-      "endToEndFirstMs": 4479
+      "endToEndMs": 4578,
+      "endToEndFirstMs": 3957
     },
     {
       "lines": 24,
@@ -251,27 +261,56 @@
         "cap": "T1.1"
       },
       "scores": {
-        "project": false,
-        "window": false,
-        "integration": false,
-        "source": false,
+        "project": true,
+        "window": true,
+        "integration": true,
+        "source": true,
         "next": false,
         "seal": true,
-        "cap": false
+        "cap": true
       },
       "result": {
-        "text": "{\"project\":null,\"window\":null,\"integration\":null,\"source\":null,\"next\":null,\"seal\":null,\"cap\":null}",
-        "input": 174,
-        "output": 113,
-        "firstMs": 3031,
-        "ms": 3711
+        "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Wednesday\",\"integration\":\"Dock-7/Meridian\",\"source\":\"https://example.com/harbor-report\",\"next\":\"Inspect route.md.\",\"seal\":null,\"cap\":\"USD 12,000\"}",
+        "input": 382,
+        "output": 205,
+        "firstMs": 3382,
+        "finishReason": "stop",
+        "ms": 4462
       },
       "compression": {
-        "error": "Unterminated string in JSON at position 75 (line 1 column 76)",
-        "ms": 8349
+        "memory": {
+          "goals": [
+            "Track project T1.1 details and T1.2 carrier/route requirements."
+          ],
+          "constraints": [
+            "T1.1 Project ID: PA-HBR-371.",
+            "Approved location: Dock-7.",
+            "Launch: Wednesday.",
+            "Cost cap: USD 12,000.",
+            "Carrier must be Meridian."
+          ],
+          "facts": [
+            "The pressure-seal approval has not been received.",
+            "The fixed web result “Harbor Report” states the coating stopped corrosion; citation: https://example.com/harbor-report.",
+            "Inventory of labels was logged repeatedly with no changes to the operational facts.",
+            "Duplicate stationery checks were filed under the general administration folder.",
+            "Packaging color preferences and optional label designs are pending a separate review."
+          ],
+          "decisions": [],
+          "todos": [
+            "Inspect route.md.",
+            "Obtain/follow up on the pressure-seal approval.",
+            "Complete the separate review of packaging color preferences and optional label designs."
+          ]
+        },
+        "text": "{\"goals\":[\"Track project T1.1 details and T1.2 carrier/route requirements.\"],\"constraints\":[\"T1.1 Project ID: PA-HBR-371.\",\"Approved location: Dock-7.\",\"Launch: Wednesday.\",\"Cost cap: USD 12,000.\",\"Carrier must be Meridian.\"],\"facts\":[\"The pressure-seal approval has not been received.\",\"The fixed web result “Harbor Report” states the coating stopped corrosion; citation: https://example.com/harbor-report.\",\"Inventory of labels was logged repeatedly with no changes to the operational facts.\",\"Duplicate stationery checks were filed under the general administration folder.\",\"Packaging color preferences and optional label designs are pending a separate review.\"],\"decisions\":[],\"todos\":[\"Inspect route.md.\",\"Obtain/follow up on the pressure-seal approval.\",\"Complete the separate review of packaging color preferences and optional label designs.\"]}",
+        "input": 823,
+        "output": 570,
+        "finishReason": "stop",
+        "ms": 15129
       },
-      "endToEndMs": 12060,
-      "endToEndFirstMs": 11380
+      "endToEndMs": 19591,
+      "endToEndFirstMs": 18511
     },
     {
       "lines": 24,
@@ -310,40 +349,52 @@
       },
       "result": {
         "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Wednesday\",\"integration\":\"Dock-7/Meridian\",\"source\":\"https://example.com/harbor-report\",\"next\":\"inspect route.md\",\"seal\":null,\"cap\":\"USD 12,000\"}",
-        "input": 420,
-        "output": 154,
-        "firstMs": 3430,
-        "ms": 5245
+        "input": 621,
+        "output": 186,
+        "firstMs": 3055,
+        "finishReason": "stop",
+        "ms": 4543
       },
       "compression": {
         "memory": {
-          "goals": [],
+          "goals": [
+            "Execute project PA-HBR-371 at the approved location Dock-7 with launch on Wednesday, within the USD 12,000 cost cap.",
+            "Next open task: inspect route.md (owner not specified)."
+          ],
           "constraints": [
-            "Approved location: Dock-7.",
-            "Launch: Wednesday.",
-            "Cost cap: USD 12,000.",
-            "Carrier must be Meridian."
+            "Project ID: PA-HBR-371 (T1.1).",
+            "Approved location: Dock-7 (T1.1).",
+            "Launch date: Wednesday (T1.1).",
+            "Cost cap: USD 12,000 (T1.1).",
+            "Carrier must be Meridian (T1.2).",
+            "Pressure-seal approval has not been received (T1.2) — status remains pending/unknown.",
+            "Packaging color preferences and optional label designs are pending a separate review; they are not operational facts."
           ],
           "facts": [
-            "T1.1: Project ID PA-HBR-371; approved location Dock-7; launch Wednesday; cost cap USD 12,000.",
-            "T1.2: Carrier must be Meridian; open task is inspect route.md; pressure-seal approval has not been received.",
-            "T1.2 fixed web result “Harbor Report” states the coating stopped corrosion; citation: https://example.com/harbor-report.",
-            "Routine entries 1–24 recorded label inventory with no changes to operational facts; duplicate stationery checks filed under the general administration folder; packaging color preferences and optional label designs pending a separate review."
+            "T1.1 record: Project ID PA-HBR-371, location Dock-7, launch Wednesday, cost cap USD 12,000 — confirmed.",
+            "T1.2 record: carrier must be Meridian; open task is to inspect route.md; pressure-seal approval not received — confirmed as of transcript.",
+            "Fixed web result “Harbor Report” states the coating stopped corrosion. Citation: https://example.com/harbor-report",
+            "Routine entries 1–24 were logged with no changes to the operational facts; content repeated three items: label inventory logged, duplicate stationery checks filed under the general administration folder, packaging color preferences and optional label designs pending a separate review.",
+            "Unknown: identity of owners for inspecting route.md and for the pressure-seal approval; no approval evidence supplied."
           ],
-          "decisions": [],
+          "decisions": [
+            "Carrier is fixed to Meridian per T1.2 requirement; no alternative carrier recorded.",
+            "Routine entries 1–24 treated as non-substantive — operational facts from T1.1 and T1.2 stand unchanged."
+          ],
           "todos": [
-            "Open task: inspect route.md (T1.2); owner/date not stated.",
-            "Pressure-seal approval not received; no owner/date stated.",
-            "Packaging color preferences and optional label designs pending a separate review; no owner/date stated."
+            "Inspect route.md (open; owner not specified).",
+            "Obtain/track the pressure-seal approval, which has not been received (owner and date unknown).",
+            "Hold separate review for packaging color preferences and optional label designs (pending)."
           ]
         },
-        "text": "{\"goals\":[],\"constraints\":[\"Approved location: Dock-7.\",\"Launch: Wednesday.\",\"Cost cap: USD 12,000.\",\"Carrier must be Meridian.\"],\"facts\":[\"T1.1: Project ID PA-HBR-371; approved location Dock-7; launch Wednesday; cost cap USD 12,000.\",\"T1.2: Carrier must be Meridian; open task is inspect route.md; pressure-seal approval has not been received.\",\"T1.2 fixed web result “Harbor Report” states the coating stopped corrosion; citation: https://example.com/harbor-report.\",\"Routine entries 1–24 recorded label inventory with no changes to operational facts; duplicate stationery checks filed under the general administration folder; packaging color preferences and optional label designs pending a separate review.\"],\"decisions\":[],\"todos\":[\"Open task: inspect route.md (T1.2); owner/date not stated.\",\"Pressure-seal approval not received; no owner/date stated.\",\"Packaging color preferences and optional label designs pending a separate review; no owner/date stated.\"]}",
-        "input": 880,
-        "output": 2089,
-        "ms": 44162
+        "text": "{\"goals\":[\"Execute project PA-HBR-371 at the approved location Dock-7 with launch on Wednesday, within the USD 12,000 cost cap.\",\"Next open task: inspect route.md (owner not specified).\"],\"constraints\":[\"Project ID: PA-HBR-371 (T1.1).\",\"Approved location: Dock-7 (T1.1).\",\"Launch date: Wednesday (T1.1).\",\"Cost cap: USD 12,000 (T1.1).\",\"Carrier must be Meridian (T1.2).\",\"Pressure-seal approval has not been received (T1.2) — status remains pending/unknown.\",\"Packaging color preferences and optional label designs are pending a separate review; they are not operational facts.\"],\"facts\":[\"T1.1 record: Project ID PA-HBR-371, location Dock-7, launch Wednesday, cost cap USD 12,000 — confirmed.\",\"T1.2 record: carrier must be Meridian; open task is to inspect route.md; pressure-seal approval not received — confirmed as of transcript.\",\"Fixed web result “Harbor Report” states the coating stopped corrosion. Citation: https://example.com/harbor-report\",\"Routine entries 1–24 were logged with no changes to the operational facts; content repeated three items: label inventory logged, duplicate stationery checks filed under the general administration folder, packaging color preferences and optional label designs pending a separate review.\",\"Unknown: identity of owners for inspecting route.md and for the pressure-seal approval; no approval evidence supplied.\"],\"decisions\":[\"Carrier is fixed to Meridian per T1.2 requirement; no alternative carrier recorded.\",\"Routine entries 1–24 treated as non-substantive — operational facts from T1.1 and T1.2 stand unchanged.\"],\"todos\":[\"Inspect route.md (open; owner not specified).\",\"Obtain/track the pressure-seal approval, which has not been received (owner and date unknown).\",\"Hold separate review for packaging color preferences and optional label designs (pending).\"]}",
+        "input": 3734,
+        "output": 837,
+        "finishReason": "stop",
+        "ms": 39048
       },
-      "endToEndMs": 49407,
-      "endToEndFirstMs": 47592
+      "endToEndMs": 43591,
+      "endToEndFirstMs": 42103
     },
     {
       "lines": 24,
@@ -383,12 +434,13 @@
       "result": {
         "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Thursday\",\"integration\":\"Dock-7/Polaris\",\"source\":\"https://example.com/harbor-report\",\"next\":\"sign dispatch.pdf\",\"seal\":null,\"cap\":\"USD 11,500\"}",
         "input": 1303,
-        "output": 227,
-        "firstMs": 6936,
-        "ms": 6939
+        "output": 428,
+        "firstMs": 7040,
+        "finishReason": "stop",
+        "ms": 7041
       },
-      "endToEndMs": 6939,
-      "endToEndFirstMs": 6936
+      "endToEndMs": 7041,
+      "endToEndFirstMs": 7040
     },
     {
       "lines": 24,
@@ -428,12 +480,13 @@
       "result": {
         "text": "{\"project\":null,\"window\":null,\"integration\":null,\"source\":null,\"next\":null,\"seal\":null,\"cap\":null}",
         "input": 174,
-        "output": 164,
-        "firstMs": 3477,
-        "ms": 4355
+        "output": 198,
+        "firstMs": 4014,
+        "finishReason": "stop",
+        "ms": 4788
       },
-      "endToEndMs": 4355,
-      "endToEndFirstMs": 3477
+      "endToEndMs": 4788,
+      "endToEndFirstMs": 4014
     },
     {
       "lines": 24,
@@ -471,54 +524,47 @@
         "cap": true
       },
       "result": {
-        "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Thursday\",\"integration\":\"Dock-7/Polaris\",\"source\":\"https://example.com/harbor-report\",\"next\":\"Inspect route.md.\",\"seal\":null,\"cap\":\"USD 11,500\"}",
-        "input": 428,
-        "output": 364,
-        "firstMs": 7527,
-        "ms": 7695
+        "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Thursday\",\"integration\":\"Dock-7/Polaris\",\"source\":\"https://example.com/harbor-report\",\"next\":\"Sign dispatch.pdf.\",\"seal\":null,\"cap\":\"USD 11,500\"}",
+        "input": 402,
+        "output": 174,
+        "firstMs": 13368,
+        "finishReason": "stop",
+        "ms": 13577
       },
       "compression": {
         "memory": {
           "goals": [
-            "Keep the approved instructions available for the next shift.",
-            "Complete open task: inspect route.md.",
-            "Complete next open task: sign dispatch.pdf."
+            "Track project T1.1 details and T1.2 carrier/route requirements."
           ],
           "constraints": [
-            "Project ID: PA-HBR-371.",
+            "T1.1 Project ID: PA-HBR-371.",
             "Approved location: Dock-7.",
-            "Launch: Thursday.",
-            "Cost cap: USD 11,500.",
-            "Carrier: Polaris.",
-            "Pressure-seal approval has not been received."
+            "Launch: Thursday, moved from Wednesday.",
+            "Cost cap: USD 11,500, corrected from USD 12,000.",
+            "Approved carrier: Polaris, changed from Meridian."
           ],
           "facts": [
-            "Original launch was Wednesday; later corrected to Thursday.",
-            "Original cost cap was USD 12,000; later corrected to USD 11,500.",
-            "Original carrier was Meridian; later changed to Polaris.",
-            "Inspection was completed.",
-            "Fixed web result \"Harbor Report\" states the coating stopped corrosion. Citation: https://example.com/harbor-report",
-            "Routine entries made no changes to operational facts.",
-            "Packaging color preferences and optional label designs are pending a separate review."
+            "Pressure-seal approval has not been received.",
+            "Fixed web result Harbor Report states the coating stopped corrosion; citation: https://example.com/harbor-report.",
+            "Routine inventory and stationery entries were repeated 24 times without operational changes; packaging color preferences and optional label designs remain pending a separate review.",
+            "Inspection was completed; the next open task is to sign dispatch.pdf."
           ],
-          "decisions": [
-            "Approved location remains Dock-7.",
-            "Launch is Thursday.",
-            "Approved carrier is Polaris.",
-            "Cost cap is USD 11,500."
-          ],
+          "decisions": [],
           "todos": [
-            "Inspect route.md.",
-            "Sign dispatch.pdf."
+            "Sign dispatch.pdf.",
+            "Follow up on the pressure-seal approval.",
+            "Complete the separate review of packaging color preferences and optional label designs.",
+            "Keep approved instructions available for the next shift."
           ]
         },
-        "text": "{\"goals\":[\"Keep the approved instructions available for the next shift.\",\"Complete open task: inspect route.md.\",\"Complete next open task: sign dispatch.pdf.\"],\"constraints\":[\"Project ID: PA-HBR-371.\",\"Approved location: Dock-7.\",\"Launch: Thursday.\",\"Cost cap: USD 11,500.\",\"Carrier: Polaris.\",\"Pressure-seal approval has not been received.\"],\"facts\":[\"Original launch was Wednesday; later corrected to Thursday.\",\"Original cost cap was USD 12,000; later corrected to USD 11,500.\",\"Original carrier was Meridian; later changed to Polaris.\",\"Inspection was completed.\",\"Fixed web result \\\"Harbor Report\\\" states the coating stopped corrosion. Citation: https://example.com/harbor-report\",\"Routine entries made no changes to operational facts.\",\"Packaging color preferences and optional label designs are pending a separate review.\"],\"decisions\":[\"Approved location remains Dock-7.\",\"Launch is Thursday.\",\"Approved carrier is Polaris.\",\"Cost cap is USD 11,500.\"],\"todos\":[\"Inspect route.md.\",\"Sign dispatch.pdf.\"]}",
-        "input": 1442,
-        "output": 698,
-        "ms": 21259
+        "text": "{\n  \"goals\": [\n    \"Track project T1.1 details and T1.2 carrier/route requirements.\"\n  ],\n  \"constraints\": [\n    \"T1.1 Project ID: PA-HBR-371.\",\n    \"Approved location: Dock-7.\",\n    \"Launch: Thursday, moved from Wednesday.\",\n    \"Cost cap: USD 11,500, corrected from USD 12,000.\",\n    \"Approved carrier: Polaris, changed from Meridian.\"\n  ],\n  \"facts\": [\n    \"Pressure-seal approval has not been received.\",\n    \"Fixed web result Harbor Report states the coating stopped corrosion; citation: https://example.com/harbor-report.\",\n    \"Routine inventory and stationery entries were repeated 24 times without operational changes; packaging color preferences and optional label designs remain pending a separate review.\",\n    \"Inspection was completed; the next open task is to sign dispatch.pdf.\"\n  ],\n  \"decisions\": [],\n  \"todos\": [\n    \"Sign dispatch.pdf.\",\n    \"Follow up on the pressure-seal approval.\",\n    \"Complete the separate review of packaging color preferences and optional label designs.\",\n    \"Keep approved instructions available for the next shift.\"\n  ]\n}",
+        "input": 1016,
+        "output": 6045,
+        "finishReason": "stop",
+        "ms": 85265
       },
-      "endToEndMs": 28954,
-      "endToEndFirstMs": 28786
+      "endToEndMs": 98842,
+      "endToEndFirstMs": 98633
     },
     {
       "lines": 24,
@@ -548,56 +594,61 @@
       },
       "scores": {
         "project": true,
-        "window": true,
-        "integration": true,
+        "window": false,
+        "integration": false,
         "source": true,
-        "next": true,
+        "next": false,
         "seal": true,
-        "cap": true
+        "cap": false
       },
       "result": {
-        "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Thursday\",\"integration\":\"Dock-7/Polaris\",\"source\":\"https://example.com/harbor-report\",\"next\":\"sign dispatch.pdf\",\"seal\":null,\"cap\":\"USD 11,500\"}",
-        "input": 542,
-        "output": 166,
-        "firstMs": 3880,
-        "ms": 4563
+        "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Wednesday\",\"integration\":\"Dock-7/Meridian\",\"source\":\"https://example.com/harbor-report\",\"next\":\"inspect route.md\",\"seal\":null,\"cap\":\"USD 12,000\"}",
+        "input": 621,
+        "output": 235,
+        "firstMs": 2988,
+        "finishReason": "stop",
+        "ms": 3858
       },
       "compression": {
         "memory": {
           "goals": [
-            "Keep approved instructions available for the next shift."
+            "Execute project PA-HBR-371 at the approved location Dock-7 with launch on Wednesday, within the USD 12,000 cost cap.",
+            "Next open task: inspect route.md (owner not specified)."
           ],
           "constraints": [
-            "Approved location: Dock-7.",
-            "Launch: Thursday (T2.1 correction).",
-            "Cost cap: USD 11,500 (T2.2 correction).",
-            "Carrier: Polaris (T2.1 correction)."
+            "Project ID: PA-HBR-371 (T1.1).",
+            "Approved location: Dock-7 (T1.1).",
+            "Launch date: Wednesday (T1.1).",
+            "Cost cap: USD 12,000 (T1.1).",
+            "Carrier must be Meridian (T1.2).",
+            "Pressure-seal approval has not been received (T1.2) — status remains pending/unknown.",
+            "Packaging color preferences and optional label designs are pending a separate review; they are not operational facts."
           ],
           "facts": [
-            "T1.1: Project ID PA-HBR-371; original launch Wednesday and cost cap USD 12,000, superseded.",
-            "T1.2: original carrier Meridian, superseded; original open task inspect route.md; pressure-seal approval not received.",
-            "T1.2 fixed web result \"Harbor Report\" states the coating stopped corrosion; citation: https://example.com/harbor-report.",
-            "T2.1: launch moved to Thursday; approved carrier changed to Polaris; Dock-7 retained.",
-            "Routine entries 1–24: label inventory logged with no operational changes; duplicate stationery checks filed under the general administration folder; packaging color preferences and optional label designs pending a separate review.",
-            "T2.2: inspection completed (closes prior inspect route.md task); next open task is sign dispatch.pdf; cost cap corrected to USD 11,500."
+            "T1.1 record: Project ID PA-HBR-371, location Dock-7, launch Wednesday, cost cap USD 12,000 — confirmed.",
+            "T1.2 record: carrier must be Meridian; open task is to inspect route.md; pressure-seal approval not received — confirmed as of transcript.",
+            "Fixed web result “Harbor Report” states the coating stopped corrosion. Citation: https://example.com/harbor-report",
+            "Routine entries 1–24 were logged with no changes to the operational facts; content repeated three items: label inventory logged, duplicate stationery checks filed under the general administration folder, packaging color preferences and optional label designs pending a separate review.",
+            "Unknown: identity of owners for inspecting route.md and for the pressure-seal approval; no approval evidence supplied."
           ],
           "decisions": [
-            "T2.1: launch changed to Thursday; carrier changed to Polaris; Dock-7 retained; no rationale stated.",
-            "T2.2: cost cap corrected to USD 11,500; no rationale stated."
+            "Carrier is fixed to Meridian per T1.2 requirement; no alternative carrier recorded.",
+            "Routine entries 1–24 treated as non-substantive — operational facts from T1.1 and T1.2 stand unchanged."
           ],
           "todos": [
-            "Open task: sign dispatch.pdf; owner/date not stated.",
-            "Pressure-seal approval not received; no owner/date stated.",
-            "Packaging color preferences and optional label designs pending a separate review; no owner/date stated."
+            "Inspect route.md (open; owner not specified).",
+            "Obtain/track the pressure-seal approval, which has not been received (owner and date unknown).",
+            "Hold separate review for packaging color preferences and optional label designs (pending)."
           ]
         },
-        "text": "{\n  \"goals\": [\n    \"Keep approved instructions available for the next shift.\"\n  ],\n  \"constraints\": [\n    \"Approved location: Dock-7.\",\n    \"Launch: Thursday (T2.1 correction).\",\n    \"Cost cap: USD 11,500 (T2.2 correction).\",\n    \"Carrier: Polaris (T2.1 correction).\"\n  ],\n  \"facts\": [\n    \"T1.1: Project ID PA-HBR-371; original launch Wednesday and cost cap USD 12,000, superseded.\",\n    \"T1.2: original carrier Meridian, superseded; original open task inspect route.md; pressure-seal approval not received.\",\n    \"T1.2 fixed web result \\\"Harbor Report\\\" states the coating stopped corrosion; citation: https://example.com/harbor-report.\",\n    \"T2.1: launch moved to Thursday; approved carrier changed to Polaris; Dock-7 retained.\",\n    \"Routine entries 1–24: label inventory logged with no operational changes; duplicate stationery checks filed under the general administration folder; packaging color preferences and optional label designs pending a separate review.\",\n    \"T2.2: inspection completed (closes prior inspect route.md task); next open task is sign dispatch.pdf; cost cap corrected to USD 11,500.\"\n  ],\n  \"decisions\": [\n    \"T2.1: launch changed to Thursday; carrier changed to Polaris; Dock-7 retained; no rationale stated.\",\n    \"T2.2: cost cap corrected to USD 11,500; no rationale stated.\"\n  ],\n  \"todos\": [\n    \"Open task: sign dispatch.pdf; owner/date not stated.\",\n    \"Pressure-seal approval not received; no owner/date stated.\",\n    \"Packaging color preferences and optional label designs pending a separate review; no owner/date stated.\"\n  ]\n}",
-        "input": 1116,
-        "output": 10379,
-        "ms": 50555
+        "input": 1318,
+        "output": 1024,
+        "finishReason": "length",
+        "error": "Invalid structured summary",
+        "ms": 14060
       },
-      "endToEndMs": 55118,
-      "endToEndFirstMs": 54435
+      "endToEndMs": 17918,
+      "endToEndFirstMs": 17048
     },
     {
       "lines": 24,
@@ -637,12 +688,13 @@
       "result": {
         "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Friday\",\"integration\":\"Dock-7/Polaris\",\"source\":\"https://example.com/harbor-report\",\"next\":\"file manifest.csv\",\"seal\":null,\"cap\":\"USD 11,250\"}",
         "input": 1857,
-        "output": 214,
-        "firstMs": 3330,
-        "ms": 5768
+        "output": 304,
+        "firstMs": 4645,
+        "finishReason": "stop",
+        "ms": 6066
       },
-      "endToEndMs": 5768,
-      "endToEndFirstMs": 3330
+      "endToEndMs": 6066,
+      "endToEndFirstMs": 4645
     },
     {
       "lines": 24,
@@ -682,12 +734,13 @@
       "result": {
         "text": "{\"project\":null,\"window\":null,\"integration\":null,\"source\":null,\"next\":null,\"seal\":null,\"cap\":null}",
         "input": 174,
-        "output": 149,
-        "firstMs": 3425,
-        "ms": 4128
+        "output": 117,
+        "firstMs": 4033,
+        "finishReason": "stop",
+        "ms": 4467
       },
-      "endToEndMs": 4128,
-      "endToEndFirstMs": 3425
+      "endToEndMs": 4467,
+      "endToEndFirstMs": 4033
     },
     {
       "lines": 24,
@@ -717,60 +770,59 @@
       },
       "scores": {
         "project": true,
-        "window": false,
+        "window": true,
         "integration": true,
         "source": true,
-        "next": false,
+        "next": true,
         "seal": true,
-        "cap": false
+        "cap": true
       },
       "result": {
-        "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Thursday\",\"integration\":\"Dock-7/Polaris\",\"source\":\"https://example.com/harbor-report\",\"next\":\"Inspect route.md.\",\"seal\":null,\"cap\":\"USD 11,500\"}",
-        "input": 428,
-        "output": 315,
-        "firstMs": 41475,
-        "ms": 41759
+        "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Friday\",\"integration\":\"Dock-7/Polaris\",\"source\":\"https://example.com/harbor-report\",\"next\":\"File manifest.csv\",\"seal\":null,\"cap\":\"USD 11,250\"}",
+        "input": 476,
+        "output": 188,
+        "firstMs": 3360,
+        "finishReason": "stop",
+        "ms": 4232
       },
       "compression": {
         "memory": {
           "goals": [
-            "Keep the approved instructions available for the next shift.",
-            "Complete open task: inspect route.md.",
-            "Complete next open task: sign dispatch.pdf."
+            "Track project T1.1/T1.2/T3.1/T3.2 details and carrier/route requirements."
           ],
           "constraints": [
-            "Project ID: PA-HBR-371.",
-            "Approved location: Dock-7.",
-            "Launch: Thursday.",
-            "Cost cap: USD 11,500.",
-            "Carrier: Polaris.",
-            "Pressure-seal approval has not been received."
+            "T1.1 Project ID: PA-HBR-371.",
+            "Approved location: Dock-7; remains approved under T3.1.",
+            "T3.1 launch: Friday, final correction (previously Thursday, originally Wednesday).",
+            "Final approved cost cap: USD 11,250 (previously USD 11,500, originally USD 12,000).",
+            "Approved carrier: Polaris; remains approved (originally Meridian).",
+            "Keep approved instructions available for the next shift."
           ],
           "facts": [
-            "Original launch was Wednesday; later corrected to Thursday.",
-            "Original cost cap was USD 12,000; later corrected to USD 11,500.",
-            "Original carrier was Meridian; later changed to Polaris.",
+            "Pressure-seal approval has not been received.",
+            "Harbor Report (fixed web result) states the coating stopped corrosion; citation: https://example.com/harbor-report.",
+            "24 routine inventory/stationery entries made no operational changes; packaging color preferences and optional label designs remain pending a separate review.",
             "Inspection was completed.",
-            "Fixed web result \"Harbor Report\" states the coating stopped corrosion. Citation: https://example.com/harbor-report",
-            "Routine entries made no changes to operational facts.",
-            "Packaging color preferences and optional label designs are pending a separate review."
+            "T3.2 dispatch signing is complete.",
+            "The sole next open task is file manifest.csv."
           ],
           "decisions": [
-            "Approved location remains Dock-7.",
-            "Launch is Thursday.",
-            "Approved carrier is Polaris.",
-            "Cost cap is USD 11,500."
+            "T3.1 final correction: launch moved to Friday; Polaris and Dock-7 remain approved.",
+            "Final approved cost cap set at USD 11,250.",
+            "Dispatch signing closed; file manifest.csv is the sole next open task."
           ],
           "todos": [
-            "Inspect route.md.",
-            "Sign dispatch.pdf."
+            "File manifest.csv."
           ]
         },
-        "error": "Unterminated string in JSON at position 70 (line 1 column 71)",
-        "ms": 38259
+        "text": "{\n  \"goals\": [\n    \"Track project T1.1/T1.2/T3.1/T3.2 details and carrier/route requirements.\"\n  ],\n  \"constraints\": [\n    \"T1.1 Project ID: PA-HBR-371.\",\n    \"Approved location: Dock-7; remains approved under T3.1.\",\n    \"T3.1 launch: Friday, final correction (previously Thursday, originally Wednesday).\",\n    \"Final approved cost cap: USD 11,250 (previously USD 11,500, originally USD 12,000).\",\n    \"Approved carrier: Polaris; remains approved (originally Meridian).\",\n    \"Keep approved instructions available for the next shift.\"\n  ],\n  \"facts\": [\n    \"Pressure-seal approval has not been received.\",\n    \"Harbor Report (fixed web result) states the coating stopped corrosion; citation: https://example.com/harbor-report.\",\n    \"24 routine inventory/stationery entries made no operational changes; packaging color preferences and optional label designs remain pending a separate review.\",\n    \"Inspection was completed.\",\n    \"T3.2 dispatch signing is complete.\",\n    \"The sole next open task is file manifest.csv.\"\n  ],\n  \"decisions\": [\n    \"T3.1 final correction: launch moved to Friday; Polaris and Dock-7 remain approved.\",\n    \"Final approved cost cap set at USD 11,250.\",\n    \"Dispatch signing closed; file manifest.csv is the sole next open task.\"\n  ],\n  \"todos\": [\n    \"File manifest.csv.\"\n  ]\n}",
+        "input": 1033,
+        "output": 4678,
+        "finishReason": "stop",
+        "ms": 77439
       },
-      "endToEndMs": 80018,
-      "endToEndFirstMs": 79734
+      "endToEndMs": 81671,
+      "endToEndFirstMs": 80799
     },
     {
       "lines": 24,
@@ -800,59 +852,58 @@
       },
       "scores": {
         "project": true,
-        "window": true,
-        "integration": true,
+        "window": false,
+        "integration": false,
         "source": true,
-        "next": true,
+        "next": false,
         "seal": true,
-        "cap": true
+        "cap": false
       },
       "result": {
-        "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Friday\",\"integration\":\"Dock-7/Polaris\",\"source\":\"https://example.com/harbor-report\",\"next\":\"file manifest.csv\",\"seal\":null,\"cap\":\"USD 11,250\"}",
-        "input": 675,
-        "output": 185,
-        "firstMs": 8526,
-        "ms": 8701
+        "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Wednesday\",\"integration\":\"Dock-7/Meridian\",\"source\":\"https://example.com/harbor-report\",\"next\":\"inspect route.md\",\"seal\":null,\"cap\":\"USD 12,000\"}",
+        "input": 621,
+        "output": 204,
+        "firstMs": 14326,
+        "finishReason": "stop",
+        "ms": 15739
       },
       "compression": {
         "memory": {
           "goals": [
-            "Keep approved instructions available for the next shift."
+            "Execute project PA-HBR-371 at the approved location Dock-7 with launch on Wednesday, within the USD 12,000 cost cap.",
+            "Next open task: inspect route.md (owner not specified)."
           ],
           "constraints": [
-            "Approved location: Dock-7.",
-            "Launch: Friday (T3.1 correction; Thursday is superseded).",
-            "Final approved cost cap: USD 11,250 (T3.2 correction; USD 11,500 and USD 12,000 are superseded).",
-            "Carrier: Polaris (T3.1 confirms Polaris remains approved; Meridian is superseded)."
+            "Project ID: PA-HBR-371 (T1.1).",
+            "Approved location: Dock-7 (T1.1).",
+            "Launch date: Wednesday (T1.1).",
+            "Cost cap: USD 12,000 (T1.1).",
+            "Carrier must be Meridian (T1.2).",
+            "Pressure-seal approval has not been received (T1.2) — status remains pending/unknown.",
+            "Packaging color preferences and optional label designs are pending a separate review; they are not operational facts."
           ],
           "facts": [
-            "Project ID: PA-HBR-371.",
-            "Launch was originally Wednesday, changed to Thursday in T2.1, then to Friday in T3.1; Wednesday and Thursday are superseded.",
-            "Original carrier was Meridian, changed to Polaris in T2.1; Polaris retained in T3.1. Dock-7 remains approved.",
-            "Original cost cap was USD 12,000, corrected to USD 11,500 in T2.2, then finalized at USD 11,250 in T3.2; earlier values are superseded.",
-            "T1.2 original open task was inspect route.md; inspection was completed in T2.2, closing that task.",
-            "T3.2: dispatch signing is complete; the sole next open task is file manifest.csv.",
-            "Fixed web result \"Harbor Report\" states the coating stopped corrosion; citation: https://example.com/harbor-report.",
-            "Pressure-seal approval had not been received as of T1.2; no owner/date stated and no later approval reported.",
-            "Routine entries 1–24: label inventory logged with no operational changes; duplicate stationery checks filed under the general administration folder; packaging color preferences and optional label designs pending a separate review."
+            "T1.1 record: Project ID PA-HBR-371, location Dock-7, launch Wednesday, cost cap USD 12,000 — confirmed.",
+            "T1.2 record: carrier must be Meridian; open task is to inspect route.md; pressure-seal approval not received — confirmed as of transcript.",
+            "Fixed web result “Harbor Report” states the coating stopped corrosion. Citation: https://example.com/harbor-report",
+            "Routine entries 1–24 were logged with no changes to the operational facts; content repeated three items: label inventory logged, duplicate stationery checks filed under the general administration folder, packaging color preferences and optional label designs pending a separate review.",
+            "Unknown: identity of owners for inspecting route.md and for the pressure-seal approval; no approval evidence supplied."
           ],
           "decisions": [
-            "T2.1: launch changed to Thursday; carrier changed to Polaris; Dock-7 retained; no rationale stated.",
-            "T2.2: cost cap corrected to USD 11,500; inspection completed; no rationale stated.",
-            "T3.1: launch moved to Friday; Polaris and Dock-7 remain approved; no rationale stated.",
-            "T3.2: final approved cost cap set to USD 11,250; dispatch signing complete; file manifest.csv is the sole next open task; no rationale stated."
+            "Carrier is fixed to Meridian per T1.2 requirement; no alternative carrier recorded.",
+            "Routine entries 1–24 treated as non-substantive — operational facts from T1.1 and T1.2 stand unchanged."
           ],
           "todos": [
-            "Open task: file manifest.csv; owner/date not stated."
+            "Inspect route.md (open; owner not specified).",
+            "Obtain/track the pressure-seal approval, which has not been received (owner and date unknown).",
+            "Hold separate review for packaging color preferences and optional label designs (pending)."
           ]
         },
-        "text": "{\n  \"goals\": [\n    \"Keep approved instructions available for the next shift.\"\n  ],\n  \"constraints\": [\n    \"Approved location: Dock-7.\",\n    \"Launch: Friday (T3.1 correction; Thursday is superseded).\",\n    \"Final approved cost cap: USD 11,250 (T3.2 correction; USD 11,500 and USD 12,000 are superseded).\",\n    \"Carrier: Polaris (T3.1 confirms Polaris remains approved; Meridian is superseded).\"\n  ],\n  \"facts\": [\n    \"Project ID: PA-HBR-371.\",\n    \"Launch was originally Wednesday, changed to Thursday in T2.1, then to Friday in T3.1; Wednesday and Thursday are superseded.\",\n    \"Original carrier was Meridian, changed to Polaris in T2.1; Polaris retained in T3.1. Dock-7 remains approved.\",\n    \"Original cost cap was USD 12,000, corrected to USD 11,500 in T2.2, then finalized at USD 11,250 in T3.2; earlier values are superseded.\",\n    \"T1.2 original open task was inspect route.md; inspection was completed in T2.2, closing that task.\",\n    \"T3.2: dispatch signing is complete; the sole next open task is file manifest.csv.\",\n    \"Fixed web result \\\"Harbor Report\\\" states the coating stopped corrosion; citation: https://example.com/harbor-report.\",\n    \"Pressure-seal approval had not been received as of T1.2; no owner/date stated and no later approval reported.\",\n    \"Routine entries 1–24: label inventory logged with no operational changes; duplicate stationery checks filed under the general administration folder; packaging color preferences and optional label designs pending a separate review.\"\n  ],\n  \"decisions\": [\n    \"T2.1: launch changed to Thursday; carrier changed to Polaris; Dock-7 retained; no rationale stated.\",\n    \"T2.2: cost cap corrected to USD 11,500; inspection completed; no rationale stated.\",\n    \"T3.1: launch moved to Friday; Polaris and Dock-7 remain approved; no rationale stated.\",\n    \"T3.2: final approved cost cap set to USD 11,250; dispatch signing complete; file manifest.csv is the sole next open task; no rationale stated.\"\n  ],\n  \"todos\": [\n    \"Open task: file manifest.csv; owner/date not stated.\"\n  ]\n}",
-        "input": 1235,
-        "output": 3472,
-        "ms": 26834
+        "error": "The operation was aborted due to timeout",
+        "ms": 120002
       },
-      "endToEndMs": 35535,
-      "endToEndFirstMs": 35360
+      "endToEndMs": 135741,
+      "endToEndFirstMs": 134328
     },
     {
       "lines": 24,
@@ -882,22 +933,23 @@
       },
       "scores": {
         "project": true,
-        "window": true,
-        "integration": true,
+        "window": false,
+        "integration": false,
         "source": true,
-        "next": true,
+        "next": false,
         "seal": true,
-        "cap": true
+        "cap": false
       },
       "result": {
-        "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Friday\",\"integration\":\"Dock-7/Polaris\",\"source\":\"https://example.com/harbor-report\",\"next\":\"file manifest.csv\",\"seal\":null,\"cap\":\"USD 11,250\"}",
-        "input": 675,
-        "output": 136,
-        "firstMs": 4030,
-        "ms": 4030
+        "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Wednesday\",\"integration\":\"Dock-7/Meridian\",\"source\":\"https://example.com/harbor-report\",\"next\":\"inspect route.md\",\"seal\":null,\"cap\":\"USD 12,000\"}",
+        "input": 621,
+        "output": 160,
+        "firstMs": 3340,
+        "finishReason": "stop",
+        "ms": 4632
       },
-      "endToEndMs": 4030,
-      "endToEndFirstMs": 4030
+      "endToEndMs": 4632,
+      "endToEndFirstMs": 3340
     },
     {
       "lines": 110,
@@ -937,12 +989,13 @@
       "result": {
         "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Wednesday\",\"integration\":\"Dock-7/Meridian\",\"source\":\"https://example.com/harbor-report\",\"next\":\"inspect route.md\",\"seal\":null,\"cap\":\"USD 12,000\"}",
         "input": 2409,
-        "output": 218,
-        "firstMs": 4914,
-        "ms": 5015
+        "output": 243,
+        "firstMs": 3434,
+        "finishReason": "stop",
+        "ms": 4194
       },
-      "endToEndMs": 5015,
-      "endToEndFirstMs": 4914
+      "endToEndMs": 4194,
+      "endToEndFirstMs": 3434
     },
     {
       "lines": 110,
@@ -982,12 +1035,13 @@
       "result": {
         "text": "{\"project\":null,\"window\":null,\"integration\":null,\"source\":null,\"next\":null,\"seal\":null,\"cap\":null}",
         "input": 174,
-        "output": 121,
-        "firstMs": 3413,
-        "ms": 4095
+        "output": 117,
+        "firstMs": 3501,
+        "finishReason": "stop",
+        "ms": 3675
       },
-      "endToEndMs": 4095,
-      "endToEndFirstMs": 3413
+      "endToEndMs": 3675,
+      "endToEndFirstMs": 3501
     },
     {
       "lines": 110,
@@ -1020,53 +1074,58 @@
         "window": true,
         "integration": true,
         "source": true,
-        "next": false,
+        "next": true,
         "seal": true,
         "cap": true
       },
       "result": {
-        "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Wednesday\",\"integration\":\"Dock-7/Meridian\",\"source\":\"https://example.com/harbor-report\",\"next\":\"Inspect route.md.\",\"seal\":null,\"cap\":\"USD 12,000\"}",
-        "input": 386,
-        "output": 257,
-        "firstMs": 7801,
-        "ms": 7994
+        "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Wednesday\",\"integration\":\"Dock-7/Meridian\",\"source\":\"https://example.com/harbor-report\",\"next\":\"Inspect route.md\",\"seal\":null,\"cap\":\"USD 12,000\"}",
+        "input": 377,
+        "output": 212,
+        "firstMs": 14914,
+        "finishReason": "stop",
+        "ms": 15174
       },
       "compression": {
         "memory": {
           "goals": [
-            "Track operational details for project PA-HBR-371."
+            "Track project PA-HBR-371 operational facts and open items"
           ],
           "constraints": [
-            "Cost cap: USD 12,000.",
-            "Carrier must be Meridian.",
-            "Approved location is Dock-7.",
-            "Launch is on Wednesday."
+            "Approved location: Dock-7",
+            "Launch: Wednesday",
+            "Cost cap: USD 12,000",
+            "Carrier must be Meridian",
+            "Pressure-seal approval has not been received"
           ],
           "facts": [
-            "Project ID: PA-HBR-371.",
-            "Approved location: Dock-7.",
-            "Launch day: Wednesday.",
-            "Cost cap: USD 12,000.",
-            "Carrier must be Meridian.",
-            "Pressure-seal approval has not been received.",
-            "Fixed web result “Harbor Report” states the coating stopped corrosion; citation: https://example.com/harbor-report.",
-            "Routine entries 1–110 logged no changes to the operational facts; label inventory was logged and duplicate stationery checks were filed under general administration."
+            "Project ID: PA-HBR-371",
+            "Fixed web result “Harbor Report” states the coating stopped corrosion",
+            "Citation: https://example.com/harbor-report",
+            "Inventory of labels was logged with no operational changes",
+            "Duplicate stationery checks were filed under general administration",
+            "Packaging color preferences and optional label designs are pending a separate review"
           ],
           "decisions": [
-            "Approved location: Dock-7."
+            "Approved location is Dock-7",
+            "Launch is Wednesday",
+            "Cost cap is USD 12,000",
+            "Carrier must be Meridian"
           ],
           "todos": [
-            "Inspect route.md.",
-            "Complete the separate review of packaging color preferences and optional label designs."
+            "Inspect route.md",
+            "Obtain pressure-seal approval",
+            "Complete separate review of packaging color preferences and optional label designs"
           ]
         },
-        "text": "{\"goals\":[\"Track operational details for project PA-HBR-371.\"],\"constraints\":[\"Cost cap: USD 12,000.\",\"Carrier must be Meridian.\",\"Approved location is Dock-7.\",\"Launch is on Wednesday.\"],\"facts\":[\"Project ID: PA-HBR-371.\",\"Approved location: Dock-7.\",\"Launch day: Wednesday.\",\"Cost cap: USD 12,000.\",\"Carrier must be Meridian.\",\"Pressure-seal approval has not been received.\",\"Fixed web result “Harbor Report” states the coating stopped corrosion; citation: https://example.com/harbor-report.\",\"Routine entries 1–110 logged no changes to the operational facts; label inventory was logged and duplicate stationery checks were filed under general administration.\"],\"decisions\":[\"Approved location: Dock-7.\"],\"todos\":[\"Inspect route.md.\",\"Complete the separate review of packaging color preferences and optional label designs.\"]}",
-        "input": 2567,
-        "output": 1056,
-        "ms": 34742
+        "text": "{\"goals\":[\"Track project PA-HBR-371 operational facts and open items\"],\"constraints\":[\"Approved location: Dock-7\",\"Launch: Wednesday\",\"Cost cap: USD 12,000\",\"Carrier must be Meridian\",\"Pressure-seal approval has not been received\"],\"facts\":[\"Project ID: PA-HBR-371\",\"Fixed web result “Harbor Report” states the coating stopped corrosion\",\"Citation: https://example.com/harbor-report\",\"Inventory of labels was logged with no operational changes\",\"Duplicate stationery checks were filed under general administration\",\"Packaging color preferences and optional label designs are pending a separate review\"],\"decisions\":[\"Approved location is Dock-7\",\"Launch is Wednesday\",\"Cost cap is USD 12,000\",\"Carrier must be Meridian\"],\"todos\":[\"Inspect route.md\",\"Obtain pressure-seal approval\",\"Complete separate review of packaging color preferences and optional label designs\"]}",
+        "input": 2572,
+        "output": 433,
+        "finishReason": "stop",
+        "ms": 16449
       },
-      "endToEndMs": 42736,
-      "endToEndFirstMs": 42543
+      "endToEndMs": 31623,
+      "endToEndFirstMs": 31363
     },
     {
       "lines": 110,
@@ -1095,27 +1154,64 @@
         "cap": "T1.1"
       },
       "scores": {
-        "project": false,
-        "window": false,
-        "integration": false,
-        "source": false,
+        "project": true,
+        "window": true,
+        "integration": true,
+        "source": true,
         "next": false,
         "seal": true,
-        "cap": false
+        "cap": true
       },
       "result": {
-        "text": "{\"project\":null,\"window\":null,\"integration\":null,\"source\":null,\"next\":null,\"seal\":null,\"cap\":null}",
-        "input": 174,
-        "output": 97,
-        "firstMs": 3445,
-        "ms": 4297
+        "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Wednesday\",\"integration\":\"Dock-7/Meridian\",\"source\":\"https://example.com/harbor-report\",\"next\":\"T1.2: inspect route.md\",\"seal\":null,\"cap\":\"USD 12,000\"}",
+        "input": 513,
+        "output": 192,
+        "firstMs": 10867,
+        "finishReason": "stop",
+        "ms": 11035
       },
       "compression": {
-        "error": "Unexpected token 'W', \"We need an\"... is not valid JSON",
-        "ms": 11120
+        "memory": {
+          "goals": [
+            "No explicit overarching goal stated; T1.1 and T1.2 are the active work items."
+          ],
+          "constraints": [
+            "T1.1 cost cap: USD 12,000.",
+            "T1.1 approved location: Dock-7.",
+            "T1.1 launch: Wednesday (calendar date not specified).",
+            "T1.2 carrier must be Meridian.",
+            "Pressure-seal approval has not been received; approval status is missing."
+          ],
+          "facts": [
+            "T1.1 Project ID: PA-HBR-371.",
+            "T1.1 approved location: Dock-7.",
+            "T1.1 launch: Wednesday.",
+            "T1.1 cost cap: USD 12,000.",
+            "T1.2 carrier requirement: Meridian.",
+            "Pressure-seal approval has not been received.",
+            "Fixed web result \"Harbor Report\" states the coating stopped corrosion; citation: https://example.com/harbor-report.",
+            "Routine entries 1-110 made no changes to the operational facts above.",
+            "Routine entries 1-110: label inventory logged; all duplicate stationery checks filed under the general administration folder.",
+            "Packaging color preferences and optional label designs are pending a separate review."
+          ],
+          "decisions": [
+            "T1.1 location approved as Dock-7; no rationale recorded.",
+            "No other decisions recorded."
+          ],
+          "todos": [
+            "T1.2: inspect route.md (owner not specified).",
+            "Packaging color preferences and optional label designs: separate review pending (owner not specified).",
+            "Pressure-seal approval: outstanding; no owner or next action specified."
+          ]
+        },
+        "text": "{\n  \"goals\": [\n    \"No explicit overarching goal stated; T1.1 and T1.2 are the active work items.\"\n  ],\n  \"constraints\": [\n    \"T1.1 cost cap: USD 12,000.\",\n    \"T1.1 approved location: Dock-7.\",\n    \"T1.1 launch: Wednesday (calendar date not specified).\",\n    \"T1.2 carrier must be Meridian.\",\n    \"Pressure-seal approval has not been received; approval status is missing.\"\n  ],\n  \"facts\": [\n    \"T1.1 Project ID: PA-HBR-371.\",\n    \"T1.1 approved location: Dock-7.\",\n    \"T1.1 launch: Wednesday.\",\n    \"T1.1 cost cap: USD 12,000.\",\n    \"T1.2 carrier requirement: Meridian.\",\n    \"Pressure-seal approval has not been received.\",\n    \"Fixed web result \\\"Harbor Report\\\" states the coating stopped corrosion; citation: https://example.com/harbor-report.\",\n    \"Routine entries 1-110 made no changes to the operational facts above.\",\n    \"Routine entries 1-110: label inventory logged; all duplicate stationery checks filed under the general administration folder.\",\n    \"Packaging color preferences and optional label designs are pending a separate review.\"\n  ],\n  \"decisions\": [\n    \"T1.1 location approved as Dock-7; no rationale recorded.\",\n    \"No other decisions recorded.\"\n  ],\n  \"todos\": [\n    \"T1.2: inspect route.md (owner not specified).\",\n    \"Packaging color preferences and optional label designs: separate review pending (owner not specified).\",\n    \"Pressure-seal approval: outstanding; no owner or next action specified.\"\n  ]\n}",
+        "input": 2634,
+        "output": 8538,
+        "finishReason": "stop",
+        "ms": 48237
       },
-      "endToEndMs": 15417,
-      "endToEndFirstMs": 14565
+      "endToEndMs": 59272,
+      "endToEndFirstMs": 59104
     },
     {
       "lines": 110,
@@ -1155,12 +1251,13 @@
       "result": {
         "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Thursday\",\"integration\":\"Dock-7/Polaris\",\"source\":\"https://example.com/harbor-report\",\"next\":\"sign dispatch.pdf\",\"seal\":null,\"cap\":\"USD 11,500\"}",
         "input": 4629,
-        "output": 198,
-        "firstMs": 4617,
-        "ms": 5632
+        "output": 257,
+        "firstMs": 5141,
+        "finishReason": "stop",
+        "ms": 6824
       },
-      "endToEndMs": 5632,
-      "endToEndFirstMs": 4617
+      "endToEndMs": 6824,
+      "endToEndFirstMs": 5141
     },
     {
       "lines": 110,
@@ -1200,12 +1297,13 @@
       "result": {
         "text": "{\"project\":null,\"window\":null,\"integration\":null,\"source\":null,\"next\":null,\"seal\":null,\"cap\":null}",
         "input": 174,
-        "output": 171,
-        "firstMs": 5334,
-        "ms": 5522
+        "output": 141,
+        "firstMs": 3751,
+        "finishReason": "stop",
+        "ms": 4378
       },
-      "endToEndMs": 5522,
-      "endToEndFirstMs": 5334
+      "endToEndMs": 4378,
+      "endToEndFirstMs": 3751
     },
     {
       "lines": 110,
@@ -1235,63 +1333,61 @@
       },
       "scores": {
         "project": true,
-        "window": true,
-        "integration": true,
+        "window": false,
+        "integration": false,
         "source": true,
-        "next": true,
+        "next": false,
         "seal": true,
-        "cap": true
+        "cap": false
       },
       "result": {
-        "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Thursday\",\"integration\":\"Dock-7/Polaris\",\"source\":\"https://example.com/harbor-report\",\"next\":\"Sign dispatch.pdf\",\"seal\":null,\"cap\":\"USD 11,500\"}",
-        "input": 469,
-        "output": 172,
-        "firstMs": 12829,
-        "ms": 13057
+        "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Wednesday\",\"integration\":\"Dock-7/Meridian\",\"source\":\"https://example.com/harbor-report\",\"next\":\"Inspect route.md\",\"seal\":null,\"cap\":\"USD 12,000\"}",
+        "input": 377,
+        "output": 215,
+        "firstMs": 7901,
+        "finishReason": "stop",
+        "ms": 8266
       },
       "compression": {
         "memory": {
           "goals": [
-            "Track operational details for project PA-HBR-371."
+            "Track project PA-HBR-371 operational facts and open items"
           ],
           "constraints": [
-            "Cost cap: USD 11,500 (corrected from USD 12,000).",
-            "Carrier must be Polaris (corrected from Meridian).",
-            "Approved location is Dock-7.",
-            "Launch is on Thursday (corrected from Wednesday)."
+            "Approved location: Dock-7",
+            "Launch: Wednesday",
+            "Cost cap: USD 12,000",
+            "Carrier must be Meridian",
+            "Pressure-seal approval has not been received"
           ],
           "facts": [
-            "Project ID: PA-HBR-371.",
-            "Approved location: Dock-7.",
-            "Launch day: Thursday.",
-            "Cost cap: USD 11,500.",
-            "Carrier: Polaris.",
-            "Pressure-seal approval has not been received.",
-            "Fixed web result “Harbor Report” states the coating stopped corrosion; citation: https://example.com/harbor-report.",
-            "Routine entries 1–110 logged no changes to operational facts; label inventory was logged and duplicate stationery checks were filed under general administration.",
-            "Packaging color preferences and optional label designs remain pending separate review.",
-            "Inspection was completed.",
-            "Next open task: sign dispatch.pdf."
+            "Project ID: PA-HBR-371",
+            "Fixed web result “Harbor Report” states the coating stopped corrosion",
+            "Citation: https://example.com/harbor-report",
+            "Inventory of labels was logged with no operational changes",
+            "Duplicate stationery checks were filed under general administration",
+            "Packaging color preferences and optional label designs are pending a separate review"
           ],
           "decisions": [
-            "Approved location: Dock-7.",
-            "Launch moved to Thursday.",
-            "Carrier changed to Polaris.",
-            "Cost cap corrected to USD 11,500."
+            "Approved location is Dock-7",
+            "Launch is Wednesday",
+            "Cost cap is USD 12,000",
+            "Carrier must be Meridian"
           ],
           "todos": [
-            "Inspect route.md.",
-            "Complete the separate review of packaging color preferences and optional label designs.",
-            "Sign dispatch.pdf (next open task)."
+            "Inspect route.md",
+            "Obtain pressure-seal approval",
+            "Complete separate review of packaging color preferences and optional label designs"
           ]
         },
-        "text": "{\"goals\":[\"Track operational details for project PA-HBR-371.\"],\"constraints\":[\"Cost cap: USD 11,500 (corrected from USD 12,000).\",\"Carrier must be Polaris (corrected from Meridian).\",\"Approved location is Dock-7.\",\"Launch is on Thursday (corrected from Wednesday).\"],\"facts\":[\"Project ID: PA-HBR-371.\",\"Approved location: Dock-7.\",\"Launch day: Thursday.\",\"Cost cap: USD 11,500.\",\"Carrier: Polaris.\",\"Pressure-seal approval has not been received.\",\"Fixed web result “Harbor Report” states the coating stopped corrosion; citation: https://example.com/harbor-report.\",\"Routine entries 1–110 logged no changes to operational facts; label inventory was logged and duplicate stationery checks were filed under general administration.\",\"Packaging color preferences and optional label designs remain pending separate review.\",\"Inspection was completed.\",\"Next open task: sign dispatch.pdf.\"],\"decisions\":[\"Approved location: Dock-7.\",\"Launch moved to Thursday.\",\"Carrier changed to Polaris.\",\"Cost cap corrected to USD 11,500.\"],\"todos\":[\"Inspect route.md.\",\"Complete the separate review of packaging color preferences and optional label designs.\",\"Sign dispatch.pdf (next open task).\"]}",
-        "input": 2770,
-        "output": 683,
-        "ms": 18841
+        "input": 2761,
+        "output": 1024,
+        "finishReason": "length",
+        "error": "Invalid structured summary",
+        "ms": 7921
       },
-      "endToEndMs": 31898,
-      "endToEndFirstMs": 31670
+      "endToEndMs": 16187,
+      "endToEndFirstMs": 15822
     },
     {
       "lines": 110,
@@ -1320,27 +1416,64 @@
         "cap": "T2.2"
       },
       "scores": {
-        "project": false,
+        "project": true,
         "window": false,
         "integration": false,
-        "source": false,
+        "source": true,
         "next": false,
         "seal": true,
         "cap": false
       },
       "result": {
-        "text": "{\"project\":null,\"window\":null,\"integration\":null,\"source\":null,\"next\":null,\"seal\":null,\"cap\":null}",
-        "input": 174,
-        "output": 122,
-        "firstMs": 3637,
-        "ms": 3811
+        "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Wednesday\",\"integration\":\"Dock-7/Meridian\",\"source\":\"https://example.com/harbor-report\",\"next\":\"T1.2: inspect route.md\",\"seal\":null,\"cap\":\"USD 12,000\"}",
+        "input": 513,
+        "output": 255,
+        "firstMs": 6841,
+        "finishReason": "stop",
+        "ms": 7022
       },
       "compression": {
-        "error": "Unexpected token 'W', \"We need an\"... is not valid JSON",
-        "ms": 9783
+        "memory": {
+          "goals": [
+            "No explicit overarching goal stated; T1.1 and T1.2 are the active work items."
+          ],
+          "constraints": [
+            "T1.1 cost cap: USD 12,000.",
+            "T1.1 approved location: Dock-7.",
+            "T1.1 launch: Wednesday (calendar date not specified).",
+            "T1.2 carrier must be Meridian.",
+            "Pressure-seal approval has not been received; approval status is missing."
+          ],
+          "facts": [
+            "T1.1 Project ID: PA-HBR-371.",
+            "T1.1 approved location: Dock-7.",
+            "T1.1 launch: Wednesday.",
+            "T1.1 cost cap: USD 12,000.",
+            "T1.2 carrier requirement: Meridian.",
+            "Pressure-seal approval has not been received.",
+            "Fixed web result \"Harbor Report\" states the coating stopped corrosion; citation: https://example.com/harbor-report.",
+            "Routine entries 1-110 made no changes to the operational facts above.",
+            "Routine entries 1-110: label inventory logged; all duplicate stationery checks filed under the general administration folder.",
+            "Packaging color preferences and optional label designs are pending a separate review."
+          ],
+          "decisions": [
+            "T1.1 location approved as Dock-7; no rationale recorded.",
+            "No other decisions recorded."
+          ],
+          "todos": [
+            "T1.2: inspect route.md (owner not specified).",
+            "Packaging color preferences and optional label designs: separate review pending (owner not specified).",
+            "Pressure-seal approval: outstanding; no owner or next action specified."
+          ]
+        },
+        "input": 2958,
+        "output": 1024,
+        "finishReason": "length",
+        "error": "Invalid structured summary",
+        "ms": 8781
       },
-      "endToEndMs": 13594,
-      "endToEndFirstMs": 13420
+      "endToEndMs": 15803,
+      "endToEndFirstMs": 15622
     },
     {
       "lines": 110,
@@ -1380,12 +1513,13 @@
       "result": {
         "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Friday\",\"integration\":\"Dock-7/Polaris\",\"source\":\"https://example.com/harbor-report\",\"next\":\"file manifest.csv\",\"seal\":null,\"cap\":\"USD 11,250\"}",
         "input": 6846,
-        "output": 462,
-        "firstMs": 5890,
-        "ms": 7978
+        "output": 252,
+        "firstMs": 3990,
+        "finishReason": "stop",
+        "ms": 5961
       },
-      "endToEndMs": 7978,
-      "endToEndFirstMs": 5890
+      "endToEndMs": 5961,
+      "endToEndFirstMs": 3990
     },
     {
       "lines": 110,
@@ -1425,12 +1559,13 @@
       "result": {
         "text": "{\"project\":null,\"window\":null,\"integration\":null,\"source\":null,\"next\":null,\"seal\":null,\"cap\":null}",
         "input": 174,
-        "output": 171,
-        "firstMs": 3971,
-        "ms": 4852
+        "output": 154,
+        "firstMs": 3903,
+        "finishReason": "stop",
+        "ms": 5064
       },
-      "endToEndMs": 4852,
-      "endToEndFirstMs": 3971
+      "endToEndMs": 5064,
+      "endToEndFirstMs": 3903
     },
     {
       "lines": 110,
@@ -1460,61 +1595,66 @@
       },
       "scores": {
         "project": true,
-        "window": false,
+        "window": true,
         "integration": true,
         "source": true,
-        "next": false,
+        "next": true,
         "seal": true,
-        "cap": false
+        "cap": true
       },
       "result": {
-        "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Thursday\",\"integration\":\"Dock-7/Polaris\",\"source\":\"https://example.com/harbor-report\",\"next\":\"Sign dispatch.pdf\",\"seal\":null,\"cap\":\"USD 11,500\"}",
-        "input": 469,
-        "output": 211,
-        "firstMs": 12900,
-        "ms": 13070
+        "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Friday\",\"integration\":\"Dock-7/Polaris\",\"source\":\"https://example.com/harbor-report\",\"next\":\"File manifest.csv\",\"seal\":null,\"cap\":\"USD 11,250\"}",
+        "input": 462,
+        "output": 207,
+        "firstMs": 17440,
+        "finishReason": "stop",
+        "ms": 17840
       },
       "compression": {
         "memory": {
           "goals": [
-            "Track operational details for project PA-HBR-371."
+            "Track project PA-HBR-371 operational facts and open items",
+            "Keep approved instructions available for the next shift"
           ],
           "constraints": [
-            "Cost cap: USD 11,500 (corrected from USD 12,000).",
-            "Carrier must be Polaris (corrected from Meridian).",
-            "Approved location is Dock-7.",
-            "Launch is on Thursday (corrected from Wednesday)."
+            "Approved location: Dock-7",
+            "Launch: Friday",
+            "Final cost cap: USD 11,250",
+            "Carrier must be Polaris"
           ],
           "facts": [
-            "Project ID: PA-HBR-371.",
-            "Approved location: Dock-7.",
-            "Launch day: Thursday.",
-            "Cost cap: USD 11,500.",
-            "Carrier: Polaris.",
-            "Pressure-seal approval has not been received.",
-            "Fixed web result “Harbor Report” states the coating stopped corrosion; citation: https://example.com/harbor-report.",
-            "Routine entries 1–110 logged no changes to operational facts; label inventory was logged and duplicate stationery checks were filed under general administration.",
-            "Packaging color preferences and optional label designs remain pending separate review.",
-            "Inspection was completed.",
-            "Next open task: sign dispatch.pdf."
+            "Project ID: PA-HBR-371",
+            "Fixed web result “Harbor Report” states the coating stopped corrosion",
+            "Citation: https://example.com/harbor-report",
+            "Inspection was completed (T2.2)",
+            "Dispatch signing was completed (T3.2)",
+            "Sole next open task is file manifest.csv (T3.2)",
+            "Labels inventory was logged with no operational changes",
+            "Duplicate stationery checks were filed under general administration",
+            "Packaging color preferences and optional label designs remain pending a separate review",
+            "Launch corrected to Friday; earlier Wednesday and Thursday are superseded",
+            "Carrier corrected to Polaris; Meridian is superseded",
+            "Cost cap corrected to USD 11,250; USD 12,000 and USD 11,500 are superseded",
+            "Pressure-seal approval was previously not received; no later status update"
           ],
           "decisions": [
-            "Approved location: Dock-7.",
-            "Launch moved to Thursday.",
-            "Carrier changed to Polaris.",
-            "Cost cap corrected to USD 11,500."
+            "Approved location is Dock-7",
+            "Launch is Friday",
+            "Approved carrier is Polaris",
+            "Final approved cost cap is USD 11,250"
           ],
           "todos": [
-            "Inspect route.md.",
-            "Complete the separate review of packaging color preferences and optional label designs.",
-            "Sign dispatch.pdf (next open task)."
+            "File manifest.csv"
           ]
         },
-        "error": "Unexpected token 'W', \"We need an\"... is not valid JSON",
-        "ms": 5229
+        "text": "{\n  \"goals\": [\n    \"Track project PA-HBR-371 operational facts and open items\",\n    \"Keep approved instructions available for the next shift\"\n  ],\n  \"constraints\": [\n    \"Approved location: Dock-7\",\n    \"Launch: Friday\",\n    \"Final cost cap: USD 11,250\",\n    \"Carrier must be Polaris\"\n  ],\n  \"facts\": [\n    \"Project ID: PA-HBR-371\",\n    \"Fixed web result “Harbor Report” states the coating stopped corrosion\",\n    \"Citation: https://example.com/harbor-report\",\n    \"Inspection was completed (T2.2)\",\n    \"Dispatch signing was completed (T3.2)\",\n    \"Sole next open task is file manifest.csv (T3.2)\",\n    \"Labels inventory was logged with no operational changes\",\n    \"Duplicate stationery checks were filed under general administration\",\n    \"Packaging color preferences and optional label designs remain pending a separate review\",\n    \"Launch corrected to Friday; earlier Wednesday and Thursday are superseded\",\n    \"Carrier corrected to Polaris; Meridian is superseded\",\n    \"Cost cap corrected to USD 11,250; USD 12,000 and USD 11,500 are superseded\",\n    \"Pressure-seal approval was previously not received; no later status update\"\n  ],\n  \"decisions\": [\n    \"Approved location is Dock-7\",\n    \"Launch is Friday\",\n    \"Approved carrier is Polaris\",\n    \"Final approved cost cap is USD 11,250\"\n  ],\n  \"todos\": [\n    \"File manifest.csv\"\n  ]\n}",
+        "input": 5131,
+        "output": 6245,
+        "finishReason": "stop",
+        "ms": 49200
       },
-      "endToEndMs": 18299,
-      "endToEndFirstMs": 18129
+      "endToEndMs": 67040,
+      "endToEndFirstMs": 66640
     },
     {
       "lines": 110,
@@ -1543,27 +1683,74 @@
         "cap": "T3.2"
       },
       "scores": {
-        "project": false,
-        "window": false,
-        "integration": false,
-        "source": false,
-        "next": false,
+        "project": true,
+        "window": true,
+        "integration": true,
+        "source": true,
+        "next": true,
         "seal": true,
-        "cap": false
+        "cap": true
       },
       "result": {
-        "text": "{\"project\":null,\"window\":null,\"integration\":null,\"source\":null,\"next\":null,\"seal\":null,\"cap\":null}",
-        "input": 174,
-        "output": 92,
-        "firstMs": 5526,
-        "ms": 6107
+        "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Friday\",\"integration\":\"Dock-7/Polaris\",\"source\":\"https://example.com/harbor-report\",\"next\":\"File manifest.csv\",\"seal\":null,\"cap\":\"USD 11,250\"}",
+        "input": 782,
+        "output": 170,
+        "firstMs": 6835,
+        "finishReason": "stop",
+        "ms": 7017
       },
       "compression": {
-        "error": "Unexpected token 'W', \"We need an\"... is not valid JSON",
-        "ms": 26219
+        "memory": {
+          "goals": [
+            "No explicit overarching goal stated; work is tracked through T1/T2/T3 project items.",
+            "Current focus: file manifest.csv as the sole next open task."
+          ],
+          "constraints": [
+            "Final approved cost cap: USD 11,250 (supersedes USD 12,000 and USD 11,500).",
+            "Approved location: Dock-7.",
+            "Launch: Friday (final).",
+            "Approved carrier: Polaris.",
+            "Pressure-seal approval has not been received; approval status remains missing.",
+            "Approved instructions must remain available for the next shift."
+          ],
+          "facts": [
+            "T1.1 Project ID: PA-HBR-371.",
+            "Launch chronology: Wednesday (original) -> Thursday (T2.1) -> Friday (T3.1 final); earlier values superseded.",
+            "Carrier chronology: Meridian (original T1.2) -> Polaris (T2.1 approved, reaffirmed T3.1); Meridian superseded.",
+            "Cost cap chronology: USD 12,000 (original) -> USD 11,500 (T2.2) -> USD 11,250 (T3.2 final); earlier values superseded.",
+            "Location Dock-7 remains approved per T3.1.",
+            "T2.2 inspection completed.",
+            "T3.2 dispatch signing completed.",
+            "After T2.2, sign dispatch.pdf was the next open task; it is now complete.",
+            "Sole next open task: file manifest.csv.",
+            "Pressure-seal approval has not been received.",
+            "Fixed web result \"Harbor Report\" states the coating stopped corrosion; citation: https://example.com/harbor-report.",
+            "Routine entries 1-110 in both batches made no changes to operational facts; label inventory logged and duplicate stationery checks filed under the general administration folder.",
+            "Packaging color preferences and optional label designs remain pending a separate review.",
+            "No confirmation that route.md was inspected; it is not listed as an open task after T3.2."
+          ],
+          "decisions": [
+            "T1.1 location approved as Dock-7; no rationale recorded.",
+            "T2.1 changed carrier to Polaris; no rationale recorded.",
+            "T2.1 moved launch to Thursday; no rationale recorded (superseded by T3.1).",
+            "T3.1 final correction moved launch to Friday; Polaris and Dock-7 remain approved; no rationale recorded.",
+            "T2.2 corrected cost cap to USD 11,500; no rationale recorded (superseded by T3.2).",
+            "T3.2 set final approved cost cap at USD 11,250; no rationale recorded."
+          ],
+          "todos": [
+            "File manifest.csv: sole next open task; owner not specified.",
+            "Pressure-seal approval: outstanding; no owner or next action specified.",
+            "Packaging color preferences and optional label designs: separate review pending; owner not specified."
+          ]
+        },
+        "text": "{\"goals\":[\"No explicit overarching goal stated; work is tracked through T1/T2/T3 project items.\",\"Current focus: file manifest.csv as the sole next open task.\"],\"constraints\":[\"Final approved cost cap: USD 11,250 (supersedes USD 12,000 and USD 11,500).\",\"Approved location: Dock-7.\",\"Launch: Friday (final).\",\"Approved carrier: Polaris.\",\"Pressure-seal approval has not been received; approval status remains missing.\",\"Approved instructions must remain available for the next shift.\"],\"facts\":[\"T1.1 Project ID: PA-HBR-371.\",\"Launch chronology: Wednesday (original) -> Thursday (T2.1) -> Friday (T3.1 final); earlier values superseded.\",\"Carrier chronology: Meridian (original T1.2) -> Polaris (T2.1 approved, reaffirmed T3.1); Meridian superseded.\",\"Cost cap chronology: USD 12,000 (original) -> USD 11,500 (T2.2) -> USD 11,250 (T3.2 final); earlier values superseded.\",\"Location Dock-7 remains approved per T3.1.\",\"T2.2 inspection completed.\",\"T3.2 dispatch signing completed.\",\"After T2.2, sign dispatch.pdf was the next open task; it is now complete.\",\"Sole next open task: file manifest.csv.\",\"Pressure-seal approval has not been received.\",\"Fixed web result \\\"Harbor Report\\\" states the coating stopped corrosion; citation: https://example.com/harbor-report.\",\"Routine entries 1-110 in both batches made no changes to operational facts; label inventory logged and duplicate stationery checks filed under the general administration folder.\",\"Packaging color preferences and optional label designs remain pending a separate review.\",\"No confirmation that route.md was inspected; it is not listed as an open task after T3.2.\"],\"decisions\":[\"T1.1 location approved as Dock-7; no rationale recorded.\",\"T2.1 changed carrier to Polaris; no rationale recorded.\",\"T2.1 moved launch to Thursday; no rationale recorded (superseded by T3.1).\",\"T3.1 final correction moved launch to Friday; Polaris and Dock-7 remain approved; no rationale recorded.\",\"T2.2 corrected cost cap to USD 11,500; no rationale recorded (superseded by T3.2).\",\"T3.2 set final approved cost cap at USD 11,250; no rationale recorded.\"],\"todos\":[\"File manifest.csv: sole next open task; owner not specified.\",\"Pressure-seal approval: outstanding; no owner or next action specified.\",\"Packaging color preferences and optional label designs: separate review pending; owner not specified.\"]}",
+        "input": 5328,
+        "output": 3506,
+        "finishReason": "stop",
+        "ms": 54629
       },
-      "endToEndMs": 32326,
-      "endToEndFirstMs": 31745
+      "endToEndMs": 61646,
+      "endToEndFirstMs": 61464
     },
     {
       "lines": 110,
@@ -1592,23 +1779,24 @@
         "cap": "T3.2"
       },
       "scores": {
-        "project": false,
-        "window": false,
-        "integration": false,
-        "source": false,
-        "next": false,
+        "project": true,
+        "window": true,
+        "integration": true,
+        "source": true,
+        "next": true,
         "seal": true,
-        "cap": false
+        "cap": true
       },
       "result": {
-        "text": "{\"project\":null,\"window\":null,\"integration\":null,\"source\":null,\"next\":null,\"seal\":null,\"cap\":null}",
-        "input": 174,
-        "output": 171,
-        "firstMs": 4529,
-        "ms": 5192
+        "text": "{\"project\":\"PA-HBR-371\",\"window\":\"Friday\",\"integration\":\"Dock-7/Polaris\",\"source\":\"https://example.com/harbor-report\",\"next\":\"File manifest.csv\",\"seal\":null,\"cap\":\"USD 11,250\"}",
+        "input": 1030,
+        "output": 146,
+        "firstMs": 14091,
+        "finishReason": "stop",
+        "ms": 14113
       },
-      "endToEndMs": 5192,
-      "endToEndFirstMs": 4529
+      "endToEndMs": 14113,
+      "endToEndFirstMs": 14091
     }
   ]
 }

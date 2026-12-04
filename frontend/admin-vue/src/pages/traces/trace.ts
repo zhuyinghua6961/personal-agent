@@ -45,11 +45,11 @@ export const lanes: { id: Lane; label: string }[] = [
 ];
 
 const stepLabels: Record<string, string> = {
-  harness: '本轮编排',
+  harness: '本轮编排', web_evidence: '采用网页资料', compression: '压缩对话历史', answer: '撰写回答',
   retry: '重试', queue: '排队', model: '问答模型', intent: '意图识别', ocr: 'OCR',
   document: '文档解析', web_search: '网页搜索', web_fetch: '网页读取', reasoning: '公开推理状态', fallback: '切换备用模型',
 };
-const modelSteps = new Set(['model', 'intent', 'reasoning', 'fallback', 'retry', 'queue']);
+const modelSteps = new Set(['model', 'intent', 'reasoning', 'fallback', 'retry', 'queue', 'compression', 'answer']);
 
 export interface TraceEvent {
   id: string;

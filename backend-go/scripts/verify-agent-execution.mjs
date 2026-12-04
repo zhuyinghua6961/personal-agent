@@ -39,7 +39,7 @@ try {
   const chat = { id: 'execution', name: '执行验收', upstreamModel: 'deepseek-v4-pro', enabled: true, webTools: true };
   const config = (bad, good) => baseline.activeConfig.providers.map((provider) => ({
     ...provider, models: [...provider.models.map(({ intentPriority: _, ...model }) => model),
-      ...(provider.id === 'mock-a' ? [chat, { ...chat, id: 'execution-fail', upstreamModel: 'execution-fail' }, ...(bad ? [candidate('bad', 1)] : [])] : []),
+      ...(provider.id === 'mock-a' ? [chat, { ...chat, id: 'execution-fail', upstreamModel: 'execution-fail', contextWindow: 4096, outputReserve: 512 }, ...(bad ? [candidate('bad', 1)] : [])] : []),
       ...(provider.id === 'mock-b' && good ? [candidate('good', 2)] : [])],
   }));
   const pdf = await readFile(new URL('./fixtures/documents/scan.pdf', import.meta.url));
@@ -157,6 +157,7 @@ try {
       const usage = view.locator('.context-usage summary');
       const chooser = view.getByRole('combobox', { name: '模型' });
       await chooser.selectOption('mock-a/execution');
+      assert.match(await usage.innerText(), /实际输入 412 \/ 6,144/);
       await usage.focus();
       await usage.press('Space');
       const panel = view.locator('.context-panel');
@@ -165,8 +166,8 @@ try {
       const draft = view.locator('#conversation-message');
       await draft.fill('Draft in English 加上一段中文');
       assert.match(await usage.innerText(), /预计输入 [0-9]/);
-      await chooser.selectOption('mock-b/chat');
-      assert.match(await usage.innerText(), /预计输入 [0-9]/);
+      await chooser.selectOption('mock-a/execution-fail');
+      assert.match(await usage.innerText(), /预计输入 [0-9]+ \/ 3,584/);
       assert.equal(await view.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       const folder = process.env.EXECUTION_REVIEW_DIR;
       if (folder) {
