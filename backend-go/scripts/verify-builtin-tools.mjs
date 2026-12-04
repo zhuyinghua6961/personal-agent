@@ -141,9 +141,8 @@ try {
   const traceRow = admin.getByRole('row').filter({ hasText: 'Read scan and fetch https://example.com/read' }).first();
   await traceRow.getByRole('link', { name: '查看轨迹' }).click();
   const fetchStep = trace.steps.find(({ kind }) => kind === 'web_fetch');
-  await admin.goto(user + '/admin/conversation-traces?' + new URLSearchParams({
-    turn: turn.turnId, event: turn.turnId + '-step-' + fetchStep.id,
-  }));
+  const fetchEvent = admin.locator('[id="' + turn.turnId + '-step-' + fetchStep.id + '"]');
+  await fetchEvent.click();
   await admin.getByText('DeepSeek 官方', { exact: true }).waitFor();
 
   for (const [question, code] of [

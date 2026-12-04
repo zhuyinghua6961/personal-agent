@@ -76,23 +76,25 @@ for tool in credential ocr search fetch asr; do
 done
 
 truncate -s 8388608 "$fixture/asr.bin"
-asr_status() {
+post_status() {
     curl --noproxy '*' -ksS --max-time 10 -H 'Host: localhost' -o /dev/null -w '%{http_code}' "$@"
 }
-[ "$(asr_status --data-binary "@$fixture/asr.bin" "https://$internal/internal/v1/builtin-tools/asr")" = 204 ]
-[ "$(asr_status -F "file=@$fixture/asr.bin" "https://$public/v1/speech/transcriptions")" = 204 ]
+[ "$(post_status --data-binary "@$fixture/asr.bin" "https://$internal/internal/v1/builtin-tools/asr")" = 204 ]
+[ "$(post_status -F "file=@$fixture/asr.bin" "https://$public/v1/speech/transcriptions")" = 204 ]
 truncate -s 8404993 "$fixture/asr.bin"
-[ "$(asr_status --data-binary "@$fixture/asr.bin" "https://$internal/internal/v1/builtin-tools/asr")" = 413 ]
-[ "$(asr_status -F "file=@$fixture/asr.bin" "https://$public/v1/speech/transcriptions")" = 413 ]
+[ "$(post_status --data-binary "@$fixture/asr.bin" "https://$internal/internal/v1/builtin-tools/asr")" = 413 ]
+[ "$(post_status -F "file=@$fixture/asr.bin" "https://$public/v1/speech/transcriptions")" = 413 ]
 printf '%s\n' 'PASS the internal and public ASR gateways route 8 MiB uploads and enforce body limits'
 
 truncate -s 5242880 "$fixture/context.bin"
 for endpoint in stream summary; do
     path=/internal/v1/llm/$endpoint
-    [ "$(asr_status --data-binary "@$fixture/context.bin" "https://$internal$path")" = 204 ]
-    [ "$(asr_status --data-binary "@$fixture/context.bin" "https://$public$path")" = 404 ]
+    [ "$(post_status --data-binary "@$fixture/context.bin" "https://$internal$path")" = 204 ]
+    [ "$(post_status --data-binary "@$fixture/context.bin" "https://$public$path")" = 413 ]
+    route=$path
+    [ "$(status "$public" POST)" = 404 ]
 done
-[ "$(asr_status --data-binary "@$fixture/context.bin" "https://$internal/internal/v1/llm/context")" = 413 ]
+[ "$(post_status --data-binary "@$fixture/context.bin" "https://$internal/internal/v1/llm/context")" = 413 ]
 truncate -s 16777217 "$fixture/context.bin"
-[ "$(asr_status --data-binary "@$fixture/context.bin" "https://$internal/internal/v1/llm/stream")" = 413 ]
+[ "$(post_status --data-binary "@$fixture/context.bin" "https://$internal/internal/v1/llm/stream")" = 413 ]
 printf '%s\n' 'PASS long stream and summary requests use the internal 16 MiB boundary'

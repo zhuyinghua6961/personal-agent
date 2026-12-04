@@ -1,6 +1,6 @@
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { safeExternalLink } from './links';
+import { safeExternalLink, webEvidenceLink } from './links';
 
 export function AnswerMarkdown({ content, webSources }: { content: string; webSources?: readonly { url: string }[] }) {
   return <div className="answer-markdown">
@@ -14,7 +14,7 @@ export function AnswerMarkdown({ content, webSources }: { content: string; webSo
               /^[pl][1-9]\d*-[1-9]\d*$/.test(query.get('source') ?? '')) return value;
         }
         const href = safeExternalLink(value, true);
-        if (webSources && /^https?:/i.test(href) && !webSources.some(({ url }) => safeExternalLink(url) === href)) return '';
+        if (webSources && /^https?:/i.test(href)) return webEvidenceLink(href, webSources);
         return href;
       }}
       components={{

@@ -75,7 +75,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	search := terminal == "answer" && intent.searches()
 	read := terminal == "answer" && intent.reads()
 	plan, _ := marshalJSON(object{"web": intent.Web, "attachment": intent.Attachment, "candidateIds": intent.Links,
-		"search": search, "read": read || (search && intent.Web == "search_then_read")})
+		"search": search, "read": read || (search && oneOf(intent.Web, "search_then_read", "search_then_read_multiple"))})
 	stage := executionStep{key: "harness", kind: "harness"}
 	if err := recordStep(ctx, e.db, e.turn, stage, "running", string(plan), ""); err != nil {
 		return err
@@ -183,9 +183,13 @@ func (h *turnHarness) research(ctx context.Context, intent turnIntent, links []i
 		if err != nil {
 			return err
 		}
-		if intent.Web == "search_then_read" {
+		if oneOf(intent.Web, "search_then_read", "search_then_read_multiple") {
+			limit := 1
+			if intent.Web == "search_then_read_multiple" {
+				limit = maxFetches
+			}
 			selected := diverseSources(sources, func(source builtinSource) string { return source.URL })
-			for _, source := range selected[:min(len(selected), maxFetches)] {
+			for _, source := range selected[:min(len(selected), limit)] {
 				if webCtx.Err() != nil {
 					h.reasons = append(h.reasons, "tool_timeout")
 					break
@@ -237,7 +241,11 @@ func (h *turnHarness) call(ctx, webCtx context.Context, kind builtinKind, input 
 	sources := make([]builtinSource, 0, len(result.Sources))
 	if result.ErrorCode == "" || result.ErrorCode == "BUILTIN_EMPTY_PAGE" {
 		for _, source := range result.Sources {
-			source.URL = normalizeWebURL(source.URL)
+			if kind == webSearch {
+				source.URL = searchEvidenceURL(source.URL)
+			} else {
+				source.URL = normalizeWebURL(source.URL)
+			}
 			if source.URL == "" || (kind == webFetch && source.URL != input.(builtinFetchInput).URL) ||
 				slices.ContainsFunc(sources, func(prior builtinSource) bool { return prior.URL == source.URL }) {
 				continue

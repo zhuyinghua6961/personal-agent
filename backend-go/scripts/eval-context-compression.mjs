@@ -64,10 +64,11 @@ export async function runContextEval({ baseUrl, apiKey, model, transport = fetch
       signal: AbortSignal.timeout(120_000),
     });
     if (!response.ok) throw Error('HTTP ' + response.status);
-    let text = '', usage, firstMs, done = !streamed;
+    let text = '', usage, firstMs, finishReason, done = !streamed;
     if (!streamed) {
       const body = await response.json();
       text = body.choices?.[0]?.message?.content ?? '';
+      finishReason = body.choices?.[0]?.finish_reason;
       usage = body.usage;
     } else {
       let pending = '';
@@ -82,6 +83,7 @@ export async function runContextEval({ baseUrl, apiKey, model, transport = fetch
           const frame = JSON.parse(value);
           if (frame.error) throw Error('Provider stream error');
           if (frame.usage) usage = frame.usage;
+          finishReason = frame.choices?.[0]?.finish_reason ?? finishReason;
           const delta = frame.choices?.[0]?.delta?.content;
           if (delta) { firstMs ??= Math.round(performance.now() - start); text += delta; }
         }
@@ -89,18 +91,23 @@ export async function runContextEval({ baseUrl, apiKey, model, transport = fetch
     }
     if (!done || !text) throw Error('Empty or incomplete generated response');
     return { text: text.replaceAll(apiKey, '[redacted]'), input: usage?.prompt_tokens, output: usage?.completion_tokens,
-      firstMs, ms: Math.round(performance.now() - start) };
+      firstMs, finishReason, ms: Math.round(performance.now() - start) };
   }
 
   async function compress(memory, chunk, prompt) {
     const started = performance.now();
+    let result;
     try {
-      const result = await call([{ role: 'system', content: prompt }, user(JSON.stringify({ previousSummary: memory, transcript: chunk }))], false);
+      result = await call([{ role: 'system', content: prompt }, user(JSON.stringify({ previousSummary: memory ?? null, transcript: chunk }))], false);
       const parsed = parse(result.text);
-      if (!['goals','constraints','facts','decisions','todos'].every((key) => Array.isArray(parsed[key]))) throw Error('Invalid structured summary');
+      const keys = ['goals', 'constraints', 'facts', 'decisions', 'todos'];
+      if (Object.keys(parsed).length !== keys.length || !keys.every((key) =>
+        Array.isArray(parsed[key]) && parsed[key].every((item) => typeof item === 'string'))) throw Error('Invalid structured summary');
       return { memory: parsed, ...result };
     } catch (failure) {
-      return { memory, error: failure.message, ms: Math.round(performance.now() - started) };
+      const { input, output, finishReason } = result ?? {};
+      return { memory, input, output, finishReason, error: result ? 'Invalid structured summary' : failure.message,
+        ms: Math.round(performance.now() - started) };
     }
   }
 
@@ -136,9 +143,9 @@ export async function runContextEval({ baseUrl, apiKey, model, transport = fetch
         try {
           result = await call([{ role: 'system', content: system }, ...messages, user(question)], true);
           actual = parse(result.text);
-        } catch (failure) { error = failure.message; }
+        } catch (failure) { error = result ? 'Invalid answer JSON' : failure.message; }
         const scores = Object.fromEntries(Object.keys(tasks).map((key) => [key,
-          actual && Object.hasOwn(actual,key) ? normalize(actual[key]) === normalize(checkpoint.expected[key]) : false]));
+          actual != null && Object.hasOwn(actual,key) ? normalize(actual[key]) === normalize(checkpoint.expected[key]) : false]));
         return { lines, checkpoint: checkpoint.id, variant, reuse, expected: checkpoint.expected, evidence: checkpoint.evidence,
           scores, result, error, compression: reuse ? undefined : compression,
           endToEndMs: Math.round((reuse ? 0 : compression?.ms ?? 0) + (result?.ms ?? performance.now() - started)),
@@ -160,7 +167,9 @@ export async function runContextEval({ baseUrl, apiKey, model, transport = fetch
     return [variant, { correct: set.flatMap(({ scores }) => Object.values(scores)).filter(Boolean).length,
       total: set.length * Object.keys(tasks).length, failed: set.filter(({error,compression}) => error || compression?.error).length,
       answerInput: set.reduce((sum, row) => sum+(row.result?.input??0),0),
+      answerOutput: set.reduce((sum, row) => sum+(row.result?.output??0),0),
       compressionInput: set.reduce((sum,row) => sum+(row.compression?.input??0),0),
+      compressionOutput: set.reduce((sum,row) => sum+(row.compression?.output??0),0),
       endToEndMs: median('endToEndMs'), endToEndFirstMs: median('endToEndFirstMs') }];
   }));
   return { model, tasks, fixtures: cases, aggregates, rows };

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { api, clearLoginLimits, login, setBuiltinFixtureKey } from './app-login-fixture.mjs';
@@ -123,8 +124,8 @@ try {
     await mobile.getByText('正在回答', { exact: true }).waitFor({ state: 'hidden' });
     await answerNode.getByRole('link', { name: 'OCR 来源 1', exact: true }).waitFor();
     assert.equal(await answerNode.locator('h2').count(), 2);
-    assert.equal(await answerNode.locator('strong').count(), 4);
-    assert.equal(await answerNode.locator('ul li').count(), 3);
+    assert.equal(await answerNode.locator('.answer-markdown strong').count(), 4);
+    assert.equal(await answerNode.locator('.answer-markdown ul li').count(), 3);
     assert.equal(await answerNode.locator('table tbody tr').count(), 1);
     assert.equal(await answerNode.getByRole('link', { name: '无效协议' }).count(), 0);
     assert.equal(await answerNode.getByText('hidden-script').count(), 0);
@@ -142,11 +143,42 @@ try {
       assert.ok(bounds.scrollWidth > bounds.clientWidth && bounds.right <= bounds.viewport, sel + ' ' + JSON.stringify(bounds));
     }
     assert.equal(await mobile.getByRole('link', { name: '扫描件验收.pdf' }).count(), 1);
-    await answerNode.getByText('执行过程', { exact: true }).click();
+    const disclosure = answerNode.locator('.turn-process summary');
+    await disclosure.focus();
+    await disclosure.press('Enter');
+    assert.equal(await disclosure.evaluate((node) => node.parentElement.open), true);
+    assert.equal(await disclosure.evaluate((node) => document.activeElement === node), true);
+    assert.equal(await disclosure.evaluate((node) => getComputedStyle(node).outlineStyle), 'solid');
     assert.equal(await answerNode.locator('.turn-stage').filter({ hasText: 'OCR' }).getByText('已完成', { exact: true }).count(), 1);
     const desktopSnapshot = await detail(writer, turn.id);
     const phoneSnapshot = await detail(phone, turn.id);
     assert.deepEqual(phoneSnapshot.messages, desktopSnapshot.messages);
+    for (const [surface, view] of [['mobile', mobile], ['desktop', page]]) {
+      const usage = view.locator('.context-usage summary');
+      const chooser = view.getByRole('combobox', { name: '模型' });
+      await chooser.selectOption('mock-a/execution');
+      await usage.focus();
+      await usage.press('Space');
+      const panel = view.locator('.context-panel');
+      await panel.getByText('有效输入上限').waitFor();
+      assert.match(await panel.innerText(), /附件/);
+      const draft = view.locator('#conversation-message');
+      await draft.fill('Draft in English 加上一段中文');
+      assert.match(await usage.innerText(), /预计输入 [0-9]/);
+      await chooser.selectOption('mock-b/chat');
+      assert.match(await usage.innerText(), /预计输入 [0-9]/);
+      assert.equal(await view.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      const folder = process.env.EXECUTION_REVIEW_DIR;
+      if (folder) {
+        await chooser.selectOption('mock-a/execution');
+        await draft.fill('');
+        await usage.press('Enter');
+        if (!await view.locator('.turn-process').evaluate((node) => node.open))
+          await view.locator('.turn-process summary').click();
+        await mkdir(folder, { recursive: true });
+        await view.screenshot({ path: join(folder, surface + '.png') });
+      }
+    }
 
     await api(operator, user, traces, { status: 403 });
     await api(writer, user, traces, { status: 403 });

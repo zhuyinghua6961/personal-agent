@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -37,6 +38,7 @@ func TestLiveExecutionContext(t *testing.T) {
 			}
 		}
 		exec("INSERT INTO accounts (id) VALUES ($1)", evalAccount)
+		fixture.Fixture.Clock = time.Now()
 		ids := seedEvalTurn(t, db, fixture, prompt)
 		exec("INSERT INTO model_config_versions (id,providers,published_by,reason) VALUES ($1,'[]',$2,'Live verification')", version, evalAccount)
 		exec("UPDATE conversation_turns SET model_id=$1,config_version_id=$2 WHERE id=$3", model, version, ids.TurnID)
@@ -92,17 +94,23 @@ func TestLiveExecutionContext(t *testing.T) {
 				}
 			}
 			evidence := steps[adopt]["activity"].(map[string]any)["sources"].([]any)
-			cited := false
+			acceptedURLs := make(map[string]bool)
 			for _, source := range evidence {
 				entry := source.(map[string]any)
 				key := textValue(entry["stepKey"])
 				if entry["kind"] == "page_body" && !readKeys[key] || entry["kind"] == "search_summary" && key != steps[search]["stepKey"] {
 					t.Fatalf("invalid adopted evidence provenance: %v", entry)
 				}
-				cited = cited || strings.Contains(answer, textValue(entry["url"]))
+				acceptedURLs[textValue(entry["url"])] = true
 			}
-			if len(readKeys) == 0 || len(evidence) < 2 || !cited {
-				t.Fatalf("reads=%d evidence=%d cited=%t", len(readKeys), len(evidence), cited)
+			citations := regexp.MustCompile(`\]\((https?://[^)\s]+)\)`).FindAllStringSubmatch(answer, -1)
+			for _, citation := range citations {
+				if !acceptedURLs[normalizeWebURL(citation[1])] {
+					t.Errorf("citation omitted from submitted evidence: %s", citation[1])
+				}
+			}
+			if len(readKeys) == 0 || len(evidence) < 2 || len(citations) == 0 {
+				t.Fatalf("reads=%d evidence=%d citations=%d", len(readKeys), len(evidence), len(citations))
 			}
 		})
 	}

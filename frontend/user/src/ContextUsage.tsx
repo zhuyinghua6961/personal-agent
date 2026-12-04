@@ -41,7 +41,7 @@ export function ContextUsage({ model, messages, prompt, hasAttachments }: {
   return <details className="context-usage">
     <summary aria-label="上下文用量">
       <Gauge size={16} aria-hidden="true" />
-      <span className="context-amount">{label} {amount}{limit != null && ' / ' + quantity.format(limit)}</span>
+      <span className="context-amount" aria-live={submitted ? 'polite' : 'off'}>{label} {amount}{limit != null && ' / ' + quantity.format(limit)}</span>
       <ChevronDown className="disclosure-chevron" size={14} aria-hidden="true" />
     </summary>
     <div className="context-panel">

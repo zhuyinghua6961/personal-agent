@@ -1,0 +1,406 @@
+{
+  "answer": "## 先说结论\n\n从这批资料看，2026 年底 AI 的进展主要集中在三条线上：**具身智能开始把“大脑（操作决策）”和“小脑（全身控制）”拆成不同层次的模型并在真机上联调**；**云厂商向全栈（自研开放权重模型 + 自研推理芯片 + 绑定外部头部模型）推进**；**通用大模型的能力边界从写代码延伸到科研发现与网络安全**。需要说明：本次检索有一个工具超时，且多篇原文被截断，因此下面只是“可用证据支持的要点”，不等于完整盘点。\n\n---\n\n## 一、具身智能：分层架构成为主流解法\n\n**地平线一次性发布三项基础模型**，正好对应感知—操作—控制三层：\n\n- **LoFT**：原生视频几何基础模型，负责空间几何理解；\n- **HoloBrain-0.5**：具身操作基座模型，用统一的“以关节为中心”三维表示，把不同构型机器人和人类演示数据放进同一套表示里训练。预训练数据超 1 万小时（真机 5704.3 小时、仿真 3470.3 小时、人类演示 831.9 小时），覆盖 15 种本体，在双臂平台完成削皮、齿轮装配、折衣等 30 项长程精细任务；\n- **HoloMotion-2**：人形机器人全身控制模型，把控制接口从“完整动作序列”改成“时空稀疏目标”：上层只需指定部分身体部位在关键时刻的位置姿态，中间过程和未指定部位由模型自行补齐。技术上先用行为克隆 + 迭代数据聚合把稠密示范蒸馏成稀疏指令执行能力，再用可微世界模型做闭环强化学习；据其技术报告，HumanTracker 基准上平均跟踪成功率从 **48.94% 提升到 76.78%**。\n\n**联合真机验证**在 Unitree G1 上完成：由 HoloBrain-0.5 根据机载感知生成指令、HoloMotion-2 以 50Hz 执行，开冰箱取饮料、衣物搬运与递送两项任务各测 20 次，成功率分别为 **80% 和 85%**；同一套权重还支撑交互拳击（仅 5 个稀疏指令点）、脚踩翻盖垃圾桶、乒乓球对打（最长连续 18 次回球）。来源：[环球网/网易转载](https://www.163.com/dy/article/LD8CAV0C0514R9OJ.html)\n\n**另一条路线是“通用大模型 + 分层编排”。**  GPT-6 Astra 于 9 月 4 日上线后，多家具身智能企业把它部署到机械臂上测试，形成较一致的判断：Astra 强在**理解与长程规划**，但**推理与执行效率慢、Token 消耗大、做不了精细操作**。于是众擎等公司围绕它搭 “Harness” 系统，拆成 System 2（认知决策）、System 1（行动策略）、System 0（实时控制）三层，Harness 负责编排“调用哪个技能、是否继续”。自变量则明确表态要打“持久战”，认为通用模型解决不了具身智能的全部问题。业内还提到瓶颈在数据性质而非规模：具身数据涉及力、触觉、空间位置、旋转等视觉语言描述不了的信息，且大量数据“没有收敛反馈”。来源：[第一财经/百家号](https://baijiahao.baidu.com/s?id=1883250053922387751)\n\n**学术界/新型研发机构侧**：中关村两院在 2026 中关村论坛发布五项成果，包括具身通用智能基座模型 **PhysBrain1.0**（主打从“动作模仿”到“物理常识习得”）和可扩展真实世界在线策略学习开源框架 **RLinf-USER**。来源：[新华网](https://www.news.cn/tech/20260328/b37dff65369143b086efeac72ec42021/c.html)（该页为摘要，细节未见）\n\n---\n\n## 二、基础模型与算力：AWS 的全栈打法\n\nAWS re:Invent 2026（12 月 1 日，拉斯维加斯）集中发布了模型、芯片、合作三块：\n\n**1）开放权重模型 Amazon Ergo**：MoE Transformer，总参数 1.1 万亿，面向企业智能体开发与软件工程。官方称 7 项编程基准中位列美国开放权重模型第一；内部 AI SWE 基准任务完成率对比如下：\n\n| 模型 | AI SWE 任务完成率 |\n|---|---|\n| Opus 5.5（闭源） | 85.3% |\n| GPT-6 Astra | 80.8% |\n| **Amazon Ergo** | **65.4%** |\n| Kimi K3.1 Pro | 58.6% |\n\nErgo 单任务平均 14.3 分钟、成本 1.41 美元，定价为每百万输入 Token 1 美元 / 输出 3 美元，在 Bedrock 上跑于 Trainium3，标准模式每秒输出超 400 Token；从零搭建到完成训练用时 11 个月。来源：[澎湃新闻/搜狐](https://www.sohu.com/a/1109150960_260616)（该文为搜索摘要，且“速度快约 50%、成本低约 10%”的对比基准在摘要中被截断，无法确认）\n\n**2）芯片**：Trainium3SR 用“Trainium3 + 专用 SRAM 芯片”分工，Trainium3 负责计算密集的 Prefill、SRAM 芯片负责 Decode 以缓解权重读取瓶颈，已进入有限预览；Trainium4 目标上调至 Trainium3 的 **10 倍算力、5 倍内存带宽、2 倍内存容量**（原目标为 6 倍/4 倍），预计 2027 年下半年推出。同上来源。\n\n**3）与 OpenAI 扩大合作**：最新安全特化模型 **GPT-6 Cyber** 上架 Amazon Bedrock（面向符合资格的客户），双方工程师（FDE）共同进入企业现场支持落地。Altman 在主题演讲中判断明年 AI 创新会进一步加速，AI 的使用重心正从“写代码”转向“解决复杂工程问题与科学发现”；他同时提到漏洞发现到被利用的时间已从数月压缩到数分钟，亚马逊的模拟环境中曾观测到新漏洞公开后 **90 秒内**就出现利用尝试。来源：[韩联社](https://www.yna.co.kr/view/AKR20261202006900017)\n\n**4）英伟达的开放模型路线**：GTC 华盛顿站上，英伟达把开放模型定位为“类似 CUDA-X 的软件库”——不只给权重，还给数据集、训练方案和框架，模型家族覆盖 Earth-2（物理）、Alpamayo（自动驾驶）、GR00T（机器人）、BioNeMo（生物）、Cosmos（世界模拟）；新发布 BioNeMo RFD4-Proteina 蛋白质设计模型，并预告面向长期编码与企业智能体的 **Nemotron 4**（Super 版预计 2027 年初）。会上举例 CodeRabbit 仅花 100 美元就完成 Nemotron 微调。来源：[IT之家](https://www.ithome.com/1/035/393.htm)（该页被截断，演讲后半部分未见）\n\n---\n\n## 三、趋势判断类报告（仅拿到摘要）\n\n- **智源研究院《2026 十大 AI 技术趋势》**（2026 年 1 月 8 日）：核心判断是 AI 演进重心从“追求参数规模的语言学习”转向“对物理世界底层秩序的理解与建模”，提到 NSP 范式重构世界认知。来源：[新浪科技](https://finance.sina.cn/2026-01-08/detail-inhfqtym5335472.d.html)\n- **中国信通院“2026 人工智能产业十大关键词”**：按技术、应用、生态三层展开，指出自进化探索集中在“模型层改参数”和“智能体”两个层面。来源：[搜狐](https://www.sohu.com/a/1109201783_121883887)\n- 应用侧还有一场**香港“粤港澳大湾区国际人工智能与机器人高峰会 2026”**，称展示 15 项落地应用、涉及核电厂与隧道等场景，但该页仅有摘要。来源：[搜狐](https://www.sohu.com/a/1108994549_161795)\n\n---\n\n## 四、证据缺口（请注意）\n\n1. **检索不完整**：有 web 工具超时，因此这份汇总不能视为“最新进展全集”，可能遗漏同期发布。\n2. **多篇原文被截断**：地平线一文在 HoloBrain-0.5 段落中途结束（权重开放情况、更多评测未见）；IT之家英伟达演讲、36kr 的 AWS 报道、智源与信通院的报告页均只有摘要或片段，具体条目与数据无法核实。\n3. **部分数字仅有单一来源**：如 Ergo 的 65.4%、HoloMotion-2 的 76.78%、G1 上的 80%/85%，均出自厂商技术报告转述，未见第三方复现。\n4. 我**没有**访问这些链接之外的任何来源，也未核验发布日期之外的时间线一致性。\n\n如果你需要，我可以针对其中一条线（比如“具身智能的分层架构到底怎么分工”或“AWS 与 OpenAI、英伟达的路线差异”）再展开做一次定向检索。",
+  "budget": {
+    "attachmentTokens": 0,
+    "baseTokens": 216,
+    "contextWindow": 1000000,
+    "historyTokens": 0,
+    "inputLimit": 997952,
+    "inputTokensActual": 6176,
+    "inputTokensEstimate": 6740,
+    "messageCount": 4,
+    "minimumInputScope": "upstream",
+    "minimumInputTokens": 0,
+    "outputReserve": 2048,
+    "outputTokensActual": 3205,
+    "submitted": true,
+    "summaryStatus": "unchanged",
+    "tokenizer": "o200k_base",
+    "upstreamModel": "deepseek-v4.1-flash",
+    "webTokens": 6513
+  },
+  "elapsedMs": 48577,
+  "firstMs": 41474,
+  "model": "lucoo/deepseek-v4.1-flash",
+  "steps": [
+    {
+      "durationMs": 2,
+      "errorCode": null,
+      "finishedAt": "2026-12-04T18:11:22.649086+08:00",
+      "id": "1",
+      "kind": "queue",
+      "startedAt": "2026-12-04T18:11:22.646141+08:00",
+      "status": "completed",
+      "stepKey": "queue"
+    },
+    {
+      "durationMs": 769,
+      "errorCode": null,
+      "finishedAt": "2026-12-04T18:11:23.557574+08:00",
+      "id": "2",
+      "kind": "intent",
+      "startedAt": "2026-12-04T18:11:22.788319+08:00",
+      "status": "completed",
+      "stepKey": "intent:lucoo/deepseek-v4.1-flash"
+    },
+    {
+      "durationMs": 19112,
+      "errorCode": null,
+      "finishedAt": "2026-12-04T18:11:42.672478+08:00",
+      "id": "4",
+      "kind": "harness",
+      "startedAt": "2026-12-04T18:11:23.559867+08:00",
+      "status": "completed",
+      "stepKey": "harness"
+    },
+    {
+      "activity": {
+        "result": "ok",
+        "returnedCount": 10,
+        "sources": [
+          {
+            "hasText": true,
+            "title": "亚马逊加码AI全栈布局：推出开放权重模型、预告更强芯片，深化与OpenAI合作",
+            "url": "https://www.sohu.com/a/1109150960_260616"
+          },
+          {
+            "hasText": true,
+            "title": "地平线基模三连发：给机器人配齐“眼睛、大脑和小脑”",
+            "url": "https://www.163.com/dy/article/LD8CAV0C0514R9OJ.html"
+          },
+          {
+            "hasText": true,
+            "title": "具身智能进核电厂、隧道，香港AI峰会展示15项落地应用",
+            "url": "https://www.sohu.com/a/1108994549_161795"
+          },
+          {
+            "hasText": true,
+            "title": "샘 올트먼 \"AI 혁신 내년 더 가속\"…AWS에 'GPT-6 사이버' 적용 | 연합뉴스",
+            "url": "https://www.yna.co.kr/view/AKR20261202006900017"
+          },
+          {
+            "hasText": true,
+            "title": "Astra上线近90天后，机器人“大脑”企业心态变了",
+            "url": "https://baijiahao.baidu.com/s?id=1883250053922387751"
+          },
+          {
+            "hasText": true,
+            "title": "中国信通院发布2026人工智能产业十大关键词",
+            "url": "https://www.sohu.com/a/1109201783_121883887"
+          },
+          {
+            "hasText": true,
+            "title": "中关村两院在2026中关村论坛发布五大原创科研成果及进展",
+            "url": "https://www.news.cn/tech/20260328/b37dff65369143b086efeac72ec42021/c.html"
+          },
+          {
+            "hasText": true,
+            "title": "告别手敲代码！英伟达高管预言：开源 AI 正掀起一场软件界的“工业革命”",
+            "url": "https://www.ithome.com/1/035/393.htm"
+          },
+          {
+            "hasText": true,
+            "title": "智源研究院发布2026十大AI技术趋势：NSP范式重构世界认知，超级应用与安全并进 - 新浪科技",
+            "url": "https://finance.sina.cn/2026-01-08/detail-inhfqtym5335472.d.html"
+          },
+          {
+            "hasText": true,
+            "title": "亚马逊重磅发布智能体全家桶：全新模型与芯片亮相，五大中国模型同步登场",
+            "url": "https://eu.36kr.com/zh/p/4094282029515267"
+          }
+        ]
+      },
+      "durationMs": 494,
+      "errorCode": null,
+      "finishedAt": "2026-12-04T18:11:24.055814+08:00",
+      "id": "5",
+      "kind": "web_search",
+      "providerId": "builtin-deepseek",
+      "startedAt": "2026-12-04T18:11:23.56108+08:00",
+      "status": "completed",
+      "stepKey": "builtin:web_search:1"
+    },
+    {
+      "activity": {
+        "result": "error",
+        "returnedCount": 0,
+        "sources": [
+          {
+            "title": "https://www.sohu.com/a/1109150960_260616",
+            "url": "https://www.sohu.com/a/1109150960_260616"
+          }
+        ]
+      },
+      "durationMs": 12003,
+      "errorCode": "BUILTIN_TIMEOUT",
+      "finishedAt": "2026-12-04T18:11:36.062834+08:00",
+      "id": "7",
+      "kind": "web_fetch",
+      "providerId": "builtin-deepseek",
+      "startedAt": "2026-12-04T18:11:24.05922+08:00",
+      "status": "failed",
+      "stepKey": "builtin:web_fetch:2"
+    },
+    {
+      "activity": {
+        "result": "ok",
+        "returnedCount": 1,
+        "sources": [
+          {
+            "hasText": true,
+            "title": "地平线基模三连发：给机器人配齐“眼睛、大脑和小脑”",
+            "url": "https://www.163.com/dy/article/LD8CAV0C0514R9OJ.html"
+          }
+        ]
+      },
+      "durationMs": 6026,
+      "errorCode": null,
+      "finishedAt": "2026-12-04T18:11:42.091416+08:00",
+      "id": "9",
+      "kind": "web_fetch",
+      "providerId": "builtin-deepseek",
+      "startedAt": "2026-12-04T18:11:36.06458+08:00",
+      "status": "completed",
+      "stepKey": "builtin:web_fetch:3"
+    },
+    {
+      "activity": {
+        "result": "ok",
+        "returnedCount": 1,
+        "sources": [
+          {
+            "hasText": true,
+            "title": "샘 올트먼 \"AI 혁신 내년 더 가속\"…AWS에 'GPT-6 사이버' 적용 | 연합뉴스",
+            "url": "https://www.yna.co.kr/view/AKR20261202006900017"
+          }
+        ]
+      },
+      "durationMs": 238,
+      "errorCode": null,
+      "finishedAt": "2026-12-04T18:11:42.330695+08:00",
+      "id": "11",
+      "kind": "web_fetch",
+      "providerId": "builtin-deepseek",
+      "startedAt": "2026-12-04T18:11:42.092632+08:00",
+      "status": "completed",
+      "stepKey": "builtin:web_fetch:4"
+    },
+    {
+      "durationMs": 21426,
+      "errorCode": null,
+      "finishedAt": "2026-12-04T18:12:04.124358+08:00",
+      "id": "14",
+      "kind": "model",
+      "startedAt": "2026-12-04T18:11:42.697483+08:00",
+      "status": "completed",
+      "stepKey": "model"
+    },
+    {
+      "activity": {
+        "sources": [
+          {
+            "clipped": true,
+            "kind": "page_body",
+            "stepKey": "builtin:web_fetch:3",
+            "title": "地平线基模三连发：给机器人配齐“眼睛、大脑和小脑”",
+            "url": "https://www.163.com/dy/article/LD8CAV0C0514R9OJ.html"
+          },
+          {
+            "clipped": true,
+            "kind": "page_body",
+            "stepKey": "builtin:web_fetch:4",
+            "title": "샘 올트먼 \"AI 혁신 내년 더 가속\"…AWS에 'GPT-6 사이버' 적용 | 연합뉴스",
+            "url": "https://www.yna.co.kr/view/AKR20261202006900017"
+          },
+          {
+            "clipped": false,
+            "kind": "search_summary",
+            "stepKey": "builtin:web_search:1",
+            "title": "亚马逊加码AI全栈布局：推出开放权重模型、预告更强芯片，深化与OpenAI合作",
+            "url": "https://www.sohu.com/a/1109150960_260616"
+          },
+          {
+            "clipped": false,
+            "kind": "search_summary",
+            "stepKey": "builtin:web_search:1",
+            "title": "Astra上线近90天后，机器人“大脑”企业心态变了",
+            "url": "https://baijiahao.baidu.com/s?id=1883250053922387751"
+          },
+          {
+            "clipped": false,
+            "kind": "search_summary",
+            "stepKey": "builtin:web_search:1",
+            "title": "中关村两院在2026中关村论坛发布五大原创科研成果及进展",
+            "url": "https://www.news.cn/tech/20260328/b37dff65369143b086efeac72ec42021/c.html"
+          },
+          {
+            "clipped": true,
+            "kind": "search_summary",
+            "stepKey": "builtin:web_search:1",
+            "title": "告别手敲代码！英伟达高管预言：开源 AI 正掀起一场软件界的“工业革命”",
+            "url": "https://www.ithome.com/1/035/393.htm"
+          },
+          {
+            "clipped": true,
+            "kind": "search_summary",
+            "stepKey": "builtin:web_search:1",
+            "title": "智源研究院发布2026十大AI技术趋势：NSP范式重构世界认知，超级应用与安全并进 - 新浪科技",
+            "url": "https://finance.sina.cn/2026-01-08/detail-inhfqtym5335472.d.html"
+          },
+          {
+            "clipped": true,
+            "kind": "search_summary",
+            "stepKey": "builtin:web_search:1",
+            "title": "亚马逊重磅发布智能体全家桶：全新模型与芯片亮相，五大中国模型同步登场",
+            "url": "https://eu.36kr.com/zh/p/4094282029515267"
+          },
+          {
+            "clipped": true,
+            "kind": "search_summary",
+            "stepKey": "builtin:web_search:1",
+            "title": "具身智能进核电厂、隧道，香港AI峰会展示15项落地应用",
+            "url": "https://www.sohu.com/a/1108994549_161795"
+          },
+          {
+            "clipped": true,
+            "kind": "search_summary",
+            "stepKey": "builtin:web_search:1",
+            "title": "中国信通院发布2026人工智能产业十大关键词",
+            "url": "https://www.sohu.com/a/1109201783_121883887"
+          }
+        ],
+        "usedCount": 10
+      },
+      "durationMs": 0,
+      "errorCode": null,
+      "finishedAt": "2026-12-04T18:12:04.077514+08:00",
+      "id": "15",
+      "kind": "web_evidence",
+      "startedAt": "2026-12-04T18:12:04.077514+08:00",
+      "status": "completed",
+      "stepKey": "web-evidence"
+    },
+    {
+      "durationMs": 7099,
+      "errorCode": null,
+      "finishedAt": "2026-12-04T18:12:11.224718+08:00",
+      "id": "17",
+      "kind": "answer",
+      "startedAt": "2026-12-04T18:12:04.124937+08:00",
+      "status": "completed",
+      "stepKey": "answer"
+    }
+  ],
+  "web": {
+    "calls": [
+      {
+        "id": "builtin:web_search:1",
+        "action": "search",
+        "status": "completed",
+        "errorCode": ""
+      },
+      {
+        "id": "builtin:web_fetch:2",
+        "from": "search",
+        "action": "read_link",
+        "status": "failed",
+        "dependsOn": [
+          "builtin:web_search:1"
+        ],
+        "errorCode": "BUILTIN_TIMEOUT"
+      },
+      {
+        "id": "builtin:web_fetch:3",
+        "from": "search",
+        "action": "read_link",
+        "status": "completed",
+        "dependsOn": [
+          "builtin:web_search:1"
+        ],
+        "errorCode": ""
+      },
+      {
+        "id": "builtin:web_fetch:4",
+        "from": "search",
+        "action": "read_link",
+        "status": "completed",
+        "dependsOn": [
+          "builtin:web_search:1"
+        ],
+        "errorCode": ""
+      }
+    ],
+    "sources": [
+      {
+        "url": "https://www.163.com/dy/article/LD8CAV0C0514R9OJ.html",
+        "kind": "page_body",
+        "title": "地平线基模三连发：给机器人配齐“眼睛、大脑和小脑”",
+        "clipped": true,
+        "stepKey": "builtin:web_fetch:3"
+      },
+      {
+        "url": "https://www.yna.co.kr/view/AKR20261202006900017",
+        "kind": "page_body",
+        "title": "샘 올트먼 \"AI 혁신 내년 더 가속\"…AWS에 'GPT-6 사이버' 적용 | 연합뉴스",
+        "clipped": true,
+        "stepKey": "builtin:web_fetch:4"
+      },
+      {
+        "url": "https://www.sohu.com/a/1109150960_260616",
+        "kind": "search_summary",
+        "title": "亚马逊加码AI全栈布局：推出开放权重模型、预告更强芯片，深化与OpenAI合作",
+        "clipped": false,
+        "stepKey": "builtin:web_search:1"
+      },
+      {
+        "url": "https://baijiahao.baidu.com/s?id=1883250053922387751",
+        "kind": "search_summary",
+        "title": "Astra上线近90天后，机器人“大脑”企业心态变了",
+        "clipped": false,
+        "stepKey": "builtin:web_search:1"
+      },
+      {
+        "url": "https://www.news.cn/tech/20260328/b37dff65369143b086efeac72ec42021/c.html",
+        "kind": "search_summary",
+        "title": "中关村两院在2026中关村论坛发布五大原创科研成果及进展",
+        "clipped": false,
+        "stepKey": "builtin:web_search:1"
+      },
+      {
+        "url": "https://www.ithome.com/1/035/393.htm",
+        "kind": "search_summary",
+        "title": "告别手敲代码！英伟达高管预言：开源 AI 正掀起一场软件界的“工业革命”",
+        "clipped": true,
+        "stepKey": "builtin:web_search:1"
+      },
+      {
+        "url": "https://finance.sina.cn/2026-01-08/detail-inhfqtym5335472.d.html",
+        "kind": "search_summary",
+        "title": "智源研究院发布2026十大AI技术趋势：NSP范式重构世界认知，超级应用与安全并进 - 新浪科技",
+        "clipped": true,
+        "stepKey": "builtin:web_search:1"
+      },
+      {
+        "url": "https://eu.36kr.com/zh/p/4094282029515267",
+        "kind": "search_summary",
+        "title": "亚马逊重磅发布智能体全家桶：全新模型与芯片亮相，五大中国模型同步登场",
+        "clipped": true,
+        "stepKey": "builtin:web_search:1"
+      },
+      {
+        "url": "https://www.sohu.com/a/1108994549_161795",
+        "kind": "search_summary",
+        "title": "具身智能进核电厂、隧道，香港AI峰会展示15项落地应用",
+        "clipped": true,
+        "stepKey": "builtin:web_search:1"
+      },
+      {
+        "url": "https://www.sohu.com/a/1109201783_121883887",
+        "kind": "search_summary",
+        "title": "中国信通院发布2026人工智能产业十大关键词",
+        "clipped": true,
+        "stepKey": "builtin:web_search:1"
+      }
+    ]
+  }
+}
