@@ -24,6 +24,8 @@ export HARNESS_REPORT=/tmp/personal-agent-harness.json
 
 真实模式只把请求、候选链接与固定日期发送给 Intent 模型。期望值留在评分侧。网页、OCR 和聊天模型仍使用夹具。报告包含每组 Intent 成功率、错误和模型与提示词版本。
 
+Intent 对支持关闭思考的模型显式关闭思考。普通模型使用默认请求。已知具备推理能力却无法关闭思考的模型由内置 DeepSeek 官方 V4 Flash 接替，使用现有的内置能力 API Key，并显式关闭思考。调用轨迹中的 `actualModelId` 记录实际接替的模型。当前没有内置密钥时，该次调用失败并沿用现有的候选模型回退流程。
+
 ## 发布
 
 已有站点通过 Redis 提示词发布流程启用新版 `intent.txt`，并将版本保留到已排队的旧轮次完成。使用自定义提示词目录的站点，将新版 `intent.txt` 加入当前目录后发布。新版 Worker 遇到旧 Intent 输出时可继续本地回答和附件问答。 [Docker 提示词发布](../deploy/docker/README.md)

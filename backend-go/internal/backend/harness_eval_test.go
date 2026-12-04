@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -116,7 +117,12 @@ func (a *harnessEvalAdapter) serve(w http.ResponseWriter, r *http.Request) {
 			var result json.RawMessage
 			err := a.live.postJSON(r.Context(), r.URL.Path, r.Header.Get("X-Request-Id"), input, &result)
 			if err != nil {
-				http.Error(w, "live intent request failed", 502)
+				var issue *apiError
+				if !errors.As(err, &issue) {
+					issue = upstreamError
+				}
+				w.WriteHeader(issue.Status)
+				respond(object{"error": issue})
 				return
 			}
 			respond(result)

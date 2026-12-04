@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createRuntimeApp } from '../src/app.js';
 import { deepSeekOrigin } from '../src/builtin-tools.js';
+import { compileModelCatalog } from '../src/config.js';
 import type { OutboundPolicy } from '../src/outbound.js';
 
 const token = 'builtin-tool-test';
@@ -23,7 +24,15 @@ const outbound: OutboundPolicy = {
     };
   },
 };
-const app = createRuntimeApp({ serviceToken: token, yamlCatalog: new Map(), outbound, resolveBuiltinKey: async () => key });
+const intentModel = 'lucoo/deepseek-v4.1-flash';
+const yamlCatalog = compileModelCatalog({ providers: [{
+  id: 'lucoo', name: 'Lucoo', protocol: 'openai-compatible', baseUrl: 'https://api.lucoo.net',
+  apiKey: 'configured-model-key',
+  models: [{ id: 'deepseek-v4.1-flash', upstreamModel: 'deepseek-v4.1-flash', name: 'Flash', enabled: true, intentPriority: 1 }],
+}] }, outbound);
+const app = createRuntimeApp({ serviceToken: token, yamlCatalog, outbound, resolveBuiltinKey: async () => key,
+  resolvePrompts: async () => ({ 'intent.txt': 'Return a JSON intent.' }),
+});
 const call = async (kind: string, input: object, authorized = true, signal?: AbortSignal) => {
   const response = await app.request('http://localhost/internal/v1/builtin-tools/' + kind, {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...(authorized && { Authorization: 'Bearer ' + token }) },
@@ -47,6 +56,31 @@ for (const url of ['http://localhost/', 'http://127.0.0.1/', 'http://[::ffff:127
   assert.deepEqual(await call('fetch', { url }), { errorCode: 'BUILTIN_URL_INVALID' });
 }
 assert.equal(count, 0);
+
+const classify = () => app.request('http://localhost/internal/v1/llm/intent', {
+  method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+  body: JSON.stringify({ modelId: intentModel, promptVersion: 'a'.repeat(64), question: 'Hello',
+    hasAttachments: false, webAllowed: true, linkCandidates: [], date: '2026-12-04' }),
+});
+key = undefined;
+assert.equal((await classify()).status, 404);
+assert.equal(count, 0);
+key = fixtureKey;
+const classification = '{"web":"none","attachment":false,"clarify":false,"links":[],"topic":""}';
+verify = async (request) => {
+  assert.equal(request.url, deepSeekOrigin + '/chat/completions');
+  const body = await request.json();
+  assert.equal(body.model, 'deepseek-v4-flash');
+  assert.deepEqual(body.thinking, { type: 'disabled' });
+  assert.equal(body.reasoning_effort, undefined);
+  assert.deepEqual(body.response_format, { type: 'json_object' });
+  return Response.json({ choices: [{ index: 0, finish_reason: 'stop',
+    message: { role: 'assistant', content: classification },
+  }] });
+};
+const intent = await classify();
+assert.equal(intent.status, 200);
+assert.deepEqual(await intent.json(), { modelId: 'builtin-deepseek/deepseek-v4-flash', text: classification });
 
 verify = async (request) => {
   assert.equal(request.url, deepSeekOrigin + '/v1/tools/ocr');

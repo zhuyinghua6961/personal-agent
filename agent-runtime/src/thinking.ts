@@ -70,6 +70,13 @@ export function supportsThinking(capabilities: ReasoningCapabilities, mode: Thin
     (effort === undefined || (mode !== 'disabled' && (mode !== 'enabled' || effort !== 'none') && capabilities.efforts.includes(effort)));
 }
 
+export function intentThinkingMode(model: ConfiguredModel): ThinkingMode | undefined {
+  const format = dialect(model.provider);
+  if (format === 'deepseek' || format === 'qwen' || supportsThinking(model.reasoning, 'disabled')) return 'disabled';
+  if (model.reasoning.efforts.length === 0 && !model.reasoning.modes?.includes('enabled')) return 'default';
+  return undefined;
+}
+
 type ThinkingParameters = {
   chat?: { thinking?: { type: 'enabled' | 'disabled' }; enable_thinking?: boolean; reasoning_effort?: ThinkingEffort };
   responses?: { effort?: ThinkingEffort; summary?: 'auto' };

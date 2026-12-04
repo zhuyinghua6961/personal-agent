@@ -149,7 +149,7 @@ func (e turnExecution) recognizeIntent(ctx context.Context, question intentQuest
 	var intent turnIntent
 	var rejected bool
 	_, err := e.auxiliary(ctx, "intent", "intent", "", candidates, func(attempt context.Context, input contextInput) (string, error) {
-		var result struct{ Text string }
+		var result struct{ Text, ModelID string }
 		err := e.client.postJSON(attempt, "/internal/v1/llm/intent", e.turn.requestID, struct {
 			contextInput
 			intentQuestion
@@ -164,9 +164,13 @@ func (e turnExecution) recognizeIntent(ctx context.Context, question intentQuest
 		}
 		intent = next
 		// The outbound topic may contain sensitive user data. Trace its length only.
-		summary, _ := marshalJSON(object{"web": intent.Web, "attachment": intent.Attachment,
-			"clarify": intent.Clarify, "links": intent.Links, "topicLength": utf8.RuneCountInString(intent.Topic)})
-		return string(summary), nil
+		summary := object{"web": intent.Web, "attachment": intent.Attachment,
+			"clarify": intent.Clarify, "links": intent.Links, "topicLength": utf8.RuneCountInString(intent.Topic)}
+		if modelIDPattern.MatchString(result.ModelID) && result.ModelID != input.ModelID {
+			summary["actualModelId"] = result.ModelID
+		}
+		data, _ := marshalJSON(summary)
+		return string(data), nil
 	}, nil)
 	if intent.Web == "" && rejected {
 		intent.Web = "unknown"
