@@ -109,13 +109,14 @@ verify = async (request) => {
   assert.deepEqual(await request.json(), { query: '文'.repeat(128), count: 10, need_content: false });
   return Response.json({ results: [] });
 };
-assert.deepEqual(await call('search', { query: '文'.repeat(128) }), { sources: [] });
+assert.deepEqual(await call('search', { query: '文'.repeat(128) }), { returnedCount: 0, sources: [] });
 verify = async () => Response.json({ error: { code: 'rate_limit_error', message: fixtureKey } }, { status: 429 });
 assert.deepEqual(await call('search', { query: 'sample', count: 50 }), { errorCode: 'BUILTIN_RATE_LIMITED' });
 verify = async () => Response.json({ results: [{ title: 'title', url: 'https://example.com',
   summary: '文'.repeat(2200), snippet: 'snippet', content: 'ignored page' }] });
 const search = await call('search', { query: 'sample' });
-assert.deepEqual(search.sources, [{ title: 'title', url: 'https://example.com/', text: '文'.repeat(1800) }]);
+assert.equal(search.returnedCount, 1);
+assert.deepEqual(search.sources, [{ title: 'title', url: 'https://example.com/', text: '文'.repeat(1800), sourceClipped: true }]);
 
 const url = 'https://8.8.8.8/';
 verify = async (request) => {
@@ -124,6 +125,9 @@ verify = async (request) => {
   return Response.json({ title: 'Page', content: '# Markdown' });
 };
 assert.deepEqual(await call('fetch', { url }), { sources: [{ title: 'Page', url, text: '# Markdown' }] });
+verify = async () => Response.json({ title: 'Only a title', content: ' ' });
+assert.deepEqual(await call('fetch', { url }),
+  { sources: [{ title: 'Only a title', url, text: '' }], errorCode: 'BUILTIN_EMPTY_PAGE' });
 verify = async () => Response.json({ error: { code: 'page_unavailable' } }, { status: 404 });
 assert.deepEqual(await call('fetch', { url }), { errorCode: 'BUILTIN_FETCH_FAILED' });
 verify = async () => new Response(' '.repeat(2 * 1024 * 1024 + 1));
