@@ -16,16 +16,23 @@ export type Api = <T>(path: string, options?: RequestInit) => Promise<T>;
 export type Summary = { id: string; title: string; updatedAt: string; pinned: boolean; archived: boolean };
 type Status = 'queued' | 'generating' | 'completed' | 'failed';
 type TurnError = { code: string; message: string };
+type WebSource = { url: string; title: string; hasText?: boolean; kind?: 'page_body' | 'search_summary'; clipped?: boolean;
+  stepKey?: string; citations?: { start: number; end: number }[] };
+export type ContextBudget = { contextWindow: number; inputLimit: number; outputReserve: number; tokenizer: string;
+  inputTokensEstimate: number; inputTokensActual?: number; outputTokensActual?: number; submitted?: boolean;
+  baseTokens?: number; historyTokens?: number; attachmentTokens?: number; webTokens?: number;
+  compressionBeforeTokens?: number; summaryStatus?: string };
 type WebActivity = {
   errorCode?: string;
   calls: { id: string; action: string; status: string; errorCode?: string }[];
-  sources: { url: string; title: string; citations?: { start: number; end: number }[] }[];
+  sources: WebSource[];
 };
 export type TurnStep = { id: string; stepKey?: string; kind: string; status: 'running' | 'completed' | 'failed';
   providerId?: string | null; modelId?: string | null; summary?: string | null; errorCode?: string | null;
+  activity?: { returnedCount?: number; usedCount?: number; sources?: WebSource[]; result?: string; beforeTokens?: number; afterTokens?: number } | null;
   startedAt: string; finishedAt?: string | null; durationMs?: number | null };
 type Attachment = { id: string; name: string; previewable?: boolean };
-export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; steps?: readonly TurnStep[] };
+export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; steps?: readonly TurnStep[]; contextBudget?: ContextBudget; queuedAt?: string };
 type Detail = { conversation: Summary; messages: Message[]; lastEventId: string };
 type List = { conversations: Summary[]; lastEventId: string };
 type TurnEvent = { conversationId: string; turnId: string; assistantMessageId: string };
@@ -35,6 +42,7 @@ type Event =
   | { type: 'turn.queued'; data: TurnEvent & { userMessageId: string; content: string; modelId: string; updatedAt: string; attachments?: Attachment[] } }
   | { type: 'message.attachment_removed'; data: { conversationId: string; attachmentId: string } }
   | { type: 'turn.started'; data: TurnEvent }
+  | { type: 'turn.context'; data: TurnEvent & { contextBudget: ContextBudget } }
   | { type: 'turn.step'; data: TurnEvent & { step: TurnStep } }
   | { type: 'message.delta'; data: TurnEvent & { text: string } }
   | { type: 'message.web'; data: TurnEvent & { web: WebActivity } }
@@ -73,14 +81,13 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
     const { userMessageId, assistantMessageId, turnId, content, modelId } = event.data;
     return { ...detail, lastEventId: id, conversation: { ...detail.conversation, updatedAt: event.data.updatedAt }, messages: [...detail.messages,
       { id: userMessageId, turnId, role: 'user', content, attachments: event.data.attachments },
-      { id: assistantMessageId, turnId, role: 'assistant', content: '', modelId, status: 'queued' }] };
+      { id: assistantMessageId, turnId, role: 'assistant', content: '', modelId, status: 'queued', queuedAt: event.data.updatedAt }] };
   }
   const conversation = 'updatedAt' in data ? { ...detail.conversation, updatedAt: data.updatedAt } : detail.conversation;
   return { ...detail, lastEventId: id, conversation, messages: detail.messages.map((message) => {
     if (message.id !== event.data.assistantMessageId) return message;
-    if (event.type === 'message.delta') return { ...message, content: message.content + event.data.text,
-      steps: message.steps?.map((step) => step.kind === 'reasoning' && step.status === 'running'
-        ? { ...step, status: 'completed' } : step) };
+    if (event.type === 'message.delta') return { ...message, content: message.content + event.data.text };
+    if (event.type === 'turn.context') return { ...message, contextBudget: event.data.contextBudget };
     if (event.type === 'turn.step') {
       const { step } = event.data;
       const steps = message.steps ?? [];
@@ -93,7 +100,7 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
   }) };
 }
 
-const knownEvents = new Set(['conversation.created', 'conversation.updated', 'turn.queued', 'turn.started', 'turn.step', 'message.delta', 'message.web', 'message.attachment_removed', 'turn.completed', 'turn.failed']);
+const knownEvents = new Set(['conversation.created', 'conversation.updated', 'turn.queued', 'turn.started', 'turn.step', 'turn.context', 'message.delta', 'message.web', 'message.attachment_removed', 'turn.completed', 'turn.failed']);
 
 export function useConversations(api: Api, request: Request, selected: string) {
   const [list, setList] = useState<Summary[]>([]);

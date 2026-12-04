@@ -247,14 +247,40 @@ button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accen
 .messages .user { justify-self: end; width: fit-content; max-width: 88%; border: 1px solid var(--line); border-radius: 13px 13px 3px 13px; background: var(--rail); padding: 9px 13px; }
 .messages .user[data-highlighted="true"] { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 2px var(--accent); }
 .messages .assistant { padding: 0 0 2px; }
-.answer-meta { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 10px; }
-.messages .answer-heading { flex: none; align-items: center; gap: 7px; margin: 0; }
+.answer-meta { display: grid; justify-items: start; gap: 3px; margin-bottom: 10px; }
+.messages .answer-heading { align-items: center; gap: 7px; margin: 0; }
 .answer-heading > .workspace-mark { width: 24px; height: 24px; }
-.answer-meta .turn-process { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin: 2px 0 0 auto; }
-.answer-meta:has(details[open]) { flex-wrap: wrap; }
-.answer-meta .turn-process:has(details[open]) { flex: 1 0 100%; margin-inline-start: 0; }
-.answer-meta .turn-process details[open] { width: 100%; }
-.turn-process li { overflow-wrap: anywhere; }
+.turn-process { min-width: 0; max-width: 100%; font-size: 13px; color: var(--muted); }
+.turn-process[open] { width: 100%; }
+.turn-process summary, .context-usage summary {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-height: 36px;
+  padding: 4px 6px; border-radius: 7px; width: fit-content; max-width: 100%;
+  list-style: none; color: var(--accent); cursor: pointer; touch-action: manipulation;
+}
+.turn-process summary::-webkit-details-marker, .context-usage summary::-webkit-details-marker { display: none; }
+.turn-process summary:hover, .context-usage summary:hover { background: var(--rail); }
+.turn-process summary:focus-visible, .context-usage summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.turn-overview { color: var(--ink); }
+.turn-process[data-state="failed"] .turn-overview { color: var(--danger-ink); }
+.turn-time, .context-amount, .context-panel dd { font-variant-numeric: tabular-nums; }
+.turn-time { color: var(--muted); }
+.disclosure-chevron { flex: none; color: var(--muted); }
+details[open] > summary .disclosure-chevron { transform: rotate(180deg); }
+.turn-timeline { list-style: none; margin: 2px 0 2px 6px; padding: 0; }
+.turn-stage { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; position: relative; }
+.turn-stage:not(:last-child)::before { content: ""; position: absolute; inset: 22px auto 0 11px; border-left: 1px solid var(--line); }
+.turn-stage-icon { display: grid; place-items: center; height: 24px; border-radius: 50%; background: var(--rail); color: var(--accent); }
+.turn-stage[data-state="失败"] .turn-stage-icon { color: var(--danger-ink); background: var(--danger-surface); }
+.turn-stage[data-state="进行中"] .turn-stage-icon { background: var(--accent-soft); }
+.turn-stage-content { min-width: 0; padding: 1px 0 12px; }
+.turn-stage-line { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 9px; }
+.turn-stage-line strong { color: var(--ink); }
+.turn-stage-content p, .turn-empty { margin: 3px 0; }
+.turn-empty, .turn-legacy-sources { padding-inline: 6px; }
+.turn-sources { list-style: none; margin: 4px 0 0; padding-left: 0; }
+.turn-sources li { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; overflow-wrap: anywhere; }
+.turn-sources a { color: var(--accent); text-decoration: underline; text-underline-offset: .2em; }
+.turn-sources a:hover { color: var(--accent-hover); }
 .chat-welcome { min-height: 100%; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 20px; }
 .chat-welcome .workspace-mark { width: 44px; height: 44px; border-radius: 12px 12px 12px 4px; }
 .chat-welcome h2 { font-size: 23px; font-weight: 650; }
@@ -285,8 +311,6 @@ button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accen
 .draft-attachments li > .icon-button { margin-left: auto; }
 .title-suggestion { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .title-suggestion button { min-width: 0; overflow-wrap: anywhere; text-align: left; }
-.web-activity { margin-top: 8px; font-size: 13px; overflow-wrap: anywhere; }
-.web-activity ul, .web-activity ol { margin-block: 4px; padding-inline-start: 22px; }
 .send { margin-left: auto; }
 .announcement-area { flex: 1; overflow: auto; padding-block: 18px; }
 .announcement-area .section-heading { display: flex; justify-content: flex-end; }
@@ -367,9 +391,6 @@ button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accen
 .answer-markdown th { background: var(--accent-soft); }
 .message-attachments { display: flex; flex-wrap: wrap; gap: 5px; list-style: none; padding: 0; margin: 0 0 6px; }
 .message-attachments a { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); border-radius: 5px; padding: 3px 7px; color: var(--accent); overflow-wrap: anywhere; }
-.turn-process { color: var(--muted); font-size: 12px; font-weight: 400; }
-.turn-process summary { cursor: pointer; }
-.turn-process ol { padding-inline-start: 1.5em; }
 .composer-actions { flex-wrap: wrap; }
 
 .composer-submit-actions { display: flex; gap: 6px; align-items: center; margin-inline-start: auto; }
@@ -395,4 +416,17 @@ button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accen
 .composer-voice-actions button { min-height: 32px; padding: 2px 9px; font-size: 13px; }
 @media (max-width: 600px), (pointer: coarse) {
   .composer-actions .composer-mic, .composer-submit-actions .send, .composer-voice-actions button { min-width: 44px; min-height: 44px; }
+}
+
+
+.composer-usage { display: flex; justify-content: flex-end; padding: 0 7px 4px; }
+.context-usage { max-width: 100%; font-size: 12px; }
+.context-usage summary { margin-inline-start: auto; }
+.context-panel { width: min(100%, 360px); max-height: 25dvh; overflow: auto; overscroll-behavior: contain; padding: 8px 12px; margin: 4px 0; background: var(--canvas); border-radius: 7px; }
+.context-panel dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: 3px; margin: 0; }
+.context-panel dd { margin: 0; text-align: end; }
+.context-panel .context-breakdown { grid-column: 1 / -1; border-top: 1px solid var(--line); padding-top: 6px; margin-top: 6px; color: var(--muted); }
+.context-panel p { color: var(--muted); margin-block: 6px 0; }
+@media (pointer: coarse) {
+  .turn-process summary, .context-usage summary { min-height: 44px; }
 }

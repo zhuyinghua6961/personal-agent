@@ -7,6 +7,7 @@ import { Login } from './Login';
 import { Brand } from './Brand';
 import { ConversationMessages } from './ConversationMessages';
 import { Composer } from './Composer';
+import { ContextUsage, type ModelContext } from './ContextUsage';
 import { trackSessionActivity } from '../../session-activity';
 import { AccountForm, selfServiceEnabled } from './account';
 import { AccountMenu } from './Profile';
@@ -19,7 +20,7 @@ import { useDraftAttachments } from './useDraftAttachments';
 import '../../workspace.css';
 import './styles.css';
 
-type Model = { id: string; name: string; providerName: string; thinking?: { modes?: string[]; efforts: string[] } };
+type Model = ModelContext & { name: string; providerName: string; thinking?: { modes?: string[]; efforts: string[] } };
 const modeLabel: Record<string, string> = { default: '默认', enabled: '开启', disabled: '关闭' };
 const errorText = (error: unknown) => error instanceof Error ? error.message : '请求失败';
 const drawerQuery = '(max-width: 920px)';
@@ -349,6 +350,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
           <Composer key={selected || `new-${newDraft}`} composer={composer} prompt={prompt} onPromptChange={setPrompt}
             api={api} onTranscript={(text) => setPrompt((draft) => draft + (draft && !/\s$/u.test(draft) ? '\n' : '') + text)}
             sending={sending} canSend={canSend}
+            usage={<ContextUsage key={modelId} model={currentModel} messages={detail?.messages} prompt={prompt} hasAttachments={drafts.files.length > 0} />}
             onSubmit={(event) => void submit(event)} drafts={drafts}>
               <label className="visually-hidden" htmlFor="conversation-model">模型</label>
               <select id="conversation-model" value={modelId} disabled={sending} onChange={(event) => {

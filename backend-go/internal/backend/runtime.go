@@ -16,6 +16,7 @@ import (
 )
 
 const runtimeBodyLimit = 128 * 1024
+const internalContextBodyLimit = 16 << 20
 
 var (
 	llmInvalid      = invalid("请求格式无效")
@@ -69,6 +70,9 @@ type modelSummary struct {
 	ChatEnabled      *bool                  `json:"chatEnabled,omitempty"`
 	OCRPriority      int                    `json:"ocrPriority,omitempty"`
 	IntentPriority   int                    `json:"intentPriority,omitempty"`
+	ContextWindow    int                    `json:"contextWindow,omitempty"`
+	OutputReserve    int                    `json:"outputReserve,omitempty"`
+	Tokenizer        string                 `json:"tokenizer,omitempty"`
 	Thinking         *reasoningCapabilities `json:"thinking,omitempty"`
 }
 
@@ -81,6 +85,7 @@ type contextInput struct {
 }
 
 type chatInput struct {
+	webReferences []object
 	contextInput
 	Preferences    *chatPreferences `json:"preferences,omitempty"`
 	Messages       []message        `json:"messages"`
@@ -142,6 +147,8 @@ func runtimeStatus(res *http.Response) error {
 				return modelMissing
 			case "INPUT_TOO_SHORT":
 				return inputTooShort
+			case "CONTEXT_LIMIT":
+				return contextTooLarge
 			}
 		}
 	}

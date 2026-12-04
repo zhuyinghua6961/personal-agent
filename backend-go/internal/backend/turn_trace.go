@@ -10,26 +10,35 @@ import (
 )
 
 const stepJSON = `jsonb_build_object('id',s.id::text,'stepKey',s.step_key,'kind',s.kind,'status',s.status,'providerId',s.provider_id,'modelId',s.model_id,
-    'summary',s.summary,'errorCode',s.error_code,'startedAt',s.started_at,'finishedAt',s.finished_at,
+    'summary',s.summary,'activity',s.activity,'errorCode',s.error_code,'startedAt',s.started_at,'finishedAt',s.finished_at,
     'durationMs',floor(extract(epoch FROM (s.finished_at-s.started_at))*1000))`
+const publicStep = `(CASE WHEN item->'activity'='null'::jsonb THEN item-'activity' ELSE item END - ARRAY['providerId','modelId','summary'] ||
+    CASE WHEN item->>'kind' IN ('reasoning','retry') THEN jsonb_build_object('summary',item->'summary') ELSE '{}'::jsonb END ||
+    CASE WHEN item->>'providerId'='builtin-deepseek' THEN jsonb_build_object('providerId','builtin-deepseek') ELSE '{}'::jsonb END)`
+const publicTurnStepsJSON = `(SELECT COALESCE(jsonb_agg(` + publicStep + ` ORDER BY ord),'[]'::jsonb)
+    FROM jsonb_array_elements(` + turnStepsJSON + `) WITH ORDINALITY AS steps(item,ord))`
 const turnStepsJSON = `(SELECT COALESCE(jsonb_agg(` + stepJSON + ` ORDER BY s.id),'[]'::jsonb) FROM conversation_turn_steps s WHERE s.turn_id=t.id)`
 
 type executionStep struct {
 	key, kind, provider, model string
 }
 
-func writeStep(ctx context.Context, tx pgx.Tx, t *turn, step executionStep, status, summary, code string) error {
+func writeStep(ctx context.Context, tx pgx.Tx, t *turn, step executionStep, status, summary, code string, activity ...object) error {
 	var item json.RawMessage
+	var detail object
+	if len(activity) != 0 {
+		detail = activity[0]
+	}
 	err := tx.QueryRow(ctx, `INSERT INTO conversation_turn_steps AS s
-        (turn_id,step_key,kind,provider_id,model_id,status,summary,error_code,started_at,finished_at)
+        (turn_id,step_key,kind,provider_id,model_id,status,summary,error_code,started_at,finished_at,activity)
         VALUES ($1,$2,$3,NULLIF($4,''),NULLIF($5,''),$6,NULLIF($7,''),NULLIF($8,''),
           CASE WHEN $3='queue' THEN (SELECT queued_at FROM conversation_turns WHERE id=$1) ELSE clock_timestamp() END,
-          CASE WHEN $6!='running' THEN clock_timestamp() END)
+          CASE WHEN $6!='running' THEN clock_timestamp() END,$9)
         ON CONFLICT (turn_id,step_key) DO UPDATE SET status=EXCLUDED.status,summary=EXCLUDED.summary,
-          error_code=EXCLUDED.error_code,finished_at=EXCLUDED.finished_at
+          error_code=EXCLUDED.error_code,finished_at=EXCLUDED.finished_at,activity=EXCLUDED.activity
         WHERE (s.status='running' AND s.status!=EXCLUDED.status) OR
           (s.status=EXCLUDED.status AND s.summary IS DISTINCT FROM EXCLUDED.summary AND s.status='running')
-        RETURNING `+stepJSON, t.TurnID, step.key, step.kind, step.provider, step.model, status, summary, code).Scan(&item)
+        RETURNING `+stepJSON, t.TurnID, step.key, step.kind, step.provider, step.model, status, summary, code, detail).Scan(&item)
 	if err == pgx.ErrNoRows {
 		return nil
 	}
@@ -37,11 +46,25 @@ func writeStep(ctx context.Context, tx pgx.Tx, t *turn, step executionStep, stat
 		return err
 	}
 	payload := t.event()
-	payload["step"] = item
+	var visible object
+	if err := json.Unmarshal(item, &visible); err != nil {
+		return err
+	}
+	delete(visible, "modelId")
+	if visible["activity"] == nil {
+		delete(visible, "activity")
+	}
+	if visible["providerId"] != builtinProvider {
+		delete(visible, "providerId")
+	}
+	if step.kind != "reasoning" && step.kind != "retry" {
+		delete(visible, "summary")
+	}
+	payload["step"] = visible
 	return appendEvent(ctx, tx, t.accountID, "turn.step", payload)
 }
 
-func recordStep(ctx context.Context, db *pgxpool.Pool, t *turn, step executionStep, status, summary, code string) error {
+func recordStep(ctx context.Context, db *pgxpool.Pool, t *turn, step executionStep, status, summary, code string, activity ...object) error {
 	_, err := transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
 		var zero struct{}
 		active, err := lockGenerating(ctx, tx, t)
@@ -51,7 +74,7 @@ func recordStep(ctx context.Context, db *pgxpool.Pool, t *turn, step executionSt
 		if !active {
 			return zero, generationInterrupted
 		}
-		return zero, writeStep(ctx, tx, t, step, status, summary, code)
+		return zero, writeStep(ctx, tx, t, step, status, summary, code, activity...)
 	})
 	return err
 }

@@ -19,6 +19,7 @@ var invalidIntent = problem(502, "INTENT_INVALID", "Invalid structured intent")
 var urlPattern = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s<>"“”‘’）。，；！、？！\x{3000}]+`)
 var quotedText = regexp.MustCompile(`「[^」]*」|“[^”]*”|"[^"]*"|«[^»]*»|『[^』]*』|‘[^’]*’`)
 var noWeb = regexp.MustCompile(`(?i)(?:请勿|请不要|别|不用|不要|禁止|无需|不必|不能|不允许|避免)(?:再|使用|进行任何|进行|调用|主动)?\s*(?:联网|搜索|上网|查网|在线查|查阅网页|访问网页|使用网页|网页搜索|浏览网页|网络检索|网上查找)|仅(?:使用|根据)(?:附件|我提供的|下文|以下)|\b(?:do not|don't|never|without|no need to|please refrain from|no)\s+(?:use (?:the )?(?:internet|web)|brows(?:e|ing)|go online|search(?: the web)?|web (?:search|access)|browsing|internet access|access (?:the )?(?:web|internet))\b`)
+var broadWebQuestion = regexp.MustCompile(`(?i)最新进展|最新动态|近期进展|行业动态|综合对比|综合比较|多个(?:来源|信源)|多方(?:来源|信源|对比)|\b(?:latest developments|recent developments|recent advances|industry trends|compare across|multiple sources)\b`)
 var privateSearchText = regexp.MustCompile(`(?i)https?://|www\.|[^\s@]+@[^\s@]+|\b[0-9]{3}[-‐‑–][0-9]{4}\b|\b[0-9]{3}[-‐‑– ][0-9]{3}[-‐‑– ][0-9]{4}\b|\b[0-9]{7,}\b|(?:密码|令牌|api\s*key|password|secret|bearer)\s*[:：=]|\bsk-[a-z0-9_-]{8,}`)
 
 type intentLink struct {
@@ -94,7 +95,7 @@ func linkCandidates(question string, history []string) ([]intentLink, bool) {
 }
 
 func (i turnIntent) searches() bool {
-	return oneOf(i.Web, "search", "search_then_read", "read_then_search")
+	return oneOf(i.Web, "search", "search_then_read", "search_then_read_multiple", "read_then_search")
 }
 func (i turnIntent) reads() bool { return oneOf(i.Web, "read", "read_then_search") }
 
@@ -118,7 +119,7 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 		}
 		delete(fields, key.(string))
 	}
-	if len(fields) != 0 || !json.Valid([]byte(raw)) || !oneOf(i.Web, "none", "search", "read", "search_then_read", "read_then_search") ||
+	if len(fields) != 0 || !json.Valid([]byte(raw)) || !oneOf(i.Web, "none", "search", "read", "search_then_read", "search_then_read_multiple", "read_then_search") ||
 		(i.Attachment && !question.HasAttachments) || len(i.Links) > maxFetches {
 		return i, invalidIntent
 	}
@@ -138,6 +139,11 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 		if id < 1 || id > len(question.Links) || slices.Contains(i.Links[:n], id) {
 			return i, invalidIntent
 		}
+	}
+	// A narrow search remains fast. A validated search on an explicitly broad topic
+	// also asks the existing research path to open independent results.
+	if oneOf(i.Web, "search", "search_then_read") && !i.Clarify && broadWebQuestion.MatchString(quotedText.ReplaceAllString(question.Question, "")) {
+		i.Web = "search_then_read_multiple"
 	}
 	return i, nil
 }

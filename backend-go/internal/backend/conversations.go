@@ -220,25 +220,30 @@ func (s *Service) conversationDetail(r *request) error {
 		if err != nil {
 			return nil, err
 		}
-		messages, err := queryRows(ctx, tx, `SELECT m.id,m.turn_id,m.role,m.content,t.model_id,t.status,t.failure_code,t.failure_message,m.web,t.retry_of,
+		messages, err := queryRows(ctx, tx, `SELECT m.id,m.turn_id,m.role,m.content,t.model_id,t.status,t.failure_code,t.failure_message,m.web,t.retry_of,t.queued_at,
             CASE WHEN m.role='user' THEN (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',f.object_id,'name',o.filename,'previewable',
                     o.content_type IN ('application/pdf','image/png','image/jpeg','image/gif','image/webp')
                     OR o.filename ~* '\.(pdf|txt|md|markdown)$')
               ORDER BY array_position(t.attachment_ids,f.object_id),f.created_at,f.object_id),'[]'::jsonb)
               FROM conversation_files f JOIN stored_objects o ON o.id=f.object_id WHERE f.conversation_id=m.conversation_id AND (f.message_id=m.id OR f.object_id=ANY(t.attachment_ids)) AND NOT f.generated) END,
-            CASE WHEN m.role='assistant' THEN `+turnStepsJSON+` END
+            CASE WHEN m.role='assistant' THEN `+publicTurnStepsJSON+` END,
+            CASE WHEN m.role='assistant' THEN `+publicContextBudgetSQL+` END
 			FROM conversation_messages m JOIN conversation_turns t ON t.id=m.turn_id
 			WHERE m.conversation_id=$1 ORDER BY m.position`, func(row rowScanner) (object, error) {
 			var id, turnID, role, content, model, status string
 			var code, failure, retryOf *string
-			var web, attachments, steps json.RawMessage
-			err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure, &web, &retryOf, &attachments, &steps)
+			var queuedAt time.Time
+			var web, attachments, steps, budget json.RawMessage
+			err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure, &web, &retryOf, &queuedAt, &attachments, &steps, &budget)
 			out := object{"id": id, "turnId": turnID, "role": role, "content": content}
 			if role == "user" && len(attachments) > 0 {
 				out["attachments"] = attachments
 			}
 			if role == "assistant" {
-				out["modelId"], out["status"], out["steps"] = model, status, steps
+				out["modelId"], out["status"], out["steps"], out["queuedAt"] = model, status, steps, isoTime(queuedAt)
+				if len(budget) > 0 {
+					out["contextBudget"] = budget
+				}
 				if retryOf != nil {
 					out["retryOf"] = *retryOf
 				}

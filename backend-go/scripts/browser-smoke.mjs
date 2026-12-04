@@ -39,7 +39,7 @@ try {
   await a.getByRole('button', { name: '发送' }).click();
   const message = b.getByRole('log').locator('article.assistant p');
   await message.filter({ hasText: 'Mock B / mock-chat-v1' }).waitFor();
-  await b.getByText('已完成', { exact: true }).waitFor();
+  await b.locator('.turn-overview[data-status="completed"]').waitFor();
   assert.match(await message.textContent(), /\| complete$/);
   console.log('Browser smoke passed: admin login and live conversation output in two independent user sessions.');
 } finally {

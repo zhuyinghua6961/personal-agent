@@ -27,7 +27,7 @@ export const streamRequest = z.strictObject({
   messages: z.array(z.strictObject({
     role: z.enum(['user', 'assistant']),
     content: z.string().refine((text) => text.trim().length > 0),
-  })).min(1).max(50).refine((messages) => messages.at(-1)?.role === 'user'),
+  })).min(1).max(4095).refine((messages) => messages.at(-1)?.role === 'user'),
 }).refine(({ preferences, promptVersion }) => !preferences || !!promptVersion);
 export const summaryRequest = versionedModel.extend({
   content: z.string().min(1),
@@ -48,11 +48,12 @@ const errors = {
   PAYLOAD_TOO_LARGE: [413, '请求体超过大小限制'],
   UPSTREAM_ERROR: [502, '模型暂时不可用'],
   UPSTREAM_TIMEOUT: [504, '模型调用超时'],
+  CONTEXT_LIMIT: [422, '当前输入超出模型窗口，请缩短消息或切换模型。'],
   INPUT_TOO_SHORT: [422, '模型要求更长的输入，请补充问题细节，或切换模型。'],
 } as const;
 
 export type ErrorCode = keyof typeof errors;
-export type UpstreamErrorCode = Extract<ErrorCode, 'UPSTREAM_ERROR' | 'UPSTREAM_TIMEOUT' | 'INPUT_TOO_SHORT'>;
+export type UpstreamErrorCode = Extract<ErrorCode, 'UPSTREAM_ERROR' | 'UPSTREAM_TIMEOUT' | 'INPUT_TOO_SHORT' | 'CONTEXT_LIMIT'>;
 
 export function apiError(code: ErrorCode, requestId: string) {
   return { code, message: errors[code][1], requestId };
@@ -70,10 +71,13 @@ export function upstreamErrorCode(error: unknown, deadline: AbortSignal, minimum
   const timeoutCodes = new Set(['UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']);
   const seen = new Set<Error>();
   while (error instanceof Error && !seen.has(error)) {
-    if (minimum > 0 && Reflect.get(error, 'statusCode') === 400) {
+    if ([400, 413, 422].includes(Number(Reflect.get(error, 'statusCode')))) {
       const body = String(Reflect.get(error, 'responseBody') ?? '').slice(0, 8192);
       const detail = error.message + ' ' + body;
-      if (/token/i.test(detail) && /at least|minimum|min[_ -]?tokens|too short|最少|至少/i.test(detail)) {
+      if (/context_length_exceeded|maximum context length|context (?:window|length).{0,100}(?:exceed|limit|maximum)|(?:exceed|beyond).{0,60}(?:context|token limit)/i.test(detail)) {
+        return 'CONTEXT_LIMIT';
+      }
+      if (minimum > 0 && /token/i.test(detail) && /at least|minimum|min[_ -]?tokens|too short|最少|至少/i.test(detail)) {
         return 'INPUT_TOO_SHORT';
       }
     }

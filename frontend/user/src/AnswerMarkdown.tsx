@@ -1,7 +1,8 @@
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { safeExternalLink, webEvidenceLink } from './links';
 
-export function AnswerMarkdown({ content }: { content: string }) {
+export function AnswerMarkdown({ content, webSources }: { content: string; webSources?: readonly { url: string }[] }) {
   return <div className="answer-markdown">
     <Markdown skipHtml remarkPlugins={[remarkGfm]}
       disallowedElements={['img']}
@@ -12,12 +13,9 @@ export function AnswerMarkdown({ content }: { content: string }) {
           if (uuid.test(query.get('conversation') ?? '') && uuid.test(query.get('attachment') ?? '') &&
               /^[pl][1-9]\d*-[1-9]\d*$/.test(query.get('source') ?? '')) return value;
         }
-        try {
-          const url = new URL(value);
-          return ['http:', 'https:', 'mailto:'].includes(url.protocol) && !url.username && !url.password ? url.href : '';
-        } catch {
-          return '';
-        }
+        const href = safeExternalLink(value, true);
+        if (webSources && /^https?:/i.test(href)) return webEvidenceLink(href, webSources);
+        return href;
       }}
       components={{
         a: ({ href, children }) => href

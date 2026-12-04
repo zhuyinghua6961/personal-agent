@@ -133,7 +133,7 @@ try {
   await first.getByRole('heading', { name: renamed, exact: true }).waitFor();
   await action(first, renamed, '取消置顶');
   await row(second, renamed).waitFor();
-  await first.getByText('已完成', { exact: true }).waitFor();
+  await first.locator('.turn-overview[data-status="completed"]').waitFor();
 
   const running = '归档时继续生成 ' + marker;
   await textbox(first).fill(running);

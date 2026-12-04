@@ -1,0 +1,68 @@
+{
+  "answer": "ORCHID-5187\nHARBOR-2639",
+  "budget": {
+    "attachmentTokens": 0,
+    "baseTokens": 218,
+    "contextWindow": 1000000,
+    "historyTokens": 997029,
+    "inputLimit": 997952,
+    "inputTokensActual": 996997,
+    "inputTokensEstimate": 997279,
+    "messageCount": 203,
+    "minimumInputScope": "upstream",
+    "minimumInputTokens": 0,
+    "outputReserve": 2048,
+    "outputTokensActual": 81,
+    "submitted": true,
+    "summaryStatus": "unchanged",
+    "tokenizer": "o200k_base",
+    "upstreamModel": "deepseek-v4.1-flash",
+    "webTokens": 0
+  },
+  "elapsedMs": 36902,
+  "firstMs": 36891,
+  "model": "lucoo/deepseek-v4.1-flash",
+  "steps": [
+    {
+      "durationMs": 1151,
+      "errorCode": null,
+      "finishedAt": "2026-12-04T18:03:24.83771+08:00",
+      "id": "2",
+      "kind": "intent",
+      "startedAt": "2026-12-04T18:03:23.686014+08:00",
+      "status": "completed",
+      "stepKey": "intent:lucoo/deepseek-v4.1-flash"
+    },
+    {
+      "durationMs": 1,
+      "errorCode": null,
+      "finishedAt": "2026-12-04T18:03:24.841148+08:00",
+      "id": "4",
+      "kind": "harness",
+      "startedAt": "2026-12-04T18:03:24.839253+08:00",
+      "status": "completed",
+      "stepKey": "harness"
+    },
+    {
+      "durationMs": 33276,
+      "errorCode": null,
+      "finishedAt": "2026-12-04T18:04:00.433319+08:00",
+      "id": "6",
+      "kind": "model",
+      "startedAt": "2026-12-04T18:03:27.156831+08:00",
+      "status": "completed",
+      "stepKey": "model"
+    },
+    {
+      "durationMs": 6,
+      "errorCode": null,
+      "finishedAt": "2026-12-04T18:04:00.44068+08:00",
+      "id": "8",
+      "kind": "answer",
+      "startedAt": "2026-12-04T18:04:00.43401+08:00",
+      "status": "completed",
+      "stepKey": "answer"
+    }
+  ],
+  "web": null
+}

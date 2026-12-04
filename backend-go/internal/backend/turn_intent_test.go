@@ -54,3 +54,22 @@ func TestHarnessIntentValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestBroadSearchReadsSources(t *testing.T) {
+	const search = `{"web":"search","attachment":false,"clarify":false,"links":[],"topic":"人工智能"}`
+	for _, test := range []struct {
+		question string
+		allow    bool
+		want     string
+	}{
+		{"搜索一下人工智能最新进展", true, "search_then_read_multiple"},
+		{"搜索人工智能会议的举办日期", true, "search"},
+		{"搜索标题为「人工智能最新进展」的单篇文章", true, "search"},
+		{"不要联网，整理人工智能最新进展", false, "none"},
+	} {
+		result, err := parseTurnIntent(search, intentQuestion{Question: test.question, WebAllowed: test.allow})
+		if err != nil || result.Web != test.want {
+			t.Errorf("%q: got %s (%v), want %s", test.question, result.Web, err, test.want)
+		}
+	}
+}

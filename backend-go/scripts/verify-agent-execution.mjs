@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { api, clearLoginLimits, login, setBuiltinFixtureKey } from './app-login-fixture.mjs';
@@ -38,7 +39,7 @@ try {
   const chat = { id: 'execution', name: '执行验收', upstreamModel: 'deepseek-v4-pro', enabled: true, webTools: true };
   const config = (bad, good) => baseline.activeConfig.providers.map((provider) => ({
     ...provider, models: [...provider.models.map(({ intentPriority: _, ...model }) => model),
-      ...(provider.id === 'mock-a' ? [chat, { ...chat, id: 'execution-fail', upstreamModel: 'execution-fail' }, ...(bad ? [candidate('bad', 1)] : [])] : []),
+      ...(provider.id === 'mock-a' ? [chat, { ...chat, id: 'execution-fail', upstreamModel: 'execution-fail', contextWindow: 4096, outputReserve: 512 }, ...(bad ? [candidate('bad', 1)] : [])] : []),
       ...(provider.id === 'mock-b' && good ? [candidate('good', 2)] : [])],
   }));
   const pdf = await readFile(new URL('./fixtures/documents/scan.pdf', import.meta.url));
@@ -123,8 +124,8 @@ try {
     await mobile.getByText('正在回答', { exact: true }).waitFor({ state: 'hidden' });
     await answerNode.getByRole('link', { name: 'OCR 来源 1', exact: true }).waitFor();
     assert.equal(await answerNode.locator('h2').count(), 2);
-    assert.equal(await answerNode.locator('strong').count(), 4);
-    assert.equal(await answerNode.locator('ul li').count(), 3);
+    assert.equal(await answerNode.locator('.answer-markdown strong').count(), 4);
+    assert.equal(await answerNode.locator('.answer-markdown ul li').count(), 3);
     assert.equal(await answerNode.locator('table tbody tr').count(), 1);
     assert.equal(await answerNode.getByRole('link', { name: '无效协议' }).count(), 0);
     assert.equal(await answerNode.getByText('hidden-script').count(), 0);
@@ -142,11 +143,43 @@ try {
       assert.ok(bounds.scrollWidth > bounds.clientWidth && bounds.right <= bounds.viewport, sel + ' ' + JSON.stringify(bounds));
     }
     assert.equal(await mobile.getByRole('link', { name: '扫描件验收.pdf' }).count(), 1);
-    await answerNode.getByText('执行过程', { exact: true }).click();
-    assert.equal(await answerNode.getByText(/OCR · 已完成/).count(), 1);
+    const disclosure = answerNode.locator('.turn-process summary');
+    await disclosure.focus();
+    await disclosure.press('Enter');
+    assert.equal(await disclosure.evaluate((node) => node.parentElement.open), true);
+    assert.equal(await disclosure.evaluate((node) => document.activeElement === node), true);
+    assert.equal(await disclosure.evaluate((node) => getComputedStyle(node).outlineStyle), 'solid');
+    assert.equal(await answerNode.locator('.turn-stage').filter({ hasText: 'OCR' }).getByText('已完成', { exact: true }).count(), 1);
     const desktopSnapshot = await detail(writer, turn.id);
     const phoneSnapshot = await detail(phone, turn.id);
     assert.deepEqual(phoneSnapshot.messages, desktopSnapshot.messages);
+    for (const [surface, view] of [['mobile', mobile], ['desktop', page]]) {
+      const usage = view.locator('.context-usage summary');
+      const chooser = view.getByRole('combobox', { name: '模型' });
+      await chooser.selectOption('mock-a/execution');
+      assert.match(await usage.innerText(), /实际输入 412 \/ 6,144/);
+      await usage.focus();
+      await usage.press('Space');
+      const panel = view.locator('.context-panel');
+      await panel.getByText('有效输入上限').waitFor();
+      assert.match(await panel.innerText(), /附件/);
+      const draft = view.locator('#conversation-message');
+      await draft.fill('Draft in English 加上一段中文');
+      assert.match(await usage.innerText(), /预计输入 [0-9]/);
+      await chooser.selectOption('mock-a/execution-fail');
+      assert.match(await usage.innerText(), /预计输入 [0-9]+ \/ 3,584/);
+      assert.equal(await view.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      const folder = process.env.EXECUTION_REVIEW_DIR;
+      if (folder) {
+        await chooser.selectOption('mock-a/execution');
+        await draft.fill('');
+        await usage.press('Enter');
+        if (!await view.locator('.turn-process').evaluate((node) => node.open))
+          await view.locator('.turn-process summary').click();
+        await mkdir(folder, { recursive: true });
+        await view.screenshot({ path: join(folder, surface + '.png') });
+      }
+    }
 
     await api(operator, user, traces, { status: 403 });
     await api(writer, user, traces, { status: 403 });
@@ -155,7 +188,10 @@ try {
     const trace = await json(owner, traces + '/' + turn.turnId);
     assert.equal(trace.query, query.content);
     assert.equal(trace.answer, answer.content);
-    assert.deepEqual(trace.steps, answer.steps);
+    assert.deepEqual(trace.steps.map(({ id, kind, status }) => ({ id, kind, status })),
+      answer.steps.map(({ id, kind, status }) => ({ id, kind, status })));
+    assert.ok(trace.steps.some(({ kind, summary }) => kind === 'harness' && summary));
+    assert.ok(answer.steps.every((step) => !step.modelId && (step.kind === 'reasoning' || !step.summary)));
     await api(operator, user, traces + '/' + turn.turnId, { status: 403 });
     await json(owner, '/v1/admin/audit-events?action=conversation_trace.read&targetId=' + turn.turnId).then(({ items }) => assert.equal(items.length, 1));
 

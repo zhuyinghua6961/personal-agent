@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -21,10 +22,9 @@ type harnessCall struct {
 
 type turnHarness struct {
 	turnExecution
-	calls      []harnessCall
-	sources    []builtinSource
-	provenance map[string]string
-	reasons    []string
+	calls   []harnessCall
+	sources []webEvidence
+	reasons []string
 }
 
 func clarification(intent turnIntent, links []intentLink, unsupported bool) string {
@@ -59,7 +59,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	if err != nil {
 		return err
 	}
-	h := turnHarness{turnExecution: e, calls: []harnessCall{}, provenance: make(map[string]string)}
+	h := turnHarness{turnExecution: e, calls: []harnessCall{}}
 	terminal, reason := "answer", ""
 	if intent.Web == "" || intent.Web == "unknown" {
 		// When Intent is unavailable, preserve local document Q&A and ask for
@@ -75,7 +75,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	search := terminal == "answer" && intent.searches()
 	read := terminal == "answer" && intent.reads()
 	plan, _ := marshalJSON(object{"web": intent.Web, "attachment": intent.Attachment, "candidateIds": intent.Links,
-		"search": search, "read": read || (search && intent.Web == "search_then_read")})
+		"search": search, "read": read || (search && oneOf(intent.Web, "search_then_read", "search_then_read_multiple"))})
 	stage := executionStep{key: "harness", kind: "harness"}
 	if err := recordStep(ctx, e.db, e.turn, stage, "running", string(plan), ""); err != nil {
 		return err
@@ -101,10 +101,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	references := []object{}
 	if len(h.sources) > 0 {
 		references = addWebContext(budget, input, h.sources)
-		for _, reference := range references {
-			reference["stepKey"] = h.provenance[reference["url"].(string)]
-		}
-		if len(references) == 0 {
+		if len(references) < len(h.sources) {
 			h.reasons = append(h.reasons, "context_limit")
 		}
 	}
@@ -117,7 +114,10 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	}
 	summary, _ := marshalJSON(object{"plan": json.RawMessage(plan), "terminal": terminal, "reason": reason, "issues": h.reasons})
 	// Use RawMessage so the trace preserves the plan object on completion.
-	return h.finish(ctx, stage, string(summary), references, search || read)
+	if search || read {
+		input.webReferences = append([]object{}, references...)
+	}
+	return h.finish(ctx, stage, string(summary), search || read)
 }
 
 func (h *turnHarness) attachments(ctx context.Context, storage *objectStorage, budget modelBudget, input *chatInput, question message, files []turnAttachment) error {
@@ -165,11 +165,13 @@ func (h *turnHarness) attachments(ctx context.Context, storage *objectStorage, b
 }
 
 func (h *turnHarness) research(ctx context.Context, intent turnIntent, links []intentLink) error {
+	webCtx, stop := context.WithTimeout(ctx, 55*time.Second)
+	defer stop()
 	var reads []string
 	if intent.reads() {
 		for _, candidate := range intent.Links {
 			link := links[candidate-1]
-			id, _, err := h.call(ctx, webFetch, builtinFetchInput{URL: link.URL}, nil, fmt.Sprintf("candidate:%d", link.ID))
+			id, _, err := h.call(ctx, webCtx, webFetch, builtinFetchInput{URL: link.URL}, nil, fmt.Sprintf("candidate:%d", link.ID))
 			if err != nil {
 				return err
 			}
@@ -177,13 +179,25 @@ func (h *turnHarness) research(ctx context.Context, intent turnIntent, links []i
 		}
 	}
 	if intent.searches() {
-		id, sources, err := h.call(ctx, webSearch, builtinSearchInput{Query: intent.Topic, Count: 10}, reads, "")
+		id, sources, err := h.call(ctx, webCtx, webSearch, builtinSearchInput{Query: intent.Topic, Count: 10}, reads, "")
 		if err != nil {
 			return err
 		}
-		if intent.Web == "search_then_read" && len(sources) > 0 {
-			_, _, err = h.call(ctx, webFetch, builtinFetchInput{URL: sources[0].URL}, []string{id}, "search")
-			return err
+		if oneOf(intent.Web, "search_then_read", "search_then_read_multiple") {
+			limit := 1
+			if intent.Web == "search_then_read_multiple" {
+				limit = maxFetches
+			}
+			selected := diverseSources(sources, func(source builtinSource) string { return source.URL })
+			for _, source := range selected[:min(len(selected), limit)] {
+				if webCtx.Err() != nil {
+					h.reasons = append(h.reasons, "tool_timeout")
+					break
+				}
+				if _, _, err := h.call(ctx, webCtx, webFetch, builtinFetchInput{URL: source.URL}, []string{id}, "search"); err != nil {
+					return err
+				}
+			}
 		}
 		if len(sources) > 0 && !slices.ContainsFunc(sources, func(source builtinSource) bool { return trim(source.Text) != "" }) {
 			h.reasons = append(h.reasons, "no_results")
@@ -192,7 +206,7 @@ func (h *turnHarness) research(ctx context.Context, intent turnIntent, links []i
 	return ctx.Err()
 }
 
-func (h *turnHarness) call(ctx context.Context, kind builtinKind, input any, dependencies []string, from string) (string, []builtinSource, error) {
+func (h *turnHarness) call(ctx, webCtx context.Context, kind builtinKind, input any, dependencies []string, from string) (string, []builtinSource, error) {
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
@@ -207,17 +221,31 @@ func (h *turnHarness) call(ctx context.Context, kind builtinKind, input any, dep
 		data, _ := marshalJSON(object{"dependsOn": dependencies, "from": from, "result": result})
 		return string(data)
 	}
-	if err := recordStep(ctx, h.db, h.turn, step, "running", trace(""), ""); err != nil {
+	details := object{}
+	if fetch, ok := input.(builtinFetchInput); ok {
+		details["sources"] = []object{{"url": fetch.URL, "title": fetch.URL}}
+	}
+	if err := recordStep(ctx, h.db, h.turn, step, "running", trace(""), "", details); err != nil {
 		return "", nil, err
 	}
-	result := h.client.builtinTool(ctx, h.turn.requestID, kind, input)
+	callCtx := webCtx
+	if kind == webFetch {
+		var stop context.CancelFunc
+		callCtx, stop = context.WithTimeout(webCtx, 12*time.Second)
+		defer stop()
+	}
+	result := h.client.builtinTool(callCtx, h.turn.requestID, kind, input)
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
 	sources := make([]builtinSource, 0, len(result.Sources))
-	if result.ErrorCode == "" {
+	if result.ErrorCode == "" || result.ErrorCode == "BUILTIN_EMPTY_PAGE" {
 		for _, source := range result.Sources {
-			source.URL = normalizeWebURL(source.URL)
+			if kind == webSearch {
+				source.URL = searchEvidenceURL(source.URL)
+			} else {
+				source.URL = normalizeWebURL(source.URL)
+			}
 			if source.URL == "" || (kind == webFetch && source.URL != input.(builtinFetchInput).URL) ||
 				slices.ContainsFunc(sources, func(prior builtinSource) bool { return prior.URL == source.URL }) {
 				continue
@@ -226,13 +254,15 @@ func (h *turnHarness) call(ctx context.Context, kind builtinKind, input any, dep
 			if trim(source.Text) == "" {
 				continue
 			}
-			index := slices.IndexFunc(h.sources, func(prior builtinSource) bool { return prior.URL == source.URL })
+			index := slices.IndexFunc(h.sources, func(prior webEvidence) bool { return prior.URL == source.URL })
+			evidence := webEvidence{builtinSource: source, Kind: "search_summary", StepKey: id, Clipped: source.Clipped}
+			if kind == webFetch {
+				evidence.Kind = "page_body"
+			}
 			if index < 0 {
-				h.sources = append(h.sources, source)
-				h.provenance[source.URL] = id
+				h.sources = append(h.sources, evidence)
 			} else if kind == webFetch {
-				h.sources[index] = source
-				h.provenance[source.URL] = id
+				h.sources[index] = evidence
 			}
 		}
 	}
@@ -246,6 +276,8 @@ func (h *turnHarness) call(ctx context.Context, kind builtinKind, input any, dep
 			reason = "missing_key"
 		case "BUILTIN_TIMEOUT":
 			reason = "tool_timeout"
+		case "BUILTIN_EMPTY_PAGE":
+			reason, outcome = "fetch_failed", "title_only"
 		default:
 			if kind == webFetch {
 				reason = "fetch_failed"
@@ -256,16 +288,28 @@ func (h *turnHarness) call(ctx context.Context, kind builtinKind, input any, dep
 	case len(sources) == 0:
 		outcome, reason = "empty", "no_results"
 	case kind == webFetch && trim(sources[0].Text) == "":
-		outcome, reason = "empty", "fetch_failed"
+		outcome, reason = "title_only", "fetch_failed"
+		call.Status, call.ErrorCode = "failed", "BUILTIN_EMPTY_PAGE"
 	}
 	if reason != "" {
 		h.reasons = append(h.reasons, reason)
 	}
 	h.calls = append(h.calls, call)
-	return id, sources, recordStep(ctx, h.db, h.turn, step, call.Status, trace(outcome), call.ErrorCode)
+	items := make([]object, 0, len(sources))
+	for _, source := range sources {
+		items = append(items, object{"url": source.URL, "title": source.Title, "hasText": trim(source.Text) != ""})
+	}
+	if len(items) != 0 {
+		details["sources"] = items
+	}
+	details["result"], details["returnedCount"] = outcome, len(result.Sources)
+	if result.ReturnedCount != nil && *result.ReturnedCount >= len(result.Sources) {
+		details["returnedCount"] = *result.ReturnedCount
+	}
+	return id, sources, recordStep(ctx, h.db, h.turn, step, call.Status, trace(outcome), call.ErrorCode, details)
 }
 
-func (h *turnHarness) finish(ctx context.Context, stage executionStep, summary string, references []object, webUsed bool) error {
+func (h *turnHarness) finish(ctx context.Context, stage executionStep, summary string, webUsed bool) error {
 	_, err := transaction(ctx, h.db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
 		var zero struct{}
 		active, err := lockGenerating(ctx, tx, h.turn)
@@ -278,7 +322,7 @@ func (h *turnHarness) finish(ctx context.Context, stage executionStep, summary s
 		if err := writeStep(ctx, tx, h.turn, stage, "completed", summary, ""); err != nil || !webUsed {
 			return zero, err
 		}
-		web := object{"calls": h.calls, "sources": references}
+		web := object{"calls": h.calls, "sources": []object{}}
 		if len(h.calls) == 0 && slices.Contains(h.reasons, "missing_key") {
 			web["errorCode"] = "BUILTIN_KEY_REQUIRED"
 		}
@@ -302,7 +346,7 @@ func addHarnessNotes(budget modelBudget, input *chatInput, terminal string, issu
 		"intent_invalid":         "No web verification was performed. Answer if possible using available context. Ask a short clarifying question if the subject is unclear.",
 		"missing_key":            "Web verification was unavailable because the platform credential is missing or inaccessible.",
 		"no_results":             "The search found no usable matching sources.",
-		"fetch_failed":           "The requested page could not be read in full. Search summaries may still be available.",
+		"fetch_failed":           "At least one page had no usable body or failed to load. Search summaries may still be available.",
 		"search_failed":          "The web search provider could not complete the search.",
 		"tool_timeout":           "A requested web tool timed out.",
 		"context_limit":          "Some sources do not fit in the answer context.",

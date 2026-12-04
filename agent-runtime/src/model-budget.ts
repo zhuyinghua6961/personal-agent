@@ -15,14 +15,19 @@ export const modelBudgetFields = {
 type MinimumInput = z.infer<z.ZodObject<typeof minimumInputFields>>;
 type ModelBudget = z.infer<z.ZodObject<typeof modelBudgetFields>>;
 
-export function modelBudget(model: ModelBudget & { upstreamModel: string }, provider: MinimumInput) {
+export function modelBudget(model: ModelBudget & { upstreamModel: string }, provider: MinimumInput & { baseUrl: string }) {
   const id = model.upstreamModel.toLowerCase();
   const family = (name: string) => id === name || id.startsWith(name + '-');
-  const openAI = family('gpt-4.1') ? { contextWindow: 1_047_576, tokenizer: 'o200k_base' }
+  const origin = new URL(provider.baseUrl).origin;
+  const verifiedDeepSeek = (origin === 'https://api.lucoo.net' && id === 'deepseek-v4.1-flash') ||
+    (origin === 'https://api.deepseek.com' && id === 'deepseek-v4-flash');
+  // The application targets a 1,000,000-token window on the tested endpoints.
+  // o200k_base is an estimate for DeepSeek; the provider reports actual usage.
+  const known = verifiedDeepSeek ? { contextWindow: 1_000_000, tokenizer: 'o200k_base' } : family('gpt-4.1') ? { contextWindow: 1_047_576, tokenizer: 'o200k_base' }
     : family('gpt-4o') ? { contextWindow: 128_000, tokenizer: 'o200k_base' }
     : family('gpt-4-turbo') ? { contextWindow: 128_000, tokenizer: 'cl100k_base' }
     : undefined;
-  const contextWindow = model.contextWindow ?? openAI?.contextWindow ?? 8192;
+  const contextWindow = model.contextWindow ?? known?.contextWindow ?? 8192;
   const outputReserve = model.outputReserve ?? Math.min(2048, Math.floor(contextWindow / 4));
   const minimumInputTokens = model.minimumInputTokens ?? provider.minimumInputTokens ?? 0;
   if (outputReserve >= contextWindow || minimumInputTokens > contextWindow - outputReserve) {
@@ -31,7 +36,7 @@ export function modelBudget(model: ModelBudget & { upstreamModel: string }, prov
   return {
     contextWindow,
     outputReserve,
-    tokenizer: model.tokenizer ?? openAI?.tokenizer ?? 'utf8',
+    tokenizer: model.tokenizer ?? known?.tokenizer ?? 'utf8',
     minimumInputTokens,
     minimumInputScope: model.minimumInputScope ?? provider.minimumInputScope ?? 'upstream',
   };
