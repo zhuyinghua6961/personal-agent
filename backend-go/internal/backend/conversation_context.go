@@ -258,51 +258,10 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 		return input, contextTooLarge
 	}
 	execution := turnExecution{db, client, t}
-	files, err := turnAttachments(ctx, db, t)
-	if err != nil {
+	if err := execution.runHarness(ctx, storage, budget, &input, question, position); err != nil {
 		return input, err
 	}
-	modelsCtx, cancelModels := context.WithTimeout(ctx, 3*time.Second)
-	models, _ := client.list(modelsCtx, t.requestID, t.version)
-	cancelModels()
-	intentCtx, cancelIntent := context.WithTimeout(ctx, 20*time.Second)
-	intent, err := execution.recognizeIntent(intentCtx, question.Content, len(files) > 0, models)
-	cancelIntent()
-	if err != nil {
-		return input, err
-	}
-	files, err = execution.prepareAttachments(ctx, files)
-	if err != nil {
-		return input, err
-	}
-	ocrCtx, cancelOCR := context.WithTimeout(ctx, builtinOCRLimit)
-	err = execution.recognizeAttachments(ocrCtx, storage, files)
-	expired := errors.Is(ocrCtx.Err(), context.DeadlineExceeded)
-	cancelOCR()
-	if err != nil && !(expired && ctx.Err() == nil) {
-		return input, err
-	}
-	excerpts, err := attachedDocumentExcerpts(ctx, db, t, question.Content)
-	if err != nil {
-		return input, err
-	}
-	if len(files) > 0 && len(excerpts) == 0 {
-		if err := recordStep(ctx, db, t, executionStep{key: "attachment-context", kind: "document"},
-			"failed", "", "ATTACHMENT_CONTEXT_UNAVAILABLE"); err != nil {
-			return input, err
-		}
-	}
-	current, err := documentQuestion(budget, input, question, excerpts)
-	if err != nil {
-		return input, err
-	}
-	input.Messages = current
-	if t.webEnabled {
-		if err := execution.researchWeb(ctx, budget, &input, question.Content, intent); err != nil {
-			return input, err
-		}
-	}
-	current = input.Messages
+	current := input.Messages
 	recent, err := readHistoryTurns(ctx, db, t.conversationID, summary.Through, position, maxModelMessages/2+1, true)
 	if err != nil {
 		return input, err

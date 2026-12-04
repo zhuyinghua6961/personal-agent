@@ -85,23 +85,3 @@ func (e turnExecution) auxiliary(ctx context.Context, kind, key, summary string,
 	}
 	return "", nil
 }
-
-func (e turnExecution) recognizeIntent(ctx context.Context, question string, attachments bool, models []modelSummary) (string, error) {
-	candidates := orderedCandidates(models, func(m modelSummary) int { return m.IntentPriority })
-	runes := []rune(question)
-	question = string(runes[:min(len(runes), 8000)])
-	return e.auxiliary(ctx, "intent", "intent", "", candidates, func(attempt context.Context, input contextInput) (string, error) {
-		var result struct{ Intent string }
-		if err := e.client.postJSON(attempt, "/internal/v1/llm/intent", e.turn.requestID, struct {
-			contextInput
-			Question       string `json:"question"`
-			HasAttachments bool   `json:"hasAttachments"`
-		}{input, question, attachments}, &result); err != nil {
-			return "", err
-		}
-		if !oneOf(result.Intent, "chat", "attachment", "search", "read") {
-			return "", upstreamError
-		}
-		return result.Intent, nil
-	}, nil)
-}

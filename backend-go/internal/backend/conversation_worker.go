@@ -17,6 +17,10 @@ import (
 	"personal-agent/backend-go/internal/prompts"
 )
 
+var turnCancelled = problem(409, "TURN_CANCELLED", "本轮已取消。")
+
+const harnessAllowance = 120 * time.Second
+
 var generationInterrupted = problem(500, "GENERATION_INTERRUPTED", "Generation was interrupted")
 
 func nextTurn(ctx context.Context, tx pgx.Tx, expired bool) (*turn, error) {
@@ -27,9 +31,9 @@ func nextTurn(ctx context.Context, tx pgx.Tx, expired bool) (*turn, error) {
 	var t turn
 	var promptVersion *string
 	err := tx.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.conversation_id,c.account_id,
-		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.web_enabled,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences,cardinality(t.attachment_ids)>0 FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
+		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.queued_at,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences,cardinality(t.attachment_ids)>0 FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
 		`+filter+" LIMIT 1 FOR UPDATE OF t SKIP LOCKED").
-		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.webEnabled, &t.thinkingMode, &t.thinkingEffort, &t.retryOf, &t.preferences, &t.hasAttachments)
+		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.queuedAt, &t.thinkingMode, &t.thinkingEffort, &t.retryOf, &t.preferences, &t.hasAttachments)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -67,7 +71,7 @@ func claimTurn(ctx context.Context, db *pgxpool.Pool, lease time.Duration) (clai
 		}
 		_, err = tx.Exec(ctx, `UPDATE conversation_turns SET status='generating',
 			lease_expires_at=clock_timestamp()+($2::double precision*interval '1 millisecond'),prompt_version=$3 WHERE id=$1`,
-			t.TurnID, float64((lease + t.attachmentAllowance()).Milliseconds()), t.promptVersion)
+			t.TurnID, float64((lease + harnessAllowance + t.attachmentAllowance()).Milliseconds()), t.promptVersion)
 		if err != nil {
 			return claimed, err
 		}
@@ -238,7 +242,7 @@ func readTurnStream(body io.Reader, yield func(string) error, web, reasoning fun
 }
 
 func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeClient, storage *objectStorage, t *turn) error {
-	ctx, cancel := context.WithTimeout(shutdown, client.timeout+t.attachmentAllowance())
+	ctx, cancel := context.WithTimeout(shutdown, client.timeout+harnessAllowance+t.attachmentAllowance())
 	defer cancel()
 	type result struct {
 		text string
@@ -250,7 +254,7 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 		defer close(ended)
 		defer close(stream)
 		input, err := buildTurnContext(ctx, db, client, t, storage)
-		if err == nil {
+		if err == nil && ctx.Err() == nil {
 			var body io.ReadCloser
 			provider, _, _ := strings.Cut(t.modelID, "/")
 			err = recordStep(ctx, db, t, executionStep{"model", "model", provider, t.modelID}, "running", "", "")
@@ -344,7 +348,9 @@ generating:
 			}
 		}
 	}
-	if shutdown.Err() != nil {
+	if errors.Is(context.Cause(shutdown), turnCancelled) {
+		failure = turnCancelled
+	} else if shutdown.Err() != nil {
 		failure = generationInterrupted
 	} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		failure = upstreamTimeout

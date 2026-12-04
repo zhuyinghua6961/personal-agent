@@ -1,0 +1,326 @@
+package backend
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type harnessCall struct {
+	ID        string   `json:"id"`
+	Action    string   `json:"action"`
+	Status    string   `json:"status"`
+	ErrorCode string   `json:"errorCode"`
+	DependsOn []string `json:"dependsOn,omitempty"`
+	From      string   `json:"from,omitempty"`
+}
+
+type turnHarness struct {
+	turnExecution
+	calls      []harnessCall
+	sources    []builtinSource
+	provenance map[string]string
+	reasons    []string
+}
+
+func clarification(intent turnIntent, links []intentLink, unsupported bool) string {
+	if intent.reads() {
+		switch {
+		case unsupported && len(links) == 0:
+			return "unsupported_url"
+		case len(links) == 0:
+			return "missing_link"
+		case !links[0].Current && len(links) > 1:
+			return "ambiguous_link"
+		case len(intent.Links) == 0:
+			return "ambiguous_link"
+		}
+	}
+	if intent.searches() && intent.Topic == "" {
+		return "missing_topic"
+	}
+	if intent.Clarify {
+		return "missing_details"
+	}
+	return ""
+}
+
+func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, budget modelBudget, input *chatInput,
+	question message, position int64) error {
+	files, err := turnAttachments(ctx, e.db, e.turn)
+	if err != nil {
+		return err
+	}
+	intent, links, unsupported, err := e.classifyTurn(ctx, question.Content, files, position)
+	if err != nil {
+		return err
+	}
+	h := turnHarness{turnExecution: e, calls: []harnessCall{}, provenance: make(map[string]string)}
+	terminal, reason := "answer", ""
+	if intent.Web == "" || intent.Web == "unknown" {
+		// When Intent is unavailable, preserve local document Q&A and ask for
+		// clarification on underspecified requests. Never infer web permissions.
+		if intent.Web == "unknown" {
+			terminal = "clarify"
+		}
+		intent = turnIntent{Web: "unknown", Attachment: len(files) > 0}
+		reason = "intent_invalid"
+	} else if reason = clarification(intent, links, unsupported); reason != "" {
+		terminal = "clarify"
+	}
+	search := terminal == "answer" && intent.searches()
+	read := terminal == "answer" && intent.reads()
+	plan, _ := marshalJSON(object{"web": intent.Web, "attachment": intent.Attachment, "candidateIds": intent.Links,
+		"search": search, "read": read || (search && intent.Web == "search_then_read")})
+	stage := executionStep{key: "harness", kind: "harness"}
+	if err := recordStep(ctx, e.db, e.turn, stage, "running", string(plan), ""); err != nil {
+		return err
+	}
+	if intent.Attachment {
+		if err := h.attachments(ctx, storage, budget, input, question, files); err != nil {
+			return err
+		}
+	}
+	if search || read {
+		configured, err := builtinCredentialStatus(ctx, e.db)
+		if err != nil {
+			return err
+		}
+		if configured {
+			if err := h.research(ctx, intent, links); err != nil {
+				return err
+			}
+		} else {
+			h.reasons = append(h.reasons, "missing_key")
+		}
+	}
+	references := []object{}
+	if len(h.sources) > 0 {
+		references = addWebContext(budget, input, h.sources)
+		for _, reference := range references {
+			reference["stepKey"] = h.provenance[reference["url"].(string)]
+		}
+		if len(references) == 0 {
+			h.reasons = append(h.reasons, "context_limit")
+		}
+	}
+	if len(h.reasons) > 0 && terminal == "answer" {
+		terminal, reason = "degraded", h.reasons[0]
+	}
+	if reason != "" && terminal != "answer" {
+		notes := append([]string{reason}, h.reasons...)
+		addHarnessNotes(budget, input, terminal, notes)
+	}
+	summary, _ := marshalJSON(object{"plan": json.RawMessage(plan), "terminal": terminal, "reason": reason, "issues": h.reasons})
+	// Use RawMessage so the trace preserves the plan object on completion.
+	return h.finish(ctx, stage, string(summary), references, search || read)
+}
+
+func (h *turnHarness) attachments(ctx context.Context, storage *objectStorage, budget modelBudget, input *chatInput, question message, files []turnAttachment) error {
+	files, err := h.prepareAttachments(ctx, files)
+	if err != nil {
+		return err
+	}
+	ocrCtx, cancel := context.WithTimeout(ctx, builtinOCRLimit)
+	err = h.recognizeAttachments(ocrCtx, storage, files)
+	expired := errors.Is(ocrCtx.Err(), context.DeadlineExceeded)
+	cancel()
+	if err != nil && !(expired && ctx.Err() == nil) {
+		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	excerpts, err := attachedDocumentExcerpts(ctx, h.db, h.turn, question.Content)
+	if err != nil {
+		return err
+	}
+	var ocrFailed bool
+	if err := h.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_turn_steps s
+		WHERE s.turn_id=$1 AND s.kind IN ('ocr','document') AND s.status='failed'
+        AND NOT EXISTS (SELECT 1 FROM conversation_turn_steps retry WHERE retry.turn_id=s.turn_id
+            AND retry.step_key=s.step_key||':retry' AND retry.status='completed'))`, h.turn.TurnID).Scan(&ocrFailed); err != nil {
+		return err
+	}
+	if len(excerpts) == 0 {
+		if err := recordStep(ctx, h.db, h.turn, executionStep{key: "attachment-context", kind: "document"},
+			"failed", "", "ATTACHMENT_CONTEXT_UNAVAILABLE"); err != nil {
+			return err
+		}
+	}
+	if expired || ocrFailed || len(excerpts) == 0 {
+		h.reasons = append(h.reasons, "attachment_unavailable")
+	}
+	input.Messages, err = documentQuestion(budget, *input, question, excerpts)
+	if errors.Is(err, contextTooLarge) {
+		input.Messages = []message{question}
+		h.reasons = append(h.reasons, "context_limit")
+		return nil
+	}
+	return err
+}
+
+func (h *turnHarness) research(ctx context.Context, intent turnIntent, links []intentLink) error {
+	var reads []string
+	if intent.reads() {
+		for _, candidate := range intent.Links {
+			link := links[candidate-1]
+			id, _, err := h.call(ctx, webFetch, builtinFetchInput{URL: link.URL}, nil, fmt.Sprintf("candidate:%d", link.ID))
+			if err != nil {
+				return err
+			}
+			reads = append(reads, id)
+		}
+	}
+	if intent.searches() {
+		id, sources, err := h.call(ctx, webSearch, builtinSearchInput{Query: intent.Topic, Count: 10}, reads, "")
+		if err != nil {
+			return err
+		}
+		if intent.Web == "search_then_read" && len(sources) > 0 {
+			_, _, err = h.call(ctx, webFetch, builtinFetchInput{URL: sources[0].URL}, []string{id}, "search")
+			return err
+		}
+		if len(sources) > 0 && !slices.ContainsFunc(sources, func(source builtinSource) bool { return trim(source.Text) != "" }) {
+			h.reasons = append(h.reasons, "no_results")
+		}
+	}
+	return ctx.Err()
+}
+
+func (h *turnHarness) call(ctx context.Context, kind builtinKind, input any, dependencies []string, from string) (string, []builtinSource, error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	id := fmt.Sprintf("builtin:%s:%d", kind, len(h.calls)+1)
+	step := executionStep{key: id, kind: string(kind), provider: builtinProvider}
+	action := "search"
+	if kind == webFetch {
+		action = "read_link"
+	}
+	call := harnessCall{ID: id, Action: action, Status: "running", DependsOn: dependencies, From: from}
+	trace := func(result string) string {
+		data, _ := marshalJSON(object{"dependsOn": dependencies, "from": from, "result": result})
+		return string(data)
+	}
+	if err := recordStep(ctx, h.db, h.turn, step, "running", trace(""), ""); err != nil {
+		return "", nil, err
+	}
+	result := h.client.builtinTool(ctx, h.turn.requestID, kind, input)
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	sources := make([]builtinSource, 0, len(result.Sources))
+	if result.ErrorCode == "" {
+		for _, source := range result.Sources {
+			source.URL = normalizeWebURL(source.URL)
+			if source.URL == "" || (kind == webFetch && source.URL != input.(builtinFetchInput).URL) ||
+				slices.ContainsFunc(sources, func(prior builtinSource) bool { return prior.URL == source.URL }) {
+				continue
+			}
+			sources = append(sources, source)
+			if trim(source.Text) == "" {
+				continue
+			}
+			index := slices.IndexFunc(h.sources, func(prior builtinSource) bool { return prior.URL == source.URL })
+			if index < 0 {
+				h.sources = append(h.sources, source)
+				h.provenance[source.URL] = id
+			} else if kind == webFetch {
+				h.sources[index] = source
+				h.provenance[source.URL] = id
+			}
+		}
+	}
+	call.Status, call.ErrorCode = "completed", result.ErrorCode
+	outcome, reason := "ok", ""
+	switch {
+	case call.ErrorCode != "":
+		outcome, call.Status = "error", "failed"
+		switch call.ErrorCode {
+		case "BUILTIN_KEY_REQUIRED", "BUILTIN_CREDENTIAL_UNAVAILABLE":
+			reason = "missing_key"
+		case "BUILTIN_TIMEOUT":
+			reason = "tool_timeout"
+		default:
+			if kind == webFetch {
+				reason = "fetch_failed"
+			} else {
+				reason = "search_failed"
+			}
+		}
+	case len(sources) == 0:
+		outcome, reason = "empty", "no_results"
+	case kind == webFetch && trim(sources[0].Text) == "":
+		outcome, reason = "empty", "fetch_failed"
+	}
+	if reason != "" {
+		h.reasons = append(h.reasons, reason)
+	}
+	h.calls = append(h.calls, call)
+	return id, sources, recordStep(ctx, h.db, h.turn, step, call.Status, trace(outcome), call.ErrorCode)
+}
+
+func (h *turnHarness) finish(ctx context.Context, stage executionStep, summary string, references []object, webUsed bool) error {
+	_, err := transaction(ctx, h.db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
+		var zero struct{}
+		active, err := lockGenerating(ctx, tx, h.turn)
+		if err != nil {
+			return zero, err
+		}
+		if !active {
+			return zero, generationInterrupted
+		}
+		if err := writeStep(ctx, tx, h.turn, stage, "completed", summary, ""); err != nil || !webUsed {
+			return zero, err
+		}
+		web := object{"calls": h.calls, "sources": references}
+		if len(h.calls) == 0 && slices.Contains(h.reasons, "missing_key") {
+			web["errorCode"] = "BUILTIN_KEY_REQUIRED"
+		}
+		if _, err := tx.Exec(ctx, "UPDATE conversation_messages SET web=$2 WHERE id=$1", h.turn.AssistantID, web); err != nil {
+			return zero, err
+		}
+		payload := h.turn.event()
+		payload["web"] = web
+		return zero, appendEvent(ctx, tx, h.turn.accountID, "message.web", payload)
+	})
+	return err
+}
+
+func addHarnessNotes(budget modelBudget, input *chatInput, terminal string, issues []string) {
+	guidance := map[string]string{
+		"missing_link":           "Ask the user for the link.",
+		"ambiguous_link":         "Ask the user to specify which link to read.",
+		"unsupported_url":        "Ask for a public HTTP(S) URL or pasted text.",
+		"missing_topic":          "Ask for the missing entity, location, or search topic.",
+		"missing_details":        "Ask a brief question for the missing details.",
+		"intent_invalid":         "No web verification was performed. Answer if possible using available context. Ask a short clarifying question if the subject is unclear.",
+		"missing_key":            "Web verification was unavailable because the platform credential is missing or inaccessible.",
+		"no_results":             "The search found no usable matching sources.",
+		"fetch_failed":           "The requested page could not be read in full. Search summaries may still be available.",
+		"search_failed":          "The web search provider could not complete the search.",
+		"tool_timeout":           "A requested web tool timed out.",
+		"context_limit":          "Some sources do not fit in the answer context.",
+		"attachment_unavailable": "Some requested attachment text could not be read. Use available excerpts and state the limitation.",
+	}
+	content := "Turn execution status: " + terminal + ". "
+	seen := make(map[string]bool)
+	for _, issue := range issues {
+		if !seen[issue] {
+			content += guidance[issue] + " "
+			seen[issue] = true
+		}
+	}
+	content += "Explain what the available evidence supports and what remains unverified. Cite only available evidence."
+	last := len(input.Messages) - 1
+	candidate := *input
+	candidate.Messages = slices.Insert(slices.Clone(input.Messages), last, message{"user", content})
+	if budget.fits(candidate) {
+		input.Messages = candidate.Messages
+	}
+}

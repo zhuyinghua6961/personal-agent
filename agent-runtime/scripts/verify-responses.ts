@@ -30,7 +30,7 @@ const mock = createServer(async (request, response) => {
   });
   if (!body.stream) {
     const text = Array.isArray(input) ? '{"text":"OCR sample"}'
-      : body.instructions === 'Intent prompt' ? '{"intent":"attachment"}'
+      : body.instructions === 'Intent prompt' ? '{"web":"none","attachment":true,"clarify":false,"links":[],"topic":""}'
       : body.instructions ? body.instructions + ' reply' : 'OK';
     response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result(text)));
     return;
@@ -131,7 +131,8 @@ try {
   for (const [path, input, output] of [
     ['title', { defaultPromptVersion: promptVersion, content: 'conversation' }, { title: 'Title prompt reply' }],
     ['summary', { content: 'transcript', maxOutputTokens: 256 }, { summary: 'Summary prompt reply' }],
-    ['intent', { question: 'Read this', hasAttachments: true }, { intent: 'attachment' }],
+    ['intent', { question: 'Read this', hasAttachments: true, webAllowed: true, linkCandidates: [], date: '2026-12-04' },
+      { text: '{"web":"none","attachment":true,"clarify":false,"links":[],"topic":""}' }],
     ['ocr', { image: 'YWJj', mediaType: 'image/png' }, { text: 'OCR sample' }],
   ] as const) {
     const response = await post('/llm/' + path, { ...session, ...input });

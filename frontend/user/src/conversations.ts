@@ -17,10 +17,11 @@ export type Summary = { id: string; title: string; updatedAt: string; pinned: bo
 type Status = 'queued' | 'generating' | 'completed' | 'failed';
 type TurnError = { code: string; message: string };
 type WebActivity = {
+  errorCode?: string;
   calls: { id: string; action: string; status: string; errorCode?: string }[];
   sources: { url: string; title: string; citations?: { start: number; end: number }[] }[];
 };
-export type TurnStep = { id: string; kind: string; status: 'running' | 'completed' | 'failed';
+export type TurnStep = { id: string; stepKey?: string; kind: string; status: 'running' | 'completed' | 'failed';
   providerId?: string | null; modelId?: string | null; summary?: string | null; errorCode?: string | null;
   startedAt: string; finishedAt?: string | null; durationMs?: number | null };
 type Attachment = { id: string; name: string; previewable?: boolean };

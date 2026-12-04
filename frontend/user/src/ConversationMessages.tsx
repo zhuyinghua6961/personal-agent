@@ -40,7 +40,8 @@ export function ConversationMessages({ selected, messages, highlighted, canRetry
               </li>)}
             </ul>}
             {content && (role === 'assistant' ? <AnswerMarkdown content={content} /> : <p>{content}</p>)}
-            {web && (web.calls.length > 0 || web.sources.length > 0) && <div className="web-activity">
+            {web && (web.errorCode || web.calls.length > 0 || web.sources.length > 0) && <div className="web-activity">
+              {web.errorCode && <p className="message-status">{builtinFailure(web.errorCode)}</p>}
               {web.calls.length > 0 && <ul aria-label="联网工具">{web.calls.map(({ id, action, status: state, errorCode }) =>
                 <li key={id}>{webAction[action] ?? action} · {state === 'completed' ? '已完成' :
                   state === 'failed' || status === 'failed' ? '失败' : '进行中'}

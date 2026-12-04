@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const stepJSON = `jsonb_build_object('id',s.id::text,'kind',s.kind,'status',s.status,'providerId',s.provider_id,'modelId',s.model_id,
+const stepJSON = `jsonb_build_object('id',s.id::text,'stepKey',s.step_key,'kind',s.kind,'status',s.status,'providerId',s.provider_id,'modelId',s.model_id,
     'summary',s.summary,'errorCode',s.error_code,'startedAt',s.started_at,'finishedAt',s.finished_at,
     'durationMs',floor(extract(epoch FROM (s.finished_at-s.started_at))*1000))`
 const turnStepsJSON = `(SELECT COALESCE(jsonb_agg(` + stepJSON + ` ORDER BY s.id),'[]'::jsonb) FROM conversation_turn_steps s WHERE s.turn_id=t.id)`
@@ -45,8 +45,11 @@ func recordStep(ctx context.Context, db *pgxpool.Pool, t *turn, step executionSt
 	_, err := transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
 		var zero struct{}
 		active, err := lockGenerating(ctx, tx, t)
-		if err != nil || !active {
+		if err != nil {
 			return zero, err
+		}
+		if !active {
+			return zero, generationInterrupted
 		}
 		return zero, writeStep(ctx, tx, t, step, status, summary, code)
 	})
@@ -58,7 +61,9 @@ func closeTurnSteps(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) 
 	if failure != nil {
 		status, code = "failed", failure.Code
 	}
-	_, err := tx.Exec(ctx, `UPDATE conversation_turn_steps SET status=$2,error_code=NULLIF($3,''),finished_at=clock_timestamp()
+	_, err := tx.Exec(ctx, `UPDATE conversation_turn_steps SET status=$2,error_code=NULLIF($3,''),finished_at=clock_timestamp(),
+        summary=CASE WHEN kind='harness' AND $3='TURN_CANCELLED'
+            THEN jsonb_build_object('plan',summary::jsonb,'terminal','cancelled','reason','cancelled')::text ELSE summary END
         WHERE turn_id=$1 AND status='running'`, t.TurnID, status, code)
 	return err
 }
@@ -148,14 +153,14 @@ func (s *Service) getTurnTrace(r *request) error {
 		var conversationID string
 		var queuedAt time.Time
 		var number int
-		var failureCode *string
+		var failureCode, promptVersion *string
 		var steps json.RawMessage
-		err := tx.QueryRow(ctx, `SELECT u.id,a.id,u.content,a.content,t.status,t.conversation_id,t.queued_at,t.failure_code,
+		err := tx.QueryRow(ctx, `SELECT u.id,a.id,u.content,a.content,t.status,t.conversation_id,t.queued_at,t.failure_code,t.prompt_version,
             (SELECT count(*) FROM conversation_turns earlier WHERE earlier.conversation_id=t.conversation_id
               AND (earlier.queued_at,earlier.id)<=(t.queued_at,t.id)),`+turnStepsJSON+`
             FROM conversation_turns t JOIN conversation_messages u ON u.id=t.user_message_id
             JOIN conversation_messages a ON a.id=t.assistant_message_id WHERE t.id=$1`, id).
-			Scan(&userID, &assistantID, &query, &answer, &status, &conversationID, &queuedAt, &failureCode, &number, &steps)
+			Scan(&userID, &assistantID, &query, &answer, &status, &conversationID, &queuedAt, &failureCode, &promptVersion, &number, &steps)
 		if err == pgx.ErrNoRows {
 			return nil, conversationMissing
 		}
@@ -165,7 +170,7 @@ func (s *Service) getTurnTrace(r *request) error {
 		at := queuedAt.UTC().Format(time.RFC3339Nano)
 		return object{"id": id, "userMessageId": userID, "assistantMessageId": assistantID, "query": query, "answer": answer,
 				"status": status, "steps": steps, "conversationId": conversationID, "queuedAt": at, "number": number,
-				"cursor": encodeCursor([]any{at, id}), "failureCode": failureCode},
+				"cursor": encodeCursor([]any{at, id}), "failureCode": failureCode, "promptVersion": promptVersion},
 			audit(ctx, tx, r.account.ID, r.id, "conversation_trace.read", id, "success", nil, nil)
 	})
 	if err != nil {
