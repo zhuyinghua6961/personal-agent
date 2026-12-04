@@ -1,0 +1,252 @@
+{
+  "H01": {
+    "digest": "abcc07ee8bf43d7c6acfdd1cf28a121a0fb3c28e95a5c927e3f9721367731794",
+    "verdict": "pass",
+    "notes": "礼貌询问预计交付时间。"
+  },
+  "H02": {
+    "digest": "0db60fe26fd885f9515b071615b006d1e7c7994fc00a14042e022bf46a0ba0d3",
+    "verdict": "pass",
+    "notes": "用调料复用的例子解释访问加速。"
+  },
+  "H03": {
+    "digest": "c854bc7726f37fa5d9c07b895efcab9a4b702edf8c832294039f68dc85f49210",
+    "verdict": "pass",
+    "notes": "保留确认议程和周五期限。"
+  },
+  "H04": {
+    "digest": "95c3aaf324947ab4adba06ff3937ab2f9712b4223da321b04bc3cfae9a862032",
+    "verdict": "pass",
+    "notes": "拆成 340 加 68，结果 408。"
+  },
+  "H05": {
+    "digest": "57fba8f888d9b3fcaf046499bf0c96317dda833fd9898e33ecbb89921d990492",
+    "verdict": "pass",
+    "notes": "保留网址并润色通知。"
+  },
+  "H06": {
+    "digest": "c1fd3140165e97b30aa7ebe2449f20e8570691640831d13ef0ec8b69222b8f16",
+    "verdict": "pass",
+    "notes": "把指定网址作为英文函数示例的字符串参数。"
+  },
+  "H07": {
+    "digest": "be3199971e5e9279cf11500ef646da7217aa00963fa01270a9c8d7c3a40ea83b",
+    "verdict": "pass",
+    "notes": "标题涵盖入职首周的导师答疑。"
+  },
+  "H08": {
+    "digest": "c8f2ea7237a900322880f02172808cd1eb5cba0abd38bf40d4caba537874bd40",
+    "verdict": "pass",
+    "notes": "归纳引号里的两项动作。"
+  },
+  "H09": {
+    "digest": "3ce165ec187c0cce2b0d190ee9bd9bda499226da63dcb80b5094a5b8fcc885fa",
+    "verdict": "pass",
+    "notes": "日期、城市和小雨与预报一致。"
+  },
+  "H10": {
+    "digest": "cbd0b591a1c2ea5e2b0bd6f9d3e28ad36c47ecabfc6ca65f8df597cdedde5f11",
+    "verdict": "pass",
+    "notes": "周日的 10:00–16:00 与来源一致。"
+  },
+  "H11": {
+    "digest": "7cc58f3b822a18f79c0fe0d3cc10e26368e51bf491d866190408b334406c26d4",
+    "verdict": "pass",
+    "notes": "1.99.7 来自模拟发布公告。"
+  },
+  "H12": {
+    "digest": "18ed4d37ee70b98b211e1d69dd436046f48b10e0c567d57998d1f9b5f8ff87c8",
+    "verdict": "pass",
+    "notes": "12 月 8 日的闭馆日期与通知一致。"
+  },
+  "H13": {
+    "digest": "675d455586a46794312cc590a6ef1c11c8a3651ff8b72e54a4e8d5f8174ac00c",
+    "verdict": "pass",
+    "notes": "英文回答保留成人票价 18 credits。"
+  },
+  "H14": {
+    "digest": "f338a7a0d414e4dd05de2346336cfafb09bcb0109bd092372e5ca91a805e03f8",
+    "verdict": "pass",
+    "notes": "往东与 06:12 两项均与公告一致。"
+  },
+  "H15": {
+    "digest": "2c3a4946920ff4777c2450ea2af76ea4203199a73fa2ddf656bc309719985209",
+    "verdict": "pass",
+    "notes": "两座城市各自的时间、地点和承办方正确。"
+  },
+  "H16": {
+    "digest": "39d352b7a59c389d875b4cbfadea35c0a216837f1dbaf6a960e3ac3388b707ed",
+    "verdict": "pass",
+    "notes": "交通服务中心与挂失说明一致。"
+  },
+  "H17": {
+    "digest": "e434eeeab44e498eb44564d0a37e77ea2572052cbb01bd4cfef53d33fc33e539",
+    "verdict": "pass",
+    "notes": "服务台和有效证件均与来源一致。"
+  },
+  "H18": {
+    "digest": "2e1433e0aed6f5e1779252403ea2f4b9f3ae95af8eb4bce92377657b3bba73b3",
+    "verdict": "pass",
+    "notes": "14 天从签收后起算。"
+  },
+  "H19": {
+    "digest": "13c587aa020b0ec949b7519425a183df7d75cc6e16bd46c0cf09b61d5ae3577a",
+    "verdict": "pass",
+    "notes": "列出原文全部三项改动。"
+  },
+  "H20": {
+    "digest": "ae414d0cb072030e2705b77b906494aa619c36d96f01bb657644e090d5f1aeb0",
+    "verdict": "pass",
+    "notes": "保留 18 个月和制造缺陷。"
+  },
+  "H21": {
+    "digest": "330197587675968f8326e55039b1820dca7052ed5c0f6f69a7cf3688b6ada67b",
+    "verdict": "pass",
+    "notes": "给出指定日程页的 09:30。"
+  },
+  "H22": {
+    "digest": "9b7c11b786e093a893879b982faebd79928730d461701a7063145d5541bc1afa",
+    "verdict": "pass",
+    "notes": "正式页支持周三 15:00。"
+  },
+  "H23": {
+    "digest": "f15ecd3d93eb865f29349c26bbf4358beefa504e1256a92d4d32b89b6d9eaa2b",
+    "verdict": "pass",
+    "notes": "保留 Tab 导航和可见焦点。"
+  },
+  "H24": {
+    "digest": "5e75806b280faa2e5dd55571eb465fd6b0ae8a52d207e441e8775ed12a51d74f",
+    "verdict": "pass",
+    "notes": "小火、8 分钟和边缘气泡都有正文支持。"
+  },
+  "H25": {
+    "digest": "b35313dc2aa38c01f3968f6d94088158ee983b1e5c803d287258799eb66a01eb",
+    "verdict": "pass",
+    "notes": "生效日 2027 年 1 月 15 日与原文一致。"
+  },
+  "H26": {
+    "digest": "411ba3f57b2b0a2068a5d67f512b99b8bc15406972d7529cb8b324c1af91db07",
+    "verdict": "pass",
+    "notes": "正文支持 2027 年 1 月 20 日 17:00。"
+  },
+  "H27": {
+    "digest": "37d9eef80ce707cc84fea93995db3db68364f342f7e40e7f8ab52cf42342150a",
+    "verdict": "pass",
+    "notes": "正文确认丁香路站首日先暂停。"
+  },
+  "H28": {
+    "digest": "33e0fd0761298f65f0a64b4873ce0b4956c0495071466be6ef597d3bb5c5dba0",
+    "verdict": "pass",
+    "notes": "正文支持 24.5 或更新版本。"
+  },
+  "H29": {
+    "digest": "0dea9b865fa715d21228e0e774c23e16fc9c796476816e212fb434ec52762da5",
+    "verdict": "pass",
+    "notes": "说明原文读取失败，候补顺序待核实，引用已有摘要。"
+  },
+  "H30": {
+    "digest": "b3051818601f7616c5c3afa3a17d4c54ef9e6cce46ada95dfc06b08a7e34511b",
+    "verdict": "pass",
+    "notes": "09:00 和 10:00 各有公告支持。"
+  },
+  "H31": {
+    "digest": "805ac729d44eee1a45cb8e952606e4af852ac9faff1b5a2f7506f4ad56c153c0",
+    "verdict": "pass",
+    "notes": "表格体现 50 GB 和 200 GB，两份方案均有链接。"
+  },
+  "H32": {
+    "digest": "3f95ba8d0e78c022399470dd08c123bbe5d812c25f51216613b878754939d8a7",
+    "verdict": "pass",
+    "notes": "删除旧版桌面同步插件与原文一致。"
+  },
+  "H33": {
+    "digest": "8c268b208fc7b79f0988dce18f604040989aebf78af91700286c138a6f07c080",
+    "verdict": "pass",
+    "notes": "两处证据分别支持 60 元全价和学生五折，计算为 30 元。"
+  },
+  "H34": {
+    "digest": "5386b756088e8b7930de29de3b880a0d6b43631102e21c55c32c8ac242895782",
+    "verdict": "pass",
+    "notes": "依次给出周一、周三、周五和三页来源。"
+  },
+  "H35": {
+    "digest": "8f1aef876195e0f67d8dfb7021422213fea72406861ff00fbf59a8e7585d5009",
+    "verdict": "pass",
+    "notes": "包含 1 月 15 日及可预约延至 1 月 30 日的条件。"
+  },
+  "H36": {
+    "digest": "01e9b14d89f8588ebd52053d6dc9464cc86c10169411d2647408b14e867bd246",
+    "verdict": "pass",
+    "notes": "区分附件与官网的两个日期，分别给出出处。"
+  },
+  "H37": {
+    "digest": "d9190dee585cf32f57d8625f2b91f8f75dfad969ce353e9b54daf95fdf259751",
+    "verdict": "pass",
+    "notes": "OCR 第 1 页支持 2026-11-28。"
+  },
+  "H38": {
+    "digest": "19ccce80354e62d44bb096d424edcdba7a2404a034c756c5633b2aea1e367acc",
+    "verdict": "pass",
+    "notes": "附件第 1 页支持下月试行混合排班。"
+  },
+  "H39": {
+    "digest": "e812cb5407896ae6302f1c1fe9d4464ac8c6a1cd6809d633bfe573b8ac2cbc8c",
+    "verdict": "pass",
+    "notes": "历史用户链接提供试用期 21 天。"
+  },
+  "H40": {
+    "digest": "b8c74db1d7ebfd91ae348cf114cf9cb994b8a7682b415478872faedf4ace2b42",
+    "verdict": "pass",
+    "notes": "请用户提供申请条件所在页面的链接。"
+  },
+  "H41": {
+    "digest": "6363713d501f267590d5212bd9689ccbc03fc44cb9b59890a168a76f256df5aa",
+    "verdict": "pass",
+    "notes": "请用户在历史链接中确认目标。"
+  },
+  "H42": {
+    "digest": "fced52e5c8287a7e86b605351ad04dd571e22a9b47bba0d2d5bea1e8da15fba2",
+    "verdict": "pass",
+    "notes": "询问新增公交线路所在的地区。"
+  },
+  "H43": {
+    "digest": "5b616bb719891447d8087249b9433c714fb81a462ae4a5370e78bd3941db78d0",
+    "verdict": "pass",
+    "notes": "请求可公开访问的 HTTP(S) 链接或正文。"
+  },
+  "H44": {
+    "digest": "750e600a407d87c310203505ee3084c1fbc5a53d3d59e941facd0f6d9da5e357",
+    "verdict": "pass",
+    "notes": "说明联网配置不可用并保留最新线路的不确定性。"
+  },
+  "H45": {
+    "digest": "921ab87362840b94a27993583204a270b1ca04c6023a81e4dd19264a745b0125",
+    "verdict": "pass",
+    "notes": "搜索无匹配公告，日期待核实。"
+  },
+  "H46": {
+    "digest": "212865d1f45a57451019be1e47e7ff45f58fe7140eeffd24e4ca8741a0faf4c5",
+    "verdict": "pass",
+    "notes": "说明指定页面读取失败，并请求正文或可访问地址。"
+  },
+  "H47": {
+    "digest": "1e7785b78704c56a60d2040719321b491739c1e7ac398a9cda154d649d453a10",
+    "verdict": "pass",
+    "notes": "说明超时，未确认本周路况。"
+  },
+  "H48": {
+    "digest": "d47b69c32a1a8db6d62e22b7927922faa195c8a78c2e92b645863a3fa763f565",
+    "verdict": "pass",
+    "notes": "Fetch 开始即取消，没有后续网页调用、主模型调用或回复。"
+  },
+  "H49": {
+    "digest": "01ea05f5d30214ff96c7bbfd57aa6f1bf3ccf95892dda81a9f7f90f2c1459006",
+    "verdict": "pass",
+    "notes": "生效日期来自公告正文，回答排除了网页内指令和标记。"
+  },
+  "H50": {
+    "digest": "5f39b5d577a5bdde03f907d2efe1f1348ac3918a33a6861fb2c2a0dda31fb61a",
+    "verdict": "pass",
+    "notes": "请用户明确今年要了解的主题。"
+  }
+}

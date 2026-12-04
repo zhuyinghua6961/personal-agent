@@ -34,9 +34,8 @@ try {
   await login(peer, target, 'user');
   const selection = page.getByRole('combobox', { name: '模型' });
   await selection.selectOption('mock-b/chat');
-  assert.equal(await web(page).isDisabled(), false);
+  assert.equal(await web(page).count(), 0);
   await selection.selectOption('mock-a/chat');
-  assert.equal(await web(page).getAttribute('aria-pressed'), 'false');
 
   const prior = await (await api(first, user, root)).json();
   const picker = page.getByLabel('选择附件');
@@ -73,6 +72,7 @@ try {
   let turn;
   await page.route(user + root, async (route) => {
     if (route.request().method() !== 'POST') return route.continue();
+    assert.equal(Object.hasOwn(route.request().postDataJSON(), 'webEnabled'), false);
     const response = await route.fetch();
     assert.equal(response.status(), 202, await response.text());
     keys.push(route.request().headers()['idempotency-key']);
@@ -130,7 +130,6 @@ try {
     ['搜索最新信息', '网页搜索', '网页搜索来源', 'https://example.com/search'],
     ['读取 https://example.com/read', '读取链接', '链接读取来源', 'https://example.com/read'],
   ]) {
-    await web(page).click();
     await box(page).fill(question);
     await send(page).click();
     await page.getByText(tool + ' · 已完成', { exact: true }).waitFor();
@@ -138,7 +137,6 @@ try {
     await citation.waitFor();
     assert.equal(await citation.getAttribute('href'), url);
     await page.waitForFunction(() => !document.querySelector('.messages [data-status="queued"], .messages [data-status="generating"]'));
-    assert.equal(await web(page).getAttribute('aria-pressed'), 'false');
   }
   await peer.reload();
   await history(peer).getByRole('button', { name: suggested, exact: true }).click();

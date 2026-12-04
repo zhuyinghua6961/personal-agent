@@ -129,7 +129,7 @@ try {
   await input.fill('responses first turn');
   await send.click();
   await replies.getByText('Responses first answer', { exact: true }).waitFor();
-  await chat.getByRole('button', { name: '本轮联网' }).click();
+  assert.equal(await chat.getByRole('button', { name: '本轮联网' }).count(), 0);
   await strength.selectOption('');
   await input.fill('responses second turn');
   await send.click();

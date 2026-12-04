@@ -181,7 +181,15 @@ export function createRuntimeApp(options: RuntimeOptions) {
     image: z.string().max(4 * 1024 * 1024).regex(/^[A-Za-z0-9+/]+={0,2}$/),
     mediaType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']),
   });
-  const intentInput = contextRequest.extend({ question: z.string().min(1).max(18000), hasAttachments: z.boolean() });
+  const intentInput = contextRequest.extend({
+    question: z.string().min(1).max(16_000),
+    hasAttachments: z.boolean(),
+    webAllowed: z.boolean(),
+    linkCandidates: z.array(z.strictObject({
+      id: z.number().int().positive(), label: z.string().max(512), current: z.boolean(),
+    })).max(12),
+    date: z.iso.date(),
+  });
   const imageLimit = bodyLimit({ maxSize: 4 * 1024 * 1024 + 4096,
     onError: (c) => errorResponse('PAYLOAD_TOO_LARGE', c.get('requestId')) });
   for (const kind of ['intent', 'ocr'] as const) {
@@ -198,11 +206,11 @@ export function createRuntimeApp(options: RuntimeOptions) {
         const bundle = await promptsFor(promptVersion, signal);
         const system = bundle[`${kind}.txt`];
         if (!system) return errorResponse('INVALID_REQUEST', id);
-        const text = await generateAuxiliary(model, options.outbound, system, 'question' in input.data ? { question: input.data.question, hasAttachments: input.data.hasAttachments } : input.data, signal);
+        const { modelId: _model, configVersionId: _version, promptVersion: _prompt, ...payload } = input.data;
+        const text = await generateAuxiliary(model, options.outbound, system, payload, signal);
+        if (kind === 'intent') return c.json({ text }, 200, { 'Cache-Control': 'no-store' });
         const value: unknown = JSON.parse(text.replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1'));
-        const result = (kind === 'ocr'
-          ? z.strictObject({ text: z.string().trim().min(1).max(16_000).refine((s) => !s.includes('\0')) })
-          : z.strictObject({ intent: z.enum(['chat', 'attachment', 'search', 'read']) })).safeParse(value);
+        const result = z.strictObject({ text: z.string().trim().min(1).max(16_000).refine((s) => !s.includes('\0')) }).safeParse(value);
         if (!result.success) return errorResponse('UPSTREAM_ERROR', id);
         return c.json(result.data, 200, { 'Cache-Control': 'no-store' });
       } catch (error) {

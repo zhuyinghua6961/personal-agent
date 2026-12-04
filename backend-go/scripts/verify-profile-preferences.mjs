@@ -217,7 +217,7 @@ try {
 
     await setBuiltinFixtureKey(owner, user);
     const webQuestion = 'profile web search ' + fixture;
-    const web = await submit(webQuestion, { webEnabled: true }, held.id);
+    const web = await submit(webQuestion, {}, held.id);
     await finish(held.id, web);
     const webCall = await findChat(webQuestion);
     const en = (await source('profile-language-en.txt')).trim();
@@ -231,14 +231,14 @@ try {
     assert.deepEqual(await patch(desktop, { formOfAddress: responsePreferences.formOfAddress }), responsePreferences);
     const responsePrompt = await render({ formOfAddress: '小林', responseStyle: professional, replyLanguage: en });
     const nextQuestion = '请用简体中文和轻松的语气回复 ' + fixture;
-    const next = await submit(nextQuestion, { modelId: responsesId, webEnabled: true }, held.id);
+    const next = await submit(nextQuestion, { modelId: responsesId }, held.id);
     await finish(held.id, next);
     const responseCall = await until('Responses request', async () => (await requests('/responses-fixture-calls'))
       .find(({ stream, input }) => stream && input.at(-1).content === nextQuestion));
     assert.equal(responseCall.instructions, responsePrompt);
     assert.ok(responseCall.instructions.includes("current message explicitly requests a language or style"));
     assert.equal(responseCall.tools, undefined);
-    assert.ok(responseCall.input.some(({ content }) => content.includes('DeepSeek fixture search evidence')));
+    assert.ok(!responseCall.input.some(({ content }) => content.startsWith('External web sources')));
     assert.ok(responseCall.input.some(({ content }) => content === heldQuestion));
     assertBudget(next, responsePrompt, responseCall.input.map(({ content }) => content));
 

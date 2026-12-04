@@ -47,7 +47,8 @@ try {
   assert.equal((await json(writer, '/v1/models')).webAvailable, !noKey);
   if (noKey) {
     const { answer } = await ask('fixture-missing-key', { webEnabled: true });
-    assert.equal(answer.web.calls[0].errorCode, 'BUILTIN_KEY_REQUIRED');
+    assert.equal(answer.web.errorCode, 'BUILTIN_KEY_REQUIRED');
+    assert.deepEqual(answer.web.calls, []);
     assert.ok(answer.content.includes('Mock B'));
   }
   await readonly.getByRole('heading', { name: '能力与测试' }).waitFor();
@@ -108,7 +109,7 @@ try {
   const file = await upload.json();
 
   const before = (await fixtureCalls()).length;
-  const { answer, turn } = await ask('Read scan and fetch https://example.com/read', { attachmentIds: [file.id], webEnabled: true });
+  const { answer, turn } = await ask('Read scan and fetch https://example.com/read', { attachmentIds: [file.id] });
   const calls = (await fixtureCalls()).slice(before);
   assert.deepEqual(calls.map(({ kind, revision }) => [kind, revision]), [['ocr', 2], ['ocr', 2], ['fetch', 2]]);
   assert.deepEqual(calls[0].input, { mediaType: 'image/jpeg', purpose: 'text_recognition' });
@@ -142,7 +143,7 @@ try {
     ['fixture-no-results', ''], ['fixture-rate-limit', 'BUILTIN_RATE_LIMITED'],
     ['读取 https://example.com/fetch-failed', 'BUILTIN_FETCH_FAILED'],
   ]) {
-    const { answer } = await ask(question, { webEnabled: true });
+    const { answer } = await ask(question);
     assert.equal(answer.web.calls.length, 1);
     assert.equal(answer.web.calls[0].errorCode, code);
     assert.equal(answer.web.calls[0].status, code ? 'failed' : 'completed');

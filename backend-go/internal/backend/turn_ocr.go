@@ -183,17 +183,27 @@ func (e turnExecution) recognizePage(ctx context.Context, file turnAttachment, p
 	}
 	key, summary := ocrStep(file, page)
 	step := executionStep{key: key, kind: "ocr", provider: builtinProvider}
+	configured, err := builtinCredentialStatus(ctx, e.db)
+	if err != nil {
+		return err
+	}
+	if !configured {
+		if err := e.ocrFailure(ctx, file, page, "BUILTIN_KEY_REQUIRED"); err != nil {
+			return err
+		}
+		return stopOCRStage
+	}
 	if err := recordStep(ctx, e.db, e.turn, step, "running", summary, ""); err != nil {
 		return err
 	}
 	image := builtinImage{data, mime}
-	result := e.client.builtinTool(ctx, e.turn.requestID, "ocr", image)
+	result := e.client.builtinTool(ctx, e.turn.requestID, ocr, image)
 	// Explicit service unavailability is retryable. A disconnected or timed-out
 	// recognition may still be running upstream and is never retried automatically.
 	if result.ErrorCode == "BUILTIN_UNAVAILABLE" && ctx.Err() == nil {
 		pause(ctx, time.Second)
 		if ctx.Err() == nil {
-			result = e.client.builtinTool(ctx, e.turn.requestID, "ocr", image)
+			result = e.client.builtinTool(ctx, e.turn.requestID, ocr, image)
 		}
 	}
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

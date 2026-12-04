@@ -278,7 +278,6 @@ button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accen
 .composer-actions .add-attachment { color: var(--accent); background: var(--rail); }
 .composer-actions .add-attachment:hover:enabled { background: var(--accent-soft); }
 .composer-actions button { flex-shrink: 0; }
-.web-toggle[aria-pressed="true"] { color: var(--accent-hover); background: var(--accent-soft); }
 .draft-attachments { display: grid; gap: 4px; list-style: none; margin: 0; padding: 6px 8px; max-height: 24dvh; overflow: auto; }
 .draft-attachments li { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .draft-attachments li > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -117,6 +117,20 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   const parts = [`Mock ${provider.toUpperCase()} / ${request.model}`, ' | first', ' | second', ' | third', ' | complete'];
   const latest = request.messages.at(-1).content as string;
   const system = request.messages[0]?.content;
+  const intent = (() => {
+    if (request.stream || typeof latest !== 'string' || !latest.startsWith('{')) return;
+    try {
+      const data = JSON.parse(latest);
+      if (typeof data.question === 'string' && Array.isArray(data.linkCandidates)) return data;
+    } catch {}
+  })();
+  const intentResponse = () => {
+    const { question, hasAttachments, webAllowed, linkCandidates } = intent;
+    const read = webAllowed && linkCandidates.length > 0 && /读取|请读|fetch/.test(question);
+    const search = webAllowed && /^(?:web-search|搜索最新信息|fixture-|profile web search|responses second turn)/.test(question);
+    return JSON.stringify({ web: read ? 'read' : search ? 'search' : 'none', attachment: hasAttachments, clarify: false,
+      links: read ? [linkCandidates[0].id] : [], topic: search ? question : '' });
+  };
   if (String(request.model).startsWith('context-')) {
     contextCalls.push(request);
     if (contextCalls.length > 100) contextCalls.shift();
@@ -141,8 +155,7 @@ app.post('/:provider/v1/chat/completions', async (c) => {
     }
     if (request.model === 'execution-good') {
       const content = imagePart ? JSON.stringify({ text: '扫描页回归代号 Harbor OCR checkpoint' })
-        : JSON.stringify({ intent: latest.includes('example.com/read') ? 'read' :
-          latest.includes('web-search') ? 'search' : JSON.parse(latest).hasAttachments ? 'attachment' : 'chat' });
+        : intent ? intentResponse() : '{"web":"none","attachment":false,"clarify":false,"links":[],"topic":""}';
       return c.json({ ...base, choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }] });
     }
     if (request.stream && !tools) {
@@ -175,6 +188,9 @@ app.post('/:provider/v1/chat/completions', async (c) => {
         await stream.writeSSE({ data: '[DONE]' });
       });
     }
+  }
+  if (intent) {
+    return c.json({ ...base, choices: [{ index: 0, message: { role: 'assistant', content: intentResponse() }, finish_reason: 'stop' }] });
   }
   if (request.stream && latest.startsWith('workspace-title ')) {
     const hasDocument = request.messages.some((message: { role: string; content: string }) =>

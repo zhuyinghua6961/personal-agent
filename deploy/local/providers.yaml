@@ -21,3 +21,4 @@ providers:
         upstreamModel: mock-chat-v1
         name: Mock B Chat
         enabled: true
+        intentPriority: 100

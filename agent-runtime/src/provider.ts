@@ -55,10 +55,10 @@ export function generateSummary(model: ConfiguredModel, policy: OutboundPolicy, 
 }
 
 export async function generateAuxiliary(model: ConfiguredModel, policy: OutboundPolicy, system: string,
-  input: { question: string; hasAttachments: boolean } | { image: string; mediaType: string }, signal: AbortSignal) {
+  input: ({ question: string } & Record<string, unknown>) | { image: string; mediaType: string }, signal: AbortSignal) {
   const intent = 'question' in input;
   const text = await generateText(model, policy, system, intent ? JSON.stringify(input) : input,
-    Math.min(intent ? 80 : 4096, model.budget.outputReserve), signal);
+    Math.min(intent ? 512 : 4096, model.budget.outputReserve), signal);
   return text.trim();
 }
 

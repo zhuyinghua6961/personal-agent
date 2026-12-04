@@ -21,6 +21,23 @@ var builtinCredential = binding{builtinProvider, builtinOrigin}
 //go:embed builtin_ocr_sample.png
 var builtinOCRSample []byte
 
+type builtinKind string
+
+const (
+	webSearch builtinKind = "web_search"
+	webFetch  builtinKind = "web_fetch"
+	ocr       builtinKind = "ocr"
+)
+
+type builtinSearchInput struct {
+	Query string `json:"query"`
+	Count int    `json:"count"`
+}
+
+type builtinFetchInput struct {
+	URL string `json:"url"`
+}
+
 type builtinImage struct {
 	Image     []byte `json:"image"`
 	MediaType string `json:"mediaType"`
@@ -44,13 +61,19 @@ type builtinResult struct {
 	Sources   []builtinSource
 }
 
-func (c *runtimeClient) builtinTool(ctx context.Context, id, kind string, input any) builtinResult {
+func (c *runtimeClient) builtinTool(ctx context.Context, id string, kind builtinKind, input any) builtinResult {
 	timeout := min(c.timeout, 25*time.Second)
-	if kind == "ocr" {
+	path := string(kind)
+	switch kind {
+	case ocr:
 		timeout = builtinOCRLimit
+	case webSearch:
+		path = "search"
+	case webFetch:
+		path = "fetch"
 	}
 	var result builtinResult
-	err := c.postJSONWithTimeout(ctx, builtinToolsPath+kind, id, input, &result, timeout)
+	err := c.postJSONWithTimeout(ctx, builtinToolsPath+path, id, input, &result, timeout)
 	if errors.Is(err, upstreamTimeout) {
 		result.ErrorCode = "BUILTIN_TIMEOUT"
 	} else if err != nil {
@@ -147,13 +170,15 @@ func (m *modelConfig) internalBuiltinCredential(r *request) error {
 func (m *modelConfig) testBuiltinTool(r *request) error {
 	kind := r.param("kind")
 	var sample any
+	var tool builtinKind
 	switch kind {
 	case "ocr":
+		tool = ocr
 		sample = builtinImage{builtinOCRSample, "image/png"}
 	case "search":
-		sample = object{"query": "DeepSeek API documentation", "count": 1}
+		tool, sample = webSearch, builtinSearchInput{Query: "DeepSeek API documentation", Count: 1}
 	case "fetch":
-		sample = object{"url": "https://example.com/"}
+		tool, sample = webFetch, builtinFetchInput{URL: "https://example.com/"}
 	default:
 		return notFound
 	}
@@ -163,7 +188,7 @@ func (m *modelConfig) testBuiltinTool(r *request) error {
 		return err
 	}
 	start := time.Now()
-	result := m.runtime.builtinTool(ctx, r.id, kind, sample)
+	result := m.runtime.builtinTool(ctx, r.id, tool, sample)
 	if kind == "ocr" && result.ErrorCode == "" {
 		switch {
 		case len(result.Pages) != 1 || trim(result.Pages[0].Text) == "":

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Archive, Check, CircleAlert, Globe, Megaphone, PanelLeft, PanelRight, Plus, RefreshCw, X } from 'lucide-react';
+import { Archive, Check, CircleAlert, Megaphone, PanelLeft, PanelRight, Plus, RefreshCw, X } from 'lucide-react';
 import { ApiError, requireOk, useConversations, type Api, type Request } from './conversations';
 import { createAnnouncementsClient, type Announcement } from './features/announcements/index.mts';
 import { Login } from './Login';
@@ -127,9 +127,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [selected, select] = useState(documentTarget?.conversation ?? '');
   const [models, setModels] = useState<Model[]>([]);
   const [modelId, setModel] = useState('');
-  const [webEnabled, setWebEnabled] = useState(false);
   const currentModel = models.find(({ id }) => id === modelId);
-  const [webAvailable, setWebAvailable] = useState(false);
   const thinking = currentModel?.thinking;
   const [thinkingMode, setThinkingMode] = useState('default');
   const [thinkingEffort, setThinkingEffort] = useState('');
@@ -201,7 +199,6 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     if (id !== selected || !id) {
       pendingSubmission.current = null;
       setPrompt('');
-      setWebEnabled(false);
       drafts.clear(true);
     }
     select(id);
@@ -238,12 +235,10 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   }
 
   async function refreshModels() {
-    const { models, webAvailable } = await api<{ models: Model[]; webAvailable?: boolean }>('/v1/models');
+    const { models } = await api<{ models: Model[] }>('/v1/models');
     setModels(models);
-    setWebAvailable(webAvailable ?? false);
     if (!models.some(({ id }) => id === modelId)) {
       setModel(models[0]?.id ?? '');
-      setWebEnabled(false);
       setThinkingMode('default');
       setThinkingEffort('');
     }
@@ -265,7 +260,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   }
 
   async function enqueue(content: string, attachmentIds: string[], retryOf?: string) {
-    const body = JSON.stringify({ content, modelId, webEnabled: webAvailable && webEnabled,
+    const body = JSON.stringify({ content, modelId,
       thinkingMode: mode !== 'default' ? mode : undefined, thinkingEffort: effort || undefined, attachmentIds, retryOf });
     const prior = pendingSubmission.current;
     const key = prior?.body === body ? prior.key : crypto.randomUUID();
@@ -282,7 +277,6 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       pendingSubmission.current = null;
       if (!retryOf) {
         setPrompt('');
-        setWebEnabled(false);
         drafts.clear(false);
       }
     } catch (error) {
@@ -352,14 +346,9 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
             scrollRegion={messageList} following={following} />
           <Composer composer={composer} prompt={prompt} onPromptChange={setPrompt} sending={sending} canSend={canSend}
             onSubmit={(event) => void submit(event)} drafts={drafts}>
-              <button type="button" className="icon-button web-toggle" disabled={!webAvailable || sending}
-                aria-label="本轮联网" aria-pressed={webAvailable && webEnabled}
-                title={webAvailable ? '本轮联网' : '平台尚未配置 DeepSeek 联网能力'}
-                onClick={() => setWebEnabled((enabled) => !enabled)}><Globe size={17} /></button>
               <label className="visually-hidden" htmlFor="conversation-model">模型</label>
               <select id="conversation-model" value={modelId} disabled={sending} onChange={(event) => {
                 setModel(event.target.value);
-                setWebEnabled(false);
                 setThinkingMode('default');
                 setThinkingEffort('');
               }}>

@@ -37,7 +37,7 @@ try {
     ocrPriority: priority, intentPriority: priority });
   const chat = { id: 'execution', name: '执行验收', upstreamModel: 'deepseek-v4-pro', enabled: true, webTools: true };
   const config = (bad, good) => baseline.activeConfig.providers.map((provider) => ({
-    ...provider, models: [...provider.models,
+    ...provider, models: [...provider.models.map(({ intentPriority: _, ...model }) => model),
       ...(provider.id === 'mock-a' ? [chat, { ...chat, id: 'execution-fail', upstreamModel: 'execution-fail' }, ...(bad ? [candidate('bad', 1)] : [])] : []),
       ...(provider.id === 'mock-b' && good ? [candidate('good', 2)] : [])],
   }));
@@ -163,7 +163,7 @@ try {
       ['web-search', 'enabled', 'web_search', 'max'],
       ['请读 https://example.com/read', 'disabled', 'web_fetch'],
     ]) {
-      const web = await finish(await ask(prompt, { webEnabled: true, thinkingMode: mode, thinkingEffort: effort }));
+      const web = await finish(await ask(prompt, { thinkingMode: mode, thinkingEffort: effort }));
       assert.match(web.answer.content, /联网回答/);
       assert.ok((await log()).some(({ latest, tools, hasWebSources, thinking, effort: sent }) =>
         latest === prompt && !tools && hasWebSources && thinking.type === mode && sent === effort));

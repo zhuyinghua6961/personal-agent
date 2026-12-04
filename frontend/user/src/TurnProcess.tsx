@@ -3,6 +3,7 @@ import type { Message, TurnStep } from './conversations';
 const labels: Record<string, [string, string]> = {
   retry: ['准备回答', '重试'],
   queue: ['排队中', '排队'],
+  harness: ['准备回答', '本轮编排'],
   intent: ['识别意图', '意图识别'],
   ocr: ['正在识别图片／文档', 'OCR'],
   document: ['正在识别图片／文档', '文档解析'],

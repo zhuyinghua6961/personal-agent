@@ -43,7 +43,8 @@ type turn struct {
 	version                                       *string
 	promptVersion                                 string
 	preferences                                   *chatPreferences
-	webEnabled, hasAttachments                    bool
+	hasAttachments                                bool
+	queuedAt                                      time.Time
 	thinkingMode, thinkingEffort                  string
 	retryOf                                       *string
 }

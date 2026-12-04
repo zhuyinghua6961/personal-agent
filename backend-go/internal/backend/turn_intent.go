@@ -1,0 +1,208 @@
+package backend
+
+import (
+	"context"
+	"encoding/json"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+const maxSearchTopic = 128
+const maxFetches = 3
+
+var invalidIntent = problem(502, "INTENT_INVALID", "Invalid structured intent")
+var urlPattern = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s<>"“”‘’）。，；！、？！\x{3000}]+`)
+var quotedText = regexp.MustCompile(`「[^」]*」|“[^”]*”|"[^"]*"|«[^»]*»|『[^』]*』|‘[^’]*’`)
+var noWeb = regexp.MustCompile(`(?i)(?:请勿|请不要|别|不用|不要|禁止|无需|不必|不能|不允许|避免)(?:再|使用|进行任何|进行|调用|主动)?\s*(?:联网|搜索|上网|查网|在线查|查阅网页|访问网页|使用网页|网页搜索|浏览网页|网络检索|网上查找)|仅(?:使用|根据)(?:附件|我提供的|下文|以下)|\b(?:do not|don't|never|without|no need to|please refrain from|no)\s+(?:use (?:the )?(?:internet|web)|brows(?:e|ing)|go online|search(?: the web)?|web (?:search|access)|browsing|internet access|access (?:the )?(?:web|internet))\b`)
+var privateSearchText = regexp.MustCompile(`(?i)https?://|www\.|[^\s@]+@[^\s@]+|\+?[0-9]{2,}[-‐‑–][0-9]{4,}\b|\b[0-9]{7,}\b|(?:密码|令牌|api\s*key|password|secret|bearer)\s*[:：=]|\bsk-[a-z0-9_-]{8,}`)
+
+type intentLink struct {
+	ID      int    `json:"id"`
+	Label   string `json:"label"`
+	Current bool   `json:"current"`
+	URL     string `json:"-"`
+}
+
+type intentQuestion struct {
+	Question       string       `json:"question"`
+	HasAttachments bool         `json:"hasAttachments"`
+	WebAllowed     bool         `json:"webAllowed"`
+	Links          []intentLink `json:"linkCandidates"`
+	Date           string       `json:"date"`
+}
+
+type turnIntent struct {
+	Web        string `json:"web"`
+	Attachment bool   `json:"attachment"`
+	Clarify    bool   `json:"clarify"`
+	Links      []int  `json:"links"`
+	Topic      string `json:"topic"`
+}
+
+func normalizeWebURL(raw string) string {
+	if len(raw) > 8192 || strings.ContainsAny(raw, "\\") || strings.ContainsFunc(raw, unicode.IsSpace) {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !oneOf(u.Scheme, "http", "https") || u.User != nil || u.Hostname() == "" {
+		return ""
+	}
+	u.Host = strings.ToLower(u.Host)
+	if (u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "http" && u.Port() == "80") {
+		u.Host = strings.TrimSuffix(u.Host, ":"+u.Port())
+	}
+	if u.Path == "" {
+		u.Path = "/"
+	}
+	u.Fragment, u.RawFragment, u.ForceQuery = "", "", false
+	return u.String()
+}
+
+func linkCandidates(question string, history []string) ([]intentLink, bool) {
+	links := make([]intentLink, 0, 12)
+	unsupported := false
+	seen := make(map[string]bool)
+	add := func(text string, current bool) {
+		for _, raw := range urlPattern.FindAllString(text, -1) {
+			value := normalizeWebURL(strings.TrimRight(raw, ".,;!)]?"))
+			if value == "" {
+				unsupported = unsupported || current
+				continue
+			}
+			if seen[value] || len(links) == cap(links) {
+				continue
+			}
+			seen[value] = true
+			label, _, _ := strings.Cut(value, "?")
+			// The model receives numbered candidates with the query string removed.
+			runes := []rune(label)
+			links = append(links, intentLink{len(links) + 1, string(runes[:min(256, len(runes))]), current, value})
+		}
+	}
+	add(question, true)
+	if len(links) == 0 && !unsupported {
+		for _, prior := range history {
+			add(prior, false)
+		}
+	}
+	return links, unsupported
+}
+
+func (i turnIntent) searches() bool {
+	return oneOf(i.Web, "search", "search_then_read", "read_then_search")
+}
+func (i turnIntent) reads() bool { return oneOf(i.Web, "read", "read_then_search") }
+
+func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
+	var i turnIntent
+	raw = strings.TrimSpace(raw)
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	if first, err := decoder.Token(); len(raw) > 4096 || err != nil || first != json.Delim('{') {
+		return i, invalidIntent
+	}
+	fields := map[string]any{"web": &i.Web, "attachment": &i.Attachment, "clarify": &i.Clarify, "links": &i.Links, "topic": &i.Topic}
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return i, invalidIntent
+		}
+		target, exists := fields[key.(string)]
+		var value json.RawMessage
+		if !exists || decoder.Decode(&value) != nil || string(value) == "null" || json.Unmarshal(value, target) != nil {
+			return i, invalidIntent
+		}
+		delete(fields, key.(string))
+	}
+	if len(fields) != 0 || !json.Valid([]byte(raw)) || !oneOf(i.Web, "none", "search", "read", "search_then_read", "read_then_search") ||
+		(i.Attachment && !question.HasAttachments) || len(i.Links) > maxFetches {
+		return i, invalidIntent
+	}
+	// Respect the current user's instruction even if a model proposes a web route.
+	if !question.WebAllowed {
+		i.Web, i.Topic, i.Links = "none", "", []int{}
+	}
+	if strings.ContainsFunc(i.Topic, unicode.IsControl) {
+		return i, invalidIntent
+	}
+	i.Topic = strings.Join(strings.Fields(i.Topic), " ")
+	if utf8.RuneCountInString(i.Topic) > maxSearchTopic ||
+		privateSearchText.MatchString(i.Topic) || (!i.searches() && i.Topic != "") || (!i.reads() && len(i.Links) != 0) {
+		return i, invalidIntent
+	}
+	for n, id := range i.Links {
+		if id < 1 || id > len(question.Links) || slices.Contains(i.Links[:n], id) {
+			return i, invalidIntent
+		}
+	}
+	return i, nil
+}
+
+func (e turnExecution) recognizeIntent(ctx context.Context, question intentQuestion, models []modelSummary) (turnIntent, error) {
+	candidates := orderedCandidates(models, func(m modelSummary) int { return m.IntentPriority })
+	runes := []rune(question.Question)
+	question.Question = string(runes[:min(len(runes), 8000)])
+	var intent turnIntent
+	var rejected bool
+	_, err := e.auxiliary(ctx, "intent", "intent", "", candidates, func(attempt context.Context, input contextInput) (string, error) {
+		var result struct{ Text string }
+		err := e.client.postJSON(attempt, "/internal/v1/llm/intent", e.turn.requestID, struct {
+			contextInput
+			intentQuestion
+		}{input, question}, &result)
+		if err != nil {
+			return "", err
+		}
+		next, err := parseTurnIntent(result.Text, question)
+		if err != nil {
+			rejected = true
+			return "", err
+		}
+		intent = next
+		// The outbound topic may contain sensitive user data. Trace its length only.
+		summary, _ := marshalJSON(object{"web": intent.Web, "attachment": intent.Attachment,
+			"clarify": intent.Clarify, "links": intent.Links, "topicLength": utf8.RuneCountInString(intent.Topic)})
+		return string(summary), nil
+	}, nil)
+	if intent.Web == "" && rejected {
+		intent.Web = "unknown"
+	}
+	return intent, err
+}
+
+func (e turnExecution) classifyTurn(ctx context.Context, question string, files []turnAttachment, position int64) (turnIntent, []intentLink, bool, error) {
+	var history []string
+	links, unsupported := linkCandidates(question, nil)
+	if len(links) == 0 && !unsupported {
+		var err error
+		history, err = queryRows(ctx, e.db, `SELECT m.content FROM conversation_messages m
+			JOIN conversation_turns t ON t.id=m.turn_id AND t.status='completed'
+			WHERE m.conversation_id=$1 AND m.role='user' AND m.position<$2 AND m.content LIKE '%://%'
+			ORDER BY m.position DESC LIMIT 12`, func(row rowScanner) (string, error) {
+			var content string
+			err := row.Scan(&content)
+			return content, err
+		}, e.turn.conversationID, position)
+		if err != nil {
+			return turnIntent{}, nil, false, err
+		}
+		links, _ = linkCandidates(question, history)
+	}
+	modelsCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+	models, _ := e.client.list(modelsCtx, e.turn.requestID, e.turn.version)
+	stop()
+	intentCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	intent, err := e.recognizeIntent(intentCtx, intentQuestion{
+		Question: question, HasAttachments: len(files) > 0, WebAllowed: !noWeb.MatchString(quotedText.ReplaceAllString(question, "")),
+		Links: links, Date: e.turn.queuedAt.UTC().Format(time.DateOnly),
+	}, models)
+	if err == nil {
+		err = ctx.Err()
+	}
+	return intent, links, unsupported, err
+}

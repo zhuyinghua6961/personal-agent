@@ -17,6 +17,7 @@ export type Summary = { id: string; title: string; updatedAt: string; pinned: bo
 type Status = 'queued' | 'generating' | 'completed' | 'failed';
 type TurnError = { code: string; message: string };
 type WebActivity = {
+  errorCode?: string;
   calls: { id: string; action: string; status: string; errorCode?: string }[];
   sources: { url: string; title: string; citations?: { start: number; end: number }[] }[];
 };
