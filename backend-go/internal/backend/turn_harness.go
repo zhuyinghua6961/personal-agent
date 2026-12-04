@@ -50,7 +50,7 @@ func clarification(intent turnIntent, links []intentLink, unsupported bool) stri
 }
 
 func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, budget modelBudget, input *chatInput,
-	question message, position int64) error {
+	question message, position int64, background []message) error {
 	files, err := turnAttachments(ctx, e.db, e.turn)
 	if err != nil {
 		return err
@@ -100,7 +100,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	}
 	references := []object{}
 	if len(h.sources) > 0 {
-		references = addWebContext(budget, input, h.sources)
+		references = addWebContext(budget, input, background, h.sources)
 		if len(references) < len(h.sources) {
 			h.reasons = append(h.reasons, "context_limit")
 		}
@@ -110,7 +110,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	}
 	if reason != "" && terminal != "answer" {
 		notes := append([]string{reason}, h.reasons...)
-		addHarnessNotes(budget, input, terminal, notes)
+		addHarnessNotes(budget, input, background, terminal, notes)
 	}
 	summary, _ := marshalJSON(object{"plan": json.RawMessage(plan), "terminal": terminal, "reason": reason, "issues": h.reasons})
 	// Use RawMessage so the trace preserves the plan object on completion.
@@ -336,7 +336,7 @@ func (h *turnHarness) finish(ctx context.Context, stage executionStep, summary s
 	return err
 }
 
-func addHarnessNotes(budget modelBudget, input *chatInput, terminal string, issues []string) {
+func addHarnessNotes(budget modelBudget, input *chatInput, background []message, terminal string, issues []string) {
 	guidance := map[string]string{
 		"missing_link":           "Ask the user for the link.",
 		"ambiguous_link":         "Ask the user to specify which link to read.",
@@ -362,9 +362,10 @@ func addHarnessNotes(budget modelBudget, input *chatInput, terminal string, issu
 	}
 	content += "Explain what the available evidence supports and what remains unverified. Cite only available evidence."
 	last := len(input.Messages) - 1
+	messages := slices.Insert(slices.Clone(input.Messages), last, message{"user", content})
 	candidate := *input
-	candidate.Messages = slices.Insert(slices.Clone(input.Messages), last, message{"user", content})
+	candidate.Messages = append(slices.Clone(background), messages...)
 	if budget.fits(candidate) {
-		input.Messages = candidate.Messages
+		input.Messages = messages
 	}
 }

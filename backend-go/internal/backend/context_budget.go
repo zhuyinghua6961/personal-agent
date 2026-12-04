@@ -2,10 +2,14 @@ package backend
 
 import (
 	"context"
+	"strings"
+	"unicode/utf8"
+
 	"github.com/tiktoken-go/tokenizer"
 )
 
 const maxModelMessages = 4096
+const webTokenizationChunkBytes = 4096
 
 type modelBudget struct {
 	ContextWindow     int                    `json:"contextWindow"`
@@ -45,11 +49,38 @@ func (c *runtimeClient) budget(ctx context.Context, id string, input chatInput) 
 
 func (b modelBudget) count(text string) int {
 	if b.codec != nil {
+		if len(text) > webTokenizationChunkBytes && strings.HasPrefix(text, webContextPrefix) {
+			return b.countLongWebEvidence(text)
+		}
 		if count, err := b.codec.Count(text); err == nil {
 			return count
 		}
 	}
 	return len(text)
+}
+
+// Long runs of uninterrupted page text can take quadratic time to tokenize.
+// Bound the work per chunk when estimating tokens. The model gets the original text.
+func (b modelBudget) countLongWebEvidence(text string) int {
+	total := 0
+	for len(text) > webTokenizationChunkBytes {
+		end := webTokenizationChunkBytes
+		const searchFrom = webTokenizationChunkBytes - 256
+		if space := strings.LastIndexByte(text[searchFrom:end], ' '); space >= 0 {
+			end = searchFrom + space
+		} else {
+			for !utf8.RuneStart(text[end]) {
+				end--
+			}
+		}
+		count, err := b.codec.Count(text[:end])
+		if err != nil {
+			count = end
+		}
+		total += count
+		text = text[end:]
+	}
+	return total + b.count(text)
 }
 
 func (b modelBudget) inputLimit() int { return b.ContextWindow - b.OutputReserve }
