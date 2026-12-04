@@ -172,6 +172,7 @@ func (m *modelConfig) testBuiltinTool(r *request) error {
 	var sample any
 	var tool builtinKind
 	switch kind {
+	case "asr":
 	case "ocr":
 		tool = ocr
 		sample = builtinImage{builtinOCRSample, "image/png"}
@@ -188,7 +189,12 @@ func (m *modelConfig) testBuiltinTool(r *request) error {
 		return err
 	}
 	start := time.Now()
-	result := m.runtime.builtinTool(ctx, r.id, tool, sample)
+	var result builtinResult
+	if kind == "asr" {
+		result.ErrorCode = m.runtime.builtinASR(ctx, r.id, builtinASRSample).ErrorCode
+	} else {
+		result = m.runtime.builtinTool(ctx, r.id, tool, sample)
+	}
 	if kind == "ocr" && result.ErrorCode == "" {
 		switch {
 		case len(result.Pages) != 1 || trim(result.Pages[0].Text) == "":

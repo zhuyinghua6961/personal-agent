@@ -98,6 +98,7 @@ jobs:
           node backend-go/scripts/verify-attachment-documents.mjs
           node backend-go/scripts/verify-conversation-history.mjs
           node backend-go/scripts/verify-builtin-tools.mjs
+          node backend-go/scripts/verify-speech-input.mjs
           node backend-go/scripts/verify-chat-workspace.mjs
           node backend-go/scripts/verify-agent-execution.mjs
           node backend-go/scripts/verify-multi-provider.mjs

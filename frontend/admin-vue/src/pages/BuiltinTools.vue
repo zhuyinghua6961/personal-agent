@@ -5,12 +5,13 @@ import Feedback from '../components/Feedback.vue';
 import PageHeading from '../components/PageHeading.vue';
 import { account, api } from '../session';
 
-type Kind = 'ocr' | 'search' | 'fetch';
+type Kind = 'ocr' | 'search' | 'fetch' | 'asr';
 type TestResult = { kind: Kind; ok: boolean; testedAt: string; durationMs: number; errorCode: string; currentCredential: boolean };
 type Settings = { hasApiKey: boolean; tests: TestResult[] };
 const path = '/v1/admin/builtin-tools';
 const capabilities = [
   { id: 'ocr', name: 'OCR', description: '识别图片与 PDF 扫描页中的文字。' },
+  { id: 'asr', name: '语音识别', description: '将聊天输入框录制的语音转写为文字。' },
   { id: 'search', name: '网页搜索', description: '按查询返回网页标题、链接和摘要。' },
   { id: 'fetch', name: '网页抓取', description: '读取公开网页，并将正文转换为 Markdown。' },
 ] as const;
@@ -20,6 +21,8 @@ const failureLabels: Record<string, string> = {
   BUILTIN_INSUFFICIENT_BALANCE: '账户余额不足',
   BUILTIN_RATE_LIMITED: 'DeepSeek 请求限流',
   BUILTIN_TIMEOUT: 'DeepSeek 响应超时',
+  ASR_EMPTY: '未识别到文字',
+  BUILTIN_UNAVAILABLE: 'DeepSeek 服务暂时不可用',
   BUILTIN_EMPTY_PAGE: '网页没有可读取的正文',
   BUILTIN_FETCH_FAILED: '网页无法读取',
   OCR_OUTPUT_TRUNCATED: '识别结果未完整返回',
@@ -71,7 +74,7 @@ onMounted(load);
     <div v-if="settings" class="builtin-tools">
       <section class="surface settings-panel" aria-labelledby="builtin-key-heading">
         <h2 id="builtin-key-heading">DeepSeek 官方 API Key</h2>
-        <p class="muted">{{ settings.hasApiKey ? '已配置' : '未配置' }} · 三项能力共用</p>
+        <p class="muted">{{ settings.hasApiKey ? '已配置' : '未配置' }} · 所有内置能力共用</p>
         <form v-if="owner" class="stack-form" autocomplete="off" @submit.prevent="save">
           <label>{{ settings.hasApiKey ? '替换密钥' : '输入密钥' }}
             <input v-model="apiKey" name="apiKey" type="password" maxlength="8192"
