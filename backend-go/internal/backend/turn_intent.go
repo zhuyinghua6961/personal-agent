@@ -19,7 +19,7 @@ var invalidIntent = problem(502, "INTENT_INVALID", "Invalid structured intent")
 var urlPattern = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s<>"“”‘’）。，；！、？！\x{3000}]+`)
 var quotedText = regexp.MustCompile(`「[^」]*」|“[^”]*”|"[^"]*"|«[^»]*»|『[^』]*』|‘[^’]*’`)
 var noWeb = regexp.MustCompile(`(?i)(?:请勿|请不要|别|不用|不要|禁止|无需|不必|不能|不允许|避免)(?:再|使用|进行任何|进行|调用|主动)?\s*(?:联网|搜索|上网|查网|在线查|查阅网页|访问网页|使用网页|网页搜索|浏览网页|网络检索|网上查找)|仅(?:使用|根据)(?:附件|我提供的|下文|以下)|\b(?:do not|don't|never|without|no need to|please refrain from|no)\s+(?:use (?:the )?(?:internet|web)|brows(?:e|ing)|go online|search(?: the web)?|web (?:search|access)|browsing|internet access|access (?:the )?(?:web|internet))\b`)
-var privateSearchText = regexp.MustCompile(`(?i)https?://|www\.|[^\s@]+@[^\s@]+|\+?[0-9]{2,}[-‐‑–][0-9]{4,}\b|\b[0-9]{7,}\b|(?:密码|令牌|api\s*key|password|secret|bearer)\s*[:：=]|\bsk-[a-z0-9_-]{8,}`)
+var privateSearchText = regexp.MustCompile(`(?i)https?://|www\.|[^\s@]+@[^\s@]+|\b[0-9]{3}[-‐‑–][0-9]{4}\b|\b[0-9]{3}[-‐‑– ][0-9]{3}[-‐‑– ][0-9]{4}\b|\b[0-9]{7,}\b|(?:密码|令牌|api\s*key|password|secret|bearer)\s*[:：=]|\bsk-[a-z0-9_-]{8,}`)
 
 type intentLink struct {
 	ID      int    `json:"id"`

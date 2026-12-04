@@ -140,8 +140,10 @@ func (h *turnHarness) attachments(ctx context.Context, storage *objectStorage, b
 		return err
 	}
 	var ocrFailed bool
-	if err := h.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_turn_steps
-		WHERE turn_id=$1 AND kind IN ('ocr','document') AND status='failed')`, h.turn.TurnID).Scan(&ocrFailed); err != nil {
+	if err := h.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_turn_steps s
+		WHERE s.turn_id=$1 AND s.kind IN ('ocr','document') AND s.status='failed'
+        AND NOT EXISTS (SELECT 1 FROM conversation_turn_steps retry WHERE retry.turn_id=s.turn_id
+            AND retry.step_key=s.step_key||':retry' AND retry.status='completed'))`, h.turn.TurnID).Scan(&ocrFailed); err != nil {
 		return err
 	}
 	if len(excerpts) == 0 {

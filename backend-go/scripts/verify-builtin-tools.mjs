@@ -43,10 +43,15 @@ try {
     }
     assert.fail('Built-in tool turn did not finish');
   };
+  const beforeChat = (await fixtureCalls()).length;
+  const { answer: plain } = await ask('把问候写得礼貌些', { webEnabled: true });
+  assert.equal(plain.web, undefined);
+  assert.ok(plain.content.includes('Mock B'));
+  assert.equal((await fixtureCalls()).length, beforeChat);
   const noKey = !(await state()).hasApiKey;
   assert.equal((await json(writer, '/v1/models')).webAvailable, !noKey);
   if (noKey) {
-    const { answer } = await ask('fixture-missing-key', { webEnabled: true });
+    const { answer } = await ask('fixture-missing-key', { webEnabled: false });
     assert.equal(answer.web.errorCode, 'BUILTIN_KEY_REQUIRED');
     assert.deepEqual(answer.web.calls, []);
     assert.ok(answer.content.includes('Mock B'));

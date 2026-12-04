@@ -266,15 +266,14 @@ func (s *Service) conversationDetail(r *request) error {
 func checkSubmission(ctx context.Context, db database, id string, submission turnSubmission) (*turnIDs, error) {
 	var ids turnIDs
 	var savedModel, savedContent, mode, effort string
-	var web bool
 	var retryOf string
 	var attachments []string
-	err := db.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.model_id,m.content,t.web_enabled,t.attachment_ids::text[],t.thinking_mode,t.thinking_effort,COALESCE(t.retry_of::text,'')
+	err := db.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.model_id,m.content,t.attachment_ids::text[],t.thinking_mode,t.thinking_effort,COALESCE(t.retry_of::text,'')
 		FROM conversation_turns t JOIN conversation_messages m ON m.id=t.user_message_id
 		WHERE t.conversation_id=$1 AND t.idempotency_key=$2`, id, submission.key).
-		Scan(&ids.TurnID, &ids.UserID, &ids.AssistantID, &savedModel, &savedContent, &web, &attachments, &mode, &effort, &retryOf)
+		Scan(&ids.TurnID, &ids.UserID, &ids.AssistantID, &savedModel, &savedContent, &attachments, &mode, &effort, &retryOf)
 	if err == nil {
-		if savedModel != submission.model || savedContent != submission.content || web != submission.web || mode != submission.thinkingMode || effort != submission.thinkingEffort || retryOf != submission.retryOf || !slices.Equal(attachments, submission.attachments) {
+		if savedModel != submission.model || savedContent != submission.content || mode != submission.thinkingMode || effort != submission.thinkingEffort || retryOf != submission.retryOf || !slices.Equal(attachments, submission.attachments) {
 			return nil, problem(409, "IDEMPOTENCY_CONFLICT", "Idempotency key was used with different input")
 		}
 		return &ids, nil
@@ -328,7 +327,6 @@ func (s *Service) prepareTurn(ctx context.Context, requestID string, submission 
 
 type turnSubmission struct {
 	key, model, content          string
-	web                          bool
 	attachments                  []string
 	thinkingMode, thinkingEffort string
 	retryOf                      string
@@ -366,8 +364,7 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 		}
 	}
 	if raw, exists := input["webEnabled"]; exists {
-		var ok bool
-		if submission.web, ok = raw.(bool); !ok {
+		if _, ok := raw.(bool); !ok {
 			return submission, conversationInvalid
 		}
 	}
@@ -529,9 +526,9 @@ func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, 
 	}
 	ids := turnIDs{uuid.NewString(), uuid.NewString(), uuid.NewString()}
 	if _, err := tx.Exec(ctx, `INSERT INTO conversation_turns
-		(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,prompt_version,status,web_enabled,attachment_ids,thinking_mode,thinking_effort,retry_of,profile_preferences)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued',$10,COALESCE($11::text[]::uuid[],'{}'),$12,$13,NULLIF($14,'')::uuid,$15)`, ids.TurnID, id, submission.key, ids.UserID, ids.AssistantID,
-		submission.model, config.modelVersion, requestID, config.promptVersion, submission.web, submission.attachments, submission.thinkingMode, submission.thinkingEffort, submission.retryOf, personalization); err != nil {
+		(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,prompt_version,status,attachment_ids,thinking_mode,thinking_effort,retry_of,profile_preferences)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued',COALESCE($10::text[]::uuid[],'{}'),$11,$12,NULLIF($13,'')::uuid,$14)`, ids.TurnID, id, submission.key, ids.UserID, ids.AssistantID,
+		submission.model, config.modelVersion, requestID, config.promptVersion, submission.attachments, submission.thinkingMode, submission.thinkingEffort, submission.retryOf, personalization); err != nil {
 		return turnIDs{}, err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO conversation_messages (id,conversation_id,turn_id,role,content)

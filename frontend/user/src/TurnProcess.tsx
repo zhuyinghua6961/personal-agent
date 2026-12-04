@@ -39,8 +39,9 @@ export function TurnProcess({ message }: { message: Message }) {
   const { status, content, steps = [] } = message;
   const active = status === 'queued' || status === 'generating';
   const latest = steps.at(-1);
-  const ocrWarning = steps.find(({ kind, providerId, status, errorCode }) => kind === 'ocr' &&
-    providerId === 'builtin-deepseek' && status === 'failed' && (errorCode?.startsWith('BUILTIN_') || errorCode === 'OCR_OUTPUT_TRUNCATED'));
+  const ocrWarning = steps.find(({ stepKey, kind, providerId, status, errorCode }) => kind === 'ocr' &&
+    providerId === 'builtin-deepseek' && status === 'failed' && (errorCode?.startsWith('BUILTIN_') || errorCode === 'OCR_OUTPUT_TRUNCATED') &&
+    !steps.some((attempt) => stepKey && attempt.stepKey === stepKey + ':retry' && attempt.status === 'completed'));
   const running = [...steps].reverse().find((step) => step.status === 'running');
   const stage = status === 'queued' ? '排队中' : content ? '正在回答'
     : latest?.kind === 'fallback' ? labels.fallback[0]
