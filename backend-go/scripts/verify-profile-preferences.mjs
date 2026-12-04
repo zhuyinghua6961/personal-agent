@@ -216,7 +216,8 @@ try {
     assertBudget(queued, expected, [queuedQuestion]);
 
     await setBuiltinFixtureKey(owner, user);
-    const webQuestion = 'profile web search ' + fixture;
+    // Keep a numeric-only fixture ID from being treated as a phone number by Intent.
+    const webQuestion = 'profile web search fixture' + fixture;
     const web = await submit(webQuestion, {}, held.id);
     await finish(held.id, web);
     const webCall = await findChat(webQuestion);
