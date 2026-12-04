@@ -90,21 +90,25 @@ type chatInput struct {
 
 func (c *runtimeClient) call(ctx context.Context, path, id string, body any) (*http.Response, error) {
 	var reader io.Reader
-	method := "GET"
+	method, contentType := "GET", ""
 	if body != nil {
 		data, err := marshalJSON(body)
 		if err != nil {
 			return nil, err
 		}
-		method, reader = "POST", bytes.NewReader(data)
+		method, contentType, reader = "POST", "application/json", bytes.NewReader(data)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, reader)
+	return c.callWithBody(ctx, method, path, id, contentType, reader)
+}
+
+func (c *runtimeClient) callWithBody(ctx context.Context, method, path, id, contentType string, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	if id != "" {
 		req.Header.Set("X-Request-Id", id)

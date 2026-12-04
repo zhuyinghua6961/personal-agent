@@ -109,9 +109,20 @@ func uploadReadError(err error) error {
 }
 
 func readUpload(r *request, limit int64, prefix string) (storedFile, []byte, error) {
-	var file storedFile
+	name, data, err := readMultipartFile(r, limit)
+	if err != nil {
+		return storedFile{}, nil, err
+	}
+	id := uuid.NewString()
+	return storedFile{
+		ID: id, Name: name, ContentType: mediaType(http.DetectContentType(data)),
+		Size: int64(len(data)), key: prefix + "/" + id,
+	}, data, nil
+}
+
+func readMultipartFile(r *request, limit int64) (string, []byte, error) {
 	if r.ContentLength > limit+multipartExtra {
-		return file, nil, uploadTooLarge
+		return "", nil, uploadTooLarge
 	}
 	controller := http.NewResponseController(r.ResponseWriter)
 	_ = controller.SetReadDeadline(time.Now().Add(time.Minute))
@@ -119,36 +130,32 @@ func readUpload(r *request, limit int64, prefix string) (storedFile, []byte, err
 	r.Body = http.MaxBytesReader(r.ResponseWriter, r.Body, limit+multipartExtra)
 	reader, err := r.MultipartReader()
 	if err != nil {
-		return file, nil, uploadReadError(err)
+		return "", nil, uploadReadError(err)
 	}
 	part, err := reader.NextPart()
 	if err != nil {
-		return file, nil, uploadReadError(err)
+		return "", nil, uploadReadError(err)
 	}
 	name := trim(path.Base(strings.ReplaceAll(part.FileName(), "\\", "/")))
 	if part.FormName() != "file" || name == "" || oneOf(name, ".", "..", "/") ||
 		len(name) > 255 || !utf8.ValidString(name) || strings.ContainsFunc(name, unicode.IsControl) {
-		return file, nil, invalid("文件名无效。")
+		return "", nil, invalid("文件名无效。")
 	}
 	data, err := io.ReadAll(io.LimitReader(part, limit+1))
 	if err != nil {
-		return file, nil, uploadReadError(err)
+		return "", nil, uploadReadError(err)
 	}
 	if int64(len(data)) > limit {
-		return file, nil, uploadTooLarge
+		return "", nil, uploadTooLarge
 	}
 	if _, err := reader.NextPart(); !errors.Is(err, io.EOF) || len(data) == 0 {
-		return file, nil, uploadReadError(err)
+		return "", nil, uploadReadError(err)
 	}
 	// The MIME reader may leave an epilogue unread.
 	if _, err := io.Copy(io.Discard, r.Body); err != nil {
-		return file, nil, uploadReadError(err)
+		return "", nil, uploadReadError(err)
 	}
-	id := uuid.NewString()
-	return storedFile{
-		ID: id, Name: name, ContentType: mediaType(http.DetectContentType(data)),
-		Size: int64(len(data)), key: prefix + "/" + id,
-	}, data, nil
+	return name, data, nil
 }
 
 func rasterImage(contentType string) bool {

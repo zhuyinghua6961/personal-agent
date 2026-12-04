@@ -139,3 +139,109 @@ verify = async (request) => {
 assert.deepEqual(await call('ocr', upload, true, cancel.signal), { errorCode: 'BUILTIN_UPSTREAM_ERROR' });
 
 console.log('PASS fixed official endpoints, auth, rotation, multipart OCR, keepalive, pagination, truncation, validation, empty search, rate limit, fetch failure, overflow and caller cancellation.');
+
+const asr = async (audio: Buffer, signal?: AbortSignal, authorized = true) => {
+  const response = await app.request('http://localhost/internal/v1/builtin-tools/asr', {
+    method: 'POST', headers: { 'Content-Type': 'application/octet-stream', ...(authorized && { Authorization: 'Bearer ' + token }) },
+    body: new Uint8Array(audio), signal,
+  });
+  assert.equal(response.status, authorized ? 200 : 401);
+  return response.json();
+};
+
+const speech = await readFile(new URL('../../backend-go/internal/backend/builtin_asr_sample.wav', import.meta.url));
+const wav = (length: number, rate: number, channels: number) => {
+  const audio = Buffer.alloc(length);
+  audio.write('RIFF', 0); audio.writeUInt32LE(length - 8, 4);
+  audio.write('WAVEfmt ', 8); audio.writeUInt32LE(16, 16);
+  audio.writeUInt16LE(1, 20); audio.writeUInt16LE(channels, 22);
+  audio.writeUInt32LE(rate, 24); audio.writeUInt32LE(rate * 2 * channels, 28);
+  audio.writeUInt16LE(2 * channels, 32); audio.writeUInt16LE(16, 34);
+  audio.write('data', 36); audio.writeUInt32LE(length - 44, 40);
+  return audio;
+};
+
+function opus(seconds: number) {
+  const pages: Buffer[] = [];
+  function page(flags: number, granule: number, packets: Buffer[]) {
+    const header = Buffer.alloc(27 + packets.length);
+    header.write('OggS'); header[5] = flags;
+    header.writeBigInt64LE(BigInt(granule), 6);
+    header.writeUInt32LE(7, 14);
+    header.writeUInt32LE(pages.length, 18);
+    header[26] = packets.length;
+    packets.forEach((packet, index) => { header[27 + index] = packet.length; });
+    const data = Buffer.concat([header, ...packets]);
+    let crc = 0;
+    for (const byte of data) {
+      crc ^= byte << 24;
+      for (let bit = 0; bit < 8; bit++) crc = (crc << 1) ^ ((crc & 0x80000000) ? 0x04c11db7 : 0);
+    }
+    data.writeUInt32LE(crc >>> 0, 22);
+    pages.push(data);
+  }
+  const head = Buffer.alloc(19);
+  head.write('OpusHead'); head[8] = 1; head[9] = 1;
+  const tags = Buffer.alloc(16);
+  tags.write('OpusTags');
+  page(2, 0, [head]);
+  page(0, 0, [tags]);
+  const silence = Buffer.from([0xf8, 0xff, 0xfe]);
+  for (let second = 1; second <= seconds; second++) {
+    page(second === seconds ? 4 : 0, second * 48_000, Array.from({ length: 50 }, () => silence));
+  }
+  return Buffer.concat(pages);
+}
+
+const beforeASR = count;
+await asr(speech, undefined, false);
+assert.deepEqual(await asr(Buffer.from('bad audio')), { errorCode: 'BUILTIN_INVALID_REQUEST' });
+assert.deepEqual(await asr(Buffer.alloc((8 << 20) + 1)), { errorCode: 'ASR_FILE_TOO_LARGE' });
+assert.deepEqual(await asr(wav(44 + 120 * 32_000 + 2, 16_000, 1)), { errorCode: 'ASR_DURATION_LIMIT' });
+assert.deepEqual(await asr(opus(121)), { errorCode: 'ASR_DURATION_LIMIT' });
+const corrupt = opus(1);
+corrupt[corrupt.length - 1] ^= 1;
+assert.deepEqual(await asr(corrupt), { errorCode: 'BUILTIN_INVALID_REQUEST' });
+assert.equal(count, beforeASR);
+
+for (const [audio, type, filename] of [
+  [speech, 'audio/wav', 'recording.wav'],
+  [wav(8 << 20, 48_000, 2), 'audio/wav', 'recording.wav'],
+  [wav(44 + 120 * 32_000, 16_000, 1), 'audio/wav', 'recording.wav'],
+  [opus(120), 'audio/ogg', 'recording.ogg'],
+] as const) {
+  verify = async (request) => {
+    assert.equal(request.url, deepSeekOrigin + '/v1/tools/asr');
+    const form = await request.formData();
+    assert.deepEqual([...form.keys()], ['file']);
+    const file = form.get('file') as File;
+    assert.equal(file.type, type);
+    assert.equal(file.name, filename);
+    assert.deepEqual(Buffer.from(await file.arrayBuffer()), audio);
+    return Response.json({ request_id: 'asr-test', text: ' 上海天气 ', duration_ms: 800 });
+  };
+  assert.deepEqual(await asr(audio), { requestId: 'asr-test', text: '上海天气', durationMs: 800 });
+}
+
+for (const [status, code] of [[400, 'BUILTIN_INVALID_REQUEST'], [408, 'BUILTIN_TIMEOUT'], [413, 'ASR_FILE_TOO_LARGE'],
+  [429, 'BUILTIN_RATE_LIMITED'], [503, 'BUILTIN_UNAVAILABLE'], [504, 'BUILTIN_TIMEOUT']] as const) {
+  verify = async () => new Response(null, { status });
+  assert.deepEqual(await asr(speech), { errorCode: code });
+}
+verify = async () => Response.json({ request_id: 'asr-test', text: ' ', duration_ms: 800 });
+assert.deepEqual(await asr(speech), { requestId: 'asr-test', errorCode: 'ASR_EMPTY' });
+verify = async () => Response.json({ request_id: 'asr-test', duration_ms: 800 });
+assert.deepEqual(await asr(speech), { errorCode: 'BUILTIN_INVALID_RESPONSE' });
+
+const asrAbort = new AbortController();
+let upstreamCanceled = false;
+verify = async (request) => new Promise<Response>((_, reject) => {
+  request.signal.addEventListener('abort', () => {
+    upstreamCanceled = true;
+    reject(request.signal.reason);
+  }, { once: true });
+  asrAbort.abort();
+});
+assert.deepEqual(await asr(speech, asrAbort.signal), { errorCode: 'BUILTIN_UPSTREAM_ERROR' });
+assert.equal(upstreamCanceled, true);
+console.log('PASS ASR binary validation, PCM WAV and Ogg Opus, exact size and duration limits, upstream multipart and metadata, error mapping, and cancellation.');

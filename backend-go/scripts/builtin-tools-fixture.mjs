@@ -7,7 +7,7 @@ if (process.env.NODE_ENV !== 'development' || !Number.isInteger(fixturePort) || 
 
 globalThis.fetch = (input, init) => {
   const official = new URL(input instanceof Request ? input.url : input);
-  if (official.origin !== 'https://api.deepseek.com' || !/^\/v1\/tools\/(ocr|search|fetch)$/.test(official.pathname)) {
+  if (official.origin !== 'https://api.deepseek.com' || !/^\/v1\/tools\/(ocr|search|fetch|asr)$/.test(official.pathname)) {
     return upstreamFetch(input, init);
   }
   const { dispatcher: _dispatcher, ...options } = init ?? {};

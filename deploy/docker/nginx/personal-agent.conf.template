@@ -67,6 +67,12 @@ server {
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://go_api;
     }
+    location = /v1/speech/transcriptions {
+        client_max_body_size 8208k;
+        proxy_request_buffering off;
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://go_api;
+    }
     location /v1/ {
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://go_api;
@@ -108,6 +114,12 @@ server {
     }
     location = /internal/v1/builtin-tools/ocr {
         client_max_body_size 4100k;
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://agent_runtime;
+    }
+    location = /internal/v1/builtin-tools/asr {
+        client_max_body_size 8m;
+        proxy_request_buffering off;
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://agent_runtime;
     }

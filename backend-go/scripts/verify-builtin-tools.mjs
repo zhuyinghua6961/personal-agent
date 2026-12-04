@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
-import { api, builtinFixtureKey, builtinPath, clearLoginLimits, login, setBuiltinFixtureKey } from './app-login-fixture.mjs';
+import { api, builtinFixtureKey, builtinPath, clearLoginLimits, login } from './app-login-fixture.mjs';
 import { localConfig } from './local-config.mjs';
 
 const target = localConfig('auth-test');
@@ -59,7 +59,7 @@ try {
   await readonly.getByRole('heading', { name: '能力与测试' }).waitFor();
   assert.equal(await readonly.getByRole('button', { name: '保存密钥' }).count(), 0);
   await api(operator, user, builtinPath + '/credential', { method: 'PUT', data: { apiKey: builtinFixtureKey }, status: 403 });
-  await api(operator, user, builtinPath + '/ocr/test', { method: 'POST', data: {}, status: 403 });
+  await api(operator, user, builtinPath + '/asr/test', { method: 'POST', data: {}, status: 403 });
 
   const keyForm = admin.getByRole('region', { name: 'DeepSeek 官方 API Key' });
   const keyInput = keyForm.locator('input[type=password]');
@@ -85,10 +85,11 @@ try {
   await save(builtinFixtureKey);
   assert.equal((await json(writer, '/v1/models')).webAvailable, true);
   await test('OCR', 'ocr');
+  await test('语音识别', 'asr');
   await test('网页搜索', 'search');
   await test('网页抓取', 'fetch');
   let results = await state();
-  assert.equal(results.tests.length, 3);
+  assert.equal(results.tests.length, 4);
   assert.ok(results.tests.every(({ currentCredential }) => currentCredential));
   assert.doesNotMatch(JSON.stringify(results), /local-mock-key|credentialRef/);
   await save('');

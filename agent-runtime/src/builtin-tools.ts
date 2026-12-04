@@ -1,11 +1,12 @@
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { z } from 'zod';
+import { describeASRAudio } from './asr-audio.js';
 import { isPublicAddress, type OutboundPolicy } from './outbound.js';
 
 export const deepSeekOrigin = 'https://api.deepseek.com';
 export const deepSeekBinding = { providerId: 'builtin-deepseek', origin: deepSeekOrigin };
-export const toolKinds = ['ocr', 'search', 'fetch'] as const;
+export const toolKinds = ['ocr', 'search', 'fetch', 'asr'] as const;
 type ToolKind = (typeof toolKinds)[number];
 export const maxOCRImage = 3 * 1024 * 1024;
 
@@ -27,6 +28,8 @@ const searchResult = z.object({ results: z.array(z.object({
   title: z.string(), url: z.string(), snippet: z.string(), summary: z.string(),
 })).max(50) });
 const fetchResult = z.object({ title: z.string(), content: z.string() });
+const asrResult = z.object({ request_id: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/),
+  text: z.string(), duration_ms: z.number().int().nonnegative().max(120_000) });
 const errorResult = z.object({ error: z.object({ code: z.string().nullish(), type: z.string().nullish() }) });
 
 class ToolError extends Error {
@@ -84,6 +87,8 @@ function upstreamCode(kind: ToolKind, status: number, upstream: string | null | 
   if (status === 429 || ['rate_limit_error', 'rate_limit_exceeded', 'too_many_requests'].includes(upstream ?? '')) return 'BUILTIN_RATE_LIMITED';
   if ([408, 504].includes(status) || upstream === 'gateway_timeout_error') return 'BUILTIN_TIMEOUT';
   if (status === 401 || upstream === 'authentication_error') return 'BUILTIN_AUTH_FAILED';
+  if (kind === 'asr' && status === 400) return 'BUILTIN_INVALID_REQUEST';
+  if (kind === 'asr' && status === 413) return 'ASR_FILE_TOO_LARGE';
   if (kind === 'fetch' && (status === 403 || status === 404)) return 'BUILTIN_FETCH_FAILED';
   if (status === 402 || upstream === 'insufficient_balance') return 'BUILTIN_INSUFFICIENT_BALANCE';
   if ([500, 502, 503].includes(status) || upstream === 'service_unavailable_error') return 'BUILTIN_UNAVAILABLE';
@@ -92,7 +97,7 @@ function upstreamCode(kind: ToolKind, status: number, upstream: string | null | 
 
 export async function runBuiltinTool(kind: ToolKind, input: unknown, policy: OutboundPolicy,
   resolveKey: ((signal: AbortSignal) => Promise<string | undefined>) | undefined, caller: AbortSignal, timeoutMs: number) {
-  const deadline = AbortSignal.timeout(kind === 'ocr' ? 185_000 : Math.min(timeoutMs, 20_000));
+  const deadline = AbortSignal.timeout(kind === 'ocr' ? 185_000 : kind === 'asr' ? 180_000 : Math.min(timeoutMs, 20_000));
   const signal = AbortSignal.any([caller, deadline]);
   try {
     let body: BodyInit;
@@ -105,6 +110,13 @@ export async function runBuiltinTool(kind: ToolKind, input: unknown, policy: Out
       const form = new FormData();
       form.set('file', new Blob([Buffer.from(image, 'base64')], { type: mediaType }), 'image.' + imageTypes[mediaType]);
       form.set('purpose', 'text_recognition');
+      body = form;
+    } else if (kind === 'asr') {
+      if (!(input instanceof ArrayBuffer)) throw new ToolError('BUILTIN_INVALID_REQUEST');
+      const audio = describeASRAudio(Buffer.from(input));
+      if (audio.errorCode) throw new ToolError(audio.errorCode);
+      const form = new FormData();
+      form.set('file', new Blob([input], { type: audio.type }), audio.name);
       body = form;
     } else if (kind === 'search') {
       const request = inputs.search.safeParse(input);
@@ -120,7 +132,7 @@ export async function runBuiltinTool(kind: ToolKind, input: unknown, policy: Out
     const apiKey = await resolveKey?.(signal).catch(() => { throw new ToolError('BUILTIN_CREDENTIAL_UNAVAILABLE'); });
     if (!apiKey || apiKey.length > 8192 || !/^[\x21-\x7e]+$/.test(apiKey)) throw new ToolError('BUILTIN_KEY_REQUIRED');
     const headers = new Headers({ Authorization: 'Bearer ' + apiKey });
-    if (kind !== 'ocr') headers.set('Content-Type', 'application/json');
+    if (typeof body === 'string') headers.set('Content-Type', 'application/json');
     const response = await policy.fetchFor(deepSeekOrigin)(deepSeekOrigin + '/v1/tools/' + kind, {
       method: 'POST', headers, body, signal,
     });
@@ -141,6 +153,12 @@ export async function runBuiltinTool(kind: ToolKind, input: unknown, policy: Out
         index, text: clean(text.replace(/<｜box｜>[\s\S]*?<｜\/box｜>|<｜\/?ref｜>/gu, ''), 16_000),
         finishReason: finish_reason,
       })) };
+    }
+    if (kind === 'asr') {
+      const { request_id, text, duration_ms } = asrResult.parse(payload);
+      const transcript = text.replaceAll(apiKey, '[redacted]').replaceAll('\0', '').trim();
+      const requestId = request_id.includes(apiKey) ? '[redacted]' : request_id;
+      return transcript ? { requestId, text: transcript, durationMs: duration_ms } : { requestId, errorCode: 'ASR_EMPTY' };
     }
     if (kind === 'search') {
       const { results } = searchResult.parse(payload);

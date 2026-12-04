@@ -1,4 +1,5 @@
 import { deepSeekOrigin, maxOCRImage, runBuiltinTool, toolKinds } from './builtin-tools.js';
+import { maxASRAudio } from './asr-audio.js';
 import { z } from 'zod';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { Hono, type MiddlewareHandler } from 'hono';
@@ -108,9 +109,13 @@ export function createRuntimeApp(options: RuntimeOptions) {
 
   const builtinImageLimit = bodyLimit({ maxSize: maxOCRImage * 4 / 3 + 1024,
     onError: (c) => errorResponse('PAYLOAD_TOO_LARGE', c.get('requestId')) });
+  const asrLimit = bodyLimit({ maxSize: maxASRAudio,
+    onError: (c) => c.json({ errorCode: 'ASR_FILE_TOO_LARGE' }) });
   for (const kind of toolKinds) {
-    internal.post('/builtin-tools/' + kind, kind === 'ocr' ? builtinImageLimit : limit, async (c) => {
-      const input = await c.req.json().catch(() => undefined);
+    internal.post('/builtin-tools/' + kind, kind === 'asr' ? asrLimit : kind === 'ocr' ? builtinImageLimit : limit, async (c) => {
+      const input = kind === 'asr'
+        ? await c.req.arrayBuffer().catch(() => undefined)
+        : await c.req.json().catch(() => undefined);
       const result = await runBuiltinTool(kind, input, options.outbound, options.resolveBuiltinKey, c.req.raw.signal, timeoutMs);
       return c.json(result, 200, { 'Cache-Control': 'no-store' });
     });
