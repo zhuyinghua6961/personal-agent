@@ -67,9 +67,9 @@ const config = {
     id: 'responses', name: 'Responses', protocol: 'openai-responses', apiKey: key, webTools: 'openai', baseUrl: origin + '/regional/api/v1/',
     models: [
       { id: 'plain', enabled: true, upstreamModel: 'plain-model', name: 'Plain', ocrPriority: 1, intentPriority: 1 },
-      { id: 'reasoning', enabled: true, upstreamModel: 'reasoning-model', name: 'Reasoning', webTools: true,
+      { id: 'reasoning', enabled: true, upstreamModel: 'reasoning-model', name: 'Reasoning', webTools: true, intentPriority: 2,
         thinking: { protocol: 'deepseek', modes: ['enabled'], efforts: ['max'], defaultEffort: 'max' },
-        reasoning: { efforts: ['low'], summary: true } },
+        reasoning: { efforts: ['low', 'none'], summary: true } },
     ],
   }],
 };
@@ -144,6 +144,12 @@ try {
   }]);
   assert(calls.every(({ body, url }) =>
     url === '/regional/api/v1/responses' && body.store === false && body.reasoning === undefined && !body.stream));
+  const intent = await post('/llm/intent', {
+    ...session, modelId: 'responses/reasoning', question: 'Read this',
+    hasAttachments: true, webAllowed: true, linkCandidates: [], date: '2026-12-04',
+  });
+  assert.equal(intent.status, 200);
+  assert.deepEqual(calls.at(-1)?.body.reasoning, { effort: 'none' });
   assert.equal((await post('/llm/summary', { ...session, content: 'transcript', maxOutputTokens: 15 })).status, 400);
 
   const messages = [

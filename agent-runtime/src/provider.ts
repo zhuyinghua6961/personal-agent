@@ -30,8 +30,9 @@ function chatCompletions(model: ConfiguredModel, policy: OutboundPolicy, streami
 }
 
 async function generateText(model: ConfiguredModel, policy: OutboundPolicy, system: string | undefined,
-  content: string | { image: string; mediaType: string }, maxOutputTokens: number, abortSignal: AbortSignal, probe = false, effort?: ThinkingEffort) {
-  const parameters = thinkingParameters(model, undefined, effort, false);
+  content: string | { image: string; mediaType: string }, maxOutputTokens: number, abortSignal: AbortSignal,
+  probe = false, effort?: ThinkingEffort, mode?: ThinkingMode, json = false) {
+  const parameters = thinkingParameters(model, mode, effort, false);
   if (model.provider.protocol === 'openai-responses') {
     return generateResponsesText(model, policy, system, content, maxOutputTokens, abortSignal,
       parameters.responses);
@@ -40,7 +41,7 @@ async function generateText(model: ConfiguredModel, policy: OutboundPolicy, syst
     { type: 'file' as const, data: { type: 'data' as const, data: content.image }, mediaType: content.mediaType };
   const result = await chatCompletions(model, policy, false, parameters.chat).doGenerate({
     prompt: [...(system ? [{ role: 'system' as const, content: system }] : []), { role: 'user', content: [part] }],
-    maxOutputTokens,
+    maxOutputTokens, ...(json ? { responseFormat: { type: 'json' as const }, temperature: 0 } : {}),
     abortSignal,
   });
   if (probe ? result.finishReason.unified === 'error' : result.finishReason.unified !== 'stop') {
@@ -55,10 +56,11 @@ export function generateSummary(model: ConfiguredModel, policy: OutboundPolicy, 
 }
 
 export async function generateAuxiliary(model: ConfiguredModel, policy: OutboundPolicy, system: string,
-  input: ({ question: string } & Record<string, unknown>) | { image: string; mediaType: string }, signal: AbortSignal) {
+  input: ({ question: string } & Record<string, unknown>) | { image: string; mediaType: string }, signal: AbortSignal,
+  mode?: ThinkingMode, json = false) {
   const intent = 'question' in input;
   const text = await generateText(model, policy, system, intent ? JSON.stringify(input) : input,
-    Math.min(intent ? 512 : 4096, model.budget.outputReserve), signal);
+    Math.min(intent ? 512 : 4096, model.budget.outputReserve), signal, false, undefined, mode, json);
   return text.trim();
 }
 

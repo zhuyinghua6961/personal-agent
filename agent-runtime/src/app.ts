@@ -1,4 +1,4 @@
-import { maxOCRImage, runBuiltinTool, toolKinds } from './builtin-tools.js';
+import { deepSeekOrigin, maxOCRImage, runBuiltinTool, toolKinds } from './builtin-tools.js';
 import { maxASRAudio } from './asr-audio.js';
 import { z } from 'zod';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -11,7 +11,9 @@ import type { OutboundPolicy } from './outbound.js';
 import { createModelProbe, generateAuxiliary, generateSummary, openModelStream } from './provider.js';
 import { mainSystemPrompt } from './profile-preferences.js';
 import type { PromptBundle } from './prompts.js';
-import { supportsThinking } from './thinking.js';
+import { intentThinkingMode, supportsThinking } from './thinking.js';
+
+const builtinIntentModelId = 'builtin-deepseek/deepseek-v4-flash';
 
 export type RuntimeEnv = { Variables: { requestId: string } };
 export type RuntimeLog = {
@@ -212,8 +214,23 @@ export function createRuntimeApp(options: RuntimeOptions) {
         const system = bundle[`${kind}.txt`];
         if (!system) return errorResponse('INVALID_REQUEST', id);
         const { modelId: _model, configVersionId: _version, promptVersion: _prompt, ...payload } = input.data;
+        if (kind === 'intent') {
+          const mode = intentThinkingMode(model);
+          if (mode !== undefined) {
+            const text = await generateAuxiliary(model, options.outbound, system, payload, signal, mode);
+            return c.json({ text }, 200, { 'Cache-Control': 'no-store' });
+          }
+          // A configured reasoning-only model cannot serve Intent in non-thinking mode.
+          const apiKey = await options.resolveBuiltinKey?.(signal);
+          if (!apiKey) return errorResponse('MODEL_NOT_FOUND', id);
+          const fallback = compileCatalog({ providers: [{
+            id: 'builtin-deepseek', name: 'DeepSeek', protocol: 'openai-compatible', baseUrl: deepSeekOrigin, apiKey,
+            models: [{ id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash', upstreamModel: 'deepseek-v4-flash', enabled: true }],
+          }] }).get(builtinIntentModelId)!;
+          const text = await generateAuxiliary(fallback, options.outbound, system, payload, signal, 'disabled', true);
+          return c.json({ text, modelId: builtinIntentModelId }, 200, { 'Cache-Control': 'no-store' });
+        }
         const text = await generateAuxiliary(model, options.outbound, system, payload, signal);
-        if (kind === 'intent') return c.json({ text }, 200, { 'Cache-Control': 'no-store' });
         const value: unknown = JSON.parse(text.replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1'));
         const result = z.strictObject({ text: z.string().trim().min(1).max(16_000).refine((s) => !s.includes('\0')) }).safeParse(value);
         if (!result.success) return errorResponse('UPSTREAM_ERROR', id);
