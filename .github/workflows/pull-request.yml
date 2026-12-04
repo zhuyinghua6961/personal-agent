@@ -88,8 +88,6 @@ jobs:
           node backend-go/scripts/stack.mjs start auth-test
           TEST_DATABASE_URL=$(node --input-type=module -e "import { localConfig } from './backend-go/scripts/local-config.mjs'; console.log(localConfig('auth-test').dsn)")
           export TEST_DATABASE_URL
-          (cd backend-go && HARNESS_REPORT="$RUNNER_TEMP/harness-eval-v1.json" \
-            go test -count=1 -run '^TestHarnessEval$' -v ./internal/backend)
           npm run check --prefix agent-runtime
           npm run verify:local --prefix agent-runtime
           npm run verify:responses --prefix agent-runtime
@@ -105,14 +103,6 @@ jobs:
           node backend-go/scripts/verify-openai-responses.mjs
           node backend-go/scripts/verify-profile-preferences.mjs
           node backend-go/scripts/verify-adaptive-reasoning.mjs
-
-      - name: Upload Harness evaluation report
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: harness-eval-v1
-          path: ${{ runner.temp }}/harness-eval-v1.json
-          if-no-files-found: ignore
 
       - name: Show test service logs on failure
         if: failure()

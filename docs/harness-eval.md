@@ -1,15 +1,15 @@
 # Harness v1 评测
 
-从仓库根目录启动 `auth-test`。开发环境依赖与 [Go 后端本地运行](../backend-go/README.md) 相同。
+这套评测在本地按需运行。从仓库根目录启动 `auth-test`。开发环境依赖与 Go 后端本地运行相同。 [Go 后端本地运行](../backend-go/README.md)
 
 ```sh
 node backend-go/scripts/stack.mjs start auth-test
 export TEST_DATABASE_URL="$(node --input-type=module -e "import { localConfig } from './backend-go/scripts/local-config.mjs'; console.log(localConfig('auth-test').dsn)")"
 export HARNESS_REPORT=/tmp/personal-agent-harness.json
-(cd backend-go && go test -count=1 -run '^TestHarnessEval$' -v ./internal/backend)
+(cd backend-go && HARNESS_EVAL=1 go test -count=1 -run '^TestHarnessEval$' -v ./internal/backend)
 ```
 
-评测以 [50 条 JSONL 题集](../backend-go/scripts/fixtures/harness-eval-v1.jsonl) 驱动真实 Go Worker 的领取、上下文构建、流式读取与终态写入。模拟 Runtime 独立记录调用参数及提交给模型的消息。OCR 使用本地 PDF 夹具和 Poppler 栅格化，固定识别文本。评测以独立调用记录、数据库轨迹和回答模型收到的证据核对步骤、状态、依赖、引用及取消。CI 将报告上传为 `harness-eval-v1`。
+评测以 50 条 JSONL 题集驱动真实 Go Worker 的领取、上下文构建、流式读取与终态写入。模拟 Runtime 独立记录调用参数及提交给模型的消息。OCR 使用本地 PDF 夹具和 Poppler 栅格化，固定识别文本。评测以独立调用记录、数据库轨迹和回答模型收到的证据核对步骤、状态、依赖、引用及取消。报告写入 `HARNESS_REPORT` 指定的文件。 [50 条 JSONL 题集](../backend-go/scripts/fixtures/harness-eval-v1.jsonl)
 
 每题报告有编排判定、可确定的回答检查、证据与评分细则。提交的固定回复已逐题按细则核对。复核记录同时绑定回答、证据和评分细则的摘要。内容变化时，报告将该题标成 `pending`。可将同结构的复核 JSON 指定给 `HARNESS_REVIEWS`。夹具回复的判定只适用于这些固定回复。
 

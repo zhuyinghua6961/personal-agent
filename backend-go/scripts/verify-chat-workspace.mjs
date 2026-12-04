@@ -45,7 +45,8 @@ try {
   await picker.setInputFiles({ ...file, name: '取消.txt' });
   await page.getByText('待发送', { exact: true }).waitFor();
   await page.getByRole('button', { name: '移除 取消.txt' }).click();
-  assert.deepEqual(await (await api(first, user, root)).json(), prior);
+  // Earlier turns can still advance the account event cursor during draft operations.
+  assert.deepEqual((await (await api(first, user, root)).json()).conversations, prior.conversations);
 
   const uploadKeys = [];
   let staged;

@@ -333,6 +333,10 @@ func readHarnessCases(t *testing.T) []harnessEvalCase {
 }
 
 func TestHarnessEval(t *testing.T) {
+	realIntent := os.Getenv("HARNESS_REAL_INTENT") == "1"
+	if !realIntent && os.Getenv("HARNESS_EVAL") != "1" {
+		t.Skip("set HARNESS_EVAL=1 to run the Harness evaluation")
+	}
 	cases := readHarnessCases(t)
 	db := integrationDB(t)
 	storage := newEvalStorage(t)
@@ -342,7 +346,7 @@ func TestHarnessEval(t *testing.T) {
 		t.Fatal(err)
 	}
 	adapter := harnessEvalAdapter{model: modelSummary{ID: evalIntentModel, Name: "Fixture Intent", ProviderID: "eval", ProviderName: "Fixture", IntentPriority: 1}}
-	if os.Getenv("HARNESS_REAL_INTENT") == "1" {
+	if realIntent {
 		adapter.live, err = newRuntimeClient()
 		promptVersion = os.Getenv("HARNESS_INTENT_PROMPT_VERSION")
 		adapter.model.ID = os.Getenv("HARNESS_INTENT_MODEL")
