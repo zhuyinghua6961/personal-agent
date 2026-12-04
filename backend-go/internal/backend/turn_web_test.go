@@ -23,6 +23,9 @@ func TestWebContextPreservesFullSources(t *testing.T) {
 		if index < 3 {
 			kind, content = "page_body", strings.Repeat("世界模型的发展与应用。\n", 1300)
 		}
+		if index == 0 {
+			content += strings.Repeat("文", 40_000)
+		}
 		sources = append(sources, webEvidence{
 			builtinSource: builtinSource{URL: fmt.Sprintf("https://example%d.com/source", index), Text: content + "结尾"},
 			Kind:          kind,
