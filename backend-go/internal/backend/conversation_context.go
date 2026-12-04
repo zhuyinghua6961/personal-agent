@@ -272,7 +272,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 		return input, contextTooLarge
 	}
 	execution := turnExecution{db, client, t}
-	if err := execution.runHarness(ctx, storage, budget, &input, question, position); err != nil {
+	if err := execution.runHarness(ctx, storage, budget, &input, question, position, summaryBackground(summary)); err != nil {
 		return input, err
 	}
 	current := input.Messages

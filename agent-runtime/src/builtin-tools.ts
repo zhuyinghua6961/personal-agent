@@ -145,8 +145,8 @@ export async function runBuiltinTool(kind: ToolKind, input: unknown, policy: Out
       throw new ToolError(upstreamCode(kind, response.status, failure.data?.error.code ?? failure.data?.error.type));
     }
 
-    const cleaned = (text: string) => Array.from(text.replaceAll(apiKey, '[redacted]').replaceAll('\0', '').trim());
-    const clean = (text: string, limit: number) => cleaned(text).slice(0, limit).join('');
+    const cleaned = (text: string) => text.replaceAll(apiKey, '[redacted]').replaceAll('\0', '').trim();
+    const clean = (text: string, limit: number) => Array.from(cleaned(text)).slice(0, limit).join('');
     if (kind === 'ocr') {
       const { pages } = ocrResult.parse(payload);
       return { pages: pages.map(({ index, text, finish_reason }) => ({
@@ -165,18 +165,13 @@ export async function runBuiltinTool(kind: ToolKind, input: unknown, policy: Out
       return { returnedCount: results.length, sources: results.slice(0, count).flatMap((result) => {
         const parsed = publicURL(result.url, 2048);
         if (!parsed || parsed.url.href.includes(apiKey) || parsed.url.href.includes(encodeURIComponent(apiKey))) return [];
-        const summary = cleaned(result.summary);
-        const original = summary.length ? summary : cleaned(result.snippet);
-        const limit = summary.length ? 1800 : 600;
-        const text = original.slice(0, limit).join('');
-        return [{ url: parsed.url.href, title: clean(result.title, 240) || parsed.host,
-          text, ...(original.length > limit ? { sourceClipped: true } : {}) }];
+        const text = cleaned(result.summary) || cleaned(result.snippet);
+        return [{ url: parsed.url.href, title: clean(result.title, 240) || parsed.host, text }];
       }) };
     }
     const { title, content } = fetchResult.parse(payload);
     const pageText = cleaned(content);
-    return { sources: [{ url: targetURL, title: clean(title, 240) || new URL(targetURL).hostname,
-      text: pageText.slice(0, 12_000).join(''), ...(pageText.length > 12_000 ? { sourceClipped: true } : {}) }],
+    return { sources: [{ url: targetURL, title: clean(title, 240) || new URL(targetURL).hostname, text: pageText }],
       ...(!pageText.length ? { errorCode: 'BUILTIN_EMPTY_PAGE' } : {}) };
   } catch (error) {
     if (deadline.aborted || (error instanceof Error && error.name === 'TimeoutError')) return { errorCode: 'BUILTIN_TIMEOUT' };

@@ -112,19 +112,27 @@ verify = async (request) => {
 assert.deepEqual(await call('search', { query: '文'.repeat(128) }), { returnedCount: 0, sources: [] });
 verify = async () => Response.json({ error: { code: 'rate_limit_error', message: fixtureKey } }, { status: 429 });
 assert.deepEqual(await call('search', { query: 'sample', count: 50 }), { errorCode: 'BUILTIN_RATE_LIMITED' });
-verify = async () => Response.json({ results: [{ title: 'title', url: 'https://example.com',
-  summary: '文'.repeat(2200), snippet: 'snippet', content: 'ignored page' }] });
+const summary = '文'.repeat(2200) + '结尾';
+const snippet = '字'.repeat(700) + '补充';
+verify = async () => Response.json({ results: [
+  { title: 'title', url: 'https://example.com', summary, snippet: 'prefer summary', content: 'ignored page' },
+  { title: 'fallback', url: 'https://example.org', summary: ' ', snippet },
+] });
 const search = await call('search', { query: 'sample' });
-assert.equal(search.returnedCount, 1);
-assert.deepEqual(search.sources, [{ title: 'title', url: 'https://example.com/', text: '文'.repeat(1800), sourceClipped: true }]);
+assert.equal(search.returnedCount, 2);
+assert.deepEqual(search.sources, [
+  { title: 'title', url: 'https://example.com/', text: summary },
+  { title: 'fallback', url: 'https://example.org/', text: snippet },
+]);
 
 const url = 'https://8.8.8.8/';
+const page = '# Markdown\n' + '正文内容。\n'.repeat(2500) + '页面结尾';
 verify = async (request) => {
   assert.equal(request.url, deepSeekOrigin + '/v1/tools/fetch');
   assert.deepEqual(await request.json(), { url });
-  return Response.json({ title: 'Page', content: '# Markdown' });
+  return Response.json({ title: 'Page', content: page });
 };
-assert.deepEqual(await call('fetch', { url }), { sources: [{ title: 'Page', url, text: '# Markdown' }] });
+assert.deepEqual(await call('fetch', { url }), { sources: [{ title: 'Page', url, text: page }] });
 verify = async () => Response.json({ title: 'Only a title', content: ' ' });
 assert.deepEqual(await call('fetch', { url }),
   { sources: [{ title: 'Only a title', url, text: '' }], errorCode: 'BUILTIN_EMPTY_PAGE' });
@@ -142,7 +150,7 @@ verify = async (request) => {
 };
 assert.deepEqual(await call('ocr', upload, true, cancel.signal), { errorCode: 'BUILTIN_UPSTREAM_ERROR' });
 
-console.log('PASS fixed official endpoints, auth, rotation, multipart OCR, keepalive, pagination, truncation, validation, empty search, rate limit, fetch failure, overflow and caller cancellation.');
+console.log('PASS fixed official endpoints, auth, rotation, multipart OCR, keepalive, complete web text, validation, empty search, rate limit, fetch failure, overflow and caller cancellation.');
 
 const asr = async (audio: Buffer, signal?: AbortSignal, authorized = true) => {
   const response = await app.request('http://localhost/internal/v1/builtin-tools/asr', {
