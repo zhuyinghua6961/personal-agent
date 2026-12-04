@@ -2,9 +2,7 @@ import type { RefObject } from 'react';
 import { Paperclip } from 'lucide-react';
 import type { Message } from './conversations';
 import { AnswerMarkdown } from './AnswerMarkdown';
-import { builtinFailure, TurnProcess } from './TurnProcess';
-
-const webAction = { search: '网页搜索', read_link: '读取链接', open_page: '打开搜索结果', find_in_page: '在网页中查找' } as Record<string, string>;
+import { TurnProcess } from './TurnProcess';
 
 export function ConversationMessages({ selected, messages, highlighted, canRetry, retryTurn, scrollRegion: messageList, following }: {
   selected: string;
@@ -39,17 +37,7 @@ export function ConversationMessages({ selected, messages, highlighted, canRetry
                 </a>
               </li>)}
             </ul>}
-            {content && (role === 'assistant' ? <AnswerMarkdown content={content} /> : <p>{content}</p>)}
-            {web && (web.errorCode || web.calls.length > 0 || web.sources.length > 0) && <div className="web-activity">
-              {web.errorCode && <p className="message-status">{builtinFailure(web.errorCode)}</p>}
-              {web.calls.length > 0 && <ul aria-label="联网工具">{web.calls.map(({ id, action, status: state, errorCode }) =>
-                <li key={id}>{webAction[action] ?? action} · {state === 'completed' ? '已完成' :
-                  state === 'failed' || status === 'failed' ? '失败' : '进行中'}
-                  {state === 'failed' && errorCode && ' · ' + builtinFailure(errorCode)}</li>)}</ul>}
-              {web.sources.length > 0 && <ol aria-label="来源">{web.sources.map(({ url, title, citations }) =>
-                /^https?:\/\//i.test(url) && <li key={url}><a href={url} target="_blank" rel="noopener noreferrer">{title}</a>
-                  {citations?.length ? <small className="muted"> · 引用</small> : null}</li>)}</ol>}
-            </div>}
+            {content && (role === 'assistant' ? <AnswerMarkdown content={content} webSources={web?.sources} /> : <p>{content}</p>)}
             {error && <p className="message-status" data-status="failed">{error.message}</p>}
             {status === 'failed' && <button type="button" disabled={!canRetry}
               title="使用输入框当前选定的模型和设置" onClick={() => void retryTurn(message.turnId)}>重试本轮</button>}

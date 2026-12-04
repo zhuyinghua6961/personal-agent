@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -68,20 +69,27 @@ func selectRecent(budget modelBudget, input chatInput, summary conversationSumma
 	question []message, tokenLimit int) ([]message, int) {
 	background := summaryBackground(summary)
 	input.Messages = append(slices.Clone(background), question...)
+	tokens, count := budget.inputTokens(input.Messages), len(input.Messages)
+	body, _ := marshalJSON(input)
+	bytes := len(body)
 	start := len(recent)
 	for i := start - 1; i >= 0; i-- {
-		messages := slices.Clone(background)
-		for _, turn := range recent[i:] {
-			messages = append(messages, turn.messages...)
+		for _, message := range recent[i].messages {
+			tokens += budget.messageTokens(message)
+			encoded, _ := marshalJSON(message)
+			bytes += len(encoded) + 1
+			count++
 		}
-		candidate := input
-		candidate.Messages = append(messages, question...)
-		if !budget.fits(candidate) || budget.inputTokens(candidate.Messages) > tokenLimit {
+		if tokens > tokenLimit || bytes > internalContextBodyLimit || count+1 > maxModelMessages {
 			break
 		}
-		input, start = candidate, i
+		start = i
 	}
-	return input.Messages, start
+	messages := slices.Clone(background)
+	for _, turn := range recent[start:] {
+		messages = append(messages, turn.messages...)
+	}
+	return append(messages, question...), start
 }
 
 type turnSummarizer struct {
@@ -240,12 +248,18 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	}
 	input.Messages = []message{question}
 	summaryStatus := "unchanged"
+	compressionBefore, attachmentTokens, webTokens, historyTokens := 0, 0, 0, 0
+	baseTokens := budget.inputTokens(nil)
 	defer func() {
 		trace := object{"contextWindow": budget.ContextWindow, "inputLimit": budget.inputLimit(),
 			"outputReserve": budget.OutputReserve, "inputTokensEstimate": budget.inputTokens(input.Messages),
 			"messageCount": len(input.Messages) + 1, "tokenizer": budget.Tokenizer, "upstreamModel": budget.UpstreamModel,
 			"minimumInputTokens": budget.MinimumInput, "minimumInputScope": budget.MinimumInputScope,
-			"summaryStatus": summaryStatus}
+			"summaryStatus": summaryStatus, "baseTokens": baseTokens, "historyTokens": historyTokens,
+			"attachmentTokens": attachmentTokens, "webTokens": webTokens}
+		if compressionBefore > 0 {
+			trace["compressionBeforeTokens"] = compressionBefore
+		}
 		if summary.MessageID != "" {
 			trace["summaryThroughMessageId"], trace["summaryThroughPosition"] = summary.MessageID, summary.Through
 		}
@@ -262,6 +276,16 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 		return input, err
 	}
 	current := input.Messages
+	for _, m := range current[:len(current)-1] {
+		switch {
+		case strings.HasPrefix(m.Content, webContextPrefix):
+			webTokens += budget.messageTokens(m)
+		case strings.HasPrefix(m.Content, attachmentContextPrefix):
+			attachmentTokens += budget.messageTokens(m)
+		default:
+			baseTokens += budget.messageTokens(m)
+		}
+	}
 	recent, err := readHistoryTurns(ctx, db, t.conversationID, summary.Through, position, maxModelMessages/2+1, true)
 	if err != nil {
 		return input, err
@@ -271,6 +295,28 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	input.Messages, start = selectRecent(budget, input, summary, recent, current, budget.inputLimit())
 	needsSummary := len(recent) == maxModelMessages/2+1 || start > 0
 	if needsSummary || !budget.fits(input) {
+		compressionBefore = budget.inputTokens(append(summaryBackground(summary), current...))
+		for _, turn := range recent {
+			for _, m := range turn.messages {
+				compressionBefore += budget.messageTokens(m)
+			}
+		}
+		stage := executionStep{key: "compression", kind: "compression"}
+		if err := recordStep(ctx, db, t, stage, "running", "", ""); err != nil {
+			return input, err
+		}
+		finishCompression := func() {
+			status, code := "completed", ""
+			if summaryStatus == "fallback" {
+				status, code = "failed", "CONTEXT_SUMMARY_FALLBACK"
+			}
+			err := recordStep(ctx, db, t, stage, status, "", code,
+				object{"beforeTokens": compressionBefore, "afterTokens": budget.inputTokens(input.Messages)})
+			if resultErr == nil && err != nil {
+				resultErr = err
+			}
+		}
+		defer finishCompression()
 		compactCtx, cancel := context.WithTimeout(ctx, min(time.Minute, client.timeout/2))
 		defer cancel()
 		summarizer := turnSummarizer{db, client, t, input.contextInput, budget}
@@ -312,6 +358,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 		}
 		input.Messages, _ = selectRecent(budget, input, summary, recent, current, budget.inputLimit())
 	}
+	historyTokens = budget.inputTokens(input.Messages) - budget.inputTokens(current)
 	if !budget.fits(input) {
 		return input, summaryTooLarge
 	}

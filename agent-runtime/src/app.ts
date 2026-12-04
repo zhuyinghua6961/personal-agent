@@ -107,6 +107,8 @@ export function createRuntimeApp(options: RuntimeOptions) {
     },
   })(c, next);
 
+  const longContextLimit = bodyLimit({ maxSize: 16 * 1024 * 1024,
+    onError: (c) => errorResponse('PAYLOAD_TOO_LARGE', c.get('requestId')) });
   const builtinImageLimit = bodyLimit({ maxSize: maxOCRImage * 4 / 3 + 1024,
     onError: (c) => errorResponse('PAYLOAD_TOO_LARGE', c.get('requestId')) });
   const asrLimit = bodyLimit({ maxSize: maxASRAudio,
@@ -141,7 +143,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
     }
   });
 
-  internal.post('/llm/summary', limit, async (c) => {
+  internal.post('/llm/summary', longContextLimit, async (c) => {
     const id = c.get('requestId');
     const input = summaryRequest.safeParse(await c.req.json().catch(() => undefined));
     if (!input.success) return errorResponse('INVALID_REQUEST', id);
@@ -241,7 +243,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
     });
   }
 
-  internal.post('/llm/stream', limit, async (c) => {
+  internal.post('/llm/stream', longContextLimit, async (c) => {
     const requestId = c.get('requestId');
     const contentType = c.req.header('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
     if (contentType !== 'application/json') return errorResponse('INVALID_REQUEST', requestId);

@@ -98,12 +98,13 @@ export function compileModelCatalog(input: unknown, policy: OutboundPolicy): Mod
         const webTools = model.webTools === true && provider.webTools === (responses ? 'openai' : 'deepseek');
         const reasoning = identifyReasoning(provider, model.upstreamModel, model.reasoning);
         const { efforts, modes } = reasoning;
-        const summary = { id, name: model.name, providerId: provider.id, providerName: provider.name, ...(webTools ? { webTools, ...(responses ? { webToolsProtocol: 'openai' as const } : {}) } : {}),
+        const budget = modelBudget(model, provider);
+        const { contextWindow, outputReserve, tokenizer } = budget;
+        const summary = { contextWindow, outputReserve, tokenizer, id, name: model.name, providerId: provider.id, providerName: provider.name, ...(webTools ? { webTools, ...(responses ? { webToolsProtocol: 'openai' as const } : {}) } : {}),
           ...(model.chatEnabled === false ? { chatEnabled: false } : {}),
           ...(model.ocrPriority ? { ocrPriority: model.ocrPriority } : {}),
           ...(model.intentPriority ? { intentPriority: model.intentPriority } : {}),
           ...(efforts.length || modes?.length ? { thinking: { efforts, modes } } : {}) };
-        const budget = modelBudget(model, provider);
         if (responses && budget.outputReserve < responsesMinimumOutput) {
           throw new Error('Responses models require at least 16 output tokens.');
         }

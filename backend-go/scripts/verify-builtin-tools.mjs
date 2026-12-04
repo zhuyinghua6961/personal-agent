@@ -135,7 +135,8 @@ try {
   assert.ok(trace.steps.filter(({ providerId }) => providerId === 'builtin-deepseek')
     .every(({ durationMs }) => Number.isInteger(durationMs)));
   await chat.goto(user + '/?conversation=' + turn.id + '&attachment=' + file.id);
-  await chat.getByRole('link', { name: '链接读取来源', exact: true }).waitFor();
+  await chat.getByText('执行过程', { exact: true }).click();
+  await chat.getByRole('link', { name: '链接读取来源', exact: true }).first().waitFor();
   await admin.getByRole('link', { name: '对话轨迹', exact: true }).click();
   const traceRow = admin.getByRole('row').filter({ hasText: 'Read scan and fetch https://example.com/read' }).first();
   await traceRow.getByRole('link', { name: '查看轨迹' }).click();

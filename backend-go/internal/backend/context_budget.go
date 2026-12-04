@@ -5,7 +5,7 @@ import (
 	"github.com/tiktoken-go/tokenizer"
 )
 
-const maxModelMessages = 50
+const maxModelMessages = 4096
 
 type modelBudget struct {
 	ContextWindow     int                    `json:"contextWindow"`
@@ -58,17 +58,19 @@ func (b modelBudget) inputTokens(messages []message) int {
 	// Count each message's framing and the reply primer in addition to content.
 	tokens := 3 + 4 + b.count(b.SystemPrompt)
 	for _, m := range messages {
-		tokens += 4 + b.count(m.Content)
+		tokens += b.messageTokens(m)
 	}
 	return tokens
 }
+
+func (b modelBudget) messageTokens(m message) int { return 4 + b.count(m.Content) }
 
 func (b modelBudget) fits(input chatInput) bool {
 	if len(input.Messages)+1 > maxModelMessages || b.inputTokens(input.Messages) > b.inputLimit() {
 		return false
 	}
 	body, _ := marshalJSON(input)
-	return len(body) <= runtimeBodyLimit
+	return len(body) <= internalContextBodyLimit
 }
 
 func (b modelBudget) minimumMet(messages []message) bool {
@@ -100,7 +102,7 @@ func (b modelBudget) summaryFits(input summaryInput) bool {
 		return false
 	}
 	body, _ := marshalJSON(input)
-	return len(body) <= runtimeBodyLimit
+	return len(body) <= internalContextBodyLimit
 }
 
 func summaryBackground(summary conversationSummary) []message {

@@ -143,7 +143,7 @@ try {
     }
     assert.equal(await mobile.getByRole('link', { name: '扫描件验收.pdf' }).count(), 1);
     await answerNode.getByText('执行过程', { exact: true }).click();
-    assert.equal(await answerNode.getByText(/OCR · 已完成/).count(), 1);
+    assert.equal(await answerNode.locator('.turn-stage').filter({ hasText: 'OCR' }).getByText('已完成', { exact: true }).count(), 1);
     const desktopSnapshot = await detail(writer, turn.id);
     const phoneSnapshot = await detail(phone, turn.id);
     assert.deepEqual(phoneSnapshot.messages, desktopSnapshot.messages);
@@ -155,7 +155,10 @@ try {
     const trace = await json(owner, traces + '/' + turn.turnId);
     assert.equal(trace.query, query.content);
     assert.equal(trace.answer, answer.content);
-    assert.deepEqual(trace.steps, answer.steps);
+    assert.deepEqual(trace.steps.map(({ id, kind, status }) => ({ id, kind, status })),
+      answer.steps.map(({ id, kind, status }) => ({ id, kind, status })));
+    assert.ok(trace.steps.some(({ kind, summary }) => kind === 'harness' && summary));
+    assert.ok(answer.steps.every((step) => !step.modelId && (step.kind === 'reasoning' || !step.summary)));
     await api(operator, user, traces + '/' + turn.turnId, { status: 403 });
     await json(owner, '/v1/admin/audit-events?action=conversation_trace.read&targetId=' + turn.turnId).then(({ items }) => assert.equal(items.length, 1));
 

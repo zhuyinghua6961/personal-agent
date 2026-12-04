@@ -4,7 +4,7 @@ import type { Api } from './conversations';
 import { useSpeechInput } from './useSpeechInput';
 import type { useDraftAttachments } from './useDraftAttachments';
 
-export function Composer({ composer, prompt, onPromptChange, sending, canSend, onSubmit, drafts, api, onTranscript, children }: {
+export function Composer({ composer, prompt, onPromptChange, sending, canSend, onSubmit, drafts, api, onTranscript, usage, children }: {
   composer: RefObject<HTMLTextAreaElement | null>;
   prompt: string;
   onPromptChange: (prompt: string) => void;
@@ -14,6 +14,7 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
   drafts: ReturnType<typeof useDraftAttachments>;
   api: Api;
   onTranscript: (text: string) => void;
+  usage: ReactNode;
   children: ReactNode;
 }) {
   const picker = useRef<HTMLInputElement>(null);
@@ -104,6 +105,7 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
             <button className="primary send" disabled={!canSend || busy} aria-label="发送"><Send size={16} aria-hidden="true" /><span>{sending ? '正在发送…' : '发送'}</span></button>
           </div>
         </div>
+        <div className="composer-usage">{usage}</div>
       </form>
     </div>
   );

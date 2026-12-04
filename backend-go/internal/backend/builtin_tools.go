@@ -50,15 +50,17 @@ type builtinPage struct {
 }
 
 type builtinSource struct {
-	URL   string `json:"url"`
-	Title string `json:"title"`
-	Text  string `json:"text"`
+	URL     string `json:"url"`
+	Title   string `json:"title"`
+	Text    string `json:"text"`
+	Clipped bool   `json:"sourceClipped,omitempty"`
 }
 
 type builtinResult struct {
-	ErrorCode string
-	Pages     []builtinPage
-	Sources   []builtinSource
+	ReturnedCount *int
+	ErrorCode     string
+	Pages         []builtinPage
+	Sources       []builtinSource
 }
 
 func (c *runtimeClient) builtinTool(ctx context.Context, id string, kind builtinKind, input any) builtinResult {

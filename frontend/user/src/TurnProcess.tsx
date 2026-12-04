@@ -1,18 +1,24 @@
+import { useEffect, useState } from 'react';
+import { AlignLeft, BookOpen, Brain, ChevronDown, Clock3, FileScan, ListTree, Search } from 'lucide-react';
 import type { Message, TurnStep } from './conversations';
+import { safeExternalLink } from './links';
 
-const labels: Record<string, [string, string]> = {
-  retry: ['准备回答', '重试'],
-  queue: ['排队中', '排队'],
-  harness: ['准备回答', '本轮编排'],
-  intent: ['识别意图', '意图识别'],
-  ocr: ['正在识别图片／文档', 'OCR'],
-  document: ['正在识别图片／文档', '文档解析'],
-  web_search: ['正在搜索网页', '网页搜索'],
-  web_fetch: ['正在读取网页', '网页读取'],
-  reasoning: ['思考中', '公开推理状态'],
-  model: ['准备回答', '问答模型'],
-  fallback: ['正在切换备用模型', '切换备用模型'],
-};
+const styles = {
+  retry: ['重试', '正在重试…', Clock3],
+  queue: ['排队', '排队中…', Clock3],
+  harness: ['准备资料', '正在准备资料…', ListTree],
+  intent: ['识别请求', '正在识别请求…', ListTree],
+  ocr: ['OCR', '正在识别图片或文档…', FileScan],
+  document: ['读取附件', '正在读取附件…', FileScan],
+  web_search: ['搜索网页', '正在搜索网页…', Search],
+  web_fetch: ['读取网页', '正在读取网页…', BookOpen],
+  web_evidence: ['采用网页资料', '正在整理网页资料…', BookOpen],
+  compression: ['压缩对话历史', '正在压缩对话历史…', AlignLeft],
+  reasoning: ['思考', '思考中…', Brain],
+  model: ['启动回答模型', '等待模型响应…', Brain],
+  answer: ['撰写回答', '正在回答', AlignLeft],
+  fallback: ['切换备用模型', '正在切换备用模型…', ListTree],
+} as const;
 
 export function builtinFailure(code: string) {
   const messages: Record<string, string> = {
@@ -24,45 +30,85 @@ export function builtinFailure(code: string) {
     BUILTIN_TIMEOUT: 'DeepSeek 调用超时',
     BUILTIN_URL_INVALID: '请输入公开可访问的 HTTP(S) 链接',
     BUILTIN_FETCH_FAILED: 'DeepSeek 无法读取该网页',
-    BUILTIN_EMPTY_PAGE: '网页没有可读取的正文',
+    BUILTIN_EMPTY_PAGE: '网页仅返回标题，正文不可用',
     BUILTIN_CONTEXT_LIMIT: '当前模型没有足够的上下文空间接收网页资料',
     OCR_OUTPUT_TRUNCATED: '识别结果不完整，已保留可用文字',
   };
   return messages[code] ?? 'DeepSeek 服务暂时不可用';
 }
 
-function stepLabel(step: TurnStep) {
-  return labels[step.kind]?.[1] ?? step.kind;
+const number = new Intl.NumberFormat('zh-CN');
+const seconds = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
+const duration = (ms: number) => ms < 1000 ? number.format(Math.max(0, ms)) + ' 毫秒' : seconds.format(ms / 1000) + ' 秒';
+const stepStyle = (step: TurnStep) => styles[step.kind as keyof typeof styles] ?? ['处理请求', '正在处理…', ListTree] as const;
+
+function Step({ step, now }: { step: TurnStep; now: number }) {
+  const [label, , Icon] = stepStyle(step);
+  const { status, activity, errorCode } = step;
+  const state = errorCode === 'TURN_CANCELLED' ? '已取消' : status === 'running' ? '进行中' : status === 'completed' ? '已完成' : '失败';
+  const elapsed = step.durationMs ?? (status === 'running' ? Math.max(0, now - Date.parse(step.startedAt)) : undefined);
+  const count = step.kind === 'web_search' && activity?.returnedCount != null ? '返回 ' + number.format(activity.returnedCount) + ' 条'
+    : step.kind === 'web_fetch' && activity?.result === 'ok' ? '已读取正文'
+    : activity?.usedCount != null ? number.format(activity.usedCount) + ' 条提交给回答模型' : '';
+  const failure = errorCode?.startsWith('BUILTIN_') || errorCode === 'OCR_OUTPUT_TRUNCATED' ? builtinFailure(errorCode)
+    : errorCode === 'CONTEXT_SUMMARY_FALLBACK' ? '压缩未完成，继续使用可用的摘要和近期轮次' : '';
+  return <li className="turn-stage" data-state={state}>
+    <span className="turn-stage-icon"><Icon size={15} aria-hidden="true" /></span>
+    <div className="turn-stage-content">
+      <div className="turn-stage-line"><strong>{label}</strong><span>{state}</span>{count && <span>{count}</span>}
+        {elapsed != null && <span className="turn-time">{duration(elapsed)}</span>}
+      </div>
+      {failure && <p>{failure}</p>}
+      {step.kind === 'reasoning' && step.summary && <p>{step.summary}</p>}
+      {activity?.beforeTokens != null && activity.afterTokens != null &&
+        <p>估算从 {number.format(activity.beforeTokens)} 降至 {number.format(activity.afterTokens)} token</p>}
+      {!!activity?.sources?.length && <ul className="turn-sources" aria-label="网页资料">
+        {activity.sources.map((source) => {
+          const href = safeExternalLink(source.url);
+          return <li key={source.url}>
+            {href ? <a href={href} target="_blank" rel="noopener noreferrer">{source.title || source.url}</a> : <span>{source.title}</span>}
+            {source.kind && <small>{source.kind === 'page_body' ? '页面正文' : '搜索摘要'}{source.clipped && '，已截取'}</small>}
+          </li>;
+        })}
+      </ul>}
+    </div>
+  </li>;
 }
 
 export function TurnProcess({ message }: { message: Message }) {
-  const { status, content, steps = [] } = message;
+  const { status, steps = [], error, web } = message;
   const active = status === 'queued' || status === 'generating';
-  const latest = steps.at(-1);
-  const ocrWarning = steps.find(({ stepKey, kind, providerId, status, errorCode }) => kind === 'ocr' &&
-    providerId === 'builtin-deepseek' && status === 'failed' && (errorCode?.startsWith('BUILTIN_') || errorCode === 'OCR_OUTPUT_TRUNCATED') &&
-    !steps.some((attempt) => stepKey && attempt.stepKey === stepKey + ':retry' && attempt.status === 'completed'));
+  const [now, tick] = useState(Date.now);
+  useEffect(() => {
+    if (!active) return;
+    tick(Date.now());
+    const timer = setInterval(() => tick(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [active]);
   const running = [...steps].reverse().find((step) => step.status === 'running');
-  const stage = status === 'queued' ? '排队中' : content ? '正在回答'
-    : latest?.kind === 'fallback' ? labels.fallback[0]
-    : latest?.status === 'failed' && (latest.kind === 'ocr' || latest.kind === 'intent') ? stepLabel(latest) + '失败'
-    : (running && labels[running.kind]?.[0]) || '准备回答';
+  const state = status === 'queued' ? '排队中…' : status === 'completed' ? '已完成'
+    : error?.code === 'TURN_CANCELLED' ? '已取消' : status === 'failed' ? '生成失败'
+    : message.content ? '正在回答' : running ? stepStyle(running)[1] : '准备回答…';
+  const start = Date.parse(steps[0]?.startedAt ?? message.queuedAt ?? '');
+  const finish = active ? now : Math.max(...steps.map(({ finishedAt }) => finishedAt ? Date.parse(finishedAt) : 0));
+  const elapsed = Number.isFinite(start) && Number.isFinite(finish) ? duration(Math.round(Math.max(0, finish - start))) : '';
+  const legacySources = !steps.some(({ kind }) => kind === 'web_evidence') ? web?.sources : undefined;
 
-  return <div className="turn-process">
-    {active && <div role="status" className="message-status" data-status={status}>{stage}</div>}
-    {status === 'completed' && <div className="message-status" data-status={status}>已完成</div>}
-    {status === 'failed' && <div className="message-status" data-status={status}>生成失败</div>}
-    {ocrWarning?.errorCode && <p className="message-status">OCR · {builtinFailure(ocrWarning.errorCode)}</p>}
-    {(!active || steps.length > 0) && <details>
-      <summary>执行过程</summary>
-      {steps.length ? <ol>{steps.map((step) => <li key={step.id}>
-        {stepLabel(step)}{' · '}{step.status === 'running' ? '进行中' : step.status === 'completed' ? '已完成' : '失败'}
-        {step.modelId && ' · ' + step.modelId}
-        {step.providerId === 'builtin-deepseek' && ' · DeepSeek 官方'}
-        {step.durationMs != null && ' · ' + step.durationMs + ' ms'}
-        {step.summary && ' · ' + step.summary}
-        {step.errorCode && ' · ' + step.errorCode}
-      </li>)}</ol> : <p>暂无执行记录</p>}
-    </details>}
-  </div>;
+  return <details className="turn-process" data-state={status}>
+    <summary>
+      <ListTree size={16} aria-hidden="true" /><span>执行过程</span>
+      <span className="turn-overview" role="status">{state}</span>
+      {elapsed && <span className="turn-time">{elapsed}</span>}
+      <ChevronDown className="disclosure-chevron" size={15} aria-hidden="true" />
+    </summary>
+    {steps.length ? <ol className="turn-timeline" role="list">{steps.map((step) => <Step key={step.id} step={step} now={now} />)}</ol> :
+      <p className="turn-empty">{active ? '开始处理后将在这里显示步骤。' : '暂无执行记录'}</p>}
+    {web?.errorCode && <p className="turn-empty">{builtinFailure(web.errorCode)}</p>}
+    {!!legacySources?.length && <ul className="turn-sources turn-legacy-sources" aria-label="来源">
+      {legacySources.map(({ url, title }) => {
+        const href = safeExternalLink(url);
+        return href && <li key={href}><a href={href} target="_blank" rel="noopener noreferrer">{title || url}</a></li>;
+      })}
+    </ul>}
+  </details>;
 }

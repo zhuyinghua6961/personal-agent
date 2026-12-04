@@ -1,0 +1,46 @@
+# 执行过程、网页证据和上下文验证
+
+## 路由与输入上限
+
+2026 年 12 月 4 日，使用生产凭证解析器为两条路由发出合成流式请求，预留输出均为 2,048 token。校验文本要求准确返回上下文首尾两个代号。
+
+| 路由 | 应用窗口 | 默认有效输入 | 近上限实际输入 | 首字 | 端到端 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Lucoo `deepseek-v4.1-flash` | 1,000,000 | 997,952 | 997,890 | 25.35 秒 | 25.35 秒 |
+| DeepSeek 官方 `deepseek-v4-flash` | 1,000,000 | 997,952 | 997,865 | 8.49 秒 | 8.71 秒 |
+
+两条路由均找回首尾代号。补充探测在略高的输入量也成功，表中的 1,000,000 是应用支持的窗口。默认匹配实际供应商地址和模型名。目录中显式配置的窗口、预留输出及分词方式优先。其他路由沿用各自目录配置及项目原有默认值。DeepSeek 路由使用 `o200k_base` 作输入估算，界面单独标记上游返回的真实用量。 [供应商规格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) · [请求结果](evidence/context-route-probes.jsonl)
+
+Go Worker、Runtime 和内网 Nginx 的长请求采用 16 MiB 上限。Runtime 最多接收 4,095 条对话消息，系统消息另计。公网用户消息继续走独立请求限额。
+
+## 压缩评测
+
+同一条 Lucoo 路由、同一问答提示词及固定网页出处，两种合成历史长度各跑三个检查点，每次检查七项。长组完整历史的末次请求约 6,500 输入 token。压缩组每次把离开近期窗口的片段合并进上次成功的摘要。每题的支持证据、模型原始答案、token、回退原因和首字时间见报告。 [完整报告](evidence/context-compression-lucoo.json)
+
+| 方法 | 正确 | 压缩失败 | 回答输入 token 合计 | 成功压缩输入 token 合计 | 首字中位数 | 端到端中位数 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 完整历史 | 42/42 | 0 | 17,790 | 0 | 5.35 秒 | 6.32 秒 |
+| 仅近期轮次 | 6/42 | 0 | 1,044 | 0 | 3.72 秒 | 4.60 秒 |
+| 现有滚动摘要 | 28/42 | 3 | 2,354 | 6,779 | 30.23 秒 | 30.43 秒 |
+| 候选提示词滚动摘要 | 24/42 | 3 | 2,159 | 3,231 | 33.55 秒 | 33.93 秒 |
+
+压缩组首字时间包含同步压缩。候选短组复用已完成摘要时答对 7/7，首字 4.03 秒。长组候选没有生成可复用的摘要，回退到近期轮次。当前交付保留现有压缩提示词和同步回退，更多历史只有在达到实际预算时才进入压缩。实验累计消耗仅统计供应商有记录且通过解析的摘要。后续复用的两次请求单独保留在报告中。
+
+## 按需重跑
+
+通过环境变量或既有凭证解析器配置授权路由。下面的命令从仓库根目录运行。
+
+```sh
+node backend-go/scripts/probe-context-route.mjs
+node backend-go/scripts/eval-context-compression.mjs
+```
+
+路由探测使用 `CONTEXT_PROBE_URL`、`CONTEXT_PROBE_KEY` 和 `CONTEXT_PROBE_MODEL`。可设置 `CONTEXT_PROBE_WORDS`、`CONTEXT_PROBE_PARAMETERS` 和 `CONTEXT_PROBE_RESERVE`。压缩评测使用 `CONTEXT_EVAL_URL`、`CONTEXT_EVAL_KEY` 和 `CONTEXT_EVAL_MODEL`，可用 `CONTEXT_EVAL_PARAMETERS` 固定供应商参数，用 `CONTEXT_EVAL_REPORT` 指定报告路径。实测 Lucoo 使用 `{"reasoning_effort":"low"}`。官方直连窗口探测使用 `{"thinking":{"type":"disabled"}}`。
+
+真实 Worker 验收需要可用的独立测试数据库与加载本分支提示词的测试 Runtime。设置 `TEST_DATABASE_URL`、`LLM_RUNTIME_URL`、`RUNTIME_SERVICE_TOKEN`、`VERIFY_LIVE_CONFIG_VERSION`、`VERIFY_LIVE_MODEL` 后执行：
+
+```sh
+(cd backend-go && VERIFY_LIVE_CONTEXT=1 go test -count=1 -run '^TestLiveExecutionContext$' -v ./internal/backend)
+```
+
+已有部署需要发布新版 `intent.txt` 来启用宽泛查询的搜索后读取路径。 [提示词发布](../deploy/docker/README.md#提示词热发布)

@@ -271,9 +271,10 @@ func TestTurnLeaseRecoveryAndPinnedGeneration(t *testing.T) {
 		t.Fatalf("generation: %q %q %v", status, content, err)
 	}
 	events, err := service.eventPage(ctx, "test-account", 0)
-	if err != nil || len(events) != 12 || events[4].name != "turn.failed" || !strings.Contains(string(events[4].data), "GENERATION_INTERRUPTED") ||
+	if err != nil || len(events) != 15 || events[4].name != "turn.failed" || !strings.Contains(string(events[4].data), "GENERATION_INTERRUPTED") ||
 		events[7].name != "turn.step" || events[8].name != "turn.step" || events[9].name != "turn.step" ||
-		events[10].name != "message.delta" || events[11].name != "turn.completed" {
+		events[10].name != "turn.context" || events[11].name != "turn.step" || events[12].name != "turn.step" ||
+		events[13].name != "message.delta" || events[14].name != "turn.completed" {
 		t.Fatalf("generation events: %v %v", events, err)
 	}
 }

@@ -97,15 +97,32 @@ func lockGenerating(ctx context.Context, tx pgx.Tx, t *turn) (bool, error) {
 	return err == nil, err
 }
 
-func appendDelta(ctx context.Context, db *pgxpool.Pool, t *turn, delta string) (bool, error) {
+func appendDelta(ctx context.Context, db *pgxpool.Pool, t *turn, delta string, first bool) (bool, error) {
 	return transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (bool, error) {
 		active, err := lockGenerating(ctx, tx, t)
 		if err != nil || !active {
 			return false, err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE conversation_turn_steps SET status='completed',finished_at=clock_timestamp()
-            WHERE turn_id=$1 AND step_key='reasoning' AND status='running'`, t.TurnID); err != nil {
-			return false, err
+		if first {
+			var reasoningSummary *string
+			err = tx.QueryRow(ctx, `SELECT summary FROM conversation_turn_steps WHERE turn_id=$1 AND step_key='reasoning' AND status='running'`, t.TurnID).Scan(&reasoningSummary)
+			if err == nil {
+				summary := ""
+				if reasoningSummary != nil {
+					summary = *reasoningSummary
+				}
+				if err := writeStep(ctx, tx, t, executionStep{key: "reasoning", kind: "reasoning"}, "completed", summary, ""); err != nil {
+					return false, err
+				}
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return false, err
+			}
+			if err := writeStep(ctx, tx, t, executionStep{key: "model", kind: "model"}, "completed", "", ""); err != nil {
+				return false, err
+			}
+			if err := writeStep(ctx, tx, t, executionStep{key: "answer", kind: "answer"}, "running", "", ""); err != nil {
+				return false, err
+			}
 		}
 		if _, err := tx.Exec(ctx, "UPDATE conversation_messages SET content=content||$2 WHERE id=$1", t.AssistantID, delta); err != nil {
 			return false, err
@@ -136,7 +153,7 @@ func finishLocked(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) er
 	payload := t.event()
 	payload["updatedAt"] = at
 	var steps json.RawMessage
-	if err := tx.QueryRow(ctx, `SELECT `+turnStepsJSON+` FROM conversation_turns t WHERE t.id=$1`, t.TurnID).Scan(&steps); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT `+publicTurnStepsJSON+` FROM conversation_turns t WHERE t.id=$1`, t.TurnID).Scan(&steps); err != nil {
 		return err
 	}
 	payload["steps"] = steps
@@ -169,7 +186,7 @@ func readDeltas(body io.Reader, yield func(string) error) error {
 	return readTurnStream(body, yield, nil, nil)
 }
 
-func readTurnStream(body io.Reader, yield func(string) error, web, reasoning func(object) error) error {
+func readTurnStream(body io.Reader, yield func(string) error, web, reasoning func(object) error, done ...func(object) error) error {
 	const maxFrame = 1 << 20
 	scanner := bufio.NewScanner(body)
 	scanner.Split(scanSSELine)
@@ -201,15 +218,21 @@ func readTurnStream(body io.Reader, yield func(string) error, web, reasoning fun
 			if !json.Valid(raw) {
 				return upstreamError
 			}
-			if event == "done" {
-				return nil
-			}
 			var payload object
 			if json.Unmarshal(raw, &payload) != nil || payload == nil {
 				return upstreamError
 			}
+			if event == "done" {
+				if len(done) > 0 {
+					return done[0](payload)
+				}
+				return nil
+			}
 			if event == "error" && payload["code"] == "UPSTREAM_TIMEOUT" {
 				return upstreamTimeout
+			}
+			if event == "error" && payload["code"] == "CONTEXT_LIMIT" {
+				return contextTooLarge
 			}
 			if event == "error" && payload["code"] == "INPUT_TOO_SHORT" {
 				return inputTooShort
@@ -261,8 +284,13 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 			if err == nil {
 				body, err = client.stream(ctx, t.requestID, input)
 			}
-			if err == nil {
+			if body != nil {
 				defer body.Close()
+			}
+			if err == nil {
+				err = markSubmitted(ctx, db, t, input.webReferences)
+			}
+			if err == nil {
 				err = readTurnStream(body, func(text string) error {
 					if text == "" {
 						return nil
@@ -279,6 +307,8 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 						summary = ""
 					}
 					return recordStep(ctx, db, t, executionStep{"reasoning", "reasoning", provider, t.modelID}, "running", summary, "")
+				}, func(frame object) error {
+					return saveProviderUsage(ctx, db, t, frame)
 				})
 			}
 		}
@@ -292,6 +322,7 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 	defer func() { cancel(); <-ended }()
 
 	var pending strings.Builder
+	first := true
 	var timer *time.Timer
 	defer func() {
 		if timer != nil {
@@ -309,7 +340,10 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 		}
 		writeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer stop()
-		ok, err := appendDelta(writeCtx, db, t, pending.String())
+		ok, err := appendDelta(writeCtx, db, t, pending.String(), first)
+		if ok && err == nil {
+			first = false
+		}
 		pending.Reset()
 		return ok, err
 	}
