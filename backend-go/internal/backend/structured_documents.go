@@ -432,16 +432,17 @@ func slideChartData(chart officeNode, workbook map[string]map[string]string) ([]
 	var rows []string
 	complete := true
 	chart.walk("ser", func(series officeNode) {
-		categories := chartPoints(series.child("cat"), workbook)
+		categories, categoriesComplete := chartPoints(series.child("cat"), workbook)
 		if len(categories) == 0 {
-			categories = chartPoints(series.child("xVal"), workbook)
+			categories, categoriesComplete = chartPoints(series.child("xVal"), workbook)
 		}
+		complete = complete && categoriesComplete
 		labels := make(map[string]string, len(categories))
 		for _, point := range categories {
 			labels[point.index] = point.value
 		}
 		name := series.child("tx").texts("v", " ")
-		if points := chartPoints(series.child("tx"), workbook); len(points) == 1 {
+		if points, _ := chartPoints(series.child("tx"), workbook); len(points) == 1 {
 			name = points[0].value
 		}
 		if name == "" {
@@ -453,7 +454,8 @@ func slideChartData(chart officeNode, workbook map[string]map[string]string) ([]
 			if raw.XMLName.Local == "" {
 				continue
 			}
-			values := chartPoints(raw, workbook)
+			values, valuesComplete := chartPoints(raw, workbook)
+			complete = complete && valuesComplete && len(values) == len(categories)
 			hasSeries = hasSeries || len(values) > 0
 			seriesName := name
 			if tag == "bubbleSize" {
@@ -481,24 +483,39 @@ type chartPoint struct{ index, value string }
 
 var chartCellRange = regexp.MustCompile(`^([A-Z]{1,3})([1-9][0-9]{0,6})(?::([A-Z]{1,3})([1-9][0-9]{0,6}))?$`)
 
-func chartPoints(n officeNode, workbook map[string]map[string]string) []chartPoint {
+func chartPoints(n officeNode, workbook map[string]map[string]string) ([]chartPoint, bool) {
 	if formula := n.texts("f", ""); formula != "" && workbook != nil {
 		sheet, span, ok := strings.Cut(formula, "!")
 		sheet = strings.ReplaceAll(strings.Trim(sheet, "'"), "''", "'")
 		addresses := chartCellRange.FindStringSubmatch(strings.ReplaceAll(span, "$", ""))
 		if ok && addresses != nil {
 			if points := workbookChartPoints(workbook[sheet], addresses); points != nil {
-				return points
+				return points, true
 			}
 		}
 	}
 	var points []chartPoint
+	expected := -1
+	n.walk("ptCount", func(p officeNode) {
+		count, err := strconv.Atoi(p.attr("val"))
+		if err == nil && count >= 0 {
+			expected = count
+		}
+	})
 	n.walk("pt", func(p officeNode) {
 		if v := p.child("v"); v.XMLName.Local != "" && len(points) < 2000 {
 			points = append(points, chartPoint{p.attr("idx"), v.Text})
 		}
 	})
-	return points
+	indices := make(map[int]bool, len(points))
+	for _, point := range points {
+		index, err := strconv.Atoi(point.index)
+		if err != nil || index < 0 || index >= len(points) || indices[index] || strings.TrimSpace(point.value) == "" {
+			return points, false
+		}
+		indices[index] = true
+	}
+	return points, len(points) > 0 && (expected < 0 || expected == len(points))
 }
 
 func workbookChartPoints(values map[string]string, addresses []string) []chartPoint {

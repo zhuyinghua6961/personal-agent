@@ -153,7 +153,10 @@ export function DocumentPreview({ api, path, name, document, targetedSource, tar
           {!!segment.location?.heading?.length && <p className="document-heading-path">{segment.location.heading.join(' › ')}</p>}
           {segment.location?.cells?.length ? <table className="document-cells" aria-label={label}>
             <thead><tr><th scope="col">{segment.location.sheet ? '单元格' : '列'}</th><th scope="col">文件内容</th></tr></thead>
-            <tbody>{segment.location.cells.map((cell) => {
+            <tbody>{(segment.location.sheet && targetedCell && source === segment.sourceId &&
+              !segment.location.cells.some((cell) => cell.address === targetedCell)
+              ? [...segment.location.cells, { address: targetedCell, column: targetedCell.replace(/[0-9]+$/, ''), value: '', type: 'blank' }]
+              : segment.location.cells).map((cell) => {
               const cellLabel = segment.location?.sheet ? cell.address : cell.column || cell.address;
               const focused = !!source && targetedCell === cell.address;
               return <tr key={cell.address} data-cell={cell.address} data-targeted={focused} tabIndex={-1}>

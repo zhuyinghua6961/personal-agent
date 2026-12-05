@@ -25,7 +25,7 @@ server {
     listen 3001;
     client_max_body_size 0;
     location = /internal/v1/model-config/capabilities { return 204; }
-    location ~ ^/internal/v1/llm/(stream|summary|context|vision)$ { return 204; }
+    location ~ ^/internal/v1/llm/(stream|summary|context|vision|intent)$ { return 204; }
     location ~ ^/internal/v1/builtin-tools/(ocr|search|fetch|asr)$ { return 204; }
     location / { return 404; }
 }
@@ -107,3 +107,10 @@ truncate -s 4210688 "$fixture/vision.bin"
 truncate -s 4210689 "$fixture/vision.bin"
 [ "$(post_status --data-binary "@$fixture/vision.bin" "https://$internal$route")" = 413 ]
 printf '%s\n' 'PASS vision is internal-only and accepts the Runtime image body limit'
+route=/internal/v1/llm/intent
+[ "$(status "$public" POST)" = 404 ]
+truncate -s 1048576 "$fixture/intent.bin"
+[ "$(post_status --data-binary "@$fixture/intent.bin" "https://$internal$route")" = 204 ]
+truncate -s 1048577 "$fixture/intent.bin"
+[ "$(post_status --data-binary "@$fixture/intent.bin" "https://$internal$route")" = 413 ]
+printf '%s\n' 'PASS intent accepts bounded multi-file metadata internally'
