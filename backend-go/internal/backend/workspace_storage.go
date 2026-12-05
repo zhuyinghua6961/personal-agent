@@ -233,6 +233,10 @@ func (s *Service) deleteFile(r *request) error {
 		if err != nil {
 			return zero, err
 		}
+		if _, err := tx.Exec(r.Context(), `UPDATE conversation_turns SET submitted_messages=NULL
+			WHERE conversation_id=$1 AND $2::uuid=ANY(attachment_ids) AND submitted_messages IS NOT NULL`, id, fileID); err != nil {
+			return zero, err
+		}
 		if messageID != nil {
 			if err := appendEvent(r.Context(), tx, r.account.ID, "message.attachment_removed",
 				object{"conversationId": id, "attachmentId": fileID}); err != nil {

@@ -265,7 +265,7 @@ func readTurnStream(body io.Reader, yield func(string) error, web, reasoning fun
 }
 
 func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeClient, storage *objectStorage, t *turn) error {
-	ctx, cancel := context.WithTimeout(shutdown, client.timeout+harnessAllowance+t.attachmentAllowance())
+	ctx, cancel := context.WithTimeout(context.WithValue(shutdown, modelTurnKey{}, t.TurnID), client.timeout+harnessAllowance+t.attachmentAllowance())
 	defer cancel()
 	type result struct {
 		text string
@@ -288,7 +288,7 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 				defer body.Close()
 			}
 			if err == nil {
-				err = markSubmitted(ctx, db, t, input.webSubmissions)
+				err = markSubmitted(ctx, db, t, input)
 			}
 			if err == nil {
 				err = readTurnStream(body, func(text string) error {

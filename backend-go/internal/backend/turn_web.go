@@ -87,27 +87,7 @@ func selectWebContext(budget modelBudget, input *chatInput, background []message
 	candidate := *input
 	candidate.Messages = append(slices.Clone(background), messages...)
 	fit := func(chosen []webSubmission) bool {
-		evidence := make([]webEvidence, 0, len(chosen))
-		for _, submission := range chosen {
-			if len(submission.ranges) == 0 {
-				continue
-			}
-			source := submission.source
-			if source.SnapshotID != "" {
-				source.CitationURL = source.URL + "#snapshot-" + source.SnapshotID
-			}
-			if len(submission.ranges) != 1 || submission.ranges[0] != (snapshotPassage{0, len(source.Text)}) {
-				source.Excerpted = true
-				var passages []string
-				for _, span := range submission.ranges {
-					passages = append(passages, source.Text[span.Start:span.End])
-				}
-				source.Text = strings.Join(passages, "\n\n[…]\n\n")
-			}
-			evidence = append(evidence, source)
-		}
-		data, _ := marshalJSON(evidence)
-		context := webContextPrefix + string(data)
+		context := submittedWebMessage(chosen).Content
 		candidate.Messages[len(background)+last].Content = context
 		if !budget.fits(candidate) {
 			return false
@@ -162,6 +142,30 @@ func selectWebContext(budget modelBudget, input *chatInput, background []message
 		input.Messages = messages
 	}
 	return chosen
+}
+
+func submittedWebMessage(chosen []webSubmission) message {
+	evidence := make([]webEvidence, 0, len(chosen))
+	for _, submission := range chosen {
+		if len(submission.ranges) == 0 {
+			continue
+		}
+		source := submission.source
+		if source.SnapshotID != "" {
+			source.CitationURL = source.URL + "#snapshot-" + source.SnapshotID
+		}
+		if len(submission.ranges) != 1 || submission.ranges[0] != (snapshotPassage{0, len(source.Text)}) {
+			source.Excerpted = true
+			var passages []string
+			for _, span := range submission.ranges {
+				passages = append(passages, source.Text[span.Start:span.End])
+			}
+			source.Text = strings.Join(passages, "\n\n[…]\n\n")
+		}
+		evidence = append(evidence, source)
+	}
+	data, _ := marshalJSON(evidence)
+	return message{"user", webContextPrefix + string(data)}
 }
 
 // Keep original byte offsets so the submitted evidence can be reproduced exactly.

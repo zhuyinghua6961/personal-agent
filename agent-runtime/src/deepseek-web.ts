@@ -4,6 +4,8 @@ import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { z } from 'zod';
 import { apiError, upstreamErrorCode } from './contracts.js';
 import { thinkingParameters } from './thinking.js';
+import { mergeUsage, providerUsage } from './model-usage.js';
+import type { Usage } from './contracts.js';
 import type { ModelStreamOptions } from './provider.js';
 
 const search = 'deepseek_web_search';
@@ -35,7 +37,7 @@ const choiceSchema = z.object({
 const chunkSchema = z.object({
   error: z.unknown().optional(),
   choices: z.array(choiceSchema).default([]),
-  usage: z.object({ prompt_tokens: z.number(), completion_tokens: z.number() }).nullish(),
+  usage: z.unknown().optional(),
 });
 
 export function deepSeekTools(content: string, thinking: boolean, intent?: ModelStreamOptions['intent']) {
@@ -46,7 +48,7 @@ export function deepSeekTools(content: string, thinking: boolean, intent?: Model
 }
 
 export async function openDeepSeekWebStream(options: ModelStreamOptions) {
-  const { model, policy, messages, system, requestId, callerSignal, deadline, onEnd } = options;
+  const { model, policy, messages, system, requestId, callerSignal, deadline, onEnd, measurement } = options;
   const cancel = new AbortController();
   const signal = AbortSignal.any([callerSignal, deadline, cancel.signal]);
   const parameters = thinkingParameters(model, options.thinkingMode, options.thinkingEffort).chat;
@@ -74,18 +76,18 @@ export async function openDeepSeekWebStream(options: ModelStreamOptions) {
   const encoder = new TextEncoder();
   const calls = new Map<string, { id: string; action: string; status: string }>();
   const sources = new Map<string, { url: string; title: string; citations?: { start: number; end: number }[] }>();
-  let usage: { inputTokens: number; outputTokens: number } | null = null;
+  let usage: Usage | null = null;
   let finished = false;
   let answering = false;
   let reportedReasoning: string | undefined;
   let closed = false;
 
-  function end(outcome: Parameters<typeof onEnd>[0]) {
+  async function end(outcome: Parameters<typeof onEnd>[0]) {
     if (closed) return;
     closed = true;
     cancel.abort();
     void reader.cancel().catch(() => {});
-    onEnd(outcome);
+    await onEnd(outcome);
   }
 
   function mergeCall(raw: unknown) {
@@ -120,14 +122,15 @@ export async function openDeepSeekWebStream(options: ModelStreamOptions) {
           signal.throwIfAborted();
           if (done || value.data === '[DONE]') {
             if (!finished) throw new Error('DeepSeek stream closed prematurely.');
+            await end({ status: 'done', usage });
             send('done', { usage });
             controller.close();
-            end({ status: 'done', usage });
             return;
           }
           const chunk = chunkSchema.parse(JSON.parse(value.data));
+          usage = mergeUsage(usage, providerUsage(chunk.usage));
+          if (measurement) measurement.usage = usage;
           if (chunk.error) throw new Error('DeepSeek stream failed.');
-          if (chunk.usage) usage = { inputTokens: chunk.usage.prompt_tokens, outputTokens: chunk.usage.completion_tokens };
           const choice = chunk.choices[0];
           if (!choice) continue;
           const { delta, server_tool_event: event, finish_reason: reason } = choice;
@@ -137,6 +140,7 @@ export async function openDeepSeekWebStream(options: ModelStreamOptions) {
             send('reasoning', reasoning);
           }
           if (delta?.content) {
+            measurement?.firstToken();
             answering = true;
             send('delta', { text: delta.content });
           }
@@ -152,15 +156,15 @@ export async function openDeepSeekWebStream(options: ModelStreamOptions) {
         }
       } catch (error) {
         if (closed) return;
-        if (callerSignal.aborted) end({ status: 'cancelled' });
+        if (callerSignal.aborted) await end({ status: 'cancelled' });
         else {
           const code = upstreamErrorCode(error, deadline);
           send('error', apiError(code, requestId));
-          end({ status: 'error', code });
+          await end({ status: 'error', code });
         }
         controller.close();
       }
     },
-    cancel() { end({ status: 'cancelled' }); },
+    cancel() { return end({ status: 'cancelled' }); },
   });
 }

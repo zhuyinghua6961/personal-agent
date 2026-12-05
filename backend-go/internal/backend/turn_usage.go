@@ -10,7 +10,7 @@ import (
 
 const publicContextBudgetSQL = `(SELECT jsonb_object_agg(key,value) FROM jsonb_each(t.context_budget)
 	WHERE key IN ('contextWindow','outputReserve','inputLimit','inputTokensEstimate','tokenizer','summaryStatus',
-	'baseTokens','historyTokens','attachmentTokens','webTokens','compressionBeforeTokens','submitted','inputTokensActual','outputTokensActual'))`
+	'baseTokens','historyTokens','attachmentTokens','webTokens','compressionBeforeTokens','submitted','inputTokensActual','outputTokensActual','cacheHitTokens','cacheMissTokens','cacheWriteTokens'))`
 
 func exposeTurnBudget(ctx context.Context, tx pgx.Tx, t *turn) error {
 	var budget json.RawMessage
@@ -25,14 +25,19 @@ func exposeTurnBudget(ctx context.Context, tx pgx.Tx, t *turn) error {
 	return appendEvent(ctx, tx, t.accountID, "turn.context", payload)
 }
 
-func markSubmitted(ctx context.Context, db *pgxpool.Pool, t *turn, submissions []webSubmission) error {
+func markSubmitted(ctx context.Context, db *pgxpool.Pool, t *turn, input chatInput) error {
+	submissions := input.webSubmissions
 	_, err := transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (bool, error) {
 		active, err := lockGenerating(ctx, tx, t)
 		if err != nil || !active {
 			return false, err
 		}
-		result, err := tx.Exec(ctx, `UPDATE conversation_turns SET context_budget=context_budget || '{"submitted":true}'::jsonb
-			WHERE id=$1 AND context_budget->'submitted' IS DISTINCT FROM 'true'::jsonb`, t.TurnID)
+		result, err := tx.Exec(ctx, `UPDATE conversation_turns SET context_budget=context_budget || '{"submitted":true}'::jsonb,
+			submitted_messages=CASE WHEN EXISTS (
+				SELECT 1 FROM unnest(attachment_ids) a(id)
+				WHERE NOT EXISTS (SELECT 1 FROM conversation_files f WHERE f.conversation_id=$3 AND f.object_id=a.id)
+			) THEN NULL ELSE $2::jsonb END
+			WHERE id=$1 AND context_budget->'submitted' IS DISTINCT FROM 'true'::jsonb`, t.TurnID, input.turnMessages, t.conversationID)
 		if err != nil || result.RowsAffected() == 0 {
 			return false, err
 		}
@@ -77,6 +82,12 @@ func saveProviderUsage(ctx context.Context, db *pgxpool.Pool, t *turn, frame obj
 	values := object{"inputTokensActual": int(input)}
 	if output, ok := usage["outputTokens"].(float64); ok && output >= 0 && output <= 100_000_000 && output == float64(int(output)) {
 		values["outputTokensActual"] = int(output)
+	}
+	for _, key := range []string{"cacheHitTokens", "cacheMissTokens", "cacheWriteTokens"} {
+		if amount, ok := usage[key].(float64); ok && amount >= 0 && amount <= 100_000_000 &&
+			amount == float64(int(amount)) && (key == "cacheWriteTokens" || amount <= input) {
+			values[key] = int(amount)
+		}
 	}
 	_, err := transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (bool, error) {
 		active, err := lockGenerating(ctx, tx, t)

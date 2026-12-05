@@ -127,7 +127,11 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [documentTarget, setDocumentTarget] = useState(readDocumentLocation);
   const [selected, select] = useState(documentTarget?.conversation ?? '');
   const [models, setModels] = useState<Model[]>([]);
-  const [modelId, setModel] = useState('');
+  const [defaultModel, setDefaultModel] = useState('');
+  const [conversationModels, setConversationModels] = useState<Record<string, string>>({});
+  const { list, detail, detailError, connection, error } = useConversations(api, request, selected);
+  const previousModel = [...(detail?.messages ?? [])].reverse().find(({ role, modelId }) => role === 'assistant' && !!modelId)?.modelId;
+  const modelId = (selected && (conversationModels[selected] || previousModel)) || defaultModel;
   const currentModel = models.find(({ id }) => id === modelId);
   const thinking = currentModel?.thinking;
   const [thinkingMode, setThinkingMode] = useState('default');
@@ -160,9 +164,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const locateFrame = useRef(0);
   const messageList = useRef<HTMLDivElement>(null);
   const following = useRef(true);
-  const { list, detail, detailError, connection, error } = useConversations(api, request, selected);
   const generating = detail?.messages.some(({ status }) => status === 'queued' || status === 'generating');
-  const canSend = !!(prompt.trim() && modelId && !generating && !sending && drafts.files.every(({ remote }) => remote));
+  const canSend = !!(prompt.trim() && currentModel && !generating && !sending && drafts.files.every(({ remote }) => remote));
 
   useLayoutEffect(() => { following.current = true; }, [selected]);
   useEffect(() => {
@@ -240,8 +243,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   async function refreshModels() {
     const { models } = await api<{ models: Model[] }>('/v1/models');
     setModels(models);
-    if (!models.some(({ id }) => id === modelId)) {
-      setModel(models[0]?.id ?? '');
+    if (!models.some(({ id }) => id === defaultModel)) {
+      setDefaultModel(models[0]?.id ?? '');
       setThinkingMode('default');
       setThinkingEffort('');
     }
@@ -257,7 +260,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   }
 
   async function retryTurn(turnId: string) {
-    if (!selected || !modelId || generating || sending || inFlight.current) return;
+    if (!selected || !currentModel || generating || sending || inFlight.current) return;
     const query = detail?.messages.find((message) => message.turnId === turnId && message.role === 'user');
     if (query) await enqueue(query.content, query.attachments?.map(({ id }) => id) ?? [], turnId);
   }
@@ -345,7 +348,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       {showAnnouncements ? <div className="announcement-area"><Announcements client={announcements} /></div> : <>
         {detail || !selected ? <>
           <ConversationMessages api={api} selected={selected} messages={detail?.messages} highlighted={highlighted}
-            canRetry={!!modelId && !generating && !sending} retryTurn={retryTurn}
+            canRetry={!!currentModel && !generating && !sending} retryTurn={retryTurn}
             scrollRegion={messageList} following={following} />
           <Composer key={selected || `new-${newDraft}`} composer={composer} prompt={prompt} onPromptChange={setPrompt}
             api={api} onTranscript={(text) => setPrompt((draft) => draft + (draft && !/\s$/u.test(draft) ? '\n' : '') + text)}
@@ -354,11 +357,14 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
             onSubmit={(event) => void submit(event)} drafts={drafts}>
               <label className="visually-hidden" htmlFor="conversation-model">模型</label>
               <select id="conversation-model" value={modelId} disabled={sending} onChange={(event) => {
-                setModel(event.target.value);
+                const value = event.target.value;
+                if (selected) setConversationModels((choices) => ({ ...choices, [selected]: value }));
+                else setDefaultModel(value);
                 setThinkingMode('default');
                 setThinkingEffort('');
               }}>
-                {!models.length && <option value="">暂无可用模型</option>}
+                {modelId && !currentModel && <option value={modelId} disabled>{modelId}（已停用）</option>}
+                {!modelId && !models.length && <option value="">暂无可用模型</option>}
                 {models.map(({ id, name, providerName }) => <option key={id} value={id}>{name} · {providerName}</option>)}
               </select>
               {!!thinking?.modes?.length && <select aria-label="本轮思考" value={mode} disabled={sending} onChange={(event) => {

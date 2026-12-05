@@ -1,3 +1,4 @@
+import { cacheUsageLabel } from './ContextUsage';
 import { useEffect, useState } from 'react';
 import { AlignLeft, BookOpen, Brain, ChevronDown, Clock3, FileScan, ListTree, Search } from 'lucide-react';
 import type { Message, TurnStep, WebSource } from './conversations';
@@ -117,6 +118,7 @@ export function TurnProcess({ message, openSource }: { message: Message; openSou
     </summary>
     {steps.length ? <ol className="turn-timeline" role="list">{steps.map((step) => <Step key={step.id} step={step} now={now} openSource={openSource} />)}</ol> :
       <p className="turn-empty">{active ? '开始处理后将在这里显示步骤。' : '暂无执行记录'}</p>}
+    {message.contextBudget?.submitted && !active && <p className="turn-empty">本轮缓存命中 {cacheUsageLabel(message.contextBudget)}</p>}
     {web?.errorCode && <p className="turn-empty">{builtinFailure(web.errorCode)}</p>}
     {!!legacySources?.length && <ul className="turn-sources turn-legacy-sources" aria-label="来源">
       {legacySources.map(({ url, title }) => {

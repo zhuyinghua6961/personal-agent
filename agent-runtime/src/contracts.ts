@@ -21,6 +21,7 @@ export const streamRequest = z.strictObject({
   promptVersion: promptVersion.optional(),
   preferences: profilePreferences.optional(),
   webEnabled: z.boolean().optional(),
+  conversationId: z.uuid().optional(),
   thinkingMode: thinkingMode.optional(),
   thinkingEffort: thinkingEffort.optional(),
   intent: z.enum(['chat', 'attachment', 'search', 'read']).optional(),
@@ -39,7 +40,7 @@ export const titleRequest = versionedModel.extend({
 });
 
 export type ChatMessage = z.infer<typeof streamRequest>['messages'][number];
-export type Usage = { inputTokens: number; outputTokens: number };
+export type Usage = { inputTokens?: number; outputTokens?: number; cacheHitTokens?: number; cacheMissTokens?: number; cacheWriteTokens?: number };
 
 const errors = {
   INVALID_REQUEST: [400, '请求格式无效'],

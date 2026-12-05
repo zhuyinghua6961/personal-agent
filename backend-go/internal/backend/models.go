@@ -290,6 +290,7 @@ func (s *Service) modelRoutes(handle func(string, string, endpoint)) {
 	handle("POST", root+"/publish", ownerOnly(m.publish(false)))
 	handle("POST", root+"/rollback", ownerOnly(m.publish(true)))
 	handle("GET", "/internal/v1/model-config/versions/{id}", m.internalVersion)
+	handle("POST", "/internal/v1/model-calls", m.recordModelCall)
 	m.builtinRoutes(handle)
 }
 

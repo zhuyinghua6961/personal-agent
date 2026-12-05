@@ -120,7 +120,8 @@ try {
   const excerpts = await snapshot(fact, body);
   assert.ok(excerpts.submittedExcerpts.some((text) => text.includes('HarborBench-42')));
   assert.ok(excerpts.submittedExcerpts.every((text) => excerpts.text.includes(text)));
-  assert.ok(fact.answer.contextBudget.inputTokensEstimate < full.answer.contextBudget.inputTokensEstimate);
+  assert.equal(fact.answer.contextBudget.webTokens, 0, 'Historical snapshot already contains the requested excerpt');
+  assert.ok(fact.answer.contextBudget.historyTokens >= paper.answer.contextBudget.webTokens);
   assert.equal(await fetchCount('paper'), beforePaper + 1);
 
   const notice = await ask('snapshot notice open', paper.id);
@@ -130,7 +131,7 @@ try {
   assert.ok(noticeFacts.every((expected) => notice.answer.content.includes(expected)));
   assert.match(noticeFact.answer.content, /12 December/);
   assert.equal(noticeFact.answer.web.sources[0].snapshotId, old.snapshotId);
-  assert.ok(noticeFact.answer.contextBudget.webTokens < notice.answer.contextBudget.webTokens);
+  assert.equal(noticeFact.answer.contextBudget.webTokens, 0);
   console.log('Notice full / focused input tokens:', notice.answer.contextBudget.inputTokensEstimate,
     noticeFact.answer.contextBudget.inputTokensEstimate, 'web tokens:', notice.answer.contextBudget.webTokens, noticeFact.answer.contextBudget.webTokens);
   const delayedBefore = await fetchCount('delayed');
