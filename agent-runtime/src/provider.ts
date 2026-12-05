@@ -8,7 +8,7 @@ import type { OutboundPolicy } from './outbound.js';
 import { thinkingParameters, type ThinkingMode, type ThinkingEffort } from './thinking.js';
 import { generateResponsesText, ResponsesError, streamResponses } from './openai-responses.js';
 import { openDeepSeekWebStream } from './deepseek-web.js';
-import { mergeUsage, openAICacheParameters, providerUsage, type ModelMeasurement } from './model-usage.js';
+import { completeUsage, mergeUsage, openAICacheParameters, providerUsage, type ModelMeasurement } from './model-usage.js';
 
 function chatCompletions(model: ConfiguredModel, policy: OutboundPolicy, streaming = false, parameters: object = {}) {
   const { provider } = model;
@@ -132,9 +132,9 @@ export interface ModelStreamOptions {
   conversationId?: string;
 }
 
-function sdkUsage(usage: { inputTokens: { total?: number; cacheRead?: number; cacheWrite?: number }; outputTokens: { total?: number } }) {
-  return providerUsage({ prompt_tokens: usage.inputTokens.total, completion_tokens: usage.outputTokens.total,
-    prompt_cache_hit_tokens: usage.inputTokens.cacheRead, prompt_cache_write_tokens: usage.inputTokens.cacheWrite });
+function sdkUsage(usage: { inputTokens: { total?: number }; outputTokens: { total?: number } }) {
+  // The SDK can supply zero cache reads when the vendor omitted cache details.
+  return providerUsage({ prompt_tokens: usage.inputTokens.total, completion_tokens: usage.outputTokens.total });
 }
 
 export async function openModelStream(options: ModelStreamOptions) {
@@ -185,7 +185,7 @@ export async function openModelStream(options: ModelStreamOptions) {
           abortSignal.throwIfAborted();
           if (done) throw new Error('Provider stream closed prematurely.');
           if (value.type === 'raw' && value.rawValue && typeof value.rawValue === 'object') {
-            rawUsage = mergeUsage(rawUsage, providerUsage(Reflect.get(value.rawValue, 'usage')));
+            rawUsage = mergeUsage(rawUsage, providerUsage(Reflect.get(value.rawValue, 'usage'), true));
             if (measurement) measurement.usage = rawUsage;
           }
           if (value.type === 'error') throw value.error;
@@ -215,7 +215,7 @@ export async function openModelStream(options: ModelStreamOptions) {
             return;
           }
           if (value.type === 'finish' || value.type === 'responses-completed') {
-            const usage = value.type === 'responses-completed' ? value.usage : rawUsage ?? sdkUsage(value.usage);
+            const usage = value.type === 'responses-completed' ? value.usage : completeUsage(mergeUsage(sdkUsage(value.usage), rawUsage));
             if (measurement) measurement.usage = usage;
             if (value.type === 'finish' && value.finishReason.unified === 'error') throw new Error('Provider stream failed.');
             await end({ status: 'done', usage });

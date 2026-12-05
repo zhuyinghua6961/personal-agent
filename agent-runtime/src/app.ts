@@ -5,7 +5,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { compileModelCatalog, responsesMinimumOutput } from './config.js';
-import { ModelMeasurement, type ModelCall, type ModelPurpose } from './model-usage.js';
+import { ModelMeasurement, modelCallReporter, type ModelCall, type ModelPurpose } from './model-usage.js';
 import type { ModelCatalog, ConfiguredModel } from './config.js';
 import { configVersionId, contextRequest, errorResponse, streamRequest, summaryRequest, titleRequest, upstreamErrorCode } from './contracts.js';
 import type { OutboundPolicy } from './outbound.js';
@@ -53,6 +53,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
   const timeoutMs = options.timeoutMs ?? 120_000;
   const app = new Hono<RuntimeEnv>();
   const internal = new Hono<RuntimeEnv>();
+  const reportModelCall = modelCallReporter(options.reportModelCall);
   const compileCatalog = (input: unknown) => compileModelCatalog(input, options.outbound);
 
   async function catalogFor(version: string | undefined, signal: AbortSignal, modelId?: string) {
@@ -63,7 +64,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
 
   function measure(c: Context<RuntimeEnv>, route: Pick<ModelCall, 'provider' | 'model' | 'modelId'>, purpose: ModelPurpose) {
     const turn = z.uuid().safeParse(c.req.header('X-Turn-Id'));
-    return new ModelMeasurement(route, purpose, c.get('requestId'), turn.data, options.reportModelCall);
+    return new ModelMeasurement(route, purpose, c.get('requestId'), turn.data, reportModelCall);
   }
 
   function modelRoute(model: ConfiguredModel) {
@@ -75,10 +76,10 @@ export function createRuntimeApp(options: RuntimeOptions) {
     const measurement = measure(c, modelRoute(model), purpose);
     try {
       const result = await run(measurement);
-      await measurement.finish('completed');
+      measurement.finish('completed');
       return result;
     } catch (error) {
-      await measurement.finish(c.req.raw.signal.aborted ? 'cancelled' :
+      measurement.finish(c.req.raw.signal.aborted ? 'cancelled' :
         upstreamErrorCode(error, deadline) === 'UPSTREAM_TIMEOUT' ? 'timeout' : 'failed');
       throw error;
     }
@@ -322,7 +323,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
     const signal = AbortSignal.any([callerSignal, deadline]);
     let measurement: ModelMeasurement | undefined;
     const onEnd: Parameters<typeof openModelStream>[0]['onEnd'] = async (outcome) => {
-      await measurement?.finish(outcome.status === 'done' ? 'completed' : outcome.status === 'cancelled' ? 'cancelled' :
+      measurement?.finish(outcome.status === 'done' ? 'completed' : outcome.status === 'cancelled' ? 'cancelled' :
         outcome.code === 'UPSTREAM_TIMEOUT' ? 'timeout' : 'failed');
       options.log?.({ ...outcome, requestId, modelId, durationMs: Date.now() - started });
     };

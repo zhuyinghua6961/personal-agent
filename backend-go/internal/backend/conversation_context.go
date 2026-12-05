@@ -18,6 +18,7 @@ type conversationSummary struct {
 	Through   int64
 	MessageID string
 	Content   json.RawMessage
+	Revision  int64
 }
 
 type historyTurn struct {
@@ -26,13 +27,18 @@ type historyTurn struct {
 	messages    []message
 }
 
+var contextEvidenceChanged = errors.New("conversation evidence changed during context assembly")
+
+func lockContextEvidence(ctx context.Context, tx pgx.Tx, conversationID string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('context-evidence:' || $1, 0))`, conversationID)
+	return err
+}
+
 func readSummary(ctx context.Context, db database, conversationID string) (conversationSummary, error) {
 	var summary conversationSummary
-	err := db.QueryRow(ctx, `SELECT through_position,through_message_id,summary FROM conversation_context_summaries
-		WHERE conversation_id=$1`, conversationID).Scan(&summary.Through, &summary.MessageID, &summary.Content)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = nil
-	}
+	err := db.QueryRow(ctx, `SELECT COALESCE(s.through_position,0),COALESCE(s.through_message_id::text,''),s.summary,c.context_revision
+		FROM conversations c LEFT JOIN conversation_context_summaries s ON s.conversation_id=c.id
+		WHERE c.id=$1`, conversationID).Scan(&summary.Through, &summary.MessageID, &summary.Content, &summary.Revision)
 	if err == nil && summary.Content != nil {
 		var compact bytes.Buffer
 		if err = json.Compact(&compact, summary.Content); err == nil {
@@ -43,30 +49,48 @@ func readSummary(ctx context.Context, db database, conversationID string) (conve
 }
 
 func readHistoryTurns(ctx context.Context, db database, conversationID string, after, before int64,
-	limit int, newestFirst bool) ([]historyTurn, error) {
+	limit, byteLimit int, newestFirst bool) ([]historyTurn, bool, error) {
 	order := "ASC"
 	if newestFirst {
 		order = "DESC"
 	}
-	return queryRows(ctx, db, `SELECT u.position,a.position,a.id,u.content,a.content,
+	// Materialize only IDs and sizes before applying the byte limit. Admit one
+	// large turn so the compactor can process it in pieces and advance.
+	var available int
+	turns, err := queryRows(ctx, db, `WITH recent AS MATERIALIZED (
+		SELECT u.position,u.id AS user_id,a.id AS assistant_id,t.id AS turn_id,
+			COALESCE(t.submitted_message_bytes,octet_length(u.content) + COALESCE((
+				SELECT sum(octet_length(s.content)+octet_length(s.url)+octet_length(s.title)+octet_length(w.passages::text)+256)
+				FROM conversation_web_submissions w JOIN conversation_web_snapshots s ON s.id=w.snapshot_id
+				WHERE w.turn_id=t.id),0)) + octet_length(a.content) + 128 AS bytes
+		FROM conversation_messages u
+		JOIN conversation_turns t ON t.id=u.turn_id AND t.status='completed'
+		JOIN conversation_messages a ON a.id=t.assistant_message_id
+		WHERE u.conversation_id=$1 AND u.role='user' AND u.position>$2 AND u.position<$3
+		ORDER BY u.position `+order+` LIMIT $4
+	), ranked AS (
+		SELECT *,sum(bytes) OVER (ORDER BY position `+order+`) AS running_bytes,
+			row_number() OVER (ORDER BY position `+order+`) AS row_number, count(*) OVER () AS available
+		FROM recent
+	)
+	SELECT u.position,a.position,a.id,u.content,a.content,
 		t.submitted_messages,
 		CASE WHEN t.submitted_messages IS NOT NULL THEN '[]'::jsonb ELSE COALESCE((
 			SELECT jsonb_agg(jsonb_build_object('id',s.id,'ranges',w.passages,'source',jsonb_build_object(
 				'url',s.url,'title',s.title,'text',s.content,'kind',s.kind,'clipped',s.clipped,'fetchedAt',s.fetched_at))
 				ORDER BY s.kind,s.fetched_at,s.id)
 			FROM conversation_web_submissions w JOIN conversation_web_snapshots s ON s.id=w.snapshot_id
-			WHERE w.turn_id=t.id), '[]'::jsonb) END
-		FROM conversation_messages u
-		JOIN conversation_turns t ON t.id=u.turn_id AND t.status='completed'
-		JOIN conversation_messages a ON a.id=t.assistant_message_id
-		WHERE u.conversation_id=$1 AND u.role='user' AND u.position>$2 AND u.position<$3
-		ORDER BY u.position `+order+` LIMIT $4`, func(row rowScanner) (historyTurn, error) {
+			WHERE w.turn_id=t.id), '[]'::jsonb) END,r.available
+		FROM ranked r JOIN conversation_turns t ON t.id=r.turn_id
+		JOIN conversation_messages u ON u.id=r.user_id JOIN conversation_messages a ON a.id=r.assistant_id
+		WHERE r.running_bytes<=$5::bigint OR r.row_number=1
+		ORDER BY r.position `+order, func(row rowScanner) (historyTurn, error) {
 		var item historyTurn
 		var question, answer string
 		var prior []message
 		var web []webSubmission
 		var raw json.RawMessage
-		err := row.Scan(&item.first, &item.last, &item.lastID, &question, &answer, &prior, &raw)
+		err := row.Scan(&item.first, &item.last, &item.lastID, &question, &answer, &prior, &raw, &available)
 		if err != nil {
 			return item, err
 		}
@@ -97,7 +121,8 @@ func readHistoryTurns(ctx context.Context, db database, conversationID string, a
 			item.messages = append(item.messages, message{"assistant", answer})
 		}
 		return item, err
-	}, conversationID, after, before, limit)
+	}, conversationID, after, before, limit, byteLimit)
+	return turns, available > len(turns) || available == limit, err
 }
 
 func selectRecent(budget modelBudget, input chatInput, summary conversationSummary, recent []historyTurn,
@@ -190,12 +215,22 @@ func (s turnSummarizer) generate(ctx context.Context, input summaryInput) (json.
 
 func (s turnSummarizer) save(ctx context.Context, summary conversationSummary) error {
 	_, err := transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
+		if err := lockContextEvidence(ctx, tx, s.turn.conversationID); err != nil {
+			return struct{}{}, err
+		}
 		active, err := lockGenerating(ctx, tx, s.turn)
 		if err != nil {
 			return struct{}{}, err
 		}
 		if !active {
 			return struct{}{}, generationInterrupted
+		}
+		var revision int64
+		if err := tx.QueryRow(ctx, `SELECT context_revision FROM conversations WHERE id=$1`, s.turn.conversationID).Scan(&revision); err != nil {
+			return struct{}{}, err
+		}
+		if revision != summary.Revision {
+			return struct{}{}, contextEvidenceChanged
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO conversation_context_summaries
 			(conversation_id,through_position,through_message_id,summary,prompt_version,model_id,upstream_model,config_version_id)
@@ -237,7 +272,7 @@ func (s turnSummarizer) summarizeLargeTurn(ctx context.Context, previous json.Ra
 
 func (s turnSummarizer) cover(ctx context.Context, summary conversationSummary, before int64) (conversationSummary, error) {
 	for {
-		pending, err := readHistoryTurns(ctx, s.db, s.turn.conversationID, summary.Through, before, 16, false)
+		pending, _, err := readHistoryTurns(ctx, s.db, s.turn.conversationID, summary.Through, before, 16, internalContextBodyLimit, false)
 		if err != nil || len(pending) == 0 {
 			return summary, err
 		}
@@ -263,7 +298,7 @@ func (s turnSummarizer) cover(ctx context.Context, summary conversationSummary, 
 				return summary, err
 			}
 			last := pending[count-1]
-			next := conversationSummary{last.last, last.lastID, content}
+			next := conversationSummary{last.last, last.lastID, content, summary.Revision}
 			if err := s.save(ctx, next); err != nil {
 				return summary, err
 			}
@@ -338,14 +373,14 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 			baseTokens += budget.messageTokens(m)
 		}
 	}
-	recent, err := readHistoryTurns(ctx, db, t.conversationID, summary.Through, position, maxModelMessages/2+1, true)
+	recent, hasOlder, err := readHistoryTurns(ctx, db, t.conversationID, summary.Through, position, maxModelMessages/2+1, internalContextBodyLimit, true)
 	if err != nil {
 		return input, err
 	}
 	slices.Reverse(recent)
 	var start int
 	input.Messages, start, input.turnMessages = selectRecent(budget, input, summary, recent, current, budget.inputLimit())
-	needsSummary := len(recent) == maxModelMessages/2+1 || start > 0
+	needsSummary := hasOlder || start > 0
 	if needsSummary || !budget.fits(input) {
 		compressionBefore = budget.inputTokens(append(summaryBackground(summary), current...))
 		for _, turn := range recent {
@@ -385,6 +420,9 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 				err = summarizer.save(compactCtx, next)
 			}
 			if err != nil {
+				if errors.Is(err, contextEvidenceChanged) {
+					return input, err
+				}
 				summaryStatus = "fallback"
 				return input, summaryTooLarge
 			}
@@ -399,6 +437,9 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 			previous := summary.Through
 			summary, err = summarizer.cover(compactCtx, summary, before)
 			if err != nil {
+				if errors.Is(err, contextEvidenceChanged) {
+					return input, err
+				}
 				log.Printf("conversation context summary failed for turn %s (%T)", t.TurnID, err)
 				summaryStatus = "fallback"
 			} else if summary.Through != previous {
@@ -428,6 +469,13 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	}
 	if !budget.minimumMet(input.Messages) {
 		return input, inputTooShort
+	}
+	var revision int64
+	if err := db.QueryRow(ctx, `SELECT context_revision FROM conversations WHERE id=$1`, t.conversationID).Scan(&revision); err != nil {
+		return input, err
+	}
+	if revision != summary.Revision {
+		return input, contextEvidenceChanged
 	}
 	return input, nil
 }

@@ -224,6 +224,9 @@ func (s *Service) deleteFile(r *request) error {
 	_, err = transaction(r.Context(), s.db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
 		var zero struct{}
 		var messageID *string
+		if err := lockContextEvidence(r.Context(), tx, id); err != nil {
+			return zero, err
+		}
 		err := tx.QueryRow(r.Context(), `DELETE FROM conversation_files f USING conversations c
             WHERE f.conversation_id=c.id AND c.account_id=$1 AND c.id=$2 AND f.object_id=$3
             RETURNING f.message_id`, r.account.ID, id, fileID).Scan(&messageID)
@@ -233,8 +236,7 @@ func (s *Service) deleteFile(r *request) error {
 		if err != nil {
 			return zero, err
 		}
-		if _, err := tx.Exec(r.Context(), `UPDATE conversation_turns SET submitted_messages=NULL
-			WHERE conversation_id=$1 AND $2::uuid=ANY(attachment_ids) AND submitted_messages IS NOT NULL`, id, fileID); err != nil {
+		if err := invalidateAttachmentContext(r.Context(), tx, id, fileID); err != nil {
 			return zero, err
 		}
 		if messageID != nil {
@@ -250,4 +252,20 @@ func (s *Service) deleteFile(r *request) error {
 	}
 	r.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+func invalidateAttachmentContext(ctx context.Context, tx pgx.Tx, conversationID, fileID string) error {
+	_, err := tx.Exec(ctx, `WITH affected AS (
+		UPDATE conversation_turns SET submitted_messages=NULL
+		WHERE conversation_id=$1 AND $2::uuid=ANY(attachment_ids)
+		RETURNING user_message_id
+	), removed AS (
+		DELETE FROM conversation_context_summaries s
+		WHERE s.conversation_id=$1 AND EXISTS (
+			SELECT 1 FROM affected JOIN conversation_messages u ON u.id=affected.user_message_id
+			WHERE u.position<=s.through_position
+		)
+	)
+	UPDATE conversations SET context_revision=context_revision+1 WHERE id=$1 AND EXISTS (SELECT 1 FROM affected)`, conversationID, fileID)
+	return err
 }

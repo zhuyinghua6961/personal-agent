@@ -194,6 +194,6 @@ export async function runBuiltinTool(kind: ToolKind, input: unknown, policy: Out
     if (error instanceof z.ZodError || error instanceof SyntaxError) return { errorCode: 'BUILTIN_INVALID_RESPONSE' };
     return { errorCode: 'BUILTIN_UPSTREAM_ERROR' };
   } finally {
-    await measurement?.finish(status);
+    measurement?.finish(status);
   }
 }

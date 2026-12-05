@@ -54,6 +54,7 @@ const mock = createServer(async (request, response) => {
     send('response.' + input, { response: { status: input, error: { message: 'private upstream diagnostic' } } });
   } else if (input === 'normal') {
     send('response.output_text.delta', { delta: ' second' });
+    send('response.in_progress', { response: { usage: { input_tokens_details: { cached_tokens: 12 } } } });
     send('response.completed', { response: result('First second') });
   }
   response.end('data: [DONE]\n\n');
@@ -90,8 +91,16 @@ assert.deepEqual(compileModelCatalog({ providers: [declared] }, outbound).get('l
 const yamlCatalog = compileModelCatalog(config, outbound);
 const serviceToken = 'runtime-verification';
 const promptVersion = 'a'.repeat(64);
+const releaseReport = Promise.withResolvers<void>();
+const reportStarted = Promise.withResolvers<void>();
 const app = createRuntimeApp({
   serviceToken, yamlCatalog, outbound, timeoutMs: 1500,
+  async reportModelCall(call) {
+    if (call.purpose === 'answer' && call.status === 'completed') {
+      reportStarted.resolve();
+      await releaseReport.promise;
+    }
+  },
   resolvePrompts: async () => ({
     'system.txt': 'System prompt',
     'conversation-title.txt': 'Title prompt',
@@ -163,10 +172,14 @@ try {
   assert.equal(calls.length, countBeforeRejected);
   const stream = await post('/llm/stream', { ...session, modelId: 'responses/reasoning', messages, thinkingMode: 'enabled', thinkingEffort: 'low' });
   assert.equal(stream.status, 200);
-  const frames = await stream.text();
+  await reportStarted.promise;
+  const frames = await Promise.race([stream.text(), once(AbortSignal.timeout(1000), 'abort').then(() => {
+    assert.fail('Answer completion waited for model call delivery');
+  })]);
+  releaseReport.resolve();
   assert.match(frames, /event: reasoning\ndata: {"summary":"Public summary\."}/);
   assert.match(frames, /event: delta\ndata: {"text":"First"}[\s\S]*event: delta\ndata: {"text":" second"}/);
-  assert.match(frames, /event: done\ndata: {"usage":{"inputTokens":17,"outputTokens":9}}/);
+  assert.match(frames, /event: done\ndata: {"usage":{"inputTokens":17,"outputTokens":9,"cacheHitTokens":12,"cacheMissTokens":5}}/);
   assert.doesNotMatch(frames, /private reasoning|private upstream diagnostic|responses-test-secret/);
   const body = calls.at(-1)?.body;
   assert.deepEqual(body?.input, messages);
@@ -203,6 +216,7 @@ try {
   assert(logs.some(({ status }) => status === 'cancelled'));
   console.log('PASS Responses probe, prompts, title, summary, intent, OCR, history, public reasoning, usage, failures, timeout and cancellation');
 } finally {
+  releaseReport.resolve();
   for (const service of [server, mock]) {
     service.close();
     service.closeAllConnections();

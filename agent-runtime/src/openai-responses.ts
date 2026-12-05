@@ -2,7 +2,7 @@ import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { z } from 'zod';
 import type { ConfiguredModel } from './config.js';
 import type { ChatMessage, Usage } from './contracts.js';
-import { providerUsage, type ModelMeasurement } from './model-usage.js';
+import { completeUsage, mergeUsage, providerUsage, type ModelMeasurement } from './model-usage.js';
 import { safeSource } from './public-web.js';
 import type { OutboundPolicy } from './outbound.js';
 
@@ -160,13 +160,17 @@ export async function streamResponses(model: ConfiguredModel, policy: OutboundPo
   }
 
   let sentText = false;
+  let usage: Usage | null = null;
   return response.body.pipeThrough(new TextDecoderStream()).pipeThrough(new EventSourceParserStream({
     maxBufferSize: 2 * 1024 * 1024,
   })).pipeThrough(new TransformStream<{ data: string }, ResponsesStreamPart>({
     transform({ data }, controller) {
       if (data === '[DONE]') throw new ResponsesError();
       const event = streamEvent.parse(JSON.parse(data));
-      if (event.response && measurement) measurement.usage = providerUsage(responseSchema.parse(event.response).usage) ?? measurement.usage;
+      if (event.response) {
+        usage = mergeUsage(usage, providerUsage(responseSchema.parse(event.response).usage, true));
+        if (measurement) measurement.usage = usage;
+      }
       switch (event.type) {
         case 'response.output_text.delta':
         case 'response.refusal.delta':
@@ -195,8 +199,7 @@ export async function streamResponses(model: ConfiguredModel, policy: OutboundPo
             const activity = webActivity(result.output ?? []);
             if (activity.calls.length || activity.sources.length) controller.enqueue({ type: 'web', activity });
           }
-          const usage = providerUsage(result.usage);
-          controller.enqueue({ type: 'responses-completed', usage });
+          controller.enqueue({ type: 'responses-completed', usage: completeUsage(usage) });
           controller.terminate();
           break;
         }

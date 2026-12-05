@@ -2,9 +2,8 @@ package backend
 
 import (
 	"encoding/json"
-	"fmt"
+	"log"
 	"net/http"
-	"os"
 	"strconv"
 	"time"
 
@@ -29,6 +28,15 @@ type modelCallRecord struct {
 
 type modelTokenPrice struct {
 	Input, CachedInput, Output, CacheWrite *float64
+}
+
+func loadModelCachePrices(raw string) map[string]modelTokenPrice {
+	var prices map[string]modelTokenPrice
+	if raw != "" && json.Unmarshal([]byte(raw), &prices) != nil {
+		log.Print("invalid MODEL_CACHE_PRICES_USD configuration; model call costs are unavailable")
+		return nil
+	}
+	return prices
 }
 
 func modelCallPrice(prices map[string]modelTokenPrice, provider, model string, usage modelCallUsage) (cost, savings *float64) {
@@ -83,14 +91,7 @@ func (m *modelConfig) recordModelCall(r *request) error {
 		u.CacheMissTokens != nil && (u.InputTokens == nil || *u.CacheMissTokens > *u.InputTokens) {
 		return modelInvalid
 	}
-	var prices map[string]modelTokenPrice
-	// Missing tariffs leave costs unknown. The price is captured at ingestion.
-	if raw := os.Getenv("MODEL_CACHE_PRICES_USD"); raw != "" {
-		if err := json.Unmarshal([]byte(raw), &prices); err != nil {
-			return fmt.Errorf("invalid model cache tariff configuration")
-		}
-	}
-	cost, savings := modelCallPrice(prices, call.Provider, call.Model, u)
+	cost, savings := modelCallPrice(m.cachePrices, call.Provider, call.Model, u)
 	_, err := m.db.Exec(r.Context(), `INSERT INTO model_calls
 		(id,turn_id,request_id,provider,model,model_id,purpose,status,started_at,duration_ms,first_token_ms,
 		input_tokens,output_tokens,cache_hit_tokens,cache_miss_tokens,cache_write_tokens,cost_usd,savings_usd)
