@@ -619,6 +619,14 @@ V1 管理端建议只读展示内置技能的版本、调用量、成功/部分�
 
 夹具模式验证真实 Go 工作流、数据库和接口调用。真实 Intent 模式验证模型是否正确选择技能和参数。真实端到端模式在固定来源或实际公开网页上验证答案质量，避免单凭固定模拟回答判断真实模型表现。评测报告分别记录三种模式的结果。
 
+在 `backend-go` 设置本地 `TEST_DATABASE_URL` 后，用以下命令运行专项评测。
+
+```sh
+SKILLS_EVAL=1 go test ./internal/backend -run '^TestBuiltinSkillsEval$' -count=1 -v
+```
+
+将 `SKILLS_EVAL=1` 换成 `SKILLS_REAL_INTENT=1`，并按 Harness 指南配置支持 Skills 的隔离 Runtime，可用真实 Intent 运行其中 48 条工作流用例。取消和重试复用由本地故障注入验证。回答模型和工具继续使用同一套固定证据，输出单独的真实 Intent 运行结果。 [测试 Runtime 配置](harness-eval.md#真实-intent)
+
 ## 16. 开发任务与发布顺序
 
 | 阶段 | 开发工作 | 阶段验收 |

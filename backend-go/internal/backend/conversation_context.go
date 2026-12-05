@@ -169,11 +169,12 @@ func selectRecent(budget modelBudget, input chatInput, summary conversationSumma
 }
 
 type turnSummarizer struct {
-	db     *pgxpool.Pool
-	client *runtimeClient
-	turn   *turn
-	input  contextInput
-	budget modelBudget
+	db       *pgxpool.Pool
+	client   *runtimeClient
+	turn     *turn
+	input    contextInput
+	budget   modelBudget
+	revision int64
 }
 
 func (s turnSummarizer) request(previous json.RawMessage, messages []message) summaryInput {
@@ -197,6 +198,9 @@ func structuredSummary(text string) (json.RawMessage, error) {
 func (s turnSummarizer) generate(ctx context.Context, input summaryInput) (json.RawMessage, error) {
 	if !s.budget.summaryFits(input) || !minimumSummaryInput(s.budget, input) {
 		return nil, summaryTooLarge
+	}
+	if err := addSkillHistoryDependencies(ctx, s.db, s.turn, s.revision, true); err != nil {
+		return nil, err
 	}
 	var result struct{ Summary string }
 	if err := s.client.postJSON(ctx, "/internal/v1/llm/summary", s.turn.requestID, input, &result); err != nil {
@@ -422,7 +426,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 		defer finishCompression()
 		compactCtx, cancel := context.WithTimeout(ctx, min(time.Minute, client.timeout/2))
 		defer cancel()
-		summarizer := turnSummarizer{db, client, t, input.contextInput, budget}
+		summarizer := turnSummarizer{db, client, t, input.contextInput, budget, summary.Revision}
 		candidate := input
 		candidate.Messages = append(summaryBackground(summary), current...)
 		if !budget.fits(candidate) {

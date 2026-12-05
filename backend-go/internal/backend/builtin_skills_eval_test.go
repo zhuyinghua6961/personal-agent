@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -22,8 +23,9 @@ type skillsEvalCase struct {
 }
 
 func TestBuiltinSkillsEval(t *testing.T) {
-	if os.Getenv("SKILLS_EVAL") != "1" {
-		t.Skip("set SKILLS_EVAL=1 to run the built-in Skills evaluation")
+	realIntent := os.Getenv("SKILLS_REAL_INTENT") == "1"
+	if !realIntent && os.Getenv("SKILLS_EVAL") != "1" {
+		t.Skip("set SKILLS_EVAL=1 or SKILLS_REAL_INTENT=1 to run the built-in Skills evaluation")
 	}
 	file, err := os.Open("../../scripts/fixtures/skills-eval-v1.jsonl")
 	if err != nil {
@@ -55,8 +57,24 @@ func TestBuiltinSkillsEval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var live *runtimeClient
+	var liveIntent contextInput
+	if realIntent {
+		live, err = newRuntimeClient()
+		liveIntent.ModelID = os.Getenv("HARNESS_INTENT_MODEL")
+		liveIntent.PromptVersion = os.Getenv("HARNESS_INTENT_PROMPT_VERSION")
+		if config := os.Getenv("HARNESS_INTENT_CONFIG_VERSION"); config != "" {
+			liveIntent.Version = &config
+		}
+		if err != nil || live == nil || liveIntent.ModelID == "" || liveIntent.PromptVersion == "" {
+			t.Fatal("set LLM_RUNTIME_URL, RUNTIME_SERVICE_TOKEN, HARNESS_INTENT_MODEL and HARNESS_INTENT_PROMPT_VERSION for the test Runtime")
+		}
+	}
 	passed := 0
 	for _, test := range cases {
+		if realIntent && (test.Scenario == "retry" || test.Scenario == "cancel") {
+			continue
+		}
 		ok := t.Run(test.ID+"_"+test.Group, func(t *testing.T) {
 			switch test.Scenario {
 			case "retry":
@@ -93,7 +111,7 @@ func TestBuiltinSkillsEval(t *testing.T) {
 			} else if len(attachments) > 0 {
 				exec(t, "UPDATE conversation_turns SET attachment_ids=$2::text[]::uuid[] WHERE id=$1", ids.TurnID, attachments)
 			}
-			runSkillsEvalTurn(t, test, func(client *runtimeClient) (string, string, string, string) {
+			runSkillsEvalTurn(t, test, live, liveIntent, func(client *runtimeClient) (string, string, string, string) {
 				claimed, err := claimTurn(ctx, db, time.Minute)
 				if err != nil || claimed.turn == nil || claimed.turn.TurnID != ids.TurnID {
 					t.Fatalf("claim: %+v %v", claimed, err)
@@ -113,14 +131,18 @@ func TestBuiltinSkillsEval(t *testing.T) {
 			passed++
 		}
 	}
-	t.Logf("Skills fixture evaluation: %d/%d", passed, len(cases))
+	if realIntent {
+		t.Logf("Skills evaluation with real Intent and fixture answers and tools: %d/%d", passed, len(cases)-2)
+	} else {
+		t.Logf("Skills fixture evaluation: %d/%d", passed, len(cases))
+	}
 }
 
 type skillEvalEvidence struct {
 	URL, Text, CitationURL string
 }
 
-func runSkillsEvalTurn(t *testing.T, test skillsEvalCase, generate func(*runtimeClient) (string, string, string, string)) {
+func runSkillsEvalTurn(t *testing.T, test skillsEvalCase, live *runtimeClient, liveIntent contextInput, generate func(*runtimeClient) (string, string, string, string)) {
 	t.Helper()
 	type call struct{ path, value string }
 	calls := make(chan call, 32)
@@ -149,6 +171,30 @@ func runSkillsEvalTurn(t *testing.T, test skillsEvalCase, generate func(*runtime
 		case "/internal/v1/models":
 			write(object{"models": []modelSummary{{ID: evalModel, Name: "Fixture", ProviderID: "eval", ProviderName: "Fixture", IntentPriority: 1}}})
 		case "/internal/v1/llm/intent":
+			if live != nil {
+				var question intentQuestion
+				if !decode(&question) {
+					return
+				}
+				input := struct {
+					contextInput
+					intentQuestion
+				}{liveIntent, question}
+				var result json.RawMessage
+				err := live.postJSON(r.Context(), path, "skills-eval-"+test.ID, input, &result)
+				if err != nil {
+					var failure *apiError
+					if !errors.As(err, &failure) {
+						failure = upstreamError
+					}
+					t.Errorf("live Intent: %s", failure.Code)
+					w.WriteHeader(failure.Status)
+					write(object{"error": failure})
+					return
+				}
+				write(result)
+				return
+			}
 			web, skill := "none", test.Intent
 			if test.Topic != "" {
 				web = "search_then_read"

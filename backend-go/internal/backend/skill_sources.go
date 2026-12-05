@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/net/publicsuffix"
 )
 
 func skillSourceOnly(question string) bool {
@@ -138,8 +140,7 @@ func (h *turnHarness) skillWeb(ctx context.Context, config contextInput, budget 
 			if err := fetch(chosen, []string{call.ID}); err != nil {
 				return err
 			}
-			bodies := slices.DeleteFunc(slices.Clone(h.sources), func(s webEvidence) bool { return s.Kind != "page_body" })
-			if len(diverseSources(bodies, func(s webEvidence) string { return s.URL })) >= 3 {
+			if skillPublisherCount(h.sources) >= 3 {
 				break
 			}
 		}
@@ -156,6 +157,25 @@ func (h *turnHarness) skillWeb(ctx context.Context, config contextInput, budget 
 		}
 	}
 	return nil
+}
+
+func skillPublisherCount(sources []webEvidence) int {
+	publishers := make(map[string]struct{})
+	for _, source := range sources {
+		if source.Kind != "page_body" {
+			continue
+		}
+		address, err := url.Parse(source.URL)
+		if err != nil || address.Hostname() == "" {
+			continue
+		}
+		host := address.Hostname()
+		if domain, err := publicsuffix.EffectiveTLDPlusOne(host); err == nil {
+			host = domain
+		}
+		publishers[host] = struct{}{}
+	}
+	return len(publishers)
 }
 
 func (h *turnHarness) skillResearchQueries(ctx context.Context, config contextInput, budget modelBudget, topic string) ([]string, error) {
