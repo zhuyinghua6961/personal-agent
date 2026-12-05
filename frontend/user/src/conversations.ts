@@ -29,7 +29,7 @@ type WebActivity = {
 };
 export type TurnStep = { id: string; stepKey?: string; kind: string; status: 'running' | 'completed' | 'failed';
   providerId?: string | null; modelId?: string | null; summary?: string | null; errorCode?: string | null;
-  activity?: { returnedCount?: number; usedCount?: number; sources?: WebSource[]; result?: string; beforeTokens?: number; afterTokens?: number } | null;
+  activity?: { returnedCount?: number; usedCount?: number; sources?: WebSource[]; result?: string; retryOf?: string; beforeTokens?: number; afterTokens?: number } | null;
   startedAt: string; finishedAt?: string | null; durationMs?: number | null };
 type Attachment = { id: string; name: string; previewable?: boolean };
 export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; steps?: readonly TurnStep[]; contextBudget?: ContextBudget; queuedAt?: string };

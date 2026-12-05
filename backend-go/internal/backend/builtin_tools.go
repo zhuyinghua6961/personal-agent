@@ -84,6 +84,14 @@ func (c *runtimeClient) builtinTool(ctx context.Context, id string, kind builtin
 	return result
 }
 
+func waitBuiltinRetry(ctx context.Context, minimumAttempt time.Duration) bool {
+	const delay = time.Second
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < delay+minimumAttempt {
+		return false
+	}
+	return ctx.Err() == nil && pause(ctx, delay) && ctx.Err() == nil
+}
+
 func builtinCredentialStatus(ctx context.Context, db database) (bool, error) {
 	var configured bool
 	err := db.QueryRow(ctx, "SELECT credential_ref IS NOT NULL FROM builtin_tool_settings WHERE singleton").Scan(&configured)
