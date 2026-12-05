@@ -1,0 +1,172 @@
+package messaging
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"time"
+
+	"github.com/google/uuid"
+	amqp "github.com/rabbitmq/amqp091-go"
+)
+
+const exchange = "personal-agent.work"
+const deadExchange = "personal-agent.dead"
+
+var topics = []string{"conversation.interactive", "conversation.scheduled", "schedule.run", "result.conversation"}
+
+type Work struct {
+	Version int    `json:"schemaVersion"`
+	ID      string `json:"messageId"`
+	Topic   string `json:"type"`
+	Target  string `json:"aggregateId"`
+}
+
+func Open(ctx context.Context, url string) (*amqp.Connection, error) {
+	dial := amqp.Config{Dial: func(network, address string) (net.Conn, error) {
+		dialer := net.Dialer{Timeout: 5 * time.Second}
+		conn, err := dialer.DialContext(ctx, network, address)
+		if err == nil {
+			_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+		}
+		return conn, err
+	}}
+	conn, err := amqp.DialConfig(url, dial)
+	if err != nil {
+		return nil, err
+	}
+	ch, err := conn.Channel()
+	if err == nil {
+		err = declare(ch)
+		_ = ch.Close()
+	}
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+func queue(topic string) string { return "personal-agent." + topic }
+
+func declare(ch *amqp.Channel) error {
+	for _, name := range []string{exchange, deadExchange} {
+		if err := ch.ExchangeDeclare(name, "direct", true, false, false, false, nil); err != nil {
+			return err
+		}
+	}
+	for _, topic := range topics {
+		if _, err := ch.QueueDeclare(queue(topic)+".dead", true, false, false, false, amqp.Table{"x-queue-type": "quorum"}); err != nil {
+			return err
+		}
+		if err := ch.QueueBind(queue(topic)+".dead", topic, deadExchange, false, nil); err != nil {
+			return err
+		}
+		args := amqp.Table{"x-queue-type": "quorum", "x-dead-letter-exchange": deadExchange}
+		if _, err := ch.QueueDeclare(queue(topic), true, false, false, false, args); err != nil {
+			return err
+		}
+		if err := ch.QueueBind(queue(topic), topic, exchange, false, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type Publisher struct {
+	channel *amqp.Channel
+	returns <-chan amqp.Return
+}
+
+func NewPublisher(conn *amqp.Connection) (*Publisher, error) {
+	ch, err := conn.Channel()
+	if err != nil {
+		return nil, err
+	}
+	if err := ch.Confirm(false); err != nil {
+		_ = ch.Close()
+		return nil, err
+	}
+	return &Publisher{channel: ch, returns: ch.NotifyReturn(make(chan amqp.Return, 1))}, nil
+}
+
+// Send serializes publications on a single channel. Drop the channel on ambiguous outcomes.
+func (p *Publisher) Send(ctx context.Context, work Work) error {
+	body, err := json.Marshal(work)
+	if err != nil {
+		return err
+	}
+	confirmation, err := p.channel.PublishWithDeferredConfirmWithContext(ctx, exchange, work.Topic, true, false, amqp.Publishing{
+		ContentType: "application/json", DeliveryMode: amqp.Persistent, MessageId: work.ID, Body: body,
+	})
+	if err != nil {
+		return err
+	}
+	ok, err := confirmation.WaitContext(ctx)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("broker rejected publication")
+	}
+	// For mandatory unroutable messages RabbitMQ sends basic.return before basic.ack.
+	select {
+	case returned, open := <-p.returns:
+		if open {
+			return fmt.Errorf("broker returned publication: %d", returned.ReplyCode)
+		}
+		return errors.New("publication channel closed")
+	default:
+		return nil
+	}
+}
+
+func Consume(ctx context.Context, conn *amqp.Connection, topic string, handle func(context.Context, Work, func() error) error) error {
+	ch, err := conn.Channel()
+	if err != nil {
+		return err
+	}
+	defer ch.Close()
+	if err := ch.Qos(1, 0, false); err != nil {
+		return err
+	}
+	deliveries, err := ch.ConsumeWithContext(ctx, queue(topic), "", false, false, false, false, nil)
+	if err != nil {
+		return err
+	}
+	for delivery := range deliveries {
+		var work Work
+		if len(delivery.Body) > 2048 || json.Unmarshal(delivery.Body, &work) != nil ||
+			work.Version != 1 || work.Topic != topic || work.ID != delivery.MessageId || !validID(work.ID) || !validID(work.Target) {
+			if err := delivery.Reject(false); err != nil {
+				return err
+			}
+			continue
+		}
+		acked := false
+		ack := func() error {
+			if acked {
+				return nil
+			}
+			if err := delivery.Ack(false); err != nil {
+				return err
+			}
+			acked = true
+			return nil
+		}
+		if err := handle(ctx, work, ack); err != nil {
+			return err
+		}
+		if err := ack(); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+func validID(id string) bool {
+	parsed, err := uuid.Parse(id)
+	return err == nil && parsed.String() == id
+}
