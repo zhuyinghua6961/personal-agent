@@ -295,8 +295,9 @@ func (s *Service) listTaskRuns(r *request) error {
 		return taskInvalid
 	}
 	rows, err := queryRows(r.Context(), s.db, `SELECT r.id,r.trigger,r.status,r.requested_at,r.started_at,r.finished_at,
-   r.scheduled_at,r.error_code,d.status,d.error_code,r.turn_id,t.execution_id,d.destination_id
+   r.scheduled_at,r.error_code,d.status,d.error_code,r.turn_id,t.execution_id,d.destination_id,turn.assistant_message_id
    FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id=r.task_id LEFT JOIN task_run_deliveries d ON d.run_id=r.id
+   LEFT JOIN conversation_turns turn ON turn.id=r.turn_id
    WHERE r.task_id=$1 AND t.account_id=$2
      AND ($3::uuid IS NULL OR (r.requested_at,r.id) < (SELECT prev.requested_at,prev.id
           FROM scheduled_task_runs prev WHERE prev.id=$3 AND prev.task_id=$1))
@@ -304,11 +305,11 @@ func (s *Service) listTaskRuns(r *request) error {
 		var id, trigger, status, execution string
 		var requested time.Time
 		var started, finished, scheduled *time.Time
-		var code, delivery, deliveryCode, turn, destination *string
-		err := row.Scan(&id, &trigger, &status, &requested, &started, &finished, &scheduled, &code, &delivery, &deliveryCode, &turn, &execution, &destination)
+		var code, delivery, deliveryCode, turn, destination, messageID *string
+		err := row.Scan(&id, &trigger, &status, &requested, &started, &finished, &scheduled, &code, &delivery, &deliveryCode, &turn, &execution, &destination, &messageID)
 		return object{"id": id, "trigger": trigger, "status": status, "requestedAt": requested, "startedAt": started, "finishedAt": finished,
 			"scheduledAt": scheduled, "errorCode": code, "deliveryStatus": delivery, "deliveryErrorCode": deliveryCode, "turnId": turn,
-			"executionConversationId": execution, "destinationConversationId": destination}, err
+			"executionConversationId": execution, "destinationConversationId": destination, "assistantMessageId": messageID}, err
 	}, id, r.account.ID, before, limit+1)
 	if err != nil {
 		return err

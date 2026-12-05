@@ -157,6 +157,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [historyOpen, setHistoryOpen] = useState(!narrow);
   const [detailsOpen, setDetailsOpen] = useState(!narrow || !!documentTarget);
   const [highlighted, setHighlighted] = useState('');
+  const [jumpTarget, setJumpTarget] = useState('');
   const historyToggle = useRef<HTMLButtonElement>(null);
   const historyClose = useRef<HTMLButtonElement>(null);
   const detailsToggle = useRef<HTMLButtonElement>(null);
@@ -195,7 +196,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     if (region && following.current) region.scrollTop = region.scrollHeight;
   }, [detail?.messages, showAnnouncements, showPassword]);
 
-  function openConversation(id: string) {
+  function openConversation(id: string, messageId?: string) {
     if (inFlight.current) return;
     if (documentTarget && documentTarget.conversation !== id) {
       setDocumentTarget(undefined);
@@ -210,6 +211,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       drafts.clear(true);
     }
     select(id);
+    setJumpTarget(messageId ?? '');
     setHighlighted('');
     setShowAnnouncements(false);
     setShowTasks(false);
@@ -228,7 +230,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     requestAnimationFrame(() => detailsToggle.current?.focus());
   }
 
-  function locateMessage(id: string) {
+  const locateMessage = useCallback((id: string) => {
     const message = document.getElementById('message-' + id);
     if (!message) return;
     if (narrow) setDetailsOpen(false);
@@ -241,7 +243,15 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       message.focus({ preventScroll: true });
       message.scrollIntoView({ block: 'center' });
     });
-  }
+  }, [narrow]);
+
+  useLayoutEffect(() => {
+    if (jumpTarget && detail?.messages.some(({ id }) => id === jumpTarget) &&
+        document.getElementById('message-' + jumpTarget)) {
+      locateMessage(jumpTarget);
+      setJumpTarget('');
+    }
+  }, [detail, jumpTarget, locateMessage]);
 
   async function refreshModels() {
     const { models } = await api<{ models: Model[] }>('/v1/models');

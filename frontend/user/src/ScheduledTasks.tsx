@@ -14,7 +14,7 @@ type Schedule = { type: 'once' | 'cron' | 'interval'; timeZone: string; runAt?: 
 type Task = { id: string; name: string; instruction: string; modelId: string; destinationConversationId: string; schedule: Schedule; state: string; nextAt: string | null; revision: number };
 type Run = { id: string; status: string; trigger: string; requestedAt: string; scheduledAt: string | null;
   startedAt: string | null; finishedAt: string | null; errorCode?: string; deliveryStatus?: string; deliveryErrorCode?: string;
-  executionConversationId: string; turnId?: string; destinationConversationId?: string };
+  executionConversationId: string; turnId?: string; destinationConversationId?: string; assistantMessageId?: string };
 type Draft = { name: string; instruction: string; model: string; destination: string; type: Schedule['type']; timeZone: string;
   expression: string; runAt: string; anchorAt: string; minutes: number };
 
@@ -52,7 +52,7 @@ function scheduleFrom(draft: Draft): Schedule {
 
 export function ScheduledTasks({ api, conversations, models, preferredModel, selected, openConversation }: {
   api: Api; conversations: Summary[]; models: { id: string; name: string }[]; preferredModel: string; selected: string;
-  openConversation: (id: string) => void;
+  openConversation: (id: string, messageId?: string) => void;
 }) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [editing, setEditing] = useState<Task | null>();
@@ -229,8 +229,8 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, sel
             {(run.errorCode || run.deliveryErrorCode) && <small>{run.errorCode || run.deliveryErrorCode}</small>}
           </div>
           <div className="schedule-actions">
-            {run.turnId && <button type="button" onClick={() => openConversation(run.executionConversationId)}>查看执行</button>}
-            {run.deliveryStatus === 'delivered' && run.destinationConversationId && <button type="button" onClick={() => openConversation(run.destinationConversationId!)}>查看报告</button>}
+            {run.turnId && <button type="button" onClick={() => openConversation(run.executionConversationId, run.assistantMessageId)}>查看执行</button>}
+            {run.deliveryStatus === 'delivered' && run.destinationConversationId && <button type="button" onClick={() => openConversation(run.destinationConversationId!, run.assistantMessageId)}>查看报告</button>}
             {['queued', 'ready', 'running'].includes(run.status) && <button type="button" disabled={working} onClick={() => command(task.id, `/runs/${run.id}/cancel`)}>取消运行</button>}
             {['failed', 'skipped', 'cancelled'].includes(run.status) && <button type="button" disabled={working} onClick={() => command(task.id, `/runs/${run.id}/retry`)}>重跑</button>}
             {run.deliveryStatus === 'failed' && <button type="button" disabled={working} onClick={() => command(task.id, `/runs/${run.id}/redeliver`)}>重试交付</button>}
