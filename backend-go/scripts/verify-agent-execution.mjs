@@ -163,6 +163,7 @@ try {
     await disclosure.press('Enter');
     assert.equal(await disclosure.evaluate((node) => node.parentElement.open), true);
     assert.equal(await disclosure.evaluate((node) => document.activeElement === node), true);
+    await answerNode.getByText('本轮缓存命中 320 Token（77.67%）', { exact: true }).waitFor();
     assert.equal(await disclosure.evaluate((node) => getComputedStyle(node).outlineStyle), 'solid');
     assert.equal(await answerNode.locator('.turn-stage').filter({ hasText: 'OCR' }).getByText('已完成', { exact: true }).count(), 1);
     const desktopSnapshot = await detail(writer, turn.id);

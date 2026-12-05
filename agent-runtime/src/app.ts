@@ -61,14 +61,18 @@ export function createRuntimeApp(options: RuntimeOptions) {
     return compileCatalog(await options.resolveConfigVersion(version, signal, modelId));
   }
 
-  function measure(c: Context<RuntimeEnv>, model: ConfiguredModel, purpose: ModelPurpose) {
+  function measure(c: Context<RuntimeEnv>, route: Pick<ModelCall, 'provider' | 'model' | 'modelId'>, purpose: ModelPurpose) {
     const turn = z.uuid().safeParse(c.req.header('X-Turn-Id'));
-    return new ModelMeasurement(model, purpose, c.get('requestId'), turn.data, options.reportModelCall);
+    return new ModelMeasurement(route, purpose, c.get('requestId'), turn.data, options.reportModelCall);
+  }
+
+  function modelRoute(model: ConfiguredModel) {
+    return { provider: model.provider.id, model: model.upstreamModel, modelId: model.summary.id };
   }
 
   async function measured<T>(c: Context<RuntimeEnv>, model: ConfiguredModel, purpose: ModelPurpose,
     deadline: AbortSignal, run: (measurement: ModelMeasurement) => Promise<T>) {
-    const measurement = measure(c, model, purpose);
+    const measurement = measure(c, modelRoute(model), purpose);
     try {
       const result = await run(measurement);
       await measurement.finish('completed');
@@ -139,7 +143,8 @@ export function createRuntimeApp(options: RuntimeOptions) {
       const input = kind === 'asr'
         ? await c.req.arrayBuffer().catch(() => undefined)
         : await c.req.json().catch(() => undefined);
-      const result = await runBuiltinTool(kind, input, options.outbound, options.resolveBuiltinKey, c.req.raw.signal, timeoutMs);
+      const result = await runBuiltinTool(kind, input, options.outbound, options.resolveBuiltinKey, c.req.raw.signal, timeoutMs,
+        kind === 'ocr' ? () => measure(c, { provider: 'builtin-deepseek', model: 'ocr', modelId: 'builtin-deepseek/ocr' }, 'ocr') : undefined);
       return c.json(result, 200, { 'Cache-Control': 'no-store' });
     });
   }
@@ -334,7 +339,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
       minimum = model.budget.minimumInputTokens;
       const system = promptVersion ? await mainSystemPrompt(await promptsFor(promptVersion, signal),
         preferences, (version) => promptsFor(version, signal)) : undefined;
-      measurement = measure(c, model, 'answer');
+      measurement = measure(c, modelRoute(model), 'answer');
       const body = await openModelStream({
         model, policy: options.outbound, messages, system, webEnabled, thinkingMode, thinkingEffort, intent, requestId, callerSignal, deadline, onEnd, measurement, conversationId,
       });

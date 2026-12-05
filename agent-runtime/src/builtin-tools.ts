@@ -1,3 +1,4 @@
+import { providerUsage, type CallStatus, type ModelMeasurement } from './model-usage.js';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { z } from 'zod';
@@ -97,9 +98,11 @@ function upstreamCode(kind: ToolKind, status: number, upstream: string | null | 
 }
 
 export async function runBuiltinTool(kind: ToolKind, input: unknown, policy: OutboundPolicy,
-  resolveKey: ((signal: AbortSignal) => Promise<string | undefined>) | undefined, caller: AbortSignal, timeoutMs: number) {
+  resolveKey: ((signal: AbortSignal) => Promise<string | undefined>) | undefined, caller: AbortSignal, timeoutMs: number, measure?: () => ModelMeasurement) {
   const deadline = AbortSignal.timeout(kind === 'ocr' ? 185_000 : kind === 'asr' ? 180_000 : Math.min(timeoutMs, 20_000));
   const signal = AbortSignal.any([caller, deadline]);
+  let measurement: ModelMeasurement | undefined;
+  let status: CallStatus = 'failed';
   try {
     let body: BodyInit;
     let count = 0;
@@ -134,6 +137,7 @@ export async function runBuiltinTool(kind: ToolKind, input: unknown, policy: Out
     if (!apiKey || apiKey.length > 8192 || !/^[\x21-\x7e]+$/.test(apiKey)) throw new ToolError('BUILTIN_KEY_REQUIRED');
     const headers = new Headers({ Authorization: 'Bearer ' + apiKey });
     if (typeof body === 'string') headers.set('Content-Type', 'application/json');
+    measurement = measure?.();
     const response = await policy.fetchFor(deepSeekOrigin)(deepSeekOrigin + '/v1/tools/' + kind, {
       method: 'POST', headers, body, signal,
     });
@@ -141,6 +145,9 @@ export async function runBuiltinTool(kind: ToolKind, input: unknown, policy: Out
       if (!response.ok) throw new ToolError(upstreamCode(kind, response.status, undefined));
       throw error;
     });
+    if (measurement && payload && typeof payload === 'object') {
+      measurement.usage = providerUsage(Reflect.get(payload, 'usage'));
+    }
     const failure = errorResult.safeParse(payload);
     if (!response.ok || failure.success) {
       throw new ToolError(upstreamCode(kind, response.status, failure.data?.error.code ?? failure.data?.error.type));
@@ -150,6 +157,7 @@ export async function runBuiltinTool(kind: ToolKind, input: unknown, policy: Out
     const clean = (text: string, limit: number) => Array.from(cleaned(text)).slice(0, limit).join('');
     if (kind === 'ocr') {
       const { pages } = ocrResult.parse(payload);
+      status = 'completed';
       return { pages: pages.map(({ index, text, finish_reason }) => ({
         index, text: clean(text.replace(/<｜box｜>[\s\S]*?<｜\/box｜>|<｜\/?ref｜>/gu, ''), 16_000),
         finishReason: finish_reason,
@@ -177,9 +185,15 @@ export async function runBuiltinTool(kind: ToolKind, input: unknown, policy: Out
       ...((truncated || finish_reason === 'length') && { sourceClipped: true }) }],
       ...(!pageText.length ? { errorCode: 'BUILTIN_EMPTY_PAGE' } : {}) };
   } catch (error) {
-    if (deadline.aborted || (error instanceof Error && error.name === 'TimeoutError')) return { errorCode: 'BUILTIN_TIMEOUT' };
+    if (caller.aborted) status = 'cancelled';
+    if (deadline.aborted || (error instanceof Error && error.name === 'TimeoutError')) {
+      status = 'timeout';
+      return { errorCode: 'BUILTIN_TIMEOUT' };
+    }
     if (error instanceof ToolError) return { errorCode: error.code };
     if (error instanceof z.ZodError || error instanceof SyntaxError) return { errorCode: 'BUILTIN_INVALID_RESPONSE' };
     return { errorCode: 'BUILTIN_UPSTREAM_ERROR' };
+  } finally {
+    await measurement?.finish(status);
   }
 }

@@ -42,7 +42,7 @@ export function mergeUsage(previous: Usage | null, next: Usage | null): Usage | 
 }
 
 export type ModelPurpose = 'answer' | 'intent' | 'summary' | 'vision' | 'ocr' | 'title';
-type CallStatus = 'completed' | 'failed' | 'cancelled' | 'timeout';
+export type CallStatus = 'completed' | 'failed' | 'cancelled' | 'timeout';
 export type ModelCall = {
   id: string; requestId: string; turnId?: string; provider: string; model: string; modelId: string;
   purpose: ModelPurpose; status: CallStatus; startedAt: string; durationMs: number; firstTokenMs?: number;
@@ -57,7 +57,7 @@ export class ModelMeasurement {
   private finished = false;
   usage: Usage | null = null;
 
-  constructor(private readonly model: ConfiguredModel, private readonly purpose: ModelPurpose,
+  constructor(private readonly route: Pick<ModelCall, 'provider' | 'model' | 'modelId'>, private readonly purpose: ModelPurpose,
     private readonly requestId: string, private readonly turnId: string | undefined,
     private readonly report?: (call: ModelCall) => Promise<void>) {}
 
@@ -68,10 +68,9 @@ export class ModelMeasurement {
   async finish(status: CallStatus) {
     if (this.finished) return;
     this.finished = true;
-    const { provider, upstreamModel, summary } = this.model;
     await this.report?.({
-      id: this.id, requestId: this.requestId, turnId: this.turnId, provider: provider.id, model: upstreamModel,
-      modelId: summary.id, purpose: this.purpose, status, startedAt: this.startedAt.toISOString(),
+      id: this.id, requestId: this.requestId, turnId: this.turnId, ...this.route,
+      purpose: this.purpose, status, startedAt: this.startedAt.toISOString(),
       durationMs: Math.round(performance.now() - this.started), firstTokenMs: this.firstTokenMs, usage: this.usage,
     });
   }
