@@ -30,13 +30,16 @@ type turnHarness struct {
 }
 
 func clarification(intent turnIntent, links []intentLink, unsupported bool) string {
+	if intent.usesSnapshot() && (intent.Clarify || len(intent.Links) != 1) {
+		return "ambiguous_snapshot"
+	}
 	if intent.reads() {
 		switch {
 		case unsupported && len(links) == 0:
 			return "unsupported_url"
 		case len(links) == 0:
 			return "missing_link"
-		case !links[0].Current && len(links) > 1:
+		case !links[0].Current && len(links) > 1 && len(intent.Links) != 1:
 			return "ambiguous_link"
 		case len(intent.Links) == 0:
 			return "ambiguous_link"
@@ -87,7 +90,18 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 			return err
 		}
 	}
-	if search || read {
+	snapshot := terminal == "answer" && intent.usesSnapshot()
+	if snapshot {
+		selected := links[intent.Links[0]-1]
+		source, err := readWebSnapshot(e.db.QueryRow(ctx, `SELECT `+snapshotMetadata+`,s.content
+			FROM conversation_web_snapshots s WHERE s.conversation_id=$1 AND s.id=$2`, e.turn.conversationID, selected.SnapshotID))
+		if err != nil {
+			return err
+		}
+		h.sources = append(h.sources, source)
+	}
+	fetchSnapshot := snapshot && (intent.Web == "refresh_snapshot" || (intent.Web == "supplement_snapshot" && h.sources[0].Kind == "search_summary"))
+	if search || read || fetchSnapshot {
 		configured, err := builtinCredentialStatus(ctx, e.db)
 		if err != nil {
 			return err
@@ -100,12 +114,12 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 			h.reasons = append(h.reasons, "missing_key")
 		}
 	}
-	references := []object{}
-	if len(h.sources) > 0 {
-		references = addWebContext(budget, input, background, h.sources)
-		if len(references) < len(h.sources) {
-			h.reasons = append(h.reasons, "context_limit")
+	if fetchSnapshot && len(h.sources) == 1 {
+		issue := "snapshot_unverified"
+		if intent.Web == "refresh_snapshot" {
+			issue = "latest_unverified"
 		}
+		h.reasons = append([]string{issue}, h.reasons...)
 	}
 	if len(h.reasons) > 0 && terminal == "answer" {
 		terminal, reason = "degraded", h.reasons[0]
@@ -114,12 +128,24 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 		notes := append([]string{reason}, h.reasons...)
 		addHarnessNotes(budget, input, background, terminal, notes)
 	}
-	summary, _ := marshalJSON(object{"plan": json.RawMessage(plan), "terminal": terminal, "reason": reason, "issues": h.reasons})
-	// Use RawMessage so the trace preserves the plan object on completion.
-	if search || read {
-		input.webReferences = append([]object{}, references...)
+	webUsed := search || read || snapshot
+	if webUsed {
+		evidence := preferredWebSources(h.sources, intent.Web == "refresh_snapshot")
+		query := intent.EvidenceQuery
+		if intent.Web == "refresh_snapshot" {
+			query = ""
+		}
+		input.webSubmissions = append([]webSubmission{}, selectWebContext(budget, input, background, evidence, query)...)
+		if len(input.webSubmissions) < len(evidence) {
+			h.reasons = append(h.reasons, "context_limit")
+			if terminal == "answer" {
+				terminal, reason = "degraded", "context_limit"
+				addHarnessNotes(budget, input, background, terminal, []string{reason})
+			}
+		}
 	}
-	return h.finish(ctx, stage, string(summary), search || read)
+	summary, _ := marshalJSON(object{"plan": json.RawMessage(plan), "terminal": terminal, "reason": reason, "issues": h.reasons})
+	return h.finish(ctx, stage, string(summary), webUsed)
 }
 
 func (h *turnHarness) attachments(ctx context.Context, storage *objectStorage, budget modelBudget, input *chatInput, question message, files []turnAttachment) error {
@@ -175,6 +201,12 @@ func (h *turnHarness) research(ctx context.Context, intent turnIntent, links []i
 	defer stop()
 	var reads []string
 	var searchWithoutText bool
+	if intent.usesSnapshot() {
+		source := h.sources[0]
+		if _, err := h.readPages(ctx, webCtx, []webRead{{source.URL, "snapshot:" + source.SnapshotID}}, nil); err != nil {
+			return err
+		}
+	}
 	if intent.reads() {
 		targets := make([]webRead, 0, len(intent.Links))
 		for _, candidate := range intent.Links {
@@ -325,16 +357,6 @@ func (h *turnHarness) call(ctx, webCtx context.Context, kind builtinKind, input 
 			if trim(source.Text) == "" {
 				continue
 			}
-			index := slices.IndexFunc(h.sources, func(prior webEvidence) bool { return prior.URL == source.URL })
-			evidence := webEvidence{builtinSource: source, Kind: "search_summary", StepKey: id, Clipped: source.Clipped}
-			if kind == webFetch {
-				evidence.Kind = "page_body"
-			}
-			if index < 0 {
-				h.sources = append(h.sources, evidence)
-			} else if kind == webFetch {
-				h.sources[index] = evidence
-			}
 		}
 	}
 	call.Status, call.ErrorCode = "completed", result.ErrorCode
@@ -364,18 +386,13 @@ func (h *turnHarness) call(ctx, webCtx context.Context, kind builtinKind, input 
 	}
 	call.reason = reason
 	h.calls = append(h.calls, call)
-	items := make([]object, 0, len(sources))
-	for _, source := range sources {
-		items = append(items, object{"url": source.URL, "title": source.Title, "hasText": trim(source.Text) != ""})
-	}
-	if len(items) != 0 {
-		details["sources"] = items
-	}
 	details["result"], details["returnedCount"] = outcome, len(result.Sources)
 	if result.ReturnedCount != nil && *result.ReturnedCount >= len(result.Sources) {
 		details["returnedCount"] = *result.ReturnedCount
 	}
-	return call, sources, recordStep(ctx, h.db, h.turn, step, call.Status, trace(outcome), call.ErrorCode, details)
+	saved, err := h.saveWebStep(ctx, step, call, trace(outcome), details, sources)
+	h.sources = append(h.sources, saved...)
+	return call, sources, err
 }
 
 func (h *turnHarness) finish(ctx context.Context, stage executionStep, summary string, webUsed bool) error {
@@ -408,6 +425,9 @@ func (h *turnHarness) finish(ctx context.Context, stage executionStep, summary s
 func addHarnessNotes(budget modelBudget, input *chatInput, background []message, terminal string, issues []string) {
 	guidance := map[string]string{
 		"missing_link":           "Ask the user for the link.",
+		"ambiguous_snapshot":     "Ask which saved source the user means in one short question. Do not guess or verify anything yet.",
+		"snapshot_unverified":    "The original page could not be read. Clearly label the available saved search summary and identify what requested facts it does not verify.",
+		"latest_unverified":      "The newest version could not be verified. Say so, cite and date the old snapshot if available, and do not infer whether the page changed.",
 		"ambiguous_link":         "Ask the user to specify which link to read.",
 		"unsupported_url":        "Ask for a public HTTP(S) URL or pasted text.",
 		"missing_topic":          "Ask for the missing entity, location, or search topic.",

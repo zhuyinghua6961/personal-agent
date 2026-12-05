@@ -23,10 +23,16 @@ var broadWebQuestion = regexp.MustCompile(`(?i)最新进展|最新动态|近期�
 var privateSearchText = regexp.MustCompile(`(?i)https?://|www\.|[^\s@]+@[^\s@]+|\b[0-9]{3}[-‐‑–][0-9]{4}\b|\b[0-9]{3}[-‐‑– ][0-9]{3}[-‐‑– ][0-9]{4}\b|\b[0-9]{7,}\b|(?:密码|令牌|api\s*key|password|secret|bearer)\s*[:：=]|\bsk-[a-z0-9_-]{8,}`)
 
 type intentLink struct {
-	ID      int    `json:"id"`
-	Label   string `json:"label"`
-	Current bool   `json:"current"`
-	URL     string `json:"-"`
+	ID              int    `json:"id"`
+	Label           string `json:"label"`
+	Current         bool   `json:"current"`
+	URL             string `json:"-"`
+	SnapshotKind    string `json:"snapshotKind,omitempty"`
+	SnapshotTitle   string `json:"snapshotTitle,omitempty"`
+	SnapshotSummary string `json:"snapshotSummary,omitempty"`
+	SnapshotDate    string `json:"snapshotDate,omitempty"`
+	LastUsedDate    string `json:"lastUsedDate,omitempty"`
+	SnapshotID      string `json:"-"`
 }
 
 type intentQuestion struct {
@@ -38,11 +44,12 @@ type intentQuestion struct {
 }
 
 type turnIntent struct {
-	Web        string `json:"web"`
-	Attachment bool   `json:"attachment"`
-	Clarify    bool   `json:"clarify"`
-	Links      []int  `json:"links"`
-	Topic      string `json:"topic"`
+	Web           string `json:"web"`
+	Attachment    bool   `json:"attachment"`
+	Clarify       bool   `json:"clarify"`
+	Links         []int  `json:"links"`
+	Topic         string `json:"topic"`
+	EvidenceQuery string `json:"evidenceQuery,omitempty"`
 }
 
 func normalizeWebURL(raw string) string {
@@ -82,7 +89,7 @@ func linkCandidates(question string, history []string) ([]intentLink, bool) {
 			label, _, _ := strings.Cut(value, "?")
 			// The model receives numbered candidates with the query string removed.
 			runes := []rune(label)
-			links = append(links, intentLink{len(links) + 1, string(runes[:min(256, len(runes))]), current, value})
+			links = append(links, intentLink{ID: len(links) + 1, Label: string(runes[:min(256, len(runes))]), Current: current, URL: value})
 		}
 	}
 	add(question, true)
@@ -97,6 +104,9 @@ func linkCandidates(question string, history []string) ([]intentLink, bool) {
 func (i turnIntent) searches() bool {
 	return oneOf(i.Web, "search", "search_then_read", "search_then_read_multiple", "read_then_search")
 }
+func (i turnIntent) usesSnapshot() bool {
+	return oneOf(i.Web, "reuse_snapshot", "supplement_snapshot", "refresh_snapshot")
+}
 func (i turnIntent) reads() bool { return oneOf(i.Web, "read", "read_then_search") }
 
 func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
@@ -106,7 +116,7 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 	if first, err := decoder.Token(); len(raw) > 4096 || err != nil || first != json.Delim('{') {
 		return i, invalidIntent
 	}
-	fields := map[string]any{"web": &i.Web, "attachment": &i.Attachment, "clarify": &i.Clarify, "links": &i.Links, "topic": &i.Topic}
+	fields := map[string]any{"web": &i.Web, "attachment": &i.Attachment, "clarify": &i.Clarify, "links": &i.Links, "topic": &i.Topic, "evidenceQuery": &i.EvidenceQuery}
 	for decoder.More() {
 		key, err := decoder.Token()
 		if err != nil {
@@ -119,24 +129,33 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 		}
 		delete(fields, key.(string))
 	}
-	if len(fields) != 0 || !json.Valid([]byte(raw)) || !oneOf(i.Web, "none", "search", "read", "search_then_read", "search_then_read_multiple", "read_then_search") ||
+	delete(fields, "evidenceQuery") // Older prompt versions still emit the original five fields.
+	if len(fields) != 0 || !json.Valid([]byte(raw)) || !oneOf(i.Web, "none", "search", "read", "search_then_read", "search_then_read_multiple", "read_then_search", "reuse_snapshot", "supplement_snapshot", "refresh_snapshot") ||
 		(i.Attachment && !question.HasAttachments) || len(i.Links) > maxFetches {
 		return i, invalidIntent
 	}
 	// Respect the current user's instruction even if a model proposes a web route.
 	if !question.WebAllowed {
-		i.Web, i.Topic, i.Links = "none", "", []int{}
+		switch {
+		case i.usesSnapshot():
+			i.Web = "reuse_snapshot"
+		default:
+			i.Web, i.Topic, i.Links = "none", "", []int{}
+		}
 	}
 	if strings.ContainsFunc(i.Topic, unicode.IsControl) {
 		return i, invalidIntent
 	}
 	i.Topic = strings.Join(strings.Fields(i.Topic), " ")
 	if utf8.RuneCountInString(i.Topic) > maxSearchTopic ||
-		privateSearchText.MatchString(i.Topic) || (!i.searches() && i.Topic != "") || (!i.reads() && len(i.Links) != 0) {
+		privateSearchText.MatchString(i.Topic) || (!i.searches() && i.Topic != "") || (!i.reads() && !i.usesSnapshot() && len(i.Links) != 0) || !validEvidenceQuery(i.EvidenceQuery) {
 		return i, invalidIntent
 	}
 	for n, id := range i.Links {
 		if id < 1 || id > len(question.Links) || slices.Contains(i.Links[:n], id) {
+			return i, invalidIntent
+		}
+		if i.usesSnapshot() && question.Links[id-1].SnapshotID == "" {
 			return i, invalidIntent
 		}
 	}
@@ -146,6 +165,10 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 		i.Web = "search_then_read_multiple"
 	}
 	return i, nil
+}
+
+func validEvidenceQuery(query string) bool {
+	return utf8.RuneCountInString(query) <= 256 && !strings.ContainsFunc(query, unicode.IsControl)
 }
 
 func (e turnExecution) recognizeIntent(ctx context.Context, question intentQuestion, models []modelSummary) (turnIntent, error) {
@@ -201,6 +224,13 @@ func (e turnExecution) classifyTurn(ctx context.Context, question string, files 
 			return turnIntent{}, nil, false, err
 		}
 		links, _ = linkCandidates(question, history)
+	}
+	if !unsupported {
+		var err error
+		links, err = e.addSnapshotCandidates(ctx, links, position)
+		if err != nil {
+			return turnIntent{}, nil, false, err
+		}
 	}
 	modelsCtx, stop := context.WithTimeout(ctx, 3*time.Second)
 	models, _ := e.client.list(modelsCtx, e.turn.requestID, e.turn.version)

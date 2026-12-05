@@ -24,10 +24,11 @@ const inputs = {
 const ocrPage = z.object({ index: z.number().int().nonnegative(), text: z.string(), finish_reason: z.enum(['stop', 'length']) });
 const ocrResult = z.object({ page_count: z.number().int().positive(), pages: z.array(ocrPage).min(1).max(1000) })
   .refine(({ page_count, pages }) => page_count === pages.length && pages.every(({ index }, position) => index === position));
+const truncation = { truncated: z.boolean().optional(), finish_reason: z.string().optional() };
 const searchResult = z.object({ results: z.array(z.object({
-  title: z.string(), url: z.string(), snippet: z.string(), summary: z.string(),
+  title: z.string(), url: z.string(), snippet: z.string(), summary: z.string(), ...truncation,
 })).max(50) });
-const fetchResult = z.object({ title: z.string(), content: z.string() });
+const fetchResult = z.object({ title: z.string(), content: z.string(), ...truncation });
 const asrResult = z.object({ request_id: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/),
   text: z.string(), duration_ms: z.number().int().nonnegative().max(120_000) });
 const errorResult = z.object({ error: z.object({ code: z.string().nullish(), type: z.string().nullish() }) });
@@ -166,12 +167,14 @@ export async function runBuiltinTool(kind: ToolKind, input: unknown, policy: Out
         const parsed = publicURL(result.url, 2048);
         if (!parsed || parsed.url.href.includes(apiKey) || parsed.url.href.includes(encodeURIComponent(apiKey))) return [];
         const text = cleaned(result.summary) || cleaned(result.snippet);
-        return [{ url: parsed.url.href, title: clean(result.title, 240) || parsed.host, text }];
+        return [{ url: parsed.url.href, title: clean(result.title, 240) || parsed.host, text,
+          ...((result.truncated || result.finish_reason === 'length') && { sourceClipped: true }) }];
       }) };
     }
-    const { title, content } = fetchResult.parse(payload);
+    const { title, content, truncated, finish_reason } = fetchResult.parse(payload);
     const pageText = cleaned(content);
-    return { sources: [{ url: targetURL, title: clean(title, 240) || new URL(targetURL).hostname, text: pageText }],
+    return { sources: [{ url: targetURL, title: clean(title, 240) || new URL(targetURL).hostname, text: pageText,
+      ...((truncated || finish_reason === 'length') && { sourceClipped: true }) }],
       ...(!pageText.length ? { errorCode: 'BUILTIN_EMPTY_PAGE' } : {}) };
   } catch (error) {
     if (deadline.aborted || (error instanceof Error && error.name === 'TimeoutError')) return { errorCode: 'BUILTIN_TIMEOUT' };

@@ -92,8 +92,26 @@ func TestHarnessRetriesAfterReadingOtherPages(t *testing.T) {
 	if len(h.reasons) != 0 {
 		t.Fatalf("recovered failures reached the answer: %v", h.reasons)
 	}
-	if len(h.sources) != 2 || h.sources[0].Kind != "page_body" || h.sources[1].Kind != "page_body" {
-		t.Fatalf("retry did not replace the summary: %v", h.sources)
+	preferred := preferredWebSources(h.sources, false)
+	if len(h.sources) != 4 || len(preferred) != 2 || preferred[0].Kind != "page_body" || preferred[1].Kind != "page_body" {
+		t.Fatalf("retry did not preserve summaries and prefer bodies: %v", h.sources)
+	}
+	snapshot := h.sources[3]
+	replayed, err := h.saveWebStep(ctx, executionStep{key: snapshot.StepKey, kind: string(webFetch)}, h.calls[4], "", object{},
+		[]builtinSource{{URL: ieee, Text: "Unexpected duplicate response"}})
+	if err != nil || len(replayed) != 1 || replayed[0].SnapshotID != snapshot.SnapshotID || replayed[0].Text != snapshot.Text {
+		t.Fatalf("tool replay changed the saved version: %v, %v", replayed, err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE conversation_turns SET lease_expires_at=clock_timestamp() WHERE id=$1", ids.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := claimTurn(ctx, db, time.Minute)
+	if err != nil || !recovered.recovered {
+		t.Fatalf("worker did not recover the expired turn: %v", err)
+	}
+	var count int
+	if err := db.QueryRow(ctx, "SELECT count(*) FROM conversation_web_snapshots WHERE turn_id=$1", ids.TurnID).Scan(&count); err != nil || count != 4 {
+		t.Fatalf("worker recovery changed saved versions: count=%d error=%v", count, err)
 	}
 	var fetchRetryOf string
 	err = db.QueryRow(ctx, "SELECT activity->>'retryOf' FROM conversation_turn_steps WHERE turn_id=$1 AND step_key=$2 AND status='completed'",

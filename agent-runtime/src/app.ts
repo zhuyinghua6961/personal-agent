@@ -196,6 +196,11 @@ export function createRuntimeApp(options: RuntimeOptions) {
     webAllowed: z.boolean(),
     linkCandidates: z.array(z.strictObject({
       id: z.number().int().positive(), label: z.string().max(512), current: z.boolean(),
+      snapshotKind: z.enum(['page_body', 'search_summary']).optional(),
+      snapshotTitle: z.string().max(480).optional(),
+      snapshotSummary: z.string().max(720).optional(),
+      snapshotDate: z.iso.datetime().optional(),
+      lastUsedDate: z.iso.datetime().optional(),
     })).max(12),
     date: z.iso.date(),
   });

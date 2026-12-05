@@ -25,17 +25,32 @@ func exposeTurnBudget(ctx context.Context, tx pgx.Tx, t *turn) error {
 	return appendEvent(ctx, tx, t.accountID, "turn.context", payload)
 }
 
-func markSubmitted(ctx context.Context, db *pgxpool.Pool, t *turn, references []object) error {
+func markSubmitted(ctx context.Context, db *pgxpool.Pool, t *turn, submissions []webSubmission) error {
 	_, err := transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (bool, error) {
 		active, err := lockGenerating(ctx, tx, t)
 		if err != nil || !active {
 			return false, err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE conversation_turns SET context_budget=context_budget || '{"submitted":true}'::jsonb WHERE id=$1`, t.TurnID); err != nil {
+		result, err := tx.Exec(ctx, `UPDATE conversation_turns SET context_budget=context_budget || '{"submitted":true}'::jsonb
+			WHERE id=$1 AND context_budget->'submitted' IS DISTINCT FROM 'true'::jsonb`, t.TurnID)
+		if err != nil || result.RowsAffected() == 0 {
 			return false, err
 		}
-		if err := exposeTurnBudget(ctx, tx, t); err != nil || references == nil {
+		if err := exposeTurnBudget(ctx, tx, t); err != nil || submissions == nil {
 			return false, err
+		}
+		references := make([]object, 0, len(submissions))
+		for _, submission := range submissions {
+			_, err := tx.Exec(ctx, `INSERT INTO conversation_web_submissions
+				(conversation_id,turn_id,snapshot_id,passages) VALUES ($1,$2,$3,$4)
+				ON CONFLICT (turn_id,snapshot_id) DO NOTHING`, t.conversationID, t.TurnID,
+				submission.source.SnapshotID, submission.ranges)
+			if err != nil {
+				return false, err
+			}
+			reference := submission.source.reference()
+			reference["excerpted"] = len(submission.ranges) != 1 || submission.ranges[0] != (snapshotPassage{0, len(submission.source.Text)})
+			references = append(references, reference)
 		}
 		step := executionStep{key: "web-evidence", kind: "web_evidence"}
 		if err := writeStep(ctx, tx, t, step, "completed", "", "", object{"usedCount": len(references), "sources": references}); err != nil {

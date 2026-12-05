@@ -430,3 +430,56 @@ details[open] > summary .disclosure-chevron { transform: rotate(180deg); }
 @media (pointer: coarse) {
   .turn-process summary, .context-usage summary { min-height: 44px; }
 }
+
+button.web-source-trigger {
+  display: inline;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  text-align: start;
+  white-space: normal;
+  text-decoration: underline;
+  text-underline-offset: .2em;
+  overflow-wrap: anywhere;
+}
+button.web-source-trigger:hover:enabled { background: transparent; color: var(--accent-hover); }
+.web-snapshot {
+  box-sizing: border-box;
+  width: min(46rem, calc(100% - 24px));
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: var(--overlay-shadow);
+}
+.web-snapshot::backdrop { background: var(--backdrop); }
+.web-snapshot-layout { display: flex; flex-direction: column; max-height: min(82dvh, 58rem); }
+.web-snapshot-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px clamp(16px, 4vw, 30px);
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.web-snapshot-header h2 { margin: 0; font-size: clamp(1.1rem, 3vw, 1.4rem); line-height: 1.35; }
+.web-snapshot-header p { display: flex; gap: .25rem 1rem; flex-wrap: wrap; margin: 6px 0; color: var(--muted); font-size: .85rem; }
+.web-snapshot-header a { display: inline-flex; align-items: center; gap: 5px; }
+.web-snapshot-header .icon-button { flex: none; }
+.web-snapshot-views, .web-snapshot-submission { padding: 8px clamp(16px, 4vw, 30px); margin: 0; border-bottom: 1px solid var(--line); }
+.web-snapshot-views { display: flex; flex-wrap: wrap; gap: 6px; }
+.web-snapshot-submission { font-size: .85rem; color: var(--muted); }
+.web-snapshot-reader { overflow: auto; overscroll-behavior: contain; min-height: 4rem; padding: 12px clamp(16px, 4vw, 30px) 20px; }
+.web-snapshot-reader:focus-visible { outline-offset: -3px; }
+.web-snapshot-reader .answer-markdown { max-width: 72ch; overflow-wrap: anywhere; }
+.web-snapshot-passage + .web-snapshot-passage { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; }
+
+.web-source-trigger:focus-visible, .web-snapshot :is(a, button, [tabindex]):focus-visible { outline: 2px solid var(--focus-ring); }

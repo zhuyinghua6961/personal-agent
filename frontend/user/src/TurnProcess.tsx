@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AlignLeft, BookOpen, Brain, ChevronDown, Clock3, FileScan, ListTree, Search } from 'lucide-react';
-import type { Message, TurnStep } from './conversations';
+import type { Message, TurnStep, WebSource } from './conversations';
 import { safeExternalLink } from './links';
 
 const styles = {
@@ -42,7 +42,7 @@ const seconds = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
 const duration = (ms: number) => ms < 1000 ? number.format(Math.max(0, ms)) + ' 毫秒' : seconds.format(ms / 1000) + ' 秒';
 const stepStyle = (step: TurnStep) => styles[step.kind as keyof typeof styles] ?? ['处理请求', '正在处理…', ListTree] as const;
 
-function Step({ step, now }: { step: TurnStep; now: number }) {
+function Step({ step, now, openSource }: { step: TurnStep; now: number; openSource: (source: WebSource, trigger: HTMLButtonElement) => void }) {
   const [label, , Icon] = stepStyle(step);
   const { status, activity, errorCode } = step;
   const state = errorCode === 'TURN_CANCELLED' ? '已取消' : status === 'running' ? '进行中' : status === 'completed' ? '已完成' : '失败';
@@ -65,9 +65,11 @@ function Step({ step, now }: { step: TurnStep; now: number }) {
       {!!activity?.sources?.length && <ul className="turn-sources" aria-label="网页资料">
         {activity.sources.map((source) => {
           const href = safeExternalLink(source.url);
-          return <li key={source.url}>
-            {href ? <a href={href} target="_blank" rel="noopener noreferrer">{source.title || source.url}</a> : <span>{source.title}</span>}
-            {source.kind && <small>{source.kind === 'page_body' ? '页面正文' : '搜索摘要'}{source.clipped && '，已截取'}</small>}
+          return <li key={source.snapshotId ?? source.url}>
+            {source.snapshotId ? <button className="web-source-trigger" type="button" aria-haspopup="dialog"
+              onClick={(event) => openSource(source, event.currentTarget)}>{source.title || source.url}</button>
+              : href ? <a href={href} target="_blank" rel="noopener noreferrer">{source.title || source.url}</a> : <span>{source.title}</span>}
+            {source.kind && <small>{source.kind === 'page_body' ? '页面正文' : '搜索摘要'}{source.clipped && '，抓取时已截断'}{source.excerpted && '，采用选段'}{source.fetchedAt && step.kind === 'web_evidence' && <>，<time dateTime={source.fetchedAt}>{new Date(source.fetchedAt).toLocaleString('zh-CN')}</time></>}</small>}
           </li>;
         })}
       </ul>}
@@ -75,7 +77,7 @@ function Step({ step, now }: { step: TurnStep; now: number }) {
   </li>;
 }
 
-export function TurnProcess({ message }: { message: Message }) {
+export function TurnProcess({ message, openSource }: { message: Message; openSource: (source: WebSource, trigger: HTMLButtonElement) => void }) {
   const { status, steps = [], error, web } = message;
   const active = status === 'queued' || status === 'generating';
   const [now, tick] = useState(Date.now);
@@ -101,7 +103,7 @@ export function TurnProcess({ message }: { message: Message }) {
       {elapsed && <span className="turn-time">{elapsed}</span>}
       <ChevronDown className="disclosure-chevron" size={15} aria-hidden="true" />
     </summary>
-    {steps.length ? <ol className="turn-timeline" role="list">{steps.map((step) => <Step key={step.id} step={step} now={now} />)}</ol> :
+    {steps.length ? <ol className="turn-timeline" role="list">{steps.map((step) => <Step key={step.id} step={step} now={now} openSource={openSource} />)}</ol> :
       <p className="turn-empty">{active ? '开始处理后将在这里显示步骤。' : '暂无执行记录'}</p>}
     {web?.errorCode && <p className="turn-empty">{builtinFailure(web.errorCode)}</p>}
     {!!legacySources?.length && <ul className="turn-sources turn-legacy-sources" aria-label="来源">

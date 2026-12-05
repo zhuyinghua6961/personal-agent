@@ -288,7 +288,7 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 				defer body.Close()
 			}
 			if err == nil {
-				err = markSubmitted(ctx, db, t, input.webReferences)
+				err = markSubmitted(ctx, db, t, input.webSubmissions)
 			}
 			if err == nil {
 				err = readTurnStream(body, func(text string) error {
