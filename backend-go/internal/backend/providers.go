@@ -39,6 +39,7 @@ type providerModel struct {
 	WebTools       *bool                  `json:"webTools,omitempty"`
 	WebThinking    *bool                  `json:"webThinking,omitempty"`
 	ChatEnabled    *bool                  `json:"chatEnabled,omitempty"`
+	VisionPriority *int                   `json:"visionPriority,omitempty"`
 	OCRPriority    *int                   `json:"ocrPriority,omitempty"`
 	IntentPriority *int                   `json:"intentPriority,omitempty"`
 	Embedding      *bool                  `json:"embedding,omitempty"`
@@ -256,7 +257,7 @@ func parseProviderModels(value any) ([]providerModel, error) {
 		body, ok := item.(map[string]any)
 		id, name, upstream := textValue(body["id"]), modelText(body["name"], 200), modelText(body["upstreamModel"], 200)
 		enabled, hasEnabled := body["enabled"].(bool)
-		if !ok || !allowedFields(body, "id", "name", "upstreamModel", "enabled", "contextWindow", "outputReserve", "tokenizer", "minimumInputTokens", "minimumInputScope", "webTools", "webThinking", "chatEnabled", "ocrPriority", "intentPriority", "embedding", "rerank", "asr", "thinking", "reasoning") ||
+		if !ok || !allowedFields(body, "id", "name", "upstreamModel", "enabled", "contextWindow", "outputReserve", "tokenizer", "minimumInputTokens", "minimumInputScope", "webTools", "webThinking", "chatEnabled", "ocrPriority", "intentPriority", "visionPriority", "embedding", "rerank", "asr", "thinking", "reasoning") ||
 			!hasEnabled || !stableIDPattern.MatchString(id) || seen[id] || name == "" || upstream == "" {
 			return nil, modelInvalid
 		}
@@ -280,12 +281,13 @@ func parseProviderModels(value any) ([]providerModel, error) {
 		}
 		ocr, ocrOK := optionalBudgetInt(body, "ocrPriority", 1, 1000)
 		intent, intentOK := optionalBudgetInt(body, "intentPriority", 1, 1000)
-		if !ocrOK || !intentOK {
+		vision, visionOK := optionalBudgetInt(body, "visionPriority", 1, 1000)
+		if !ocrOK || !intentOK || !visionOK {
 			return nil, modelInvalid
 		}
 		out = append(out, providerModel{ID: id, Name: name, UpstreamModel: upstream, Enabled: enabled,
 			ContextWindow: window, OutputReserve: reserve, Tokenizer: tokenizer, WebTools: flags["webTools"], WebThinking: flags["webThinking"], ChatEnabled: flags["chatEnabled"],
-			OCRPriority: ocr, IntentPriority: intent, Embedding: flags["embedding"], Rerank: flags["rerank"], ASR: flags["asr"], inputMinimum: minimum})
+			OCRPriority: ocr, IntentPriority: intent, VisionPriority: vision, Embedding: flags["embedding"], Rerank: flags["rerank"], ASR: flags["asr"], inputMinimum: minimum})
 	}
 	return out, nil
 }

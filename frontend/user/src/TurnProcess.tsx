@@ -8,6 +8,8 @@ const styles = {
   queue: ['排队', '排队中…', Clock3],
   harness: ['准备资料', '正在准备资料…', ListTree],
   intent: ['识别请求', '正在识别请求…', ListTree],
+  vision: ['图片理解', '正在理解图片…', FileScan],
+  tool: ['运行工具', '正在运行工具…', ListTree],
   ocr: ['OCR', '正在识别图片或文档…', FileScan],
   document: ['读取附件', '正在读取附件…', FileScan],
   web_search: ['搜索网页', '正在搜索网页…', Search],
@@ -42,9 +44,16 @@ const seconds = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
 const duration = (ms: number) => ms < 1000 ? number.format(Math.max(0, ms)) + ' 毫秒' : seconds.format(ms / 1000) + ' 秒';
 const stepStyle = (step: TurnStep) => styles[step.kind as keyof typeof styles] ?? ['处理请求', '正在处理…', ListTree] as const;
 
+const toolLabels: Record<string, string> = {
+  calculator: '计算器', current_time: '当前时间', date_add: '日期加减', date_diff: '日期差值',
+  timezone_convert: '时区换算', table_read: '读取表格', table_filter: '筛选表格',
+  table_group: '分组汇总', table_reconcile: '表格对账',
+};
+
 function Step({ step, now, openSource }: { step: TurnStep; now: number; openSource: (source: WebSource, trigger: HTMLButtonElement) => void }) {
-  const [label, , Icon] = stepStyle(step);
+  const [defaultLabel, , Icon] = stepStyle(step);
   const { status, activity, errorCode } = step;
+  const label = toolLabels[activity?.tool ?? ''] ?? defaultLabel;
   const state = errorCode === 'TURN_CANCELLED' ? '已取消' : status === 'running' ? '进行中' : status === 'completed' ? '已完成' : '失败';
   const elapsed = step.durationMs ?? (status === 'running' ? Math.max(0, now - Date.parse(step.startedAt)) : undefined);
   const count = step.kind === 'web_search' && activity?.returnedCount != null ? '返回 ' + number.format(activity.returnedCount) + ' 条'
@@ -59,6 +68,9 @@ function Step({ step, now, openSource }: { step: TurnStep; now: number; openSour
         {elapsed != null && <span className="turn-time">{duration(elapsed)}</span>}
       </div>
       {failure && <p>{failure}</p>}
+      {activity?.sourceRange && <p>{activity.sourceRange}</p>}
+      {activity?.visualModel && <p>{activity.visualModel}</p>}
+      {activity?.resultSummary && <p>{activity.resultSummary}</p>}
       {step.kind === 'reasoning' && step.summary && <p>{step.summary}</p>}
       {activity?.beforeTokens != null && activity.afterTokens != null &&
         <p>估算 {number.format(activity.beforeTokens)} → {number.format(activity.afterTokens)} token</p>}

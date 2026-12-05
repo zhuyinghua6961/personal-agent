@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -60,11 +61,17 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	if err != nil {
 		return err
 	}
+	h := turnHarness{turnExecution: e, calls: []harnessCall{}}
+	if slices.ContainsFunc(files, func(f turnAttachment) bool { return oneOf(documentKind(f.name, f.mime), "xlsx", "csv", "pptx") }) {
+		files, err = h.prepareAttachments(ctx, files)
+		if err != nil {
+			return err
+		}
+	}
 	intent, links, unsupported, err := e.classifyTurn(ctx, question.Content, files, position)
 	if err != nil {
 		return err
 	}
-	h := turnHarness{turnExecution: e, calls: []harnessCall{}}
 	terminal, reason := "answer", ""
 	if intent.Web == "" || intent.Web == "unknown" {
 		// When Intent is unavailable, preserve local document Q&A and ask for
@@ -80,13 +87,21 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	search := terminal == "answer" && intent.searches()
 	read := terminal == "answer" && intent.reads()
 	plan, _ := marshalJSON(object{"web": intent.Web, "attachment": intent.Attachment, "candidateIds": intent.Links,
-		"search": search, "read": read || (search && oneOf(intent.Web, "search_then_read", "search_then_read_multiple"))})
+		"toolCount": len(intent.Tools), "visionCount": len(intent.Vision), "search": search, "read": read || (search && oneOf(intent.Web, "search_then_read", "search_then_read_multiple"))})
 	stage := executionStep{key: "harness", kind: "harness"}
 	if err := recordStep(ctx, e.db, e.turn, stage, "running", string(plan), ""); err != nil {
 		return err
 	}
-	if intent.Attachment {
-		if err := h.attachments(ctx, storage, budget, input, question, files); err != nil {
+	if terminal == "answer" && (intent.Attachment || len(intent.Vision) > 0 || slices.ContainsFunc(intent.Tools, func(call toolRequest) bool { return strings.HasPrefix(call.Name, "table_") })) {
+		if err := h.attachments(ctx, storage, budget, input, question, files, intent.Vision); err != nil {
+			return err
+		}
+	}
+	if terminal == "answer" {
+		if err := h.runTools(ctx, budget, input, background, files, intent.Tools, questionToolZone(question.Content, h.turn.timeZone)); err != nil {
+			return err
+		}
+		if err := h.runVision(ctx, storage, budget, input, background, question.Content, files, intent.Vision); err != nil {
 			return err
 		}
 	}
@@ -148,13 +163,24 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	return h.finish(ctx, stage, string(summary), webUsed)
 }
 
-func (h *turnHarness) attachments(ctx context.Context, storage *objectStorage, budget modelBudget, input *chatInput, question message, files []turnAttachment) error {
+func (h *turnHarness) attachments(ctx context.Context, storage *objectStorage, budget modelBudget, input *chatInput, question message, files []turnAttachment, vision []visionRequest) error {
 	files, err := h.prepareAttachments(ctx, files)
 	if err != nil {
 		return err
 	}
 	ocrCtx, cancel := context.WithTimeout(ctx, builtinOCRLimit)
-	err = h.recognizeAttachments(ocrCtx, storage, files)
+	ocrFiles := files
+	if len(vision) > 0 {
+		ocrFiles = slices.DeleteFunc(slices.Clone(files), func(f turnAttachment) bool {
+			for _, request := range vision {
+				if files[request.File-1].id == f.id {
+					return !request.OCR && rasterImage(f.mime)
+				}
+			}
+			return false
+		})
+	}
+	err = h.recognizeAttachments(ocrCtx, storage, ocrFiles)
 	expired := errors.Is(ocrCtx.Err(), context.DeadlineExceeded)
 	cancel()
 	if err != nil && !(expired && ctx.Err() == nil) {
@@ -174,13 +200,14 @@ func (h *turnHarness) attachments(ctx context.Context, storage *objectStorage, b
             AND retry.step_key=s.step_key||':retry' AND retry.status='completed'))`, h.turn.TurnID).Scan(&ocrFailed); err != nil {
 		return err
 	}
-	if len(excerpts) == 0 {
+	needsText := len(vision) == 0 || slices.ContainsFunc(vision, func(v visionRequest) bool { return v.OCR })
+	if len(excerpts) == 0 && needsText {
 		if err := recordStep(ctx, h.db, h.turn, executionStep{key: "attachment-context", kind: "document"},
 			"failed", "", "ATTACHMENT_CONTEXT_UNAVAILABLE"); err != nil {
 			return err
 		}
 	}
-	if expired || ocrFailed || len(excerpts) == 0 {
+	if expired || ocrFailed || (len(excerpts) == 0 && needsText) {
 		h.reasons = append(h.reasons, "attachment_unavailable")
 	}
 	input.Messages, err = documentQuestion(budget, *input, question, excerpts)
@@ -431,7 +458,9 @@ func addHarnessNotes(budget modelBudget, input *chatInput, background []message,
 		"ambiguous_link":         "Ask the user to specify which link to read.",
 		"unsupported_url":        "Ask for a public HTTP(S) URL or pasted text.",
 		"missing_topic":          "Ask for the missing entity, location, or search topic.",
-		"missing_details":        "Ask a brief question for the missing details.",
+		"missing_details":        "Ask a brief question for the missing details, including any ambiguous columns, date conventions, units or time zones.",
+		"basic_tool_failed":      "At least one requested tool did not return a result. Explain its error and ask for missing details when needed.",
+		"vision_unavailable":     "Visual inspection of the requested attachment did not complete. State what can be verified from available text or source data.",
 		"intent_invalid":         "No web verification was performed. Answer if possible using available context. Ask a short clarifying question if the subject is unclear.",
 		"missing_key":            "Web verification was unavailable because the platform credential is missing or inaccessible.",
 		"no_results":             "The search found no usable matching sources.",

@@ -29,6 +29,8 @@ func documentKind(name, contentType string) string {
 		return ""
 	case ext == ".pdf" || contentType == "application/pdf":
 		return "pdf"
+	case ext == ".docx" || ext == ".pptx" || ext == ".xlsx" || ext == ".csv":
+		return ext[1:]
 	case ext == ".txt":
 		return "txt"
 	case ext == ".md" || ext == ".markdown":
@@ -39,12 +41,13 @@ func documentKind(name, contentType string) string {
 }
 
 type documentSegment struct {
-	Ordinal   int    `json:"ordinal"`
-	SourceID  string `json:"sourceId"`
-	Page      *int   `json:"page,omitempty"`
-	LineStart *int   `json:"lineStart,omitempty"`
-	LineEnd   *int   `json:"lineEnd,omitempty"`
-	Text      string `json:"text"`
+	Ordinal   int               `json:"ordinal"`
+	SourceID  string            `json:"sourceId"`
+	Page      *int              `json:"page,omitempty"`
+	LineStart *int              `json:"lineStart,omitempty"`
+	LineEnd   *int              `json:"lineEnd,omitempty"`
+	Text      string            `json:"text"`
+	Location  *documentLocation `json:"location,omitempty"`
 }
 
 type parsedDocument struct {
@@ -57,21 +60,26 @@ type documentError string
 func (e documentError) Error() string { return string(e) }
 
 const (
-	parseInvalidPDF  documentError = "PDF_INVALID"
-	parseEncrypted   documentError = "PDF_ENCRYPTED"
-	parseNoPDFText   documentError = "PDF_NO_TEXT"
-	parseInvalidText documentError = "TEXT_INVALID_UTF8"
-	parseEmptyText   documentError = "TEXT_EMPTY"
-	parseTooLarge    documentError = "DOCUMENT_LIMIT_EXCEEDED"
-	parseTimeout     documentError = "PARSE_TIMEOUT"
-	parseStorage     documentError = "DOCUMENT_STORAGE_ERROR"
-	parseUnavailable documentError = "PDF_PARSER_UNAVAILABLE"
-	parseFailed      documentError = "PARSE_FAILED"
+	parseInvalidPDF    documentError = "PDF_INVALID"
+	parseEncrypted     documentError = "PDF_ENCRYPTED"
+	parseNoPDFText     documentError = "PDF_NO_TEXT"
+	parseInvalidText   documentError = "TEXT_INVALID_UTF8"
+	parseEmptyText     documentError = "TEXT_EMPTY"
+	parseTooLarge      documentError = "DOCUMENT_LIMIT_EXCEEDED"
+	parseTimeout       documentError = "PARSE_TIMEOUT"
+	parseStorage       documentError = "DOCUMENT_STORAGE_ERROR"
+	parseUnavailable   documentError = "PDF_PARSER_UNAVAILABLE"
+	parseInvalidOffice documentError = "OFFICE_INVALID"
+	parseInvalidCSV    documentError = "CSV_INVALID"
+	parseFailed        documentError = "PARSE_FAILED"
 )
 
 func parseDocument(ctx context.Context, kind string, input io.Reader) (parsedDocument, error) {
 	if kind == "pdf" {
 		return parsePDF(ctx, input)
+	}
+	if oneOf(kind, "docx", "pptx", "xlsx", "csv") {
+		return parseStructuredDocument(ctx, kind, input)
 	}
 	var result parsedDocument
 	data, err := io.ReadAll(io.LimitReader(input, maxDocumentTextBytes+1))

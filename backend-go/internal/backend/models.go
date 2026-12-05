@@ -527,12 +527,16 @@ func (m *modelConfig) credential(r *request) error {
 }
 
 func (m *modelConfig) test(r *request) error {
-	body, err := modelBody(r, "revision", "modelId", "thinkingEffort")
+	body, err := modelBody(r, "revision", "modelId", "thinkingEffort", "vision")
 	if err != nil {
 		return err
 	}
 	want, id := integer(body["revision"], 1<<31-1), modelText(body["modelId"], 257)
 	effort := textValue(body["thinkingEffort"])
+	vision, isBool := body["vision"].(bool)
+	if _, present := body["vision"]; present && (!isBool || (vision && effort != "")) {
+		return modelInvalid
+	}
 	if _, supplied := body["thinkingEffort"]; supplied && !validThinkingEffort(effort) {
 		return modelInvalid
 	}
@@ -563,12 +567,20 @@ func (m *modelConfig) test(r *request) error {
 				continue
 			}
 			p.Models = []providerModel{model}
-			out := m.runTest(ctx, r.id, id, p, effort)
+			if vision && model.VisionPriority == nil {
+				return modelInvalid
+			}
+			out := m.runTest(ctx, r.id, id, p, effort, vision)
+			if vision && out.OK {
+				if _, err := m.db.Exec(ctx, `INSERT INTO model_vision_checks(fingerprint) VALUES($1) ON CONFLICT(fingerprint) DO UPDATE SET verified_at=clock_timestamp()`, visionFingerprint(p, model)); err != nil {
+					return err
+				}
+			}
 			if out.ErrorCode == "THINKING_UNAVAILABLE" {
 				return problem(422, "THINKING_UNAVAILABLE", "当前模型不支持该推理强度。")
 			}
 			result := "failure"
-			changes := object{"providerId": providerID, "modelId": id, "latencyMs": out.LatencyMS}
+			changes := object{"providerId": providerID, "modelId": id, "latencyMs": out.LatencyMS, "vision": vision}
 			if out.OK {
 				result = "success"
 			} else {
@@ -589,7 +601,7 @@ type modelTest struct {
 	ErrorCode string `json:"errorCode,omitempty"`
 }
 
-func (m *modelConfig) runTest(ctx context.Context, requestID, id string, p provider, effort string) modelTest {
+func (m *modelConfig) runTest(ctx context.Context, requestID, id string, p provider, effort string, vision bool) modelTest {
 	if p.CredentialRef == "" {
 		return modelTest{ErrorCode: credentialRequired.Code}
 	}
@@ -597,6 +609,9 @@ func (m *modelConfig) runTest(ctx context.Context, requestID, id string, p provi
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	input := object{"modelId": id, "provider": p}
+	if vision {
+		input["vision"] = true
+	}
 	if effort != "" {
 		input["thinkingEffort"] = effort
 	}
@@ -614,7 +629,7 @@ func (m *modelConfig) runTest(ctx context.Context, requestID, id string, p provi
 			if !out.OK {
 				out.ErrorCode = result.ErrorCode
 				if !oneOf(out.ErrorCode, "UPSTREAM_TIMEOUT", "MODEL_CREDENTIAL_REQUIRED", "MODEL_PROVIDER_URL_REJECTED",
-					"MODEL_CREDENTIAL_REJECTED", "MODEL_ENDPOINT_NOT_FOUND", "MODEL_UPSTREAM_RATE_LIMITED", "MODEL_RESPONSE_INCOMPLETE", "THINKING_UNAVAILABLE") {
+					"MODEL_CREDENTIAL_REJECTED", "MODEL_ENDPOINT_NOT_FOUND", "MODEL_UPSTREAM_RATE_LIMITED", "MODEL_RESPONSE_INCOMPLETE", "THINKING_UNAVAILABLE", "MODEL_VISION_UNVERIFIED") {
 					out.ErrorCode = upstreamError.Code
 				}
 			}
@@ -671,6 +686,9 @@ func (m *modelConfig) publish(rollback bool) endpoint {
 				rollbackOf = &target
 			}
 			if err := m.validateVersion(ctx, providers); err != nil {
+				return nil, err
+			}
+			if err := validateVisionModels(ctx, tx, providers); err != nil {
 				return nil, err
 			}
 			if !rollback {

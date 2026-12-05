@@ -27,9 +27,13 @@ export function registerBuiltinToolFixture(app: Hono, fixtureKey: string) {
         return failure('invalid_request_error', 400);
       }
       record({ mediaType: file.type, purpose: form.get('purpose') });
+      const image = Buffer.from(await file.arrayBuffer());
+      const isErrorFixture = file.type === 'image/png' && image.length >= 24 &&
+        image.readUInt32BE(16) === 640 && image.readUInt32BE(20) === 280;
       const payload = revision === 2 && file.size < 100
         ? { error: { code: 'gateway_timeout_error', message: 'Private OCR diagnostic' } }
-        : { page_count: 1, pages: [{ index: 0, text: '<｜ref｜>Title<｜/ref｜><｜box｜>[[0,0,100,100]]<｜/box｜>\nHarbor OCR checkpoint',
+        : { page_count: 1, pages: [{ index: 0, text: isErrorFixture ? 'Order import failed\nError code: E-4017'
+          : '<｜ref｜>Title<｜/ref｜><｜box｜>[[0,0,100,100]]<｜/box｜>\nHarbor OCR checkpoint',
           finish_reason: 'stop' }] };
       return c.text('\n\n' + JSON.stringify(payload), 200, { 'Content-Type': 'application/json' });
     }

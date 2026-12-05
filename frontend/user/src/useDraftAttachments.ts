@@ -45,7 +45,7 @@ export function useDraftAttachments(api: Api) {
 
   return {
     files, upload, remove,
-    add(selection: FileList) {
+    add(selection: ArrayLike<File>) {
       const added = Array.from(selection).slice(0, 8 - files.length).map((file) => ({ key: crypto.randomUUID(), file }));
       setFiles([...files, ...added]);
       for (const draft of added) void upload(draft);

@@ -1,0 +1,5 @@
+export const visionProbeImage = {
+  mediaType: 'image/png',
+  question: 'Name the color and shape in the center of this image. Reply with only two English words.',
+  image: 'iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAIAAABt+uBvAAABSUlEQVR4nO3c0Q3DMAzE0I7SpTp+Z0k3CIHEp3MKEh7Aet+WX4ed9mpfYPcEggSCBIIEggSCBIIEggSCBIIEggSCBIIEggSCBIIEgvpA78/35LRvVwI6R9kKaxTomktXaghoFc08UxwoQTPJlAVK6wwYpYBmaAaYIkDzOjmj9UAtnZDRYqCuTsJoJVCdJmG0DKiOEjISCFoDVOfIGS0AqkNEjQQKA9UJ0kYCJYHqww8YCSRQC6g+9oyRQAIJtCNQfeAxI4EEEkgggQTa4QgkkED/A/Q4o8tjCiSQQJsCPcjozowCCVQEeoTRzQEFCgNtbnR/OoHyQMeuRktG8wkeJBDkM2DIh+SQqwiQyyyQ61CQC3WQK5mQS72Qa+GQHwtAfk0B9YE2TyBIIEggSCBIIEggSCBIIEggSCBIIEggSCBIIEggSCBIIOgH2/EsNC7tnIsAAAAASUVORK5CYII=',
+};

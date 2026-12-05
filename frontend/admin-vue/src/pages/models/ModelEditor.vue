@@ -61,6 +61,7 @@ function save() {
           推理强度<input :value="model.reasoning.efforts.join('、')" readonly />
         </label>
       </template>
+      <label v-if="purpose.key === 'visionPriority'">图片理解优先级<input v-model="model.visionPriority" type="number" required min="1" max="1000" /></label>
       <label v-if="purpose.key === 'ocrPriority'">OCR 优先级<input v-model="model.ocrPriority" type="number" required min="1" max="1000" /></label>
       <label v-if="purpose.key === 'intentPriority'">意图识别优先级<input v-model="model.intentPriority" type="number" required min="1" max="1000" /></label>
       <label class="checkbox-row"><input v-model="model.enabled" type="checkbox" />启用模型</label>

@@ -2,6 +2,7 @@ import type { Model } from './contracts';
 
 export const purposes = [
   { label: '聊天模型', key: 'chatEnabled', priority: false, connected: true },
+  { label: '图片理解', key: 'visionPriority', priority: true, connected: true },
   { label: 'OCR（旧版）', key: 'ocrPriority', priority: true, connected: true },
   { label: 'Embedding', key: 'embedding', priority: false, connected: false },
   { label: 'Rerank', key: 'rerank', priority: false, connected: false },

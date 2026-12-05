@@ -1,4 +1,5 @@
 import { snapshotAnswer, snapshotIntent } from './dev-web-snapshots.js';
+import { attachmentQAPlan, attachmentQAAnswer } from './dev-attachment-qa.js';
 import { registerBuiltinToolFixture } from './dev-builtin-tools.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { serve } from '@hono/node-server';
@@ -131,9 +132,31 @@ app.post('/:provider/v1/chat/completions', async (c) => {
     if (snapshot) return JSON.stringify({ attachment: false, clarify: false, links: [], topic: '', ...snapshot });
     const read = webAllowed && linkCandidates.length > 0 && /读取|请读|fetch/.test(question);
     const search = webAllowed && /^(?:web-search|搜索最新信息|fixture-|profile web search|responses second turn)/.test(question);
+    const qa = attachmentQAPlan(intent);
+    if (qa) return JSON.stringify(qa);
     return JSON.stringify({ web: read ? 'read' : search ? 'search' : 'none', attachment: hasAttachments, clarify: false,
       links: read ? [linkCandidates[0].id] : [], topic: search ? question : '' });
   };
+  const imageParts = Array.isArray(latest) ? latest as { type: string; image_url?: { url: string }; text?: string }[] : [];
+  if (!request.stream && String(request.model).startsWith('qa-vision-')) {
+    const image = imageParts.find(({ type }) => type === 'image_url')?.image_url?.url;
+    const question = imageParts.find(({ type }) => type === 'text')?.text ?? '';
+    if (!image?.startsWith('data:image/')) return c.body(null, 400);
+    const content = question.includes('Name the color and shape') ? 'blue circle'
+      : question.includes('qa-slide-layout') && image.startsWith('data:image/jpeg;') ? '第 7 页的图表在标题下方居中。'
+      : '红色报错字段在对话框的左下方。';
+    return c.json({ ...base, choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }] });
+  }
+  if (request.stream && typeof latest === 'string' && latest.startsWith('qa-')) {
+    const answer = attachmentQAAnswer(latest, request.messages);
+    return streamSSE(c, async (stream) => {
+      const send = (delta: object, finish_reason: string | null = null) =>
+        stream.writeSSE({ data: JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason }] }) });
+      await send({ content: answer });
+      await send({}, 'stop');
+      await stream.writeSSE({ data: '[DONE]' });
+    });
+  }
   if (String(request.model).startsWith('context-')) {
     contextCalls.push(request);
     if (contextCalls.length > 100) contextCalls.shift();

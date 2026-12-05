@@ -132,7 +132,7 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
         </div>}
         {preview === id && document?.status === 'ready' &&
           <DocumentPreview api={api} path={root + '/' + id + '/document/segments'} document={document}
-            name={name} targetedSource={source} conversation={conversationId} attachment={id} />}
+            name={name} targetedSource={source} targetedCell={source ? target?.cell : undefined} conversation={conversationId} attachment={id} />}
         {preview === id && !source && imageTypes.has(contentType) &&
           (previewFailed ? <p className="error" role="alert">无法预览此图片。</p> :
           <img className="attachment-preview" src={root + '/' + id + '?inline=1'} alt={name} width={240} height={160} loading="lazy"

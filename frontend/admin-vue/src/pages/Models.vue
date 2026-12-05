@@ -38,8 +38,9 @@ const loading = ref(true);
 const stale = ref(false);
 const error = ref('');
 const notice = ref('');
-const testResult = shallowRef<{ modelId: string; result: TestResult }>();
+const testResult = shallowRef<{ modelId: string; result: TestResult; vision: boolean }>();
 const testErrors: Record<string, string> = {
+  MODEL_VISION_UNVERIFIED: '模型未能正确识别样图。',
   MODEL_CREDENTIAL_REQUIRED: '请配置供应商 API Key。',
   MODEL_CREDENTIAL_REJECTED: '供应商拒绝了 API Key，请检查密钥及模型访问权限。',
   MODEL_ENDPOINT_NOT_FOUND: '供应商未找到请求的接口或模型，请检查 Base URL 和上游模型 ID。',
@@ -320,13 +321,13 @@ function saveDraft() {
   }, '草稿已保存。');
 }
 
-function test(modelId: string) {
+function test(modelId: string, vision: boolean) {
   const current = data.value;
   if (!current || !editable.value || dirty.value) return;
   testResult.value = undefined;
   void perform(async () => {
-    const result = await api<TestResult>(root + '/draft/tests', payload('POST', { revision: current.draft.revision, modelId }));
-    testResult.value = { modelId, result };
+    const result = await api<TestResult>(root + '/draft/tests', payload('POST', { revision: current.draft.revision, modelId, ...(vision ? { vision } : {}) }));
+    testResult.value = { modelId, result, vision };
   });
 }
 
@@ -414,8 +415,8 @@ function shortVersion(id: string) {
       </section>
 
       <Feedback v-if="testResult && editable"
-        :error="testResult.result.ok ? '' : testResult.modelId + ' 连接失败 · ' + (testErrors[testResult.result.errorCode ?? ''] ?? '模型暂时不可用。') + ' · ' + testResult.result.latencyMs + ' 毫秒'"
-        :notice="testResult.result.ok ? testResult.modelId + ' 连接成功 · ' + testResult.result.latencyMs + ' 毫秒' : ''" />
+        :error="testResult.result.ok ? '' : testResult.modelId + (testResult.vision ? ' 图片验证失败 · ' : ' 连接失败 · ') + (testErrors[testResult.result.errorCode ?? ''] ?? '模型暂时不可用。') + ' · ' + testResult.result.latencyMs + ' 毫秒'"
+        :notice="testResult.result.ok ? testResult.modelId + (testResult.vision ? ' 图片验证通过 · ' : ' 连接成功 · ') + testResult.result.latencyMs + ' 毫秒' : ''" />
 
       <section v-for="{ purpose, rows } in groups" :key="purpose.key" class="model-panel" :aria-labelledby="'heading-' + purpose.key">
         <header class="section-heading">
@@ -441,9 +442,9 @@ function shortVersion(id: string) {
                   <div class="row-links">
                     <button class="icon-button" :disabled="locked" :aria-label="'编辑 ' + row.id" title="编辑模型"
                       @click="modelEditor = { row, purpose }"><Pencil :size="15" /></button>
-                    <button v-if="purpose.connected" class="compact" title="发送文本请求测试聊天接口"
+                    <button v-if="purpose.connected" class="compact" :title="purpose.key === 'visionPriority' ? '发送样图并核对识别结果' : '发送文本请求测试聊天接口'"
                       :disabled="locked || dirty || !row.model.enabled || row.provider.enabled === false"
-                      @click="test(row.id)"><FlaskConical :size="14" />测试连接</button>
+                      @click="test(row.id, purpose.key === 'visionPriority')"><FlaskConical :size="14" />{{ purpose.key === 'visionPriority' ? '验证图片输入' : '测试连接' }}</button>
                     <button class="icon-button danger-text" :disabled="locked"
                       :aria-label="'从' + purpose.label + '移除 ' + row.id" :title="'从' + purpose.label + '移除'"
                       @click="removeFromGroup(row, purpose)"><Trash2 :size="15" /></button>

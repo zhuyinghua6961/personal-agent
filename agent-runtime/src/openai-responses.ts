@@ -5,7 +5,7 @@ import type { ChatMessage, Usage } from './contracts.js';
 import { safeSource } from './public-web.js';
 import type { OutboundPolicy } from './outbound.js';
 
-type Image = { image: string; mediaType: string };
+type Image = { image: string; mediaType: string; question?: string };
 type ResponsesInput = ChatMessage | { role: 'user'; content: string | Image };
 type Reasoning = { effort?: string; summary?: 'auto' };
 
@@ -73,7 +73,8 @@ async function request(model: ConfiguredModel, policy: OutboundPolicy, input: Re
     body: JSON.stringify({
       model: model.upstreamModel,
       instructions,
-      input: input.map(({ role, content }) => ({ role, content: typeof content === 'string' ? content : [{
+      input: input.map(({ role, content }) => ({ role, content: typeof content === 'string' ? content : [
+        ...(content.question ? [{ type: 'input_text', text: content.question }] : []), {
         type: 'input_image', image_url: `data:${content.mediaType};base64,${content.image}`, detail: 'auto',
       }] })),
       stream,

@@ -8,7 +8,7 @@ import { compileModelCatalog, responsesMinimumOutput } from './config.js';
 import type { ModelCatalog } from './config.js';
 import { configVersionId, contextRequest, errorResponse, streamRequest, summaryRequest, titleRequest, upstreamErrorCode } from './contracts.js';
 import type { OutboundPolicy } from './outbound.js';
-import { createModelProbe, generateAuxiliary, generateSummary, openModelStream } from './provider.js';
+import { createModelProbe, generateAuxiliary, generateVision, generateSummary, openModelStream } from './provider.js';
 import { mainSystemPrompt } from './profile-preferences.js';
 import type { PromptBundle } from './prompts.js';
 import { intentThinkingMode, supportsThinking } from './thinking.js';
@@ -203,9 +203,36 @@ export function createRuntimeApp(options: RuntimeOptions) {
       lastUsedDate: z.iso.datetime().optional(),
     })).max(12),
     date: z.iso.date(),
+    referenceTime: z.string().max(40).optional(),
+    timeZone: z.string().max(80).optional(),
+    attachments: z.array(z.strictObject({
+      id: z.number().int().positive(), name: z.string().max(512), kind: z.string().max(12), pages: z.number().int().optional(),
+      tables: z.array(z.strictObject({
+        sheet: z.string().max(128).optional(), first: z.number().int(), last: z.number().int(),
+        header: z.array(z.string().max(640)).max(24),
+      })).max(12).optional(),
+    })).max(8).optional(),
   });
-  const imageLimit = bodyLimit({ maxSize: 4 * 1024 * 1024 + 4096,
+  const imageLimit = bodyLimit({ maxSize: 4 * 1024 * 1024 + 16_384,
     onError: (c) => errorResponse('PAYLOAD_TOO_LARGE', c.get('requestId')) });
+  const visionInput = imageInput.extend({ question: z.string().min(1).max(4000) });
+  internal.post('/llm/vision', imageLimit, async (c) => {
+    const id = c.get('requestId');
+    const input = visionInput.safeParse(await c.req.json().catch(() => undefined));
+    if (!input.success) return errorResponse('INVALID_REQUEST', id);
+    const deadline = AbortSignal.timeout(Math.min(timeoutMs, 9500));
+    const signal = AbortSignal.any([c.req.raw.signal, deadline]);
+    try {
+      const { configVersionId, modelId, ...payload } = input.data;
+      const model = (await catalogFor(configVersionId, signal, modelId)).get(modelId);
+      if (!model?.summary.visionPriority || !configVersionId) return errorResponse('MODEL_NOT_FOUND', id);
+      const text = (await generateVision(model, options.outbound, payload, signal)).trim();
+      if (!text || text.length > 16_000 || text.includes('\0')) return errorResponse('UPSTREAM_ERROR', id);
+      return c.json({ text }, 200, { 'Cache-Control': 'no-store' });
+    } catch (error) {
+      return errorResponse(upstreamErrorCode(error, deadline), id);
+    }
+  });
   for (const kind of ['intent', 'ocr'] as const) {
     internal.post('/llm/' + kind, kind === 'ocr' ? imageLimit : limit, async (c) => {
       const id = c.get('requestId');

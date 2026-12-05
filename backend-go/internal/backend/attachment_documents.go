@@ -22,16 +22,18 @@ type attachmentDocument struct {
 const attachmentDocumentColumns = "d.status,d.error_code,d.page_count,d.segment_count"
 
 var documentErrorMessages = map[documentError]string{
-	parseInvalidPDF:  "PDF 已损坏或格式无效。",
-	parseEncrypted:   "PDF 已加密，请上传解密后的文件。",
-	parseNoPDFText:   "PDF 没有可提取的文本层，可能是扫描件。",
-	parseInvalidText: "文件不是有效的 UTF-8 文本。",
-	parseEmptyText:   "文件没有可读取的文本。",
-	parseTooLarge:    "文档超过解析限制。",
-	parseTimeout:     "文档解析超时，请重试。",
-	parseStorage:     "暂时无法读取原始附件，请重试。",
-	parseUnavailable: "PDF 解析服务暂时不可用，请重试。",
-	parseFailed:      "文档解析失败，请重试。",
+	parseInvalidOffice: "Office 文件已损坏或格式无效。",
+	parseInvalidCSV:    "CSV 格式无效，请使用 UTF-8 和逗号分隔。",
+	parseInvalidPDF:    "PDF 已损坏或格式无效。",
+	parseEncrypted:     "PDF 已加密，请上传解密后的文件。",
+	parseNoPDFText:     "PDF 没有可提取的文本层，可能是扫描件。",
+	parseInvalidText:   "文件不是有效的 UTF-8 文本。",
+	parseEmptyText:     "文件没有可读取的文本。",
+	parseTooLarge:      "文档超过解析限制。",
+	parseTimeout:       "文档解析超时，请重试。",
+	parseStorage:       "暂时无法读取原始附件，请重试。",
+	parseUnavailable:   "PDF 解析服务暂时不可用，请重试。",
+	parseFailed:        "文档解析失败，请重试。",
 }
 
 func scanAttachmentFile(row rowScanner) (storedFile, error) {
@@ -133,11 +135,11 @@ func (s *Service) getAttachmentDocument(r *request) error {
 
 func scanDocumentSegment(row rowScanner) (documentSegment, error) {
 	var segment documentSegment
-	err := row.Scan(&segment.Ordinal, &segment.SourceID, &segment.Page, &segment.LineStart, &segment.LineEnd, &segment.Text)
+	err := row.Scan(&segment.Ordinal, &segment.SourceID, &segment.Page, &segment.LineStart, &segment.LineEnd, &segment.Text, &segment.Location)
 	return segment, err
 }
 
-const documentSegmentColumns = "ordinal,source_id,page,line_start,line_end,content"
+const documentSegmentColumns = "ordinal,source_id,page,line_start,line_end,content,location"
 
 func getDocumentPosition(r *request, key string, fallback, min, max int) (int, error) {
 	values, present := r.URL.Query()[key]

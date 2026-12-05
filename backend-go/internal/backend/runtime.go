@@ -68,6 +68,7 @@ type modelSummary struct {
 	WebTools         bool                   `json:"webTools,omitempty"`
 	WebToolsProtocol string                 `json:"webToolsProtocol,omitempty"`
 	ChatEnabled      *bool                  `json:"chatEnabled,omitempty"`
+	VisionPriority   int                    `json:"visionPriority,omitempty"`
 	OCRPriority      int                    `json:"ocrPriority,omitempty"`
 	IntentPriority   int                    `json:"intentPriority,omitempty"`
 	ContextWindow    int                    `json:"contextWindow,omitempty"`
@@ -269,7 +270,7 @@ func (s *Service) llmRoutes(handle func(string, string, endpoint)) {
 		visible := make([]modelSummary, 0, len(models))
 		for _, model := range models {
 			if model.chatAvailable() {
-				model.OCRPriority, model.IntentPriority = 0, 0
+				model.OCRPriority, model.IntentPriority, model.VisionPriority = 0, 0, 0
 				visible = append(visible, model)
 			}
 		}
