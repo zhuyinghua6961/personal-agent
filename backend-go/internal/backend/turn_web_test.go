@@ -40,6 +40,32 @@ func TestMixedWebEvidenceKeepsCachedPrefixAndSendsOnlyNewSources(t *testing.T) {
 	}
 }
 
+func TestMixedSnapshotPassagesReuseCoveredTextAcrossTurns(t *testing.T) {
+	source := webEvidence{builtinSource: builtinSource{URL: "https://example.com/report", Text: "Previous measurement.\n\nOther method.\n\nNew limitation."},
+		Kind: "page_body", SnapshotID: "report"}
+	first := snapshotPassage{0, len("Previous measurement.")}
+	second := snapshotPassage{strings.Index(source.Text, "Other method."), strings.Index(source.Text, "Other method.") + len("Other method.")}
+	last := snapshotPassage{strings.Index(source.Text, "New limitation."), len(source.Text)}
+	history := []message{
+		submittedWebMessage([]webSubmission{{source, []snapshotPassage{first}}}),
+		{"user", "What was measured?"},
+		{"assistant", "Previous measurement."},
+		submittedWebMessage([]webSubmission{{source, []snapshotPassage{second}}}),
+		{"user", "What method was used?"},
+		{"assistant", "Other method."},
+	}
+	all := submittedWebMessage([]webSubmission{{source, []snapshotPassage{first, second, last}}})
+	local := localTurnMessages(history, []message{all, {"user", "What was the limitation?"}})
+	if len(local) != 2 {
+		t.Fatal("missing newly requested evidence")
+	}
+	remaining := readTestWebEvidence(t, local[0])
+	if len(remaining) != 1 || remaining[0].Text != "New limitation." ||
+		remaining[0].CitationURL != source.URL+"#snapshot-"+source.SnapshotID || !remaining[0].Excerpted {
+		t.Fatal("expected only the uncovered passage with the original citation")
+	}
+}
+
 func TestWebEvidenceUsesTheRouteDefaultOnlyForSubstantialEvidence(t *testing.T) {
 	budget := modelBudget{WebEvidenceThinkingEffort: "low", Thinking: &reasoningCapabilities{Efforts: []string{"low", "max"}}}
 	evidence := message{"user", webContextPrefix + strings.Repeat("Real evidence. ", 100)}
@@ -104,6 +130,93 @@ func TestWebContextPreservesFullSources(t *testing.T) {
 		if source != sources[index] || references[index].source.Clipped {
 			t.Fatalf("source %d changed or was marked clipped", index)
 		}
+	}
+}
+
+func TestSearchSummaryKeepsAllMatchingFactsAndQualifiers(t *testing.T) {
+	paragraphs := []string{
+		strings.Repeat("General background. ", 100),
+		"Under the baseline test protocol:",
+		"The measured latency was 42 ms.",
+		"This estimate excludes failed inspections.",
+		strings.Repeat("Historical background. ", 100),
+		"Under the independent verification protocol:",
+		"The measured latency was 57 ms.",
+		"The measurement is valid only above 20 degrees.",
+		strings.Repeat("Other project information. ", 100),
+	}
+	source := webEvidence{builtinSource: builtinSource{URL: "https://example.com/results", Text: strings.Join(paragraphs, "\n")},
+		Kind: "search_summary", SnapshotID: "results"}
+	budget := modelBudget{ContextWindow: 100000, OutputReserve: 128}
+	question := message{"user", "What latency was reported?"}
+	for _, fact := range []string{"latency", "", "unmatched keyword"} {
+		t.Run(fact, func(t *testing.T) {
+			input := chatInput{Messages: []message{question}}
+			chosen := selectWebContext(budget, &input, nil, []webEvidence{source}, fact)
+			if len(chosen) != 1 || len(input.Messages) != 2 {
+				t.Fatal("source missing")
+			}
+			evidence := readTestWebEvidence(t, input.Messages[0])[0]
+			if fact != "latency" {
+				if evidence.Text != source.Text || evidence.Excerpted {
+					t.Fatal("overview and unmatched queries must preserve the complete summary")
+				}
+				return
+			}
+			for _, expected := range paragraphs[1:4] {
+				if !strings.Contains(evidence.Text, expected) {
+					t.Fatalf("missing baseline context: %s", expected)
+				}
+			}
+			for _, expected := range paragraphs[5:8] {
+				if !strings.Contains(evidence.Text, expected) {
+					t.Fatalf("missing independent verification context: %s", expected)
+				}
+			}
+			if !evidence.Excerpted || evidence.CitationURL != source.URL+"#snapshot-"+source.SnapshotID ||
+				len(evidence.Text) >= len(source.Text)/2 {
+				t.Fatal("expected a shorter source with the original versioned citation")
+			}
+			for _, span := range chosen[0].ranges {
+				if !strings.Contains(evidence.Text, source.Text[span.Start:span.End]) {
+					t.Fatal("submitted passage did not reproduce the original snapshot")
+				}
+			}
+		})
+	}
+}
+
+func TestSearchSummaryPreservesTablesAndUnstructuredText(t *testing.T) {
+	for _, content := range []string{
+		"General background.\n| cohort | latency | unit |\n| A | 42 | ms |\n| B | 57 | ms |\nAdditional limitations.",
+		strings.Repeat("Single line narrative. ", 120) + "Latency was 42 ms.",
+		"# Background\nGeneral background.\n# Results\nOther observations.\n# Limitations",
+	} {
+		if passages := searchSummaryPassages(content, "latency"); len(passages) != 0 {
+			t.Fatal("expected the source to be retained whole")
+		}
+	}
+}
+
+func TestSearchSummaryPreservesSeparatedLimitations(t *testing.T) {
+	content := strings.Join([]string{
+		"General introduction.",
+		"The measured latency was 42 ms.",
+		"Independent validation.",
+		strings.Repeat("Unrelated background. ", 100),
+		strings.Repeat("Further unrelated details. ", 100),
+		"Under cold conditions only.",
+		"Limitation: excludes uncalibrated samples.",
+	}, "\n")
+	passages := searchSummaryPassages(content, "latency")
+	var selected strings.Builder
+	for _, span := range passages {
+		selected.WriteString(content[span.Start:span.End])
+	}
+	if !strings.Contains(selected.String(), "Limitation: excludes uncalibrated samples.") ||
+		!strings.Contains(selected.String(), "Under cold conditions only.") ||
+		!strings.Contains(selected.String(), "The measured latency was 42 ms.") {
+		t.Fatal("expected the fact and its separated limitations")
 	}
 }
 

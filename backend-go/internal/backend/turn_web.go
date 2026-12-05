@@ -111,6 +111,11 @@ func selectWebContext(budget modelBudget, input *chatInput, background []message
 		chosen[i].source = source
 		if source.Kind == "search_summary" {
 			options[i] = full[i].ranges
+			if fact != "" {
+				if passages := searchSummaryPassages(source.Text, fact); len(passages) > 0 {
+					options[i] = passages
+				}
+			}
 			continue
 		}
 		paragraphs := webParagraphs(source.Text)
@@ -128,6 +133,16 @@ func selectWebContext(budget modelBudget, input *chatInput, background []message
 	}
 	for round := range 25 {
 		for i, spans := range options {
+			if sources[i].Kind == "search_summary" {
+				// Do not fit only one side of a fact or its qualifiers.
+				if round == 0 {
+					chosen[i].ranges = spans
+					if !fit(chosen) {
+						chosen[i].ranges = nil
+					}
+				}
+				continue
+			}
 			if round >= len(spans) || (len(chosen[i].ranges) == 1 && chosen[i].ranges[0] == full[i].ranges[0]) {
 				continue
 			}
@@ -143,6 +158,65 @@ func selectWebContext(budget modelBudget, input *chatInput, background []message
 		input.Messages = messages
 	}
 	return chosen
+}
+
+// Only narrow fact queries may shorten a search summary. Select whole
+// paragraphs, including every keyword match and its surrounding context.
+// With no match (including summaries in another language), use the full source.
+func searchSummaryPassages(text, fact string) []snapshotPassage {
+	terms := webTerms(fact)
+	if len(terms) == 0 {
+		return nil
+	}
+	var paragraphs []snapshotPassage
+	start := 0
+	for paragraph := range strings.SplitAfterSeq(text, "\n") {
+		end := start + len(paragraph)
+		line := strings.TrimSpace(paragraph)
+		// A column heading or another row may qualify a table entry.
+		if strings.HasPrefix(line, "|") || strings.Count(line, "|") >= 2 {
+			return nil
+		}
+		if line != "" {
+			paragraphs = append(paragraphs, snapshotPassage{start, end})
+		}
+		start = end
+	}
+	if len(paragraphs) < 3 {
+		return nil
+	}
+	selected := make([]bool, len(paragraphs))
+	matched := false
+	for i, span := range paragraphs {
+		content := strings.ToLower(text[span.Start:span.End])
+		match := slices.ContainsFunc(terms, func(term string) bool { return strings.Contains(content, term) })
+		matched = matched || match
+		if strings.Contains(content, "limitation") || strings.Contains(content, "caveat") ||
+			strings.Contains(content, "exception") || strings.Contains(content, "exclu") ||
+			strings.Contains(content, "only") || strings.Contains(content, "unless") ||
+			strings.Contains(content, "限制") || strings.Contains(content, "例外") ||
+			strings.Contains(content, "除外") || strings.Contains(content, "不适用") {
+			selected[i] = true
+		}
+		if match {
+			for neighbor := max(0, i-1); neighbor <= min(len(paragraphs)-1, i+1); neighbor++ {
+				selected[neighbor] = true
+			}
+		}
+		if strings.HasPrefix(strings.TrimSpace(content), "#") {
+			selected[i] = true
+		}
+	}
+	if !matched || !slices.Contains(selected, false) {
+		return nil
+	}
+	var passages []snapshotPassage
+	for i, span := range paragraphs {
+		if selected[i] {
+			passages = mergeWebPassage(passages, span)
+		}
+	}
+	return passages
 }
 
 func submittedWebMessage(chosen []webSubmission) message {
