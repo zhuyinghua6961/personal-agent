@@ -522,25 +522,46 @@ func omitReplayedWebSources(history []message, current message) message {
 			}
 		}
 	}
-	originalCount := len(requested)
-	requested = slices.DeleteFunc(requested, func(source webEvidence) bool {
+	changed := false
+	remaining := make([]webEvidence, 0, len(requested))
+	for _, source := range requested {
 		if source.CitationURL == "" || source.Text == "" {
-			return false
+			remaining = append(remaining, source)
+			continue
 		}
-		return slices.ContainsFunc(submitted, func(prior webEvidence) bool {
-			if prior.CitationURL != source.CitationURL || prior.Kind != source.Kind {
-				return false
+		covered := func(part webEvidence) bool {
+			return slices.ContainsFunc(submitted, func(prior webEvidence) bool {
+				return prior.CitationURL == part.CitationURL && prior.Kind == part.Kind && webPassagesCovered(prior, part)
+			})
+		}
+		if covered(source) {
+			changed = true
+			continue
+		}
+		if source.Excerpted {
+			passages := strings.Split(source.Text, webPassageSeparator)
+			uncovered := slices.DeleteFunc(passages, func(text string) bool {
+				part := source
+				part.Text = text
+				return covered(part)
+			})
+			if len(uncovered) < len(passages) {
+				changed = true
+				if len(uncovered) == 0 {
+					continue
+				}
+				source.Text = strings.Join(uncovered, webPassageSeparator)
 			}
-			return webPassagesCovered(prior, source)
-		})
-	})
-	if len(requested) == originalCount {
+		}
+		remaining = append(remaining, source)
+	}
+	if !changed {
 		return current
 	}
-	if len(requested) == 0 {
+	if len(remaining) == 0 {
 		return message{}
 	}
-	payload, _ := marshalJSON(requested)
+	payload, _ := marshalJSON(remaining)
 	current.Content = webContextPrefix + string(payload)
 	return current
 }
