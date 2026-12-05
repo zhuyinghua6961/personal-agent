@@ -19,6 +19,7 @@ type TurnError = { code: string; message: string };
 export type WebSource = { url: string; title: string; hasText?: boolean; kind?: 'page_body' | 'search_summary'; clipped?: boolean;
   stepKey?: string; snapshotId?: string; fetchedAt?: string; excerpted?: boolean; citations?: { start: number; end: number }[] };
 export type ContextBudget = { contextWindow: number; inputLimit: number; outputReserve: number; tokenizer: string;
+  cacheHitTokens?: number; cacheMissTokens?: number; cacheWriteTokens?: number;
   inputTokensEstimate: number; inputTokensActual?: number; outputTokensActual?: number; submitted?: boolean;
   baseTokens?: number; historyTokens?: number; attachmentTokens?: number; webTokens?: number;
   compressionBeforeTokens?: number; summaryStatus?: string };

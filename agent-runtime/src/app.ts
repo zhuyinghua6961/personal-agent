@@ -2,10 +2,11 @@ import { deepSeekOrigin, maxOCRImage, runBuiltinTool, toolKinds } from './builti
 import { maxASRAudio } from './asr-audio.js';
 import { z } from 'zod';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { Hono, type MiddlewareHandler } from 'hono';
+import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { compileModelCatalog, responsesMinimumOutput } from './config.js';
-import type { ModelCatalog } from './config.js';
+import { ModelMeasurement, type ModelCall, type ModelPurpose } from './model-usage.js';
+import type { ModelCatalog, ConfiguredModel } from './config.js';
 import { configVersionId, contextRequest, errorResponse, streamRequest, summaryRequest, titleRequest, upstreamErrorCode } from './contracts.js';
 import type { OutboundPolicy } from './outbound.js';
 import { createModelProbe, generateAuxiliary, generateVision, generateSummary, openModelStream } from './provider.js';
@@ -39,6 +40,7 @@ export interface RuntimeOptions {
     },
   ) => void;
   log?: (entry: RuntimeLog) => void;
+  reportModelCall?: (call: ModelCall) => Promise<void>;
 }
 
 const digest = (token: string) => createHash('sha256').update(token).digest();
@@ -57,6 +59,29 @@ export function createRuntimeApp(options: RuntimeOptions) {
     if (version === undefined) return options.yamlCatalog;
     if (!options.resolveConfigVersion) throw new Error('Versioned model configuration is unavailable.');
     return compileCatalog(await options.resolveConfigVersion(version, signal, modelId));
+  }
+
+  function measure(c: Context<RuntimeEnv>, route: Pick<ModelCall, 'provider' | 'model' | 'modelId'>, purpose: ModelPurpose) {
+    const turn = z.uuid().safeParse(c.req.header('X-Turn-Id'));
+    return new ModelMeasurement(route, purpose, c.get('requestId'), turn.data, options.reportModelCall);
+  }
+
+  function modelRoute(model: ConfiguredModel) {
+    return { provider: model.provider.id, model: model.upstreamModel, modelId: model.summary.id };
+  }
+
+  async function measured<T>(c: Context<RuntimeEnv>, model: ConfiguredModel, purpose: ModelPurpose,
+    deadline: AbortSignal, run: (measurement: ModelMeasurement) => Promise<T>) {
+    const measurement = measure(c, modelRoute(model), purpose);
+    try {
+      const result = await run(measurement);
+      await measurement.finish('completed');
+      return result;
+    } catch (error) {
+      await measurement.finish(c.req.raw.signal.aborted ? 'cancelled' :
+        upstreamErrorCode(error, deadline) === 'UPSTREAM_TIMEOUT' ? 'timeout' : 'failed');
+      throw error;
+    }
   }
 
   function promptsFor(version: string, signal: AbortSignal) {
@@ -118,7 +143,8 @@ export function createRuntimeApp(options: RuntimeOptions) {
       const input = kind === 'asr'
         ? await c.req.arrayBuffer().catch(() => undefined)
         : await c.req.json().catch(() => undefined);
-      const result = await runBuiltinTool(kind, input, options.outbound, options.resolveBuiltinKey, c.req.raw.signal, timeoutMs);
+      const result = await runBuiltinTool(kind, input, options.outbound, options.resolveBuiltinKey, c.req.raw.signal, timeoutMs,
+        kind === 'ocr' ? () => measure(c, { provider: 'builtin-deepseek', model: 'ocr', modelId: 'builtin-deepseek/ocr' }, 'ocr') : undefined);
       return c.json(result, 200, { 'Cache-Control': 'no-store' });
     });
   }
@@ -158,8 +184,8 @@ export function createRuntimeApp(options: RuntimeOptions) {
         return errorResponse('INVALID_REQUEST', id);
       }
       const prompts = await promptsFor(promptVersion, signal);
-      const summary = await generateSummary(model, options.outbound, prompts['context-summary.txt'], content,
-        maxOutputTokens, signal);
+      const summary = await measured(c, model, 'summary', deadline, (measurement) =>
+        generateSummary(model, options.outbound, prompts['context-summary.txt'], content, maxOutputTokens, signal, measurement));
       return c.json({ summary }, 200, { 'Cache-Control': 'no-store' });
     } catch (error) {
       return errorResponse(upstreamErrorCode(error, deadline), id);
@@ -179,7 +205,8 @@ export function createRuntimeApp(options: RuntimeOptions) {
       const prompt = (await promptsFor(promptVersion, signal))['conversation-title.txt'] ??
         (await promptsFor(defaultPromptVersion, signal))['conversation-title.txt'];
       if (!prompt) return errorResponse('UPSTREAM_ERROR', id);
-      const title = await generateSummary(model, options.outbound, prompt, content, Math.min(96, model.budget.outputReserve), signal);
+      const title = await measured(c, model, 'title', deadline, (measurement) =>
+        generateSummary(model, options.outbound, prompt, content, Math.min(96, model.budget.outputReserve), signal, measurement));
       return c.json({ title }, 200, { 'Cache-Control': 'no-store' });
     } catch (error) {
       return errorResponse(upstreamErrorCode(error, deadline), id);
@@ -228,7 +255,8 @@ export function createRuntimeApp(options: RuntimeOptions) {
       const { configVersionId, modelId, ...payload } = input.data;
       const model = (await catalogFor(configVersionId, signal, modelId)).get(modelId);
       if (!model?.summary.visionPriority || !configVersionId) return errorResponse('MODEL_NOT_FOUND', id);
-      const text = (await generateVision(model, options.outbound, payload, signal)).trim();
+      const text = (await measured(c, model, 'vision', deadline, (measurement) =>
+        generateVision(model, options.outbound, payload, signal, measurement))).trim();
       if (!text || text.length > 16_000 || text.includes('\0')) return errorResponse('UPSTREAM_ERROR', id);
       return c.json({ text }, 200, { 'Cache-Control': 'no-store' });
     } catch (error) {
@@ -253,7 +281,8 @@ export function createRuntimeApp(options: RuntimeOptions) {
         if (kind === 'intent') {
           const mode = intentThinkingMode(model);
           if (mode !== undefined) {
-            const text = await generateAuxiliary(model, options.outbound, system, payload, signal, mode);
+            const text = await measured(c, model, 'intent', deadline, (measurement) =>
+              generateAuxiliary(model, options.outbound, system, payload, signal, mode, false, measurement));
             return c.json({ text }, 200, { 'Cache-Control': 'no-store' });
           }
           // A configured reasoning-only model cannot serve Intent in non-thinking mode.
@@ -263,10 +292,12 @@ export function createRuntimeApp(options: RuntimeOptions) {
             id: 'builtin-deepseek', name: 'DeepSeek', protocol: 'openai-compatible', baseUrl: deepSeekOrigin, apiKey,
             models: [{ id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash', upstreamModel: 'deepseek-v4-flash', enabled: true }],
           }] }).get(builtinIntentModelId)!;
-          const text = await generateAuxiliary(fallback, options.outbound, system, payload, signal, 'disabled', true);
+          const text = await measured(c, fallback, 'intent', deadline, (measurement) =>
+            generateAuxiliary(fallback, options.outbound, system, payload, signal, 'disabled', true, measurement));
           return c.json({ text, modelId: builtinIntentModelId }, 200, { 'Cache-Control': 'no-store' });
         }
-        const text = await generateAuxiliary(model, options.outbound, system, payload, signal);
+        const text = await measured(c, model, 'ocr', deadline, (measurement) =>
+          generateAuxiliary(model, options.outbound, system, payload, signal, undefined, false, measurement));
         const value: unknown = JSON.parse(text.replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1'));
         const result = z.strictObject({ text: z.string().trim().min(1).max(16_000).refine((s) => !s.includes('\0')) }).safeParse(value);
         if (!result.success) return errorResponse('UPSTREAM_ERROR', id);
@@ -284,12 +315,15 @@ export function createRuntimeApp(options: RuntimeOptions) {
     const request = streamRequest.safeParse(await c.req.json().catch(() => undefined));
     if (!request.success) return errorResponse('INVALID_REQUEST', requestId);
 
-    const { modelId, messages, configVersionId: version, promptVersion, webEnabled, thinkingMode, thinkingEffort, intent, preferences } = request.data;
+    const { modelId, messages, configVersionId: version, promptVersion, webEnabled, thinkingMode, thinkingEffort, intent, preferences, conversationId } = request.data;
     const started = Date.now();
     const callerSignal = c.req.raw.signal;
     const deadline = AbortSignal.timeout(timeoutMs);
     const signal = AbortSignal.any([callerSignal, deadline]);
-    const onEnd: Parameters<typeof openModelStream>[0]['onEnd'] = (outcome) => {
+    let measurement: ModelMeasurement | undefined;
+    const onEnd: Parameters<typeof openModelStream>[0]['onEnd'] = async (outcome) => {
+      await measurement?.finish(outcome.status === 'done' ? 'completed' : outcome.status === 'cancelled' ? 'cancelled' :
+        outcome.code === 'UPSTREAM_TIMEOUT' ? 'timeout' : 'failed');
       options.log?.({ ...outcome, requestId, modelId, durationMs: Date.now() - started });
     };
     let minimum = 0;
@@ -305,8 +339,9 @@ export function createRuntimeApp(options: RuntimeOptions) {
       minimum = model.budget.minimumInputTokens;
       const system = promptVersion ? await mainSystemPrompt(await promptsFor(promptVersion, signal),
         preferences, (version) => promptsFor(version, signal)) : undefined;
+      measurement = measure(c, modelRoute(model), 'answer');
       const body = await openModelStream({
-        model, policy: options.outbound, messages, system, webEnabled, thinkingMode, thinkingEffort, intent, requestId, callerSignal, deadline, onEnd,
+        model, policy: options.outbound, messages, system, webEnabled, thinkingMode, thinkingEffort, intent, requestId, callerSignal, deadline, onEnd, measurement, conversationId,
       });
       return new Response(body, {
         headers: {
@@ -318,11 +353,11 @@ export function createRuntimeApp(options: RuntimeOptions) {
       });
     } catch (error) {
       if (callerSignal.aborted) {
-        onEnd({ status: 'cancelled' });
+        await onEnd({ status: 'cancelled' });
         return new Response(null, { status: 499 });
       }
       const code = upstreamErrorCode(error, deadline, minimum);
-      onEnd({ status: 'error', code });
+      await onEnd({ status: 'error', code });
       return errorResponse(code, requestId);
     }
   });

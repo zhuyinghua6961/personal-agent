@@ -33,6 +33,7 @@ server {
     listen 3000;
     client_max_body_size 0;
     location = /internal/v1/builtin-tools/credential { return 204; }
+    location = /internal/v1/model-calls { return 204; }
     location = /v1/speech/transcriptions { return 204; }
     location / { return 404; }
 }
@@ -63,6 +64,9 @@ if [ "$internal_status" != 204 ] || [ "$(status "$public" POST)" != 404 ]; then
     exit 1
 fi
 printf '%s\n' 'PASS capabilities route is forwarded internally and returns 404 publicly'
+route=/internal/v1/model-calls
+[ "$(status "$internal" POST)" = 204 ] && [ "$(status "$public" POST)" = 404 ]
+printf '%s\n' 'PASS model call ingestion is forwarded internally and returns 404 publicly'
 for tool in credential ocr search fetch asr; do
     route=/internal/v1/builtin-tools/$tool
     method=POST

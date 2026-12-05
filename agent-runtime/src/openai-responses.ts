@@ -2,6 +2,7 @@ import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { z } from 'zod';
 import type { ConfiguredModel } from './config.js';
 import type { ChatMessage, Usage } from './contracts.js';
+import { providerUsage, type ModelMeasurement } from './model-usage.js';
 import { safeSource } from './public-web.js';
 import type { OutboundPolicy } from './outbound.js';
 
@@ -13,10 +14,7 @@ const responseSchema = z.object({
   status: z.string().nullish(),
   error: z.unknown().optional(),
   incomplete_details: z.unknown().optional(),
-  usage: z.object({
-    input_tokens: z.number().int().nonnegative(),
-    output_tokens: z.number().int().nonnegative(),
-  }).nullish().catch(null),
+  usage: z.unknown().optional(),
   output: z.array(z.unknown()).optional(),
 });
 const outputMessage = z.object({ type: z.literal('message'), role: z.literal('assistant'), content: z.array(z.unknown()) });
@@ -63,7 +61,7 @@ function responseText(response: z.infer<typeof responseSchema>) {
 }
 
 async function request(model: ConfiguredModel, policy: OutboundPolicy, input: ResponsesInput[], instructions: string | undefined,
-  maxOutputTokens: number, signal: AbortSignal, stream: boolean, reasoning?: Reasoning, webEnabled = false) {
+  maxOutputTokens: number, signal: AbortSignal, stream: boolean, reasoning?: Reasoning, webEnabled = false, cache = {}) {
   const { baseUrl, apiKey } = model.provider;
   const response = await policy.fetchFor(baseUrl)(baseUrl + '/responses', {
     method: 'POST',
@@ -81,6 +79,7 @@ async function request(model: ConfiguredModel, policy: OutboundPolicy, input: Re
       store: false,
       max_output_tokens: maxOutputTokens,
       reasoning,
+      ...cache,
       ...(webEnabled ? { tools: [{ type: 'web_search' }] } : {}),
     }),
   });
@@ -108,9 +107,11 @@ async function request(model: ConfiguredModel, policy: OutboundPolicy, input: Re
 }
 
 export async function generateResponsesText(model: ConfiguredModel, policy: OutboundPolicy, system: string | undefined,
-  content: string | Image, maxOutputTokens: number, signal: AbortSignal, reasoning?: Reasoning) {
+  content: string | Image, maxOutputTokens: number, signal: AbortSignal, reasoning?: Reasoning, measurement?: ModelMeasurement) {
   const response = await request(model, policy, [{ role: 'user', content }], system, maxOutputTokens, signal, false, reasoning);
-  const text = responseText(completedResponse(await response.json()));
+  const data = await response.json();
+  if (measurement) measurement.usage = providerUsage(responseSchema.parse(data).usage);
+  const text = responseText(completedResponse(data));
   if (!text.trim()) throw new ResponsesError();
   return text;
 }
@@ -151,8 +152,8 @@ export type ResponsesStreamPart =
   | { type: 'responses-completed'; usage: Usage | null };
 
 export async function streamResponses(model: ConfiguredModel, policy: OutboundPolicy, messages: ChatMessage[],
-  system: string | undefined, signal: AbortSignal, webEnabled: boolean, reasoning?: Reasoning) {
-  const response = await request(model, policy, messages, system, model.budget.outputReserve, signal, true, reasoning, webEnabled);
+  system: string | undefined, signal: AbortSignal, webEnabled: boolean, reasoning?: Reasoning, cache = {}, measurement?: ModelMeasurement) {
+  const response = await request(model, policy, messages, system, model.budget.outputReserve, signal, true, reasoning, webEnabled, cache);
   if (!response.body || response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'text/event-stream') {
     void response.body?.cancel().catch(() => {});
     throw new ResponsesError();
@@ -165,6 +166,7 @@ export async function streamResponses(model: ConfiguredModel, policy: OutboundPo
     transform({ data }, controller) {
       if (data === '[DONE]') throw new ResponsesError();
       const event = streamEvent.parse(JSON.parse(data));
+      if (event.response && measurement) measurement.usage = providerUsage(responseSchema.parse(event.response).usage) ?? measurement.usage;
       switch (event.type) {
         case 'response.output_text.delta':
         case 'response.refusal.delta':
@@ -193,7 +195,7 @@ export async function streamResponses(model: ConfiguredModel, policy: OutboundPo
             const activity = webActivity(result.output ?? []);
             if (activity.calls.length || activity.sources.length) controller.enqueue({ type: 'web', activity });
           }
-          const usage = result.usage ? { inputTokens: result.usage.input_tokens, outputTokens: result.usage.output_tokens } : null;
+          const usage = providerUsage(result.usage);
           controller.enqueue({ type: 'responses-completed', usage });
           controller.terminate();
           break;

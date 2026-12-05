@@ -71,7 +71,7 @@ async function loadResolver(env: NodeJS.ProcessEnv): Promise<CredentialResolver>
 
 export async function modelConfigRuntimeOptions(
   env: NodeJS.ProcessEnv = process.env,
-): Promise<Pick<RuntimeOptions, 'resolveConfigVersion' | 'registerModelConfigRoutes' | 'resolveBuiltinKey'>> {
+): Promise<Pick<RuntimeOptions, 'resolveConfigVersion' | 'registerModelConfigRoutes' | 'resolveBuiltinKey' | 'reportModelCall'>> {
   const backend = env.MODEL_CONFIG_BACKEND_URL;
   const token = env.MODEL_CONFIG_READ_TOKEN;
   if (!backend && !token) return {};
@@ -94,6 +94,22 @@ export async function modelConfigRuntimeOptions(
   }
 
   return {
+    async reportModelCall(call) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const response = await fetch(new URL('/internal/v1/model-calls', url), {
+            method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            redirect: 'error', signal: AbortSignal.timeout(1_500), body: JSON.stringify(call),
+          });
+          await response.body?.cancel();
+          if (response.ok) return;
+          if (response.status < 500) break;
+        } catch {
+          // Retry delivery with the same call ID.
+        }
+      }
+      console.error(JSON.stringify({ event: 'model_call_delivery_failed', id: call.id, requestId: call.requestId }));
+    },
     async resolveBuiltinKey(callerSignal) {
       const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(5_000)]);
       const response = await fetch(new URL('/internal/v1/builtin-tools/credential', url), {

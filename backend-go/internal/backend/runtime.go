@@ -87,6 +87,8 @@ type contextInput struct {
 
 type chatInput struct {
 	webSubmissions []webSubmission
+	turnMessages   []message
+	ConversationID string `json:"conversationId,omitempty"`
 	contextInput
 	Preferences    *chatPreferences `json:"preferences,omitempty"`
 	Messages       []message        `json:"messages"`
@@ -107,6 +109,8 @@ func (c *runtimeClient) call(ctx context.Context, path, id string, body any) (*h
 	return c.callWithBody(ctx, method, path, id, contentType, reader)
 }
 
+type modelTurnKey struct{}
+
 func (c *runtimeClient) callWithBody(ctx context.Context, method, path, id, contentType string, body io.Reader) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
 	if err != nil {
@@ -118,6 +122,9 @@ func (c *runtimeClient) callWithBody(ctx context.Context, method, path, id, cont
 	}
 	if id != "" {
 		req.Header.Set("X-Request-Id", id)
+	}
+	if turnID, ok := ctx.Value(modelTurnKey{}).(string); ok {
+		req.Header.Set("X-Turn-Id", turnID)
 	}
 	return c.client.Do(req)
 }

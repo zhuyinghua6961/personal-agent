@@ -92,6 +92,7 @@ jobs:
           npm run verify:local --prefix agent-runtime
           npm run verify:responses --prefix agent-runtime
           npm run verify:builtin-tools --prefix agent-runtime
+          npm exec --prefix agent-runtime -- tsx agent-runtime/scripts/cache-eval.ts
           node backend-go/scripts/verify-workspace-storage.mjs
           node backend-go/scripts/verify-attachment-documents.mjs
           node backend-go/scripts/verify-attachment-qa.mjs

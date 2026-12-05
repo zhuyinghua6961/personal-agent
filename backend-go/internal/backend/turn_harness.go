@@ -150,7 +150,13 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 		if intent.Web == "refresh_snapshot" {
 			query = ""
 		}
-		input.webSubmissions = append([]webSubmission{}, selectWebContext(budget, input, background, evidence, query)...)
+		// Leave room for the answer to be replayed with the next question.
+		webBudget := budget
+		webBudget.ContextWindow -= min(512, budget.inputLimit()/8)
+		input.webSubmissions = append([]webSubmission{}, selectWebContext(webBudget, input, background, evidence, query)...)
+		if len(input.webSubmissions) == 0 && len(evidence) > 0 {
+			input.webSubmissions = append(input.webSubmissions, selectWebContext(budget, input, background, evidence, query)...)
+		}
 		if len(input.webSubmissions) < len(evidence) {
 			h.reasons = append(h.reasons, "context_limit")
 			if terminal == "answer" {

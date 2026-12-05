@@ -213,7 +213,7 @@ app.post('/:provider/v1/chat/completions', async (c) => {
         await send({}, 'stop');
         if (request.stream_options?.include_usage) {
           await stream.writeSSE({ data: JSON.stringify({ ...base, choices: [],
-            usage: { prompt_tokens: 412, completion_tokens: 34, total_tokens: 446 } }) });
+            usage: { prompt_tokens: 412, completion_tokens: 34, total_tokens: 446, prompt_cache_hit_tokens: 320, prompt_cache_miss_tokens: 92 } }) });
         }
         await stream.writeSSE({ data: '[DONE]' });
       });

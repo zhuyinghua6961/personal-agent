@@ -239,7 +239,10 @@ try {
     assert.equal(responseCall.instructions, responsePrompt);
     assert.ok(responseCall.instructions.includes("current message explicitly requests a language or style"));
     assert.equal(responseCall.tools, undefined);
-    assert.ok(!responseCall.input.some(({ content }) => content.startsWith('External web sources')));
+    const priorSources = webCall.messages.filter(({ content }) => content.startsWith('External web sources'));
+    const replayedSources = responseCall.input.filter(({ content }) => content.startsWith('External web sources'));
+    assert.ok(priorSources.length > 0);
+    assert.deepEqual(replayedSources.map(({ content }) => content), priorSources.map(({ content }) => content));
     assert.ok(responseCall.input.some(({ content }) => content === heldQuestion));
     assertBudget(next, responsePrompt, responseCall.input.map(({ content }) => content));
 

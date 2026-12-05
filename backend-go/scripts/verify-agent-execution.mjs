@@ -117,6 +117,21 @@ try {
     assert.ok(answer.steps.some(({ kind, summary }) => kind === 'reasoning' && summary.includes('核对')));
     assert.doesNotMatch(JSON.stringify(answer.steps), /mock-private-reasoning|local-mock-key/);
     assert.match(answer.content, /source=p1-1/);
+    assert.equal(answer.contextBudget.cacheHitTokens, 320);
+    assert.equal(answer.contextBudget.cacheMissTokens, 92);
+    const cachePath = '/v1/admin/model-cache';
+    await api(operator, user, cachePath, { status: 403 });
+    const cache = await json(owner, cachePath + '?provider=mock-a&model=deepseek-v4-pro&purpose=answer');
+    const request = cache.items.find(({ cacheHitTokens }) => cacheHitTokens === 320);
+    assert.ok(request);
+    assert.equal(request.inputTokens, 412);
+    assert.equal(request.cacheHitTokens, 320);
+    assert.equal(request.cacheMissTokens, 92);
+    assert.ok(request.firstTokenMs >= 0 && request.firstTokenMs <= request.durationMs);
+    assert.ok(cache.summary.hitRate > 0);
+    const intentCalls = (await json(owner, cachePath + '?purpose=intent')).items;
+    assert.ok(intentCalls.some(({ provider, status, model }) => provider === 'mock-b' && status === 'completed' && model === 'execution-good'));
+    assert.ok(intentCalls.some(({ provider, status, model }) => provider === 'mock-a' && status === 'completed' && model === 'execution-bad'));
     const segment = await json(writer, conversations + '/' + turn.id + '/files/' + file + '/document/segments/p1-1');
     assert.equal(segment.segment.page, 1);
     assert.match(segment.segment.text, /Harbor OCR checkpoint/);
@@ -148,6 +163,7 @@ try {
     await disclosure.press('Enter');
     assert.equal(await disclosure.evaluate((node) => node.parentElement.open), true);
     assert.equal(await disclosure.evaluate((node) => document.activeElement === node), true);
+    await answerNode.getByText('本轮缓存命中 320 Token（77.67%）', { exact: true }).waitFor();
     assert.equal(await disclosure.evaluate((node) => getComputedStyle(node).outlineStyle), 'solid');
     assert.equal(await answerNode.locator('.turn-stage').filter({ hasText: 'OCR' }).getByText('已完成', { exact: true }).count(), 1);
     const desktopSnapshot = await detail(writer, turn.id);
@@ -163,6 +179,7 @@ try {
       const panel = view.locator('.context-panel');
       await panel.getByText('有效输入上限').waitFor();
       assert.match(await panel.innerText(), /附件/);
+      assert.match(await panel.innerText(), /320 Token（77.67%）/);
       const draft = view.locator('#conversation-message');
       await draft.fill('Draft in English 加上一段中文');
       assert.match(await usage.innerText(), /预计输入 [0-9]/);
@@ -181,6 +198,23 @@ try {
       }
     }
 
+    await admin.goto(user + '/admin/model-cache');
+    await admin.getByRole('heading', { name: '每日缓存命中率' }).waitFor();
+    await admin.getByLabel('供应商', { exact: true }).selectOption('mock-a');
+    await admin.getByLabel('模型', { exact: true }).selectOption('deepseek-v4-pro');
+    await admin.getByLabel('调用用途').selectOption('answer');
+    await admin.getByRole('button', { name: '查询' }).click();
+    await admin.getByRole('cell', { name: '320', exact: true }).first().waitFor();
+    const reviewDir = process.env.EXECUTION_REVIEW_DIR;
+    if (reviewDir) {
+      await mkdir(reviewDir, { recursive: true });
+      await admin.screenshot({ path: join(reviewDir, 'cache-desktop.png') });
+      await admin.setViewportSize({ width: 375, height: 820 });
+      assert.equal(await admin.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await admin.screenshot({ path: join(reviewDir, 'cache-mobile.png'), fullPage: true });
+      await admin.setViewportSize({ width: 1310, height: 850 });
+    }
+    await admin.goto(user + '/admin/conversation-traces');
     await api(operator, user, traces, { status: 403 });
     await api(writer, user, traces, { status: 403 });
     await detail(owner, turn.id, 404);

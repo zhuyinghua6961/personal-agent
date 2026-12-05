@@ -1,9 +1,17 @@
 import { ChevronDown, Gauge } from 'lucide-react';
-import type { Message } from './conversations';
+import type { ContextBudget, Message } from './conversations';
 
 export type ModelContext = { id: string; contextWindow?: number; outputReserve?: number; tokenizer?: string };
 const quantity = new Intl.NumberFormat('zh-CN');
 const bytes = new TextEncoder();
+
+const percent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 2 });
+
+export function cacheUsageLabel(budget: ContextBudget) {
+  const { cacheHitTokens: hit, inputTokensActual: input } = budget;
+  if (hit == null) return '未知';
+  return quantity.format(hit) + ' Token' + (input && input > 0 ? '（' + percent.format(hit / input) + '）' : '');
+}
 
 function draftTokens(text: string, tokenizer?: string) {
   if (tokenizer === 'utf8') return bytes.encode(text).length;
@@ -28,7 +36,7 @@ export function ContextUsage({ model, messages, prompt, hasAttachments }: {
   const limit = window != null && reserve != null ? window - reserve : undefined;
   const tokenizer = model?.tokenizer;
   const estimate = limit != null && tokenizer ? draftTokens(prompt.trim(), tokenizer) + (prompt.trim() ? 4 : 0) : undefined;
-  const priorInput = snapshot && (snapshot.inputTokensEstimate - (snapshot.attachmentTokens ?? 0) - (snapshot.webTokens ?? 0));
+  const priorInput = snapshot?.inputTokensEstimate;
   const responseTokens = latest?.status === 'completed' && latest.content ? draftTokens(latest.content, tokenizer) + 4 : 0;
   const total = estimate == null ? undefined : prompt.trim() && priorInput != null ? priorInput + responseTokens + estimate : estimate;
   const submitted = !prompt.trim() && snapshot?.submitted ? snapshot : undefined;
@@ -50,6 +58,7 @@ export function ContextUsage({ model, messages, prompt, hasAttachments }: {
           <dt>模型窗口</dt><dd>{quantity.format(window)} token</dd>
           <dt>预留输出</dt><dd>{quantity.format(reserve)} token</dd>
           <dt>有效输入上限</dt><dd>{quantity.format(limit)} token</dd>
+          {candidate?.submitted && <><dt>最近一轮缓存命中</dt><dd>{cacheUsageLabel(candidate)}</dd></>}
           {snapshot && <>
             <dt className="context-breakdown">最近一轮输入明细（估算）</dt>
             {snapshot.historyTokens != null && <><dt>对话历史</dt><dd>{quantity.format(snapshot.historyTokens)}</dd></>}

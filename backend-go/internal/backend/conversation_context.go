@@ -48,7 +48,14 @@ func readHistoryTurns(ctx context.Context, db database, conversationID string, a
 	if newestFirst {
 		order = "DESC"
 	}
-	return queryRows(ctx, db, `SELECT u.position,a.position,a.id,u.content,a.content
+	return queryRows(ctx, db, `SELECT u.position,a.position,a.id,u.content,a.content,
+		t.submitted_messages,
+		CASE WHEN t.submitted_messages IS NOT NULL THEN '[]'::jsonb ELSE COALESCE((
+			SELECT jsonb_agg(jsonb_build_object('id',s.id,'ranges',w.passages,'source',jsonb_build_object(
+				'url',s.url,'title',s.title,'text',s.content,'kind',s.kind,'clipped',s.clipped,'fetchedAt',s.fetched_at))
+				ORDER BY s.kind,s.fetched_at,s.id)
+			FROM conversation_web_submissions w JOIN conversation_web_snapshots s ON s.id=w.snapshot_id
+			WHERE w.turn_id=t.id), '[]'::jsonb) END
 		FROM conversation_messages u
 		JOIN conversation_turns t ON t.id=u.turn_id AND t.status='completed'
 		JOIN conversation_messages a ON a.id=t.assistant_message_id
@@ -56,8 +63,36 @@ func readHistoryTurns(ctx context.Context, db database, conversationID string, a
 		ORDER BY u.position `+order+` LIMIT $4`, func(row rowScanner) (historyTurn, error) {
 		var item historyTurn
 		var question, answer string
-		err := row.Scan(&item.first, &item.last, &item.lastID, &question, &answer)
-		item.messages = []message{{"user", question}}
+		var prior []message
+		var web []webSubmission
+		var raw json.RawMessage
+		err := row.Scan(&item.first, &item.last, &item.lastID, &question, &answer, &prior, &raw)
+		if err != nil {
+			return item, err
+		}
+		if prior == nil {
+			var legacy []struct {
+				Source webEvidence
+				ID     string
+				Ranges []snapshotPassage
+			}
+			if err := json.Unmarshal(raw, &legacy); err != nil {
+				return item, err
+			}
+			for _, w := range legacy {
+				w.Source.SnapshotID = w.ID
+				if len(w.Ranges) > 0 && !slices.ContainsFunc(w.Ranges, func(p snapshotPassage) bool {
+					return p.Start < 0 || p.End > len(w.Source.Text) || p.End <= p.Start
+				}) {
+					web = append(web, webSubmission{w.Source, w.Ranges})
+				}
+			}
+			if len(web) > 0 {
+				prior = append(prior, submittedWebMessage(web))
+			}
+			prior = append(prior, message{"user", question})
+		}
+		item.messages = prior
 		if trim(answer) != "" {
 			item.messages = append(item.messages, message{"assistant", answer})
 		}
@@ -66,30 +101,46 @@ func readHistoryTurns(ctx context.Context, db database, conversationID string, a
 }
 
 func selectRecent(budget modelBudget, input chatInput, summary conversationSummary, recent []historyTurn,
-	question []message, tokenLimit int) ([]message, int) {
+	question []message, tokenLimit int) ([]message, int, []message) {
 	background := summaryBackground(summary)
 	input.Messages = append(slices.Clone(background), question...)
-	tokens, count := budget.inputTokens(input.Messages), len(input.Messages)
+	baseTokens, baseCount := budget.inputTokens(background), len(background)
 	body, _ := marshalJSON(input)
-	bytes := len(body)
+	baseBytes := len(body)
+	for _, m := range question {
+		encoded, _ := marshalJSON(m)
+		baseBytes -= len(encoded) + 1
+	}
+	historyBytes, historyTokens, historyCount := 0, 0, 0
+	local, bestLocal := question, question
 	start := len(recent)
 	for i := start - 1; i >= 0; i-- {
-		for _, message := range recent[i].messages {
-			tokens += budget.messageTokens(message)
-			encoded, _ := marshalJSON(message)
-			bytes += len(encoded) + 1
-			count++
+		for _, m := range recent[i].messages {
+			historyTokens += budget.messageTokens(m)
+			encoded, _ := marshalJSON(m)
+			historyBytes += len(encoded) + 1
+			historyCount++
 		}
-		if tokens > tokenLimit || bytes > internalContextBodyLimit || count+1 > maxModelMessages {
+		if baseTokens+historyTokens > tokenLimit || baseBytes+historyBytes > internalContextBodyLimit ||
+			baseCount+historyCount+1 >= maxModelMessages {
 			break
 		}
-		start = i
+		local = localTurnMessages(recent[i].messages, local)
+		tokens, bytes := baseTokens+historyTokens, baseBytes+historyBytes
+		for _, m := range local {
+			tokens += budget.messageTokens(m)
+			encoded, _ := marshalJSON(m)
+			bytes += len(encoded) + 1
+		}
+		if tokens <= tokenLimit && bytes <= internalContextBodyLimit && baseCount+historyCount+len(local)+1 <= maxModelMessages {
+			start, bestLocal = i, local
+		}
 	}
 	messages := slices.Clone(background)
 	for _, turn := range recent[start:] {
 		messages = append(messages, turn.messages...)
 	}
-	return append(messages, question...), start
+	return append(messages, bestLocal...), start, bestLocal
 }
 
 type turnSummarizer struct {
@@ -223,6 +274,7 @@ func (s turnSummarizer) cover(ctx context.Context, summary conversationSummary, 
 
 func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClient, t *turn, storage *objectStorage) (input chatInput, resultErr error) {
 	input.contextInput = contextInput{t.modelID, t.version, t.promptVersion}
+	input.ConversationID = t.conversationID
 	input.Preferences = t.preferences
 	budget, err := client.budget(ctx, t.requestID, input)
 	if err != nil {
@@ -292,7 +344,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	}
 	slices.Reverse(recent)
 	var start int
-	input.Messages, start = selectRecent(budget, input, summary, recent, current, budget.inputLimit())
+	input.Messages, start, input.turnMessages = selectRecent(budget, input, summary, recent, current, budget.inputLimit())
 	needsSummary := len(recent) == maxModelMessages/2+1 || start > 0
 	if needsSummary || !budget.fits(input) {
 		compressionBefore = budget.inputTokens(append(summaryBackground(summary), current...))
@@ -339,7 +391,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 			summary, summaryStatus = next, "updated"
 		}
 		if needsSummary {
-			_, start := selectRecent(budget, input, summary, recent, current, budget.inputLimit()-budget.summaryOutput())
+			_, start, _ := selectRecent(budget, input, summary, recent, current, budget.inputLimit()-budget.summaryOutput())
 			before := position
 			if start < len(recent) {
 				before = recent[start].first
@@ -356,9 +408,21 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 				recent = recent[1:]
 			}
 		}
-		input.Messages, _ = selectRecent(budget, input, summary, recent, current, budget.inputLimit())
+		input.Messages, _, input.turnMessages = selectRecent(budget, input, summary, recent, current, budget.inputLimit())
 	}
-	historyTokens = budget.inputTokens(input.Messages) - budget.inputTokens(current)
+	history := input.Messages[:len(input.Messages)-len(input.turnMessages)]
+	historyTokens = budget.inputTokens(history) - budget.inputTokens(nil)
+	if len(current) != len(input.turnMessages) {
+		for _, m := range current[:len(current)-1] {
+			if !slices.Contains(input.turnMessages, m) {
+				if strings.HasPrefix(m.Content, webContextPrefix) {
+					webTokens -= budget.messageTokens(m)
+				} else {
+					attachmentTokens -= budget.messageTokens(m)
+				}
+			}
+		}
+	}
 	if !budget.fits(input) {
 		return input, summaryTooLarge
 	}
@@ -366,4 +430,55 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 		return input, inputTooShort
 	}
 	return input, nil
+}
+
+// Avoid sending a second copy of the same evidence when the retained prefix
+// already contains it. A new snapshot or an uncovered passage stays in the turn.
+func localTurnMessages(history, current []message) []message {
+	local := make([]message, 0, len(current))
+	for i, m := range current {
+		if i < len(current)-1 {
+			switch {
+			case strings.HasPrefix(m.Content, webContextPrefix):
+				if containsWebEvidence(history, m) {
+					continue
+				}
+			case strings.HasPrefix(m.Content, attachmentContextPrefix), strings.HasPrefix(m.Content, visionContextPrefix):
+				if slices.Contains(history, m) {
+					continue
+				}
+			}
+		}
+		local = append(local, m)
+	}
+	return local
+}
+
+func containsWebEvidence(history []message, current message) bool {
+	var requested []webEvidence
+	if json.Unmarshal([]byte(strings.TrimPrefix(current.Content, webContextPrefix)), &requested) != nil || len(requested) == 0 {
+		return false
+	}
+	var submitted []webEvidence
+	for _, previous := range history {
+		if data, ok := strings.CutPrefix(previous.Content, webContextPrefix); ok {
+			var sources []webEvidence
+			if json.Unmarshal([]byte(data), &sources) == nil {
+				submitted = append(submitted, sources...)
+			}
+		}
+	}
+	for _, source := range requested {
+		if source.CitationURL == "" || !slices.ContainsFunc(submitted, func(prior webEvidence) bool {
+			if prior.CitationURL != source.CitationURL {
+				return false
+			}
+			return !slices.ContainsFunc(strings.Split(source.Text, "\n\n[…]\n\n"), func(part string) bool {
+				return !strings.Contains(prior.Text, part)
+			})
+		}) {
+			return false
+		}
+	}
+	return true
 }

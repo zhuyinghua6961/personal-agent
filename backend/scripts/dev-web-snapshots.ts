@@ -1,7 +1,7 @@
 const filler = 'For reproducibility, the team registered the protocol and compared comparable field conditions. ';
 
 function section(title: string, fact: string) {
-  return `## ${title}\n\n${fact}\n\n${filler.repeat(8)}`;
+  return `## ${title}\n\n${fact}\n\n${filler.repeat(6)}`;
 }
 
 export const snapshotPages: Record<string, (revision: number) => string> = {
