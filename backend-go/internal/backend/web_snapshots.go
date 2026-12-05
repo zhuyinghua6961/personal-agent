@@ -141,24 +141,25 @@ func (s *Service) getWebSnapshot(r *request) error {
 
 func (e turnExecution) addSnapshotCandidates(ctx context.Context, links []intentLink, position int64) ([]intentLink, error) {
 	candidates, err := queryRows(ctx, e.db, `WITH versions AS (
-		SELECT DISTINCT ON (s.url) s.id,s.url,s.title,s.kind,s.fetched_at,
+		SELECT s.id,s.url,s.title,s.kind,s.fetched_at,
+			row_number() OVER (PARTITION BY s.url ORDER BY s.kind,s.fetched_at DESC,s.id) AS version_rank,
 			CASE WHEN s.kind='search_summary' THEN left(s.content,360) ELSE '' END AS summary
 		FROM conversation_web_snapshots s
 		JOIN conversation_turns t ON t.id=s.turn_id
 		JOIN conversation_messages m ON m.id=t.user_message_id
 		WHERE s.conversation_id=$1 AND m.position<$2
-		ORDER BY s.url,s.kind,s.fetched_at DESC,s.id
 	), usage AS (
-		SELECT s.url,max(t.queued_at) AS last_used
+		SELECT w.snapshot_id,max(t.queued_at) AS last_used
 		FROM conversation_web_submissions w
 		JOIN conversation_web_snapshots s ON s.id=w.snapshot_id
 		JOIN conversation_turns t ON t.id=w.turn_id AND t.status='completed'
 		JOIN conversation_messages m ON m.id=t.user_message_id
-		WHERE w.conversation_id=$1 AND m.position<$2 GROUP BY s.url
+		WHERE w.conversation_id=$1 AND m.position<$2 GROUP BY w.snapshot_id
 	)
 	SELECT v.id,v.url,left(v.title,240),v.kind,v.fetched_at,v.summary,u.last_used
-	FROM versions v LEFT JOIN usage u USING (url)
-	ORDER BY greatest(v.fetched_at,u.last_used) DESC,v.url LIMIT 12`, func(row rowScanner) (intentLink, error) {
+	FROM versions v LEFT JOIN usage u ON u.snapshot_id=v.id
+	WHERE v.version_rank=1 OR (v.version_rank=2 AND v.kind='page_body')
+	ORDER BY v.version_rank,greatest(v.fetched_at,u.last_used) DESC,v.url LIMIT 12`, func(row rowScanner) (intentLink, error) {
 		var candidate intentLink
 		var fetchedAt time.Time
 		var lastUsed *time.Time
@@ -182,7 +183,7 @@ func (e turnExecution) addSnapshotCandidates(ctx context.Context, links []intent
 	for _, candidate := range candidates {
 		matched := false
 		for i, link := range links {
-			if searchEvidenceURL(link.URL) == candidate.URL {
+			if link.SnapshotID == "" && searchEvidenceURL(link.URL) == candidate.URL {
 				candidate.ID, candidate.Current, candidate.Label = link.ID, link.Current, link.Label
 				links[i] = candidate
 				matched = true

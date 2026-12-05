@@ -280,7 +280,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 		switch {
 		case strings.HasPrefix(m.Content, webContextPrefix):
 			webTokens += budget.messageTokens(m)
-		case strings.HasPrefix(m.Content, attachmentContextPrefix):
+		case strings.HasPrefix(m.Content, attachmentContextPrefix), strings.HasPrefix(m.Content, visionContextPrefix), strings.HasPrefix(m.Content, toolContextPrefix):
 			attachmentTokens += budget.messageTokens(m)
 		default:
 			baseTokens += budget.messageTokens(m)

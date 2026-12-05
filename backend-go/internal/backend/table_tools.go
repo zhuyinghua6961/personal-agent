@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -33,6 +34,9 @@ func (r tableRow) cell(column string) (documentCell, bool) {
 			found = c
 			count++
 		}
+	}
+	if count == 0 && r.Location.Sheet != "" && len(column) <= 3 && spreadsheetColumnNumber(column) > 0 && spreadsheetColumnNumber(column) <= 16384 {
+		found = documentCell{Column: column, Address: column + strconv.Itoa(r.Location.Row), Type: "blank"}
 	}
 	return found, count == 1
 }

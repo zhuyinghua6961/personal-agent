@@ -127,8 +127,13 @@ server {
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://agent_runtime;
     }
-    location = /internal/v1/llm/ocr {
-        client_max_body_size 4100k;
+    location ~ ^/internal/v1/llm/(ocr|vision)$ {
+        client_max_body_size 4112k;
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://agent_runtime;
+    }
+    location = /internal/v1/llm/intent {
+        client_max_body_size 1m;
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://agent_runtime;
     }
@@ -137,7 +142,7 @@ server {
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://agent_runtime;
     }
-    location ~ ^/internal/v1/(models|llm/(context|title|intent)|model-config/(validate|tests|discover|capabilities))$ {
+    location ~ ^/internal/v1/(models|llm/(context|title)|model-config/(validate|tests|discover|capabilities))$ {
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://agent_runtime;
     }

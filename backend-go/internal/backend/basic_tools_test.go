@@ -2,10 +2,30 @@ package backend
 
 import (
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"testing"
 	"time"
 )
+
+func TestSparseSpreadsheetCellCitation(t *testing.T) {
+	row := tableRow{documentSegment: documentSegment{Location: &documentLocation{Sheet: "orders", Row: 12}},
+		baseURL: "/?source=l12-1"}
+	cell, present := row.cell("F")
+	if present || cell.Type != "blank" || row.cite(cell) != "/?source=l12-1&cell=F12" {
+		t.Fatalf("unexpected sparse cell: %+v", cell)
+	}
+}
+
+func TestIncompleteChartCache(t *testing.T) {
+	var chart officeNode
+	if err := xml.Unmarshal([]byte(`<numRef><numCache><ptCount val="3"/><pt idx="0"><v>10</v></pt><pt idx="2"><v>30</v></pt></numCache></numRef>`), &chart); err != nil {
+		t.Fatal(err)
+	}
+	if points, complete := chartPoints(chart, nil); complete || len(points) != 2 {
+		t.Fatalf("partial chart cache classified as complete: %+v", points)
+	}
+}
 
 func TestCalculatorDecimalRounding(t *testing.T) {
 	for _, test := range []struct{ expression, want string }{

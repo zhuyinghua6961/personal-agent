@@ -215,6 +215,8 @@ export function createRuntimeApp(options: RuntimeOptions) {
   });
   const imageLimit = bodyLimit({ maxSize: 4 * 1024 * 1024 + 16_384,
     onError: (c) => errorResponse('PAYLOAD_TOO_LARGE', c.get('requestId')) });
+  const intentLimit = bodyLimit({ maxSize: 1024 * 1024,
+    onError: (c) => errorResponse('PAYLOAD_TOO_LARGE', c.get('requestId')) });
   const visionInput = imageInput.extend({ question: z.string().min(1).max(4000) });
   internal.post('/llm/vision', imageLimit, async (c) => {
     const id = c.get('requestId');
@@ -234,7 +236,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
     }
   });
   for (const kind of ['intent', 'ocr'] as const) {
-    internal.post('/llm/' + kind, kind === 'ocr' ? imageLimit : limit, async (c) => {
+    internal.post('/llm/' + kind, kind === 'ocr' ? imageLimit : intentLimit, async (c) => {
       const id = c.get('requestId');
       const input = (kind === 'ocr' ? imageInput : intentInput).safeParse(await c.req.json().catch(() => undefined));
       if (!input.success) return errorResponse('INVALID_REQUEST', id);
