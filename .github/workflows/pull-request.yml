@@ -97,13 +97,13 @@ jobs:
           trap cleanup EXIT
           port=$(docker port scheduled-rabbitmq 5672/tcp | cut -d: -f2)
           for attempt in $(seq 1 60); do
-            if docker exec scheduled-rabbitmq rabbitmq-diagnostics -q check_port_listener 5672 >/dev/null 2>&1; then break; fi
+            if docker exec --user rabbitmq scheduled-rabbitmq rabbitmq-diagnostics -q check_port_listener 5672 >/dev/null 2>&1; then break; fi
             test "$(docker inspect -f '{{.State.Running}}' scheduled-rabbitmq)" = true
             sleep 1
           done
-          docker exec scheduled-rabbitmq rabbitmq-diagnostics -q check_port_listener 5672
-          docker exec scheduled-rabbitmq rabbitmqctl add_vhost personal-agent-test
-          docker exec scheduled-rabbitmq rabbitmqctl set_permissions -p personal-agent-test schedule_ci '.*' '.*' '.*'
+          docker exec --user rabbitmq scheduled-rabbitmq rabbitmq-diagnostics -q check_port_listener 5672
+          docker exec --user rabbitmq scheduled-rabbitmq rabbitmqctl add_vhost personal-agent-test
+          docker exec --user rabbitmq scheduled-rabbitmq rabbitmqctl set_permissions -p personal-agent-test schedule_ci '.*' '.*' '.*'
           export TEST_RABBITMQ_URL="amqp://schedule_ci:schedule_ci@127.0.0.1:$port/personal-agent-test"
           export RABBITMQ_URL="amqp://schedule_ci:schedule_ci@127.0.0.1:$port/personal-agent"
           export CONVERSATION_DISPATCH_MODE=rabbitmq

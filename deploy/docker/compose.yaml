@@ -116,7 +116,7 @@ services:
       - rabbitmq-data:/var/lib/rabbitmq
     networks: [queue]
     healthcheck:
-      test: [CMD, rabbitmq-diagnostics, -q, ping]
+      test: [CMD, su-exec, rabbitmq, rabbitmq-diagnostics, -q, check_port_listener, '5672']
       interval: 10s
       timeout: 5s
       retries: 12
