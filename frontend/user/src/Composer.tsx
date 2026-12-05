@@ -63,6 +63,13 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
           <label className="visually-hidden" htmlFor="conversation-message">消息</label>
           <textarea ref={composer} id="conversation-message" name="message" autoComplete="off" rows={2} placeholder="输入消息…" value={prompt} readOnly={sending}
             onChange={(event) => onPromptChange(event.target.value)}
+            onPaste={(event) => {
+              const images = [...event.clipboardData.files].filter(({ type }) => /^image\/(png|jpeg|webp|gif)$/.test(type));
+              if (!sending && drafts.files.length < 8 && images.length) {
+                if (!event.clipboardData.getData('text/plain')) event.preventDefault();
+                drafts.add(images);
+              }
+            }}
             onKeyDown={(event) => {
               if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
               event.preventDefault();

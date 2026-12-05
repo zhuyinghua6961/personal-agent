@@ -51,7 +51,7 @@ jobs:
       - name: Install test services and Chromium
         run: |
           sudo apt-get update
-          sudo apt-get install -y postgresql-16 redis-server redis-tools poppler-utils poppler-data
+          sudo apt-get install -y postgresql-16 redis-server redis-tools poppler-utils poppler-data libreoffice-impress fonts-noto-cjk
           npx playwright install --with-deps chromium
 
           tools_dir="$RUNNER_TEMP/personal-agent-tools"
@@ -94,6 +94,7 @@ jobs:
           npm run verify:builtin-tools --prefix agent-runtime
           node backend-go/scripts/verify-workspace-storage.mjs
           node backend-go/scripts/verify-attachment-documents.mjs
+          node backend-go/scripts/verify-attachment-qa.mjs
           node backend-go/scripts/verify-conversation-history.mjs
           node backend-go/scripts/verify-builtin-tools.mjs
           node backend-go/scripts/verify-speech-input.mjs

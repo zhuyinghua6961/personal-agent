@@ -31,9 +31,9 @@ func nextTurn(ctx context.Context, tx pgx.Tx, expired bool) (*turn, error) {
 	var t turn
 	var promptVersion *string
 	err := tx.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.conversation_id,c.account_id,
-		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.queued_at,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences,cardinality(t.attachment_ids)>0 FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
+		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.queued_at,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences,cardinality(t.attachment_ids)>0,t.time_zone FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
 		`+filter+" LIMIT 1 FOR UPDATE OF t SKIP LOCKED").
-		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.queuedAt, &t.thinkingMode, &t.thinkingEffort, &t.retryOf, &t.preferences, &t.hasAttachments)
+		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.queuedAt, &t.thinkingMode, &t.thinkingEffort, &t.retryOf, &t.preferences, &t.hasAttachments, &t.timeZone)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

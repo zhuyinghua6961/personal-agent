@@ -195,7 +195,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     if (documentTarget && documentTarget.conversation !== id) {
       setDocumentTarget(undefined);
       const url = new URL(location.href);
-      for (const key of ['conversation', 'attachment', 'source']) url.searchParams.delete(key);
+      for (const key of ['conversation', 'attachment', 'source', 'cell']) url.searchParams.delete(key);
       history.replaceState(null, '', url);
     }
     if (id !== selected || !id) {
@@ -264,7 +264,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
 
   async function enqueue(content: string, attachmentIds: string[], retryOf?: string) {
     const body = JSON.stringify({ content, modelId,
-      thinkingMode: mode !== 'default' ? mode : undefined, thinkingEffort: effort || undefined, attachmentIds, retryOf });
+      thinkingMode: mode !== 'default' ? mode : undefined, thinkingEffort: effort || undefined, attachmentIds, retryOf, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
     const prior = pendingSubmission.current;
     const key = prior?.body === body ? prior.key : crypto.randomUUID();
     pendingSubmission.current = { body, key };

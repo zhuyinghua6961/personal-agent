@@ -123,10 +123,10 @@ func (s *Service) finishAttachmentDocument(ctx context.Context, job documentJob,
 			return zero, err
 		}
 		_, err = tx.CopyFrom(ctx, pgx.Identifier{"attachment_document_segments"},
-			[]string{"attachment_id", "ordinal", "source_id", "page", "line_start", "line_end", "content"},
+			[]string{"attachment_id", "ordinal", "source_id", "page", "line_start", "line_end", "content", "location"},
 			pgx.CopyFromSlice(len(result.segments), func(i int) ([]any, error) {
 				item := result.segments[i]
-				return []any{job.id, item.Ordinal, item.SourceID, item.Page, item.LineStart, item.LineEnd, item.Text}, nil
+				return []any{job.id, item.Ordinal, item.SourceID, item.Page, item.LineStart, item.LineEnd, item.Text, item.Location}, nil
 			}))
 		return zero, err
 	})

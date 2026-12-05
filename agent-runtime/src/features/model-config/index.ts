@@ -24,7 +24,7 @@ const storedProvider = z.strictObject({
   models: z.array(providerModelSchema),
 });
 const storedVersion = z.strictObject({ versionId: z.string(), providers: z.array(storedProvider) });
-const testRequest = z.strictObject({ provider: storedProvider, modelId, thinkingEffort: thinkingEffort.optional() });
+const testRequest = z.strictObject({ provider: storedProvider, modelId, thinkingEffort: thinkingEffort.optional(), vision: z.boolean().optional() });
 const capabilityRequest = storedProvider.pick({
   id: true, baseUrl: true, protocol: true, webTools: true, credentialRef: true, enabled: true,
 }).extend({
@@ -203,7 +203,7 @@ export async function modelConfigRuntimeOptions(
           if (!configured) return errorResponse('MODEL_NOT_FOUND', c.get('requestId'));
           const effort = input.data.thinkingEffort;
           if (!supportsThinking(configured.reasoning, 'default', effort)) return failed('THINKING_UNAVAILABLE');
-          const result = await probeModel(configured, signal, effort);
+          const result = await probeModel(configured, signal, effort, input.data.vision);
           return c.json({ ...result, latencyMs: Math.round(performance.now() - started) }, 200, { 'Cache-Control': 'no-store' });
         } catch {
           return failed(deadline.aborted ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_ERROR');

@@ -1,6 +1,7 @@
 import { createContext, useContext } from 'react';
 import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { parseDocumentLocation } from './DocumentPreview';
 import { safeExternalLink, webEvidenceLink } from './links';
 import type { WebSource } from './conversations';
 
@@ -41,10 +42,7 @@ export function AnswerMarkdown({ content, webSources, openSource, externalOnly =
         disallowedElements={['img']}
         urlTransform={(value) => {
           if (!externalOnly && value.startsWith('/?')) {
-            const query = new URLSearchParams(value.slice(2));
-            const uuid = /^[0-9a-f-]{36}$/i;
-            if (uuid.test(query.get('conversation') ?? '') && uuid.test(query.get('attachment') ?? '') &&
-                /^[pl][1-9]\d*-[1-9]\d*$/.test(query.get('source') ?? '')) return value;
+            if (parseDocumentLocation(new URLSearchParams(value.slice(2)))) return value;
           }
           const href = safeExternalLink(value, true);
           if (webSources && /^https?:/i.test(href)) {

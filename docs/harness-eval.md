@@ -29,3 +29,6 @@ Intent 对支持关闭思考的模型显式关闭思考。普通模型使用默�
 ## 发布
 
 已有站点通过 Redis 提示词发布流程启用新版 `intent.txt`，并将版本保留到已排队的旧轮次完成。使用自定义提示词目录的站点，将新版 `intent.txt` 加入当前目录后发布。新版 Worker 遇到旧 Intent 输出时可继续本地回答和附件问答。 [Docker 提示词发布](../deploy/docker/README.md)
+
+
+附件与基础工具的浏览器验收使用 `node backend-go/scripts/verify-attachment-qa.mjs`。本地测试栈需启动 MinIO，幻灯片位图由 LibreOffice Impress 和 Poppler 生成。脚本上传本地夹具、固定日期测试的排队时刻，并使用模拟 Intent、视觉、OCR 和回答模型。

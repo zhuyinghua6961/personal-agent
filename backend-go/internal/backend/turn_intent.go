@@ -36,20 +36,25 @@ type intentLink struct {
 }
 
 type intentQuestion struct {
-	Question       string       `json:"question"`
-	HasAttachments bool         `json:"hasAttachments"`
-	WebAllowed     bool         `json:"webAllowed"`
-	Links          []intentLink `json:"linkCandidates"`
-	Date           string       `json:"date"`
+	Question       string             `json:"question"`
+	HasAttachments bool               `json:"hasAttachments"`
+	WebAllowed     bool               `json:"webAllowed"`
+	Links          []intentLink       `json:"linkCandidates"`
+	Date           string             `json:"date"`
+	ReferenceTime  string             `json:"referenceTime,omitempty"`
+	TimeZone       string             `json:"timeZone,omitempty"`
+	Attachments    []intentAttachment `json:"attachments,omitempty"`
 }
 
 type turnIntent struct {
-	Web           string `json:"web"`
-	Attachment    bool   `json:"attachment"`
-	Clarify       bool   `json:"clarify"`
-	Links         []int  `json:"links"`
-	Topic         string `json:"topic"`
-	EvidenceQuery string `json:"evidenceQuery,omitempty"`
+	Web           string          `json:"web"`
+	Attachment    bool            `json:"attachment"`
+	Clarify       bool            `json:"clarify"`
+	Links         []int           `json:"links"`
+	Topic         string          `json:"topic"`
+	EvidenceQuery string          `json:"evidenceQuery,omitempty"`
+	Tools         []toolRequest   `json:"tools,omitempty"`
+	Vision        []visionRequest `json:"vision,omitempty"`
 }
 
 func normalizeWebURL(raw string) string {
@@ -113,25 +118,33 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 	var i turnIntent
 	raw = strings.TrimSpace(raw)
 	decoder := json.NewDecoder(strings.NewReader(raw))
-	if first, err := decoder.Token(); len(raw) > 4096 || err != nil || first != json.Delim('{') {
+	if first, err := decoder.Token(); len(raw) > 16384 || err != nil || first != json.Delim('{') {
 		return i, invalidIntent
 	}
-	fields := map[string]any{"web": &i.Web, "attachment": &i.Attachment, "clarify": &i.Clarify, "links": &i.Links, "topic": &i.Topic, "evidenceQuery": &i.EvidenceQuery}
+	fields := map[string]any{"web": &i.Web, "attachment": &i.Attachment, "clarify": &i.Clarify, "links": &i.Links, "topic": &i.Topic}
+	optional := map[string]any{"evidenceQuery": &i.EvidenceQuery, "tools": &i.Tools, "vision": &i.Vision}
 	for decoder.More() {
 		key, err := decoder.Token()
 		if err != nil {
 			return i, invalidIntent
 		}
-		target, exists := fields[key.(string)]
+		name := key.(string)
+		target, exists := fields[name]
+		if !exists {
+			target, exists = optional[name]
+		}
 		var value json.RawMessage
 		if !exists || decoder.Decode(&value) != nil || string(value) == "null" || json.Unmarshal(value, target) != nil {
 			return i, invalidIntent
 		}
-		delete(fields, key.(string))
+		delete(fields, name)
+		delete(optional, name)
 	}
-	delete(fields, "evidenceQuery") // Older prompt versions still emit the original five fields.
 	if len(fields) != 0 || !json.Valid([]byte(raw)) || !oneOf(i.Web, "none", "search", "read", "search_then_read", "search_then_read_multiple", "read_then_search", "reuse_snapshot", "supplement_snapshot", "refresh_snapshot") ||
 		(i.Attachment && !question.HasAttachments) || len(i.Links) > maxFetches {
+		return i, invalidIntent
+	}
+	if len(i.Tools) > 6 || len(i.Vision) > 6 || slices.ContainsFunc(i.Tools, func(call toolRequest) bool { return !validateToolRequest(call) }) || !validateVisionRequests(i.Vision, question.Attachments) {
 		return i, invalidIntent
 	}
 	// Respect the current user's instruction even if a model proposes a web route.
@@ -194,7 +207,7 @@ func (e turnExecution) recognizeIntent(ctx context.Context, question intentQuest
 		intent = next
 		// The outbound topic may contain sensitive user data. Trace its length only.
 		summary := object{"web": intent.Web, "attachment": intent.Attachment,
-			"clarify": intent.Clarify, "links": intent.Links, "topicLength": utf8.RuneCountInString(intent.Topic)}
+			"clarify": intent.Clarify, "links": intent.Links, "topicLength": utf8.RuneCountInString(intent.Topic), "toolCount": len(intent.Tools), "visionCount": len(intent.Vision)}
 		if modelIDPattern.MatchString(result.ModelID) && result.ModelID != input.ModelID {
 			summary["actualModelId"] = result.ModelID
 		}
@@ -237,9 +250,15 @@ func (e turnExecution) classifyTurn(ctx context.Context, question string, files 
 	stop()
 	intentCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
+	attachments, err := e.intentAttachments(ctx, files)
+	if err != nil {
+		return turnIntent{}, nil, false, err
+	}
+	loc, _ := loadToolZone(questionToolZone(question, e.turn.timeZone))
+	now := e.turn.queuedAt.In(loc)
 	intent, err := e.recognizeIntent(intentCtx, intentQuestion{
 		Question: question, HasAttachments: len(files) > 0, WebAllowed: !noWeb.MatchString(quotedText.ReplaceAllString(question, "")),
-		Links: links, Date: e.turn.queuedAt.UTC().Format(time.DateOnly),
+		Links: links, Date: now.Format(time.DateOnly), ReferenceTime: now.Format(time.RFC3339), TimeZone: loc.String(), Attachments: attachments,
 	}, models)
 	if err == nil {
 		err = ctx.Err()
