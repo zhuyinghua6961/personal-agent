@@ -147,7 +147,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	if webUsed {
 		evidence := preferredWebSources(h.sources, intent.Web == "refresh_snapshot")
 		query := intent.EvidenceQuery
-		if intent.Web == "refresh_snapshot" {
+		if intent.Web == "refresh_snapshot" || broadWebQuestion.MatchString(quotedText.ReplaceAllString(question.Content, "")) {
 			query = ""
 		}
 		// Leave room for the answer to be replayed with the next question.
