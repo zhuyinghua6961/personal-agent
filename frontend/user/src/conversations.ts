@@ -30,10 +30,12 @@ type WebActivity = {
 };
 export type TurnStep = { id: string; stepKey?: string; kind: string; status: 'running' | 'completed' | 'failed';
   providerId?: string | null; modelId?: string | null; summary?: string | null; errorCode?: string | null;
-  activity?: { tool?: string; inputSummary?: string; sourceRange?: string; resultSummary?: string; visualModel?: string; returnedCount?: number; usedCount?: number; sources?: WebSource[]; result?: string; retryOf?: string; beforeTokens?: number; afterTokens?: number } | null;
+  activity?: { skillStage?: string; tool?: string; inputSummary?: string; sourceRange?: string; resultSummary?: string; visualModel?: string; returnedCount?: number; usedCount?: number; sources?: WebSource[]; result?: string; retryOf?: string; beforeTokens?: number; afterTokens?: number } | null;
   startedAt: string; finishedAt?: string | null; durationMs?: number | null };
+export type Skill = { id: string; version: string; name: string; description: string; inputHint: string };
+export type SkillRun = Pick<Skill, "id" | "version" | "name"> & { status: string; activation: string; citationUrls?: string[]; coverage?: { sourcesRead?: number; sourcesPlanned?: number; segmentsRead?: number; segmentsPlanned?: number; webSourcesUsed?: number } };
 type Attachment = { id: string; name: string; previewable?: boolean };
-export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; steps?: readonly TurnStep[]; contextBudget?: ContextBudget; queuedAt?: string };
+export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; steps?: readonly TurnStep[]; contextBudget?: ContextBudget; skill?: SkillRun; queuedAt?: string };
 type Detail = { conversation: Summary; messages: Message[]; lastEventId: string };
 type List = { conversations: Summary[]; lastEventId: string };
 type TurnEvent = { conversationId: string; turnId: string; assistantMessageId: string };
@@ -43,12 +45,13 @@ type Event =
   | { type: 'turn.queued'; data: TurnEvent & { userMessageId: string; content: string; modelId: string; updatedAt: string; attachments?: Attachment[] } }
   | { type: 'message.attachment_removed'; data: { conversationId: string; attachmentId: string } }
   | { type: 'turn.started'; data: TurnEvent }
+  | { type: 'turn.skill'; data: TurnEvent & { skill: SkillRun } }
   | { type: 'turn.context'; data: TurnEvent & { contextBudget: ContextBudget } }
   | { type: 'turn.step'; data: TurnEvent & { step: TurnStep } }
   | { type: 'message.delta'; data: TurnEvent & { text: string } }
   | { type: 'message.web'; data: TurnEvent & { web: WebActivity } }
-  | { type: 'turn.completed'; data: TurnEvent & { updatedAt: string; steps?: TurnStep[] } }
-  | { type: 'turn.failed'; data: TurnEvent & { updatedAt: string; steps?: TurnStep[]; error?: TurnError } };
+  | { type: 'turn.completed'; data: TurnEvent & { updatedAt: string; content?: string; skill?: SkillRun; steps?: TurnStep[] } }
+  | { type: 'turn.failed'; data: TurnEvent & { updatedAt: string; content?: string; skill?: SkillRun; steps?: TurnStep[]; error?: TurnError } };
 
 function sortHistory(list: Summary[]) {
   return list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
@@ -88,6 +91,7 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
   return { ...detail, lastEventId: id, conversation, messages: detail.messages.map((message) => {
     if (message.id !== event.data.assistantMessageId) return message;
     if (event.type === 'message.delta') return { ...message, content: message.content + event.data.text };
+    if (event.type === 'turn.skill') return { ...message, skill: event.data.skill };
     if (event.type === 'turn.context') return { ...message, contextBudget: event.data.contextBudget };
     if (event.type === 'turn.step') {
       const { step } = event.data;
@@ -97,11 +101,12 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
     }
     if (event.type === 'message.web') return { ...message, web: event.data.web };
     const status = { 'turn.started': 'generating', 'turn.completed': 'completed', 'turn.failed': 'failed' } as const;
-    return { ...message, status: status[event.type], steps: 'steps' in event.data ? event.data.steps : message.steps, error: event.type === 'turn.failed' ? event.data.error : undefined };
+    return { ...message, status: status[event.type], content: 'content' in event.data ? event.data.content ?? message.content : message.content,
+      skill: 'skill' in event.data ? event.data.skill ?? message.skill : message.skill, steps: 'steps' in event.data ? event.data.steps : message.steps, error: event.type === 'turn.failed' ? event.data.error : undefined };
   }) };
 }
 
-const knownEvents = new Set(['conversation.created', 'conversation.updated', 'turn.queued', 'turn.started', 'turn.step', 'turn.context', 'message.delta', 'message.web', 'message.attachment_removed', 'turn.completed', 'turn.failed']);
+const knownEvents = new Set(['conversation.created', 'conversation.updated', 'turn.queued', 'turn.started', 'turn.step', 'turn.skill', 'turn.context', 'message.delta', 'message.web', 'message.attachment_removed', 'turn.completed', 'turn.failed']);
 
 export function useConversations(api: Api, request: Request, selected: string) {
   const [list, setList] = useState<Summary[]>([]);

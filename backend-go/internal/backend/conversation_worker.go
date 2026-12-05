@@ -21,6 +21,10 @@ var turnCancelled = problem(409, "TURN_CANCELLED", "本轮已取消。")
 
 const harnessAllowance = 120 * time.Second
 
+func (t *turn) preparationAllowance() time.Duration {
+	return harnessAllowance + t.attachmentAllowance() + skillAllowance
+}
+
 var generationInterrupted = problem(500, "GENERATION_INTERRUPTED", "Generation was interrupted")
 
 func nextTurn(ctx context.Context, tx pgx.Tx, expired bool) (*turn, error) {
@@ -31,9 +35,9 @@ func nextTurn(ctx context.Context, tx pgx.Tx, expired bool) (*turn, error) {
 	var t turn
 	var promptVersion *string
 	err := tx.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.conversation_id,c.account_id,
-		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.queued_at,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences,cardinality(t.attachment_ids)>0,t.time_zone FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
+		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.queued_at,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences,cardinality(t.attachment_ids)>0,t.time_zone,t.requested_skill_id FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
 		`+filter+" LIMIT 1 FOR UPDATE OF t SKIP LOCKED").
-		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.queuedAt, &t.thinkingMode, &t.thinkingEffort, &t.retryOf, &t.preferences, &t.hasAttachments, &t.timeZone)
+		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.queuedAt, &t.thinkingMode, &t.thinkingEffort, &t.retryOf, &t.preferences, &t.hasAttachments, &t.timeZone, &t.requestedSkill)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -71,7 +75,7 @@ func claimTurn(ctx context.Context, db *pgxpool.Pool, lease time.Duration) (clai
 		}
 		_, err = tx.Exec(ctx, `UPDATE conversation_turns SET status='generating',
 			lease_expires_at=clock_timestamp()+($2::double precision*interval '1 millisecond'),prompt_version=$3 WHERE id=$1`,
-			t.TurnID, float64((lease + harnessAllowance + t.attachmentAllowance()).Milliseconds()), t.promptVersion)
+			t.TurnID, float64((lease + t.preparationAllowance()).Milliseconds()), t.promptVersion)
 		if err != nil {
 			return claimed, err
 		}
@@ -99,6 +103,15 @@ func lockGenerating(ctx context.Context, tx pgx.Tx, t *turn) (bool, error) {
 
 func appendDelta(ctx context.Context, db *pgxpool.Pool, t *turn, delta string, first bool) (bool, error) {
 	return transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (bool, error) {
+		if err := checkSkillRevision(ctx, tx, t); errors.Is(err, contextEvidenceChanged) {
+			ok, lockErr := lockGenerating(ctx, tx, t)
+			if lockErr != nil || !ok {
+				return false, lockErr
+			}
+			return false, finishLocked(ctx, tx, t, skillEvidenceChanged)
+		} else if err != nil {
+			return false, err
+		}
 		active, err := lockGenerating(ctx, tx, t)
 		if err != nil || !active {
 			return false, err
@@ -157,6 +170,9 @@ func finishLocked(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) er
 		return err
 	}
 	payload["steps"] = steps
+	if err := finishSkill(ctx, tx, t, failure, payload); err != nil {
+		return err
+	}
 	if failure != nil {
 		payload["error"] = failure
 	}
@@ -264,9 +280,43 @@ func readTurnStream(body io.Reader, yield func(string) error, web, reasoning fun
 	return upstreamError
 }
 
+func watchTurn(ctx context.Context, db *pgxpool.Pool, t *turn, interrupt context.CancelCauseFunc) {
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			var status, code string
+			var invalidEvidence bool
+			err := db.QueryRow(ctx, `SELECT status,COALESCE(failure_code,''),skill_evidence_invalid
+				FROM conversation_turns WHERE id=$1`, t.TurnID).Scan(&status, &code, &invalidEvidence)
+			switch {
+			case err == nil && code == turnCancelled.Code:
+				interrupt(turnCancelled)
+			case err == nil && invalidEvidence:
+				interrupt(skillEvidenceChanged)
+			case (err == nil && status != "generating") || errors.Is(err, pgx.ErrNoRows):
+				interrupt(generationInterrupted)
+			}
+		}
+	}
+}
+
 func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeClient, storage *objectStorage, t *turn) error {
-	ctx, cancel := context.WithTimeout(context.WithValue(shutdown, modelTurnKey{}, t.TurnID), client.timeout+harnessAllowance+t.attachmentAllowance())
-	defer cancel()
+	work, interrupt := context.WithCancelCause(shutdown)
+	defer interrupt(nil)
+	ctx, cancel := context.WithTimeout(context.WithValue(work, modelTurnKey{}, t.TurnID), client.timeout+t.preparationAllowance())
+	watcherDone := make(chan struct{})
+	go func() {
+		defer close(watcherDone)
+		watchTurn(ctx, db, t, interrupt)
+	}()
+	defer func() {
+		cancel()
+		<-watcherDone
+	}()
 	type result struct {
 		text string
 		err  error
@@ -283,7 +333,10 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 		if err == nil && ctx.Err() == nil {
 			var body io.ReadCloser
 			provider, _, _ := strings.Cut(t.modelID, "/")
-			err = recordStep(ctx, db, t, executionStep{"model", "model", provider, t.modelID}, "running", "", "")
+			err = authorizeSkillDispatch(ctx, db, t)
+			if err == nil {
+				err = recordStep(ctx, db, t, executionStep{"model", "model", provider, t.modelID}, "running", "", "")
+			}
 			if err == nil {
 				body, err = client.stream(ctx, t.requestID, input)
 			}
@@ -385,8 +438,8 @@ generating:
 			}
 		}
 	}
-	if errors.Is(context.Cause(shutdown), turnCancelled) {
-		failure = turnCancelled
+	if cause := context.Cause(ctx); cause == turnCancelled || cause == skillEvidenceChanged {
+		failure, _ = cause.(*apiError)
 	} else if shutdown.Err() != nil {
 		failure = generationInterrupted
 	} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -398,6 +451,11 @@ generating:
 	writeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
 	_, err := transaction(writeCtx, db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
+		if err := checkSkillRevision(writeCtx, tx, t); errors.Is(err, contextEvidenceChanged) {
+			failure = skillEvidenceChanged
+		} else if err != nil {
+			return struct{}{}, err
+		}
 		ok, err := lockGenerating(writeCtx, tx, t)
 		if err == nil && ok {
 			err = finishLocked(writeCtx, tx, t, failure)

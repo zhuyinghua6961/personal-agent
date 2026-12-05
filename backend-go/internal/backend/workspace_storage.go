@@ -256,9 +256,12 @@ func (s *Service) deleteFile(r *request) error {
 
 func invalidateAttachmentContext(ctx context.Context, tx pgx.Tx, conversationID, fileID string) error {
 	_, err := tx.Exec(ctx, `WITH affected AS (
-		UPDATE conversation_turns SET submitted_messages=NULL
-		WHERE conversation_id=$1 AND $2::uuid=ANY(attachment_ids)
-		RETURNING user_message_id
+		UPDATE conversation_turns SET submitted_messages=NULL,
+			skill_evidence_invalid=(skill_evidence_invalid OR $2::uuid=ANY(skill_attachment_ids))
+		WHERE conversation_id=$1 AND ($2::uuid=ANY(attachment_ids) OR $2::uuid=ANY(skill_attachment_ids))
+		RETURNING id,user_message_id
+	), removed_stages AS (
+		DELETE FROM conversation_skill_stage_results s USING affected a WHERE s.turn_id=a.id
 	), removed AS (
 		DELETE FROM conversation_context_summaries s
 		WHERE s.conversation_id=$1 AND EXISTS (

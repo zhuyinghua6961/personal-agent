@@ -88,12 +88,15 @@ type contextInput struct {
 type chatInput struct {
 	webSubmissions []webSubmission
 	turnMessages   []message
+	skillCoverage  object
+	skillLocalOnly bool
 	ConversationID string `json:"conversationId,omitempty"`
 	contextInput
-	Preferences    *chatPreferences `json:"preferences,omitempty"`
-	Messages       []message        `json:"messages"`
-	ThinkingMode   string           `json:"thinkingMode,omitempty"`
-	ThinkingEffort string           `json:"thinkingEffort,omitempty"`
+	Preferences       *chatPreferences `json:"preferences,omitempty"`
+	Messages          []message        `json:"messages"`
+	SkillInstructions string           `json:"skillInstructions,omitempty"`
+	ThinkingMode      string           `json:"thinkingMode,omitempty"`
+	ThinkingEffort    string           `json:"thinkingEffort,omitempty"`
 }
 
 func (c *runtimeClient) call(ctx context.Context, path, id string, body any) (*http.Response, error) {

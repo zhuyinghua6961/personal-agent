@@ -30,17 +30,19 @@ const components: Components = {
   pre: ({ children }) => <pre tabIndex={0} aria-label="代码块">{children}</pre>,
 };
 
-export function AnswerMarkdown({ content, webSources, openSource, externalOnly = false }: {
+export function AnswerMarkdown({ content, webSources, openSource, externalOnly = false, citationUrls }: {
   content: string;
   webSources?: readonly WebSource[];
   openSource?: OpenSource;
   externalOnly?: boolean;
+  citationUrls?: readonly string[];
 }) {
   return <div className="answer-markdown">
     <webCitations.Provider value={{ sources: webSources, open: openSource }}>
       <Markdown skipHtml remarkPlugins={[remarkGfm]}
         disallowedElements={['img']}
         urlTransform={(value) => {
+          if (citationUrls && !citationUrls.includes(value)) return '';
           if (!externalOnly && value.startsWith('/?')) {
             if (parseDocumentLocation(new URLSearchParams(value.slice(2)))) return value;
           }

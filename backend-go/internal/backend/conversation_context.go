@@ -73,7 +73,7 @@ func readHistoryTurns(ctx context.Context, db database, conversationID string, a
 			row_number() OVER (ORDER BY position `+order+`) AS row_number, count(*) OVER () AS available
 		FROM recent
 	)
-	SELECT u.position,a.position,a.id,u.content,a.content,
+	SELECT u.position,a.position,a.id,u.content,CASE WHEN t.skill_evidence_invalid THEN '' ELSE a.content END,
 		t.submitted_messages,
 		CASE WHEN t.submitted_messages IS NOT NULL THEN '[]'::jsonb ELSE COALESCE((
 			SELECT jsonb_agg(jsonb_build_object('id',s.id,'ranges',w.passages,'source',jsonb_build_object(
@@ -359,8 +359,13 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 		return input, contextTooLarge
 	}
 	execution := turnExecution{db, client, t}
+	ctx = context.WithValue(ctx, skillRevisionKey{}, summary.Revision)
 	if err := execution.runHarness(ctx, storage, budget, &input, question, position, summaryBackground(summary)); err != nil {
 		return input, err
+	}
+	if input.SkillInstructions != "" {
+		budget.SystemPrompt += "\n\n" + input.SkillInstructions
+		baseTokens = budget.inputTokens(nil)
 	}
 	current := input.Messages
 	for _, m := range current[:len(current)-1] {
@@ -372,6 +377,17 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 		default:
 			baseTokens += budget.messageTokens(m)
 		}
+	}
+	if input.skillLocalOnly {
+		input.turnMessages = input.Messages
+		switch {
+		case !budget.fits(input):
+			return input, summaryTooLarge
+		case !budget.minimumMet(input.Messages):
+			return input, inputTooShort
+		}
+		budget.applyWebEvidenceThinking(&input)
+		return input, addSkillHistoryDependencies(ctx, db, t, summary.Revision, false)
 	}
 	recent, hasOlder, err := readHistoryTurns(ctx, db, t.conversationID, summary.Through, position, maxModelMessages/2+1, internalContextBodyLimit, true)
 	if err != nil {
@@ -482,7 +498,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	if revision != summary.Revision {
 		return input, contextEvidenceChanged
 	}
-	return input, nil
+	return input, addSkillHistoryDependencies(ctx, db, t, summary.Revision, true)
 }
 
 // Avoid sending a second copy of the same evidence when the retained prefix

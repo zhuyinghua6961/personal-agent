@@ -1,10 +1,10 @@
 import { useLayoutEffect, useRef, type FormEventHandler, type ReactNode, type RefObject } from 'react';
 import { Mic, Paperclip, Plus, Send, Square, X } from 'lucide-react';
-import type { Api } from './conversations';
+import type { Api, Skill } from './conversations';
 import { useSpeechInput } from './useSpeechInput';
 import type { useDraftAttachments } from './useDraftAttachments';
 
-export function Composer({ composer, prompt, onPromptChange, sending, canSend, onSubmit, drafts, api, onTranscript, usage, children }: {
+export function Composer({ composer, prompt, onPromptChange, sending, canSend, onSubmit, drafts, api, onTranscript, usage, skills, skillId, onSkillChange, onStop, stopping, children }: {
   composer: RefObject<HTMLTextAreaElement | null>;
   prompt: string;
   onPromptChange: (prompt: string) => void;
@@ -15,8 +15,15 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
   api: Api;
   onTranscript: (text: string) => void;
   usage: ReactNode;
+  skills: Skill[];
+  skillId: string;
+  onSkillChange: (id: string) => void;
+  onStop?: () => void;
+  stopping: boolean;
   children: ReactNode;
 }) {
+  const skillSelect = useRef<HTMLSelectElement>(null);
+  const activeSkill = skills.find(({ id }) => id === skillId);
   const picker = useRef<HTMLInputElement>(null);
   const mic = useRef<HTMLButtonElement>(null);
   const stop = useRef<HTMLButtonElement>(null);
@@ -86,6 +93,11 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
               onClick={() => drafts.remove(draft)}><X size={15} aria-hidden="true" /></button>
           </li>)}
         </ul>}
+        {activeSkill && <div className="composer-skill-selection">
+          <span>{activeSkill.inputHint}</span>
+          <button type="button" className="icon-button" disabled={sending} aria-label={'移除技能 ' + activeSkill.name}
+            onClick={() => { onSkillChange(''); skillSelect.current?.focus(); }}><X size={15} aria-hidden="true" /></button>
+        </div>}
         <div className="composer-voice" data-phase={phase} data-error={!!error} data-visible={!!status}>
           <span className="composer-voice-status" role="status">{!error && status}</span>
           <span className="composer-voice-error" role="alert">{error && status}</span>
@@ -104,12 +116,19 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
           }} />
           <button type="button" className="icon-button add-attachment" disabled={sending || drafts.files.length >= 8}
             aria-label="添加附件" title="添加附件" onClick={() => picker.current?.click()}><Plus size={18} aria-hidden="true" /></button>
+          {skills.length > 0 && <select ref={skillSelect} className="composer-skill-select" aria-label="本轮技能"
+            value={skillId} disabled={sending} onChange={(event) => onSkillChange(event.target.value)}>
+            <option value="">技能 · 自动</option>
+            {skills.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+          </select>}
           {children}
           <div className="composer-submit-actions">
             <button ref={mic} type="button" className="icon-button composer-mic" aria-label="语音输入"
               title="语音输入" aria-disabled={busy || sending} data-active={busy}
               onClick={() => { if (!busy && !sending) void voice.start(); }}><Mic size={18} aria-hidden="true" /></button>
-            <button className="primary send" disabled={!canSend || busy} aria-label="发送"><Send size={16} aria-hidden="true" /><span>{sending ? '正在发送…' : '发送'}</span></button>
+            {onStop ? <button type="button" className="primary send" disabled={stopping} aria-label="停止生成" onClick={onStop}>
+              <Square size={16} aria-hidden="true" /><span>{stopping ? '正在停止…' : '停止'}</span>
+            </button> : <button className="primary send" disabled={!canSend || busy} aria-label="发送"><Send size={16} aria-hidden="true" /><span>{sending ? '正在发送…' : '发送'}</span></button>}
           </div>
         </div>
         <div className="composer-usage">{usage}</div>
