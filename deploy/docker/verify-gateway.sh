@@ -25,7 +25,7 @@ server {
     listen 3001;
     client_max_body_size 0;
     location = /internal/v1/model-config/capabilities { return 204; }
-    location ~ ^/internal/v1/llm/(stream|summary|context)$ { return 204; }
+    location ~ ^/internal/v1/llm/(stream|summary|context|vision)$ { return 204; }
     location ~ ^/internal/v1/builtin-tools/(ocr|search|fetch|asr)$ { return 204; }
     location / { return 404; }
 }
@@ -98,3 +98,12 @@ done
 truncate -s 16777217 "$fixture/context.bin"
 [ "$(post_status --data-binary "@$fixture/context.bin" "https://$internal/internal/v1/llm/stream")" = 413 ]
 printf '%s\n' 'PASS long stream and summary requests use the internal 16 MiB boundary'
+
+route=/internal/v1/llm/vision
+[ "$(status "$internal" POST)" = 204 ]
+[ "$(status "$public" POST)" = 404 ]
+truncate -s 4210688 "$fixture/vision.bin"
+[ "$(post_status --data-binary "@$fixture/vision.bin" "https://$internal$route")" = 204 ]
+truncate -s 4210689 "$fixture/vision.bin"
+[ "$(post_status --data-binary "@$fixture/vision.bin" "https://$internal$route")" = 413 ]
+printf '%s\n' 'PASS vision is internal-only and accepts the Runtime image body limit'
