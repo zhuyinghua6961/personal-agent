@@ -25,16 +25,21 @@ type turnAttachment struct {
 }
 
 func turnAttachments(ctx context.Context, db database, t *turn) ([]turnAttachment, error) {
+	return conversationAttachments(ctx, db, t.conversationID, t.TurnID, nil)
+}
+
+func conversationAttachments(ctx context.Context, db database, conversation, turnID string, previousIDs []string) ([]turnAttachment, error) {
 	return queryRows(ctx, db, `SELECT f.object_id,o.object_key,o.filename,o.content_type,COALESCE(d.status,''),
         COALESCE(d.error_code,''),COALESCE(d.page_count,0)
         FROM conversation_files f JOIN stored_objects o ON o.id=f.object_id
         LEFT JOIN attachment_documents d ON d.attachment_id=f.object_id
-        WHERE f.conversation_id=$1 AND f.object_id=ANY(SELECT unnest(attachment_ids) FROM conversation_turns WHERE id=$2) AND NOT f.generated ORDER BY f.created_at,f.object_id`,
+        WHERE f.conversation_id=$1 AND (f.object_id=ANY(SELECT unnest(attachment_ids) FROM conversation_turns WHERE id=$2) OR f.object_id=ANY($3::text[]::uuid[])) AND NOT f.generated
+        ORDER BY f.created_at,f.object_id`,
 		func(row rowScanner) (turnAttachment, error) {
 			var file turnAttachment
 			err := row.Scan(&file.id, &file.key, &file.name, &file.mime, &file.status, &file.code, &file.pages)
 			return file, err
-		}, t.conversationID, t.TurnID)
+		}, conversation, turnID, previousIDs)
 }
 
 func (e turnExecution) recognizeAttachments(ctx context.Context, storage *objectStorage, files []turnAttachment) error {

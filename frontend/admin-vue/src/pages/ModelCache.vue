@@ -32,7 +32,7 @@ interface Report {
   items: Call[];
 }
 
-const purposes: Record<string, string> = { answer: '主回答', intent: '意图识别', summary: '上下文压缩', vision: '视觉理解', ocr: 'OCR', title: '会话标题' };
+const purposes: Record<string, string> = { answer: '主回答', intent: '意图识别', summary: '上下文压缩', vision: '视觉理解', ocr: 'OCR', title: '会话标题', skill_analysis: '技能分析' };
 const statuses: Record<string, string> = { completed: '成功', failed: '失败', cancelled: '已取消', timeout: '超时' };
 const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const localDate = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit' });

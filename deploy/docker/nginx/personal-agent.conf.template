@@ -141,7 +141,7 @@ server {
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://agent_runtime;
     }
-    location ~ ^/internal/v1/llm/(stream|summary)$ {
+    location ~ ^/internal/v1/llm/(stream|summary|skill-analysis)$ {
         client_max_body_size 16m;
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://agent_runtime;

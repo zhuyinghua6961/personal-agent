@@ -72,6 +72,9 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	if err != nil {
 		return err
 	}
+	if handled, err := h.trySkill(ctx, storage, budget, input, question, files, links, intent, background); handled || err != nil {
+		return err
+	}
 	terminal, reason := "answer", ""
 	if intent.Web == "" || intent.Web == "unknown" {
 		// When Intent is unavailable, preserve local document Q&A and ask for

@@ -1,3 +1,4 @@
+import type { Skill } from './conversations';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Archive, Check, CircleAlert, Megaphone, PanelLeft, PanelRight, Plus, RefreshCw, X } from 'lucide-react';
@@ -143,8 +144,11 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const drafts = useDraftAttachments(api);
   const widths = useSidebarWidths();
   const [prompt, setPrompt] = useState('');
+  const [skills, setSkills] = useState<Skill[]>([]);
+  const [skillId, setSkillId] = useState('');
   const [newDraft, setNewDraft] = useState(0);
   const [sending, setSending] = useState(false);
+  const [stoppingTurn, setStoppingTurn] = useState('');
   const inFlight = useRef(false);
   const pendingSubmission = useRef<{ body: string; key: string } | null>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -164,7 +168,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const locateFrame = useRef(0);
   const messageList = useRef<HTMLDivElement>(null);
   const following = useRef(true);
-  const generating = detail?.messages.some(({ status }) => status === 'queued' || status === 'generating');
+  const activeTurn = detail?.messages.find(({ status }) => status === 'queued' || status === 'generating');
+  const generating = !!activeTurn;
   const canSend = !!(prompt.trim() && currentModel && !generating && !sending && drafts.files.every(({ remote }) => remote));
 
   useLayoutEffect(() => { following.current = true; }, [selected]);
@@ -207,6 +212,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       setPrompt('');
       drafts.clear(true);
     }
+    setSkillId('');
     select(id);
     setHighlighted('');
     setShowAnnouncements(false);
@@ -251,6 +257,10 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   }
   useEffect(() => {
     void refreshModels().catch((error) => setFailure(errorText(error)));
+    const controller = new AbortController();
+    void api<{ skills: Skill[] }>('/v1/skills', { signal: controller.signal })
+      .then(({ skills }) => { if (!controller.signal.aborted) setSkills(skills); }).catch(() => undefined);
+    return () => controller.abort();
   }, [api]);
 
   async function submit(event: FormEvent) {
@@ -265,8 +275,20 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     if (query) await enqueue(query.content, query.attachments?.map(({ id }) => id) ?? [], turnId);
   }
 
+  async function stopTurn(turnId: string) {
+    setStoppingTurn(turnId);
+    setFailure('');
+    try {
+      await api(`/v1/conversations/${selected}/turns/${turnId}/cancel`, { method: 'POST', signal: AbortSignal.timeout(15_000) });
+    } catch (error) {
+      setFailure(error instanceof ApiError ? error.message : '停止请求未获确认，请重试。');
+    } finally {
+      setStoppingTurn((current) => current === turnId ? '' : current);
+    }
+  }
+
   async function enqueue(content: string, attachmentIds: string[], retryOf?: string) {
-    const body = JSON.stringify({ content, modelId,
+    const body = JSON.stringify({ content, modelId, skillId: retryOf ? undefined : skillId || undefined,
       thinkingMode: mode !== 'default' ? mode : undefined, thinkingEffort: effort || undefined, attachmentIds, retryOf, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
     const prior = pendingSubmission.current;
     const key = prior?.body === body ? prior.key : crypto.randomUUID();
@@ -283,6 +305,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       pendingSubmission.current = null;
       if (!retryOf) {
         setPrompt('');
+        setSkillId('');
         drafts.clear(false);
       }
     } catch (error) {
@@ -352,7 +375,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
             scrollRegion={messageList} following={following} />
           <Composer key={selected || `new-${newDraft}`} composer={composer} prompt={prompt} onPromptChange={setPrompt}
             api={api} onTranscript={(text) => setPrompt((draft) => draft + (draft && !/\s$/u.test(draft) ? '\n' : '') + text)}
-            sending={sending} canSend={canSend}
+            sending={sending} canSend={canSend} skills={skills} skillId={skillId} onSkillChange={setSkillId}
+            onStop={activeTurn ? () => void stopTurn(activeTurn.turnId) : undefined} stopping={!!activeTurn && stoppingTurn === activeTurn.turnId}
             usage={<ContextUsage key={modelId} model={currentModel} messages={detail?.messages} prompt={prompt} hasAttachments={drafts.files.length > 0} />}
             onSubmit={(event) => void submit(event)} drafts={drafts}>
               <label className="visually-hidden" htmlFor="conversation-model">模型</label>
