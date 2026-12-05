@@ -27,6 +27,17 @@ function dialect(provider: Provider): Dialect {
 const modes = explicitModes.options;
 const standard = ['low', 'medium', 'high'] as const;
 
+function usesLucooFlash(provider: Provider, model: string) {
+  return provider.protocol === 'openai-compatible' && new URL(provider.baseUrl).origin === 'https://api.lucoo.net' &&
+    model === 'deepseek-v4.1-flash';
+}
+
+export function webEvidenceThinkingEffort(model: ConfiguredModel): ThinkingEffort | undefined {
+  // Paired replays on this route showed materially steadier cache usage with an explicit low effort.
+  if (dialect(model.provider) === 'chat-completions' && usesLucooFlash(model.provider, model.upstreamModel) &&
+    model.reasoning.efforts.includes('low')) return 'low';
+}
+
 function modelRule(provider: Provider, id: string): ReasoningCapabilities {
   const format = dialect(provider);
   if (format === 'deepseek') {
@@ -37,8 +48,7 @@ function modelRule(provider: Provider, id: string): ReasoningCapabilities {
   } else if (format === 'qwen') {
     // The verified DashScope compatible request uses enable_thinking.
     if (id === 'qwen-plus') return { efforts: [], modes };
-  } else if (format === 'chat-completions' && new URL(provider.baseUrl).origin === 'https://api.lucoo.net' &&
-    id === 'deepseek-v4.1-flash') {
+  } else if (format === 'chat-completions' && usesLucooFlash(provider, id)) {
     return { efforts: ['low', 'high', 'max'] };
   } else if (new URL(provider.baseUrl).hostname === 'api.openai.com') {
     if (/^gpt-5(?:-mini|-nano)?(?:-2025-08-07)?$/.test(id)) return { efforts: ['minimal', ...standard] };

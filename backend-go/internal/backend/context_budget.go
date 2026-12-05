@@ -12,16 +12,17 @@ const maxModelMessages = 4096
 const webTokenizationChunkBytes = 4096
 
 type modelBudget struct {
-	ContextWindow     int                    `json:"contextWindow"`
-	OutputReserve     int                    `json:"outputReserve"`
-	Tokenizer         string                 `json:"tokenizer"`
-	MinimumInput      int                    `json:"minimumInputTokens"`
-	MinimumInputScope string                 `json:"minimumInputScope"`
-	UpstreamModel     string                 `json:"upstreamModel"`
-	SystemPrompt      string                 `json:"systemPrompt"`
-	SummaryPrompt     string                 `json:"summaryPrompt"`
-	Thinking          *reasoningCapabilities `json:"thinking,omitempty"`
-	codec             tokenizer.Codec
+	ContextWindow             int                    `json:"contextWindow"`
+	OutputReserve             int                    `json:"outputReserve"`
+	Tokenizer                 string                 `json:"tokenizer"`
+	MinimumInput              int                    `json:"minimumInputTokens"`
+	MinimumInputScope         string                 `json:"minimumInputScope"`
+	UpstreamModel             string                 `json:"upstreamModel"`
+	SystemPrompt              string                 `json:"systemPrompt"`
+	SummaryPrompt             string                 `json:"summaryPrompt"`
+	Thinking                  *reasoningCapabilities `json:"thinking,omitempty"`
+	WebEvidenceThinkingEffort string                 `json:"webEvidenceThinkingEffort,omitempty"`
+	codec                     tokenizer.Codec
 }
 
 func (c *runtimeClient) budget(ctx context.Context, id string, input chatInput) (modelBudget, error) {
@@ -95,6 +96,24 @@ func (b modelBudget) inputTokens(messages []message) int {
 }
 
 func (b modelBudget) messageTokens(m message) int { return 4 + b.count(m.Content) }
+
+func (b modelBudget) applyWebEvidenceThinking(input *chatInput) {
+	if len(input.Messages) < 2 || b.WebEvidenceThinkingEffort == "" || input.ThinkingEffort != "" ||
+		(input.ThinkingMode != "" && input.ThinkingMode != "default") || !b.Thinking.supports("default", b.WebEvidenceThinkingEffort) {
+		return
+	}
+	const minimumWebEvidenceTokens = 1024
+	tokens := 0
+	for _, m := range input.Messages[:len(input.Messages)-1] {
+		if m.Role == "user" && strings.HasPrefix(m.Content, webContextPrefix) {
+			tokens += b.messageTokens(m)
+			if tokens >= minimumWebEvidenceTokens {
+				input.ThinkingEffort = b.WebEvidenceThinkingEffort
+				return
+			}
+		}
+	}
+}
 
 func (b modelBudget) fits(input chatInput) bool {
 	if len(input.Messages)+1 > maxModelMessages || b.inputTokens(input.Messages) > b.inputLimit() {
