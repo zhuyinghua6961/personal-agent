@@ -254,6 +254,7 @@ async function supervise() {
     else service('TS API', node, ['--import', 'tsx', 'src/server.ts'], workspace('backend'));
     await health(origins.backend + '/healthz', shutdown);
     if (!target.go) await health(origins.backend + '/v1/models', shutdown, await accessToken(target, 'user', 'owner'));
+    if (target.go && env.CONVERSATION_DISPATCH_MODE === 'rabbitmq') service('Go work publisher', bin('work-publisher'), [], goRoot);
     const conversation = target.go
       ? service('Go conversation worker', bin('conversation-worker'), [], goRoot)
       : service('TS conversation worker', node, ['--import', 'tsx', 'src/features/conversations/worker-main.ts'], workspace('backend'));
