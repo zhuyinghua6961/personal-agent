@@ -92,7 +92,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	if err := recordStep(ctx, e.db, e.turn, stage, "running", string(plan), ""); err != nil {
 		return err
 	}
-	if terminal == "answer" && (intent.Attachment || len(intent.Vision) > 0 || slices.ContainsFunc(intent.Tools, func(call toolRequest) bool { return strings.HasPrefix(call.Name, "table_") })) {
+	if intent.Attachment || (terminal == "answer" && (len(intent.Vision) > 0 || slices.ContainsFunc(intent.Tools, func(call toolRequest) bool { return strings.HasPrefix(call.Name, "table_") }))) {
 		if err := h.attachments(ctx, storage, budget, input, question, files, intent.Vision); err != nil {
 			return err
 		}
