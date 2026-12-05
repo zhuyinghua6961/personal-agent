@@ -1,4 +1,5 @@
 import type { Hono } from 'hono';
+import { snapshotPages } from './dev-web-snapshots.js';
 
 export function registerBuiltinToolFixture(app: Hono, fixtureKey: string) {
   const calls: { kind: string; revision: number; input: object }[] = [];
@@ -58,12 +59,18 @@ export function registerBuiltinToolFixture(app: Hono, fixtureKey: string) {
           count < 1 || count > 50 || need_content !== false) return failure('invalid_request_error', 400);
       if (query === 'fixture-rate-limit') return failure('rate_limit_error', 429);
       if (query === 'fixture-no-results') return c.json({ results: [] });
+      const snapshot = /^snapshot (paper|notice|delayed)$/.exec(query)?.[1];
+      if (snapshot) return c.json({ results: [{ title: 'Snapshot ' + snapshot,
+        url: 'https://example.com/snapshot/' + snapshot, snippet: '', content: '', summary: 'Saved search summary about the ' + snapshot }] });
       const responses = query.includes('responses');
       return c.json({ results: [{ title: responses ? '模拟联网来源' : '网页搜索来源',
         url: 'https://example.com/' + (responses ? 'responses' : 'search'), snippet: 'Search excerpt',
         summary: 'DeepSeek fixture search evidence', content: '' }] });
     }
     if (kind === 'fetch') {
+      const snapshot = /^https:\/\/example\.com\/snapshot\/(paper|notice|delayed)$/.exec(input.url)?.[1];
+      if (snapshot) return snapshot === 'delayed' && revision === 1 ? failure('gateway_timeout_error', 504)
+        : c.json({ title: 'Snapshot ' + snapshot, content: snapshotPages[snapshot](revision) });
       if (input.url === 'https://example.com/fetch-failed') return failure('page_unavailable', 404);
       return c.json({ title: '链接读取来源', content: '# DeepSeek fixture fetch evidence' });
     }

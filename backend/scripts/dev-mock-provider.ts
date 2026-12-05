@@ -1,3 +1,4 @@
+import { snapshotAnswer, snapshotIntent } from './dev-web-snapshots.js';
 import { registerBuiltinToolFixture } from './dev-builtin-tools.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { serve } from '@hono/node-server';
@@ -126,6 +127,8 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   })();
   const intentResponse = () => {
     const { question, hasAttachments, webAllowed, linkCandidates } = intent;
+    const snapshot = snapshotIntent(question, linkCandidates);
+    if (snapshot) return JSON.stringify({ attachment: false, clarify: false, links: [], topic: '', ...snapshot });
     const read = webAllowed && linkCandidates.length > 0 && /读取|请读|fetch/.test(question);
     const search = webAllowed && /^(?:web-search|搜索最新信息|fixture-|profile web search|responses second turn)/.test(question);
     return JSON.stringify({ web: read ? 'read' : search ? 'search' : 'none', attachment: hasAttachments, clarify: false,
@@ -195,6 +198,9 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   }
   if (intent) {
     return c.json({ ...base, choices: [{ index: 0, message: { role: 'assistant', content: intentResponse() }, finish_reason: 'stop' }] });
+  }
+  if (request.stream && latest.startsWith('snapshot ')) {
+    parts.splice(0, parts.length, snapshotAnswer(latest, request.messages));
   }
   if (request.stream && latest.startsWith('workspace-title ')) {
     const hasDocument = request.messages.some((message: { role: string; content: string }) =>

@@ -140,16 +140,18 @@ try {
     await process.locator('.turn-stage').filter({ hasText: tool }).getByText('已完成', { exact: true }).waitFor();
     const peerProcess = peer.locator('.assistant .turn-process').last();
     await peerProcess.locator('summary').click();
-    const citation = peerProcess.locator('.turn-stage').filter({ hasText: '采用网页资料' }).getByRole('link', { name: source, exact: true });
-    await citation.waitFor();
-    assert.equal(await citation.getAttribute('href'), url);
+    const citation = peerProcess.locator('.turn-stage').filter({ hasText: '采用网页资料' }).getByRole('button', { name: source, exact: true });
+    await citation.click();
+    const preview = peer.getByRole('dialog', { name: source });
+    assert.equal(await preview.getByRole('link', { name: '打开原网页' }).getAttribute('href'), url);
+    await preview.getByRole('button', { name: '关闭网页资料' }).click();
     await page.waitForFunction(() => !document.querySelector('.messages [data-status="queued"], .messages [data-status="generating"]'));
   }
   await peer.reload();
   await history(peer).getByRole('button', { name: suggested, exact: true }).click();
   const recovered = peer.locator('.assistant .turn-process').last();
   await recovered.locator('summary').click();
-  await recovered.locator('.turn-stage').filter({ hasText: '采用网页资料' }).getByRole('link', { name: '链接读取来源', exact: true }).waitFor();
+  await recovered.locator('.turn-stage').filter({ hasText: '采用网页资料' }).getByRole('button', { name: '链接读取来源', exact: true }).waitFor();
 
   const left = page.getByRole('separator', { name: '调整对话列表宽度' });
   const right = page.getByRole('separator', { name: '调整对话侧栏宽度' });

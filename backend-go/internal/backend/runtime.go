@@ -85,7 +85,7 @@ type contextInput struct {
 }
 
 type chatInput struct {
-	webReferences []object
+	webSubmissions []webSubmission
 	contextInput
 	Preferences    *chatPreferences `json:"preferences,omitempty"`
 	Messages       []message        `json:"messages"`

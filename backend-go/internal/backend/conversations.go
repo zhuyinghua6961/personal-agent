@@ -119,6 +119,7 @@ func (s *Service) conversationRoutes(handle func(string, string, endpoint)) {
 	handle("POST", "/v1/conversations", s.createConversation)
 	handle("GET", "/v1/conversations", s.listConversations)
 	handle("GET", "/v1/conversations/{id}", s.conversationDetail)
+	handle("GET", "/v1/conversations/{id}/web-snapshots/{snapshotID}", s.getWebSnapshot)
 	handle("PATCH", "/v1/conversations/{id}", s.updateConversation)
 	handle("POST", "/v1/conversations/{id}/turns", s.enqueueTurn)
 	handle("GET", "/v1/events", s.events)

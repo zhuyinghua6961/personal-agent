@@ -344,7 +344,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       {(failure || error) && <p role="alert" className="error workspace-error"><CircleAlert size={17} /> {failure || error}</p>}
       {showAnnouncements ? <div className="announcement-area"><Announcements client={announcements} /></div> : <>
         {detail || !selected ? <>
-          <ConversationMessages selected={selected} messages={detail?.messages} highlighted={highlighted}
+          <ConversationMessages api={api} selected={selected} messages={detail?.messages} highlighted={highlighted}
             canRetry={!!modelId && !generating && !sending} retryTurn={retryTurn}
             scrollRegion={messageList} following={following} />
           <Composer key={selected || `new-${newDraft}`} composer={composer} prompt={prompt} onPromptChange={setPrompt}

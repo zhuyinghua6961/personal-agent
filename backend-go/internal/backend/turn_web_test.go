@@ -32,7 +32,7 @@ func TestWebContextPreservesFullSources(t *testing.T) {
 		})
 	}
 
-	references := addWebContext(budget, &input, nil, sources)
+	references := selectWebContext(budget, &input, nil, sources, "")
 	if len(references) != len(sources) || len(input.Messages) != 2 || input.Messages[1] != question {
 		t.Fatalf("got %d references and %d messages", len(references), len(input.Messages))
 	}
@@ -45,7 +45,7 @@ func TestWebContextPreservesFullSources(t *testing.T) {
 		t.Fatalf("submitted %d sources, want %d", len(submitted), len(sources))
 	}
 	for index, source := range submitted {
-		if source != sources[index] || references[index]["clipped"] != false {
+		if source != sources[index] || references[index].source.Clipped {
 			t.Fatalf("source %d changed or was marked clipped", index)
 		}
 	}
@@ -61,11 +61,11 @@ func TestWebContextSkipsOversizedSourcesWhole(t *testing.T) {
 	longSummary := webEvidence{builtinSource: builtinSource{URL: "https://example.net/long", Text: longPage.Text}, Kind: "search_summary"}
 
 	withoutBackground := input
-	if references := addWebContext(budget, &withoutBackground, nil, []webEvidence{longPage}); len(references) != 1 {
+	if references := selectWebContext(budget, &withoutBackground, nil, []webEvidence{longPage}, ""); len(references) != 1 {
 		t.Fatal("the long page should fit without the existing conversation summary")
 	}
-	references := addWebContext(budget, &input, background, []webEvidence{longPage, shortPage, longSummary})
-	if len(references) != 1 || references[0]["url"] != shortPage.URL || references[0]["clipped"] != false {
+	references := selectWebContext(budget, &input, background, []webEvidence{longPage, shortPage, longSummary}, "")
+	if len(references) != 1 || references[0].source.URL != shortPage.URL || references[0].source.Clipped {
 		t.Fatalf("unexpected references: %v", references)
 	}
 	withBackground := input
@@ -90,4 +90,29 @@ func readTestWebEvidence(t *testing.T, evidence message) []webEvidence {
 		t.Fatal(err)
 	}
 	return sources
+}
+
+func TestWebOverviewSpansSectionsWithinBudget(t *testing.T) {
+	var chapters []string
+	for i := 1; i <= 6; i++ {
+		chapters = append(chapters, fmt.Sprintf("## Chapter %d\n\nKey finding %d.\n\n", i, i)+strings.Repeat("The remainder contains a long description. ", 60))
+	}
+	body := strings.Join(chapters, "\n\n")
+	question := message{Role: "user", Content: "Summarize the whole page."}
+	source := webEvidence{builtinSource: builtinSource{URL: "https://example.com/long", Text: body}, Kind: "page_body"}
+	input := chatInput{Messages: []message{question}}
+	budget := modelBudget{ContextWindow: 1500, OutputReserve: 128}
+	chosen := selectWebContext(budget, &input, nil, []webEvidence{source}, "")
+	if len(chosen) != 1 || !budget.fits(input) {
+		t.Fatal("expected a selection that fits")
+	}
+	evidence := readTestWebEvidence(t, input.Messages[0])[0]
+	if !evidence.Excerpted || evidence.Clipped || len(evidence.Text) >= len(body) {
+		t.Fatal("expected selected passages from the full saved version")
+	}
+	for i := 1; i <= 6; i++ {
+		if !strings.Contains(evidence.Text, fmt.Sprintf("Key finding %d.", i)) {
+			t.Errorf("missing chapter %d", i)
+		}
+	}
 }
