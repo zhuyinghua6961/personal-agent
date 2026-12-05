@@ -195,6 +195,7 @@ func scoreHarnessEval(t *testing.T, db *pgxpool.Pool, test harnessEvalCase, ids 
 	candidates, _ := linkCandidates(test.Input.Query, queryLinks)
 	searchIndex := -1
 	var readIDs []string
+	webStepIndexes := make(map[string]int)
 	validEvidence := make(map[string]builtinSource)
 	evidenceSteps := make(map[string]string)
 	for index, call := range calls {
@@ -206,12 +207,20 @@ func scoreHarnessEval(t *testing.T, db *pgxpool.Pool, test harnessEvalCase, ids 
 			fail("trace", "step %d is %s for call %s", index, step.Kind, call.Tool)
 		}
 		var trace struct {
-			From, Result string
-			DependsOn    []string
+			From, Result, RetryOf string
+			DependsOn             []string
 		}
 		if json.Unmarshal([]byte(step.Summary), &trace) != nil {
 			fail("trace", "invalid web step metadata")
 		}
+		if trace.RetryOf != "" {
+			original, ok := webStepIndexes[trace.RetryOf]
+			if !ok || webSteps[original].Kind != step.Kind || webSteps[original].Status != "failed" ||
+				calls[original].URL != call.URL || calls[original].Query != call.Query {
+				fail("trace", "retry %q does not match its failed call", step.StepKey)
+			}
+		}
+		webStepIndexes[step.StepKey] = index
 		if call.Tool == "web_search" {
 			searchIndex = index
 			if !slices.Equal(trace.DependsOn, readIDs) || trace.From != "" {
@@ -224,7 +233,11 @@ func scoreHarnessEval(t *testing.T, db *pgxpool.Pool, test harnessEvalCase, ids 
 				fail("dependency", "fetch %q has no successful search provenance", call.URL)
 			}
 		} else {
-			readIDs = append(readIDs, step.StepKey)
+			if prior := slices.Index(readIDs, trace.RetryOf); prior >= 0 {
+				readIDs[prior] = step.StepKey
+			} else {
+				readIDs = append(readIDs, step.StepKey)
+			}
 			if len(trace.DependsOn) != 0 || !slices.ContainsFunc(candidates, func(c intentLink) bool {
 				return normalizeWebURL(call.URL) == c.URL && trace.From == fmt.Sprintf("candidate:%d", c.ID) && slices.Contains(harness.Plan.CandidateIDs, c.ID)
 			}) {

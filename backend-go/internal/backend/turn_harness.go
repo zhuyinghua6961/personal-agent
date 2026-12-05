@@ -18,6 +18,8 @@ type harnessCall struct {
 	ErrorCode string   `json:"errorCode"`
 	DependsOn []string `json:"dependsOn,omitempty"`
 	From      string   `json:"from,omitempty"`
+	RetryOf   string   `json:"retryOf,omitempty"`
+	reason    string
 }
 
 type turnHarness struct {
@@ -164,24 +166,40 @@ func (h *turnHarness) attachments(ctx context.Context, storage *objectStorage, b
 	return err
 }
 
+type webRead struct {
+	url, from string
+}
+
 func (h *turnHarness) research(ctx context.Context, intent turnIntent, links []intentLink) error {
 	webCtx, stop := context.WithTimeout(ctx, 55*time.Second)
 	defer stop()
 	var reads []string
+	var searchWithoutText bool
 	if intent.reads() {
+		targets := make([]webRead, 0, len(intent.Links))
 		for _, candidate := range intent.Links {
 			link := links[candidate-1]
-			id, _, err := h.call(ctx, webCtx, webFetch, builtinFetchInput{URL: link.URL}, nil, fmt.Sprintf("candidate:%d", link.ID))
+			targets = append(targets, webRead{link.URL, fmt.Sprintf("candidate:%d", link.ID)})
+		}
+		var err error
+		reads, err = h.readPages(ctx, webCtx, targets, nil)
+		if err != nil {
+			return err
+		}
+	}
+	if intent.searches() && webCtx.Err() == nil {
+		input := builtinSearchInput{Query: intent.Topic, Count: 10}
+		search, sources, err := h.call(ctx, webCtx, webSearch, input, reads, "", "")
+		if err != nil {
+			return err
+		}
+		if retryableWebFailure(search.ErrorCode) && waitBuiltinRetry(webCtx, 5*time.Second) {
+			retryCtx, cancel := context.WithTimeout(webCtx, 10*time.Second)
+			search, sources, err = h.call(ctx, retryCtx, webSearch, input, reads, "", search.ID)
+			cancel()
 			if err != nil {
 				return err
 			}
-			reads = append(reads, id)
-		}
-	}
-	if intent.searches() {
-		id, sources, err := h.call(ctx, webCtx, webSearch, builtinSearchInput{Query: intent.Topic, Count: 10}, reads, "")
-		if err != nil {
-			return err
 		}
 		if oneOf(intent.Web, "search_then_read", "search_then_read_multiple") {
 			limit := 1
@@ -189,26 +207,72 @@ func (h *turnHarness) research(ctx context.Context, intent turnIntent, links []i
 				limit = maxFetches
 			}
 			selected := diverseSources(sources, func(source builtinSource) string { return source.URL })
+			targets := make([]webRead, 0, min(len(selected), limit))
 			for _, source := range selected[:min(len(selected), limit)] {
-				if webCtx.Err() != nil {
-					h.reasons = append(h.reasons, "tool_timeout")
-					break
-				}
-				if _, _, err := h.call(ctx, webCtx, webFetch, builtinFetchInput{URL: source.URL}, []string{id}, "search"); err != nil {
-					return err
-				}
+				targets = append(targets, webRead{source.URL, "search"})
+			}
+			if _, err := h.readPages(ctx, webCtx, targets, []string{search.ID}); err != nil {
+				return err
 			}
 		}
-		if len(sources) > 0 && !slices.ContainsFunc(sources, func(source builtinSource) bool { return trim(source.Text) != "" }) {
-			h.reasons = append(h.reasons, "no_results")
+		searchWithoutText = len(sources) > 0 && !slices.ContainsFunc(sources, func(source builtinSource) bool { return trim(source.Text) != "" })
+	} else if intent.searches() {
+		h.reasons = append(h.reasons, "tool_timeout")
+	}
+
+	// A recovered attempt stays in the trace without reporting a limitation to the answer model.
+	retried := make(map[string]bool)
+	for _, call := range h.calls {
+		if call.RetryOf != "" {
+			retried[call.RetryOf] = true
 		}
+	}
+	for _, call := range h.calls {
+		if call.reason != "" && !retried[call.ID] {
+			h.reasons = append(h.reasons, call.reason)
+		}
+	}
+	if searchWithoutText {
+		h.reasons = append(h.reasons, "no_results")
 	}
 	return ctx.Err()
 }
 
-func (h *turnHarness) call(ctx, webCtx context.Context, kind builtinKind, input any, dependencies []string, from string) (string, []builtinSource, error) {
+func retryableWebFailure(code string) bool {
+	return oneOf(code, "BUILTIN_TIMEOUT", "BUILTIN_UNAVAILABLE")
+}
+
+func (h *turnHarness) readPages(ctx, webCtx context.Context, targets []webRead, dependencies []string) ([]string, error) {
+	var ids []string
+	retryIndex := -1
+	for index, target := range targets {
+		if webCtx.Err() != nil {
+			h.reasons = append(h.reasons, "tool_timeout")
+			break
+		}
+		call, _, err := h.call(ctx, webCtx, webFetch, builtinFetchInput{URL: target.url}, dependencies, target.from, "")
+		if err != nil {
+			return nil, err
+		}
+		if retryIndex < 0 && retryableWebFailure(call.ErrorCode) {
+			retryIndex = index
+		}
+		ids = append(ids, call.ID)
+	}
+	if retryIndex >= 0 && waitBuiltinRetry(webCtx, 5*time.Second) {
+		target := targets[retryIndex]
+		call, _, err := h.call(ctx, webCtx, webFetch, builtinFetchInput{URL: target.url}, dependencies, target.from, ids[retryIndex])
+		if err != nil {
+			return nil, err
+		}
+		ids[retryIndex] = call.ID
+	}
+	return ids, nil
+}
+
+func (h *turnHarness) call(ctx, webCtx context.Context, kind builtinKind, input any, dependencies []string, from, retryOf string) (harnessCall, []builtinSource, error) {
 	if err := ctx.Err(); err != nil {
-		return "", nil, err
+		return harnessCall{}, nil, err
 	}
 	id := fmt.Sprintf("builtin:%s:%d", kind, len(h.calls)+1)
 	step := executionStep{key: id, kind: string(kind), provider: builtinProvider}
@@ -216,17 +280,24 @@ func (h *turnHarness) call(ctx, webCtx context.Context, kind builtinKind, input 
 	if kind == webFetch {
 		action = "read_link"
 	}
-	call := harnessCall{ID: id, Action: action, Status: "running", DependsOn: dependencies, From: from}
+	call := harnessCall{ID: id, Action: action, Status: "running", DependsOn: dependencies, From: from, RetryOf: retryOf}
+	details := object{}
+	if retryOf != "" {
+		details["retryOf"] = retryOf
+	}
 	trace := func(result string) string {
-		data, _ := marshalJSON(object{"dependsOn": dependencies, "from": from, "result": result})
+		fields := object{"dependsOn": dependencies, "from": from, "result": result}
+		if retryOf != "" {
+			fields["retryOf"] = retryOf
+		}
+		data, _ := marshalJSON(fields)
 		return string(data)
 	}
-	details := object{}
 	if fetch, ok := input.(builtinFetchInput); ok {
 		details["sources"] = []object{{"url": fetch.URL, "title": fetch.URL}}
 	}
 	if err := recordStep(ctx, h.db, h.turn, step, "running", trace(""), "", details); err != nil {
-		return "", nil, err
+		return harnessCall{}, nil, err
 	}
 	callCtx := webCtx
 	if kind == webFetch {
@@ -236,7 +307,7 @@ func (h *turnHarness) call(ctx, webCtx context.Context, kind builtinKind, input 
 	}
 	result := h.client.builtinTool(callCtx, h.turn.requestID, kind, input)
 	if err := ctx.Err(); err != nil {
-		return "", nil, err
+		return harnessCall{}, nil, err
 	}
 	sources := make([]builtinSource, 0, len(result.Sources))
 	if result.ErrorCode == "" || result.ErrorCode == "BUILTIN_EMPTY_PAGE" {
@@ -291,9 +362,7 @@ func (h *turnHarness) call(ctx, webCtx context.Context, kind builtinKind, input 
 		outcome, reason = "title_only", "fetch_failed"
 		call.Status, call.ErrorCode = "failed", "BUILTIN_EMPTY_PAGE"
 	}
-	if reason != "" {
-		h.reasons = append(h.reasons, reason)
-	}
+	call.reason = reason
 	h.calls = append(h.calls, call)
 	items := make([]object, 0, len(sources))
 	for _, source := range sources {
@@ -306,7 +375,7 @@ func (h *turnHarness) call(ctx, webCtx context.Context, kind builtinKind, input 
 	if result.ReturnedCount != nil && *result.ReturnedCount >= len(result.Sources) {
 		details["returnedCount"] = *result.ReturnedCount
 	}
-	return id, sources, recordStep(ctx, h.db, h.turn, step, call.Status, trace(outcome), call.ErrorCode, details)
+	return call, sources, recordStep(ctx, h.db, h.turn, step, call.Status, trace(outcome), call.ErrorCode, details)
 }
 
 func (h *turnHarness) finish(ctx context.Context, stage executionStep, summary string, webUsed bool) error {

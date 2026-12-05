@@ -200,17 +200,13 @@ func (e turnExecution) recognizePage(ctx context.Context, file turnAttachment, p
 	result := e.client.builtinTool(ctx, e.turn.requestID, ocr, image)
 	// Explicit service unavailability is retryable. A disconnected or timed-out
 	// recognition may still be running upstream and is never retried automatically.
-	if result.ErrorCode == "BUILTIN_UNAVAILABLE" && ctx.Err() == nil {
+	if result.ErrorCode == "BUILTIN_UNAVAILABLE" && waitBuiltinRetry(ctx, 10*time.Second) {
 		if err := recordStep(ctx, e.db, e.turn, step, "failed", summary, result.ErrorCode); err != nil {
-			return err
-		}
-		pause(ctx, time.Second)
-		if err := ctx.Err(); err != nil {
 			return err
 		}
 		step.key = key + ":retry"
 		summary += " · 重试 " + key
-		if err := recordStep(ctx, e.db, e.turn, step, "running", summary, ""); err != nil {
+		if err := recordStep(ctx, e.db, e.turn, step, "running", summary, "", object{"retryOf": key}); err != nil {
 			return err
 		}
 		result = e.client.builtinTool(ctx, e.turn.requestID, ocr, image)
@@ -247,7 +243,11 @@ func (e turnExecution) recognizePage(ctx context.Context, file turnAttachment, p
 	if result.ErrorCode != "" {
 		status = "failed"
 	}
-	if err := recordStep(writeCtx, e.db, e.turn, step, status, summary, result.ErrorCode); err != nil {
+	var activity object
+	if step.key != key {
+		activity = object{"retryOf": key}
+	}
+	if err := recordStep(writeCtx, e.db, e.turn, step, status, summary, result.ErrorCode, activity); err != nil {
 		return err
 	}
 	if oneOf(result.ErrorCode, "BUILTIN_KEY_REQUIRED", "BUILTIN_CREDENTIAL_UNAVAILABLE", "BUILTIN_AUTH_FAILED",

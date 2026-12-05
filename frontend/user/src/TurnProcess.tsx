@@ -55,7 +55,7 @@ function Step({ step, now }: { step: TurnStep; now: number }) {
   return <li className="turn-stage" data-state={state}>
     <span className="turn-stage-icon"><Icon size={15} aria-hidden="true" /></span>
     <div className="turn-stage-content">
-      <div className="turn-stage-line"><strong>{label}</strong><span>{state}</span>{count && <span>{count}</span>}
+      <div className="turn-stage-line"><strong>{activity?.retryOf ? label + "重试" : label}</strong><span>{state}</span>{count && <span>{count}</span>}
         {elapsed != null && <span className="turn-time">{duration(elapsed)}</span>}
       </div>
       {failure && <p>{failure}</p>}

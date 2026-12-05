@@ -27,6 +27,7 @@ type asrResult struct {
 
 func (c *runtimeClient) builtinASR(ctx context.Context, id string, audio []byte) (result asrResult) {
 	start := time.Now()
+	attempts := 0
 	defer func() {
 		status := result.ErrorCode
 		switch {
@@ -35,8 +36,8 @@ func (c *runtimeClient) builtinASR(ctx context.Context, id string, audio []byte)
 		case status == "":
 			status = "success"
 		}
-		log.Printf("builtin asr request_id=%s upstream_request_id=%q duration_ms=%d status=%s",
-			id, result.RequestID, time.Since(start).Milliseconds(), status)
+		log.Printf("builtin asr request_id=%s upstream_request_id=%q duration_ms=%d status=%s attempts=%d",
+			id, result.RequestID, time.Since(start).Milliseconds(), status, attempts)
 	}()
 	if c == nil {
 		return asrResult{ErrorCode: "BUILTIN_UNAVAILABLE"}
@@ -44,7 +45,18 @@ func (c *runtimeClient) builtinASR(ctx context.Context, id string, audio []byte)
 
 	deadline, cancel := context.WithTimeout(ctx, builtinASRTimeout)
 	defer cancel()
-	res, err := c.callWithBody(deadline, http.MethodPost, builtinToolsPath+"asr", id, "application/octet-stream", bytes.NewReader(audio))
+	attempts++
+	result = c.requestASR(deadline, id, audio)
+	if result.ErrorCode == "BUILTIN_UNAVAILABLE" && waitBuiltinRetry(deadline, 10*time.Second) {
+		log.Printf("builtin asr retry request_id=%s status=%s", id, result.ErrorCode)
+		attempts++
+		result = c.requestASR(deadline, id, audio)
+	}
+	return result
+}
+
+func (c *runtimeClient) requestASR(ctx context.Context, id string, audio []byte) (result asrResult) {
+	res, err := c.callWithBody(ctx, http.MethodPost, builtinToolsPath+"asr", id, "application/octet-stream", bytes.NewReader(audio))
 	if err == nil {
 		defer res.Body.Close()
 		err = runtimeStatus(res)
@@ -53,7 +65,7 @@ func (c *runtimeClient) builtinASR(ctx context.Context, id string, audio []byte)
 		}
 	}
 	if err != nil {
-		if errors.Is(mappedRuntimeError(deadline, err), upstreamTimeout) {
+		if errors.Is(mappedRuntimeError(ctx, err), upstreamTimeout) {
 			return asrResult{ErrorCode: "BUILTIN_TIMEOUT"}
 		}
 		return asrResult{ErrorCode: "BUILTIN_UPSTREAM_ERROR"}
