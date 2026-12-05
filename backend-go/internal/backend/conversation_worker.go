@@ -277,6 +277,9 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 		defer close(ended)
 		defer close(stream)
 		input, err := buildTurnContext(ctx, db, client, t, storage)
+		if errors.Is(err, contextEvidenceChanged) && ctx.Err() == nil {
+			input, err = buildTurnContext(ctx, db, client, t, storage)
+		}
 		if err == nil && ctx.Err() == nil {
 			var body io.ReadCloser
 			provider, _, _ := strings.Cut(t.modelID, "/")

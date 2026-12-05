@@ -121,9 +121,13 @@ try {
     assert.equal(answer.contextBudget.cacheMissTokens, 92);
     const cachePath = '/v1/admin/model-cache';
     await api(operator, user, cachePath, { status: 403 });
-    const cache = await json(owner, cachePath + '?provider=mock-a&model=deepseek-v4-pro&purpose=answer');
-    const request = cache.items.find(({ cacheHitTokens }) => cacheHitTokens === 320);
-    assert.ok(request);
+    let cache, request;
+    for (let attempt = 0; attempt < 40 && !request; attempt++) {
+      cache = await json(owner, cachePath + '?provider=mock-a&model=deepseek-v4-pro&purpose=answer');
+      request = cache.items.find(({ cacheHitTokens }) => cacheHitTokens === 320);
+      if (!request) await delay(100);
+    }
+    assert.ok(request, 'Asynchronous model usage did not reach the cache report');
     assert.equal(request.inputTokens, 412);
     assert.equal(request.cacheHitTokens, 320);
     assert.equal(request.cacheMissTokens, 92);

@@ -35,6 +35,7 @@ type modelConfig struct {
 	path, actor string
 	mu          sync.Mutex
 	credentials credentialStore
+	cachePrices map[string]modelTokenPrice
 	ready       bool
 }
 
@@ -47,7 +48,7 @@ func newModelConfig(db *pgxpool.Pool, runtime *runtimeClient) (*modelConfig, err
 		return nil, fmt.Errorf("configure distinct model configuration read and Runtime service credentials")
 	}
 	return &modelConfig{db: db, runtime: runtime, path: path, actor: os.Getenv("MODEL_CONFIG_BOOTSTRAP_ACTOR_ID"),
-		readToken: sha256.Sum256([]byte(token))}, nil
+		readToken: sha256.Sum256([]byte(token)), cachePrices: loadModelCachePrices(os.Getenv("MODEL_CACHE_PRICES_USD"))}, nil
 }
 
 func activeVersion(ctx context.Context, db database) (*string, error) {

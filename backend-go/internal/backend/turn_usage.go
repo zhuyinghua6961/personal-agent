@@ -28,6 +28,9 @@ func exposeTurnBudget(ctx context.Context, tx pgx.Tx, t *turn) error {
 func markSubmitted(ctx context.Context, db *pgxpool.Pool, t *turn, input chatInput) error {
 	submissions := input.webSubmissions
 	_, err := transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (bool, error) {
+		if err := lockContextEvidence(ctx, tx, t.conversationID); err != nil {
+			return false, err
+		}
 		active, err := lockGenerating(ctx, tx, t)
 		if err != nil || !active {
 			return false, err

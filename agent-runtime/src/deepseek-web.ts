@@ -4,7 +4,7 @@ import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { z } from 'zod';
 import { apiError, upstreamErrorCode } from './contracts.js';
 import { thinkingParameters } from './thinking.js';
-import { mergeUsage, providerUsage } from './model-usage.js';
+import { completeUsage, mergeUsage, providerUsage } from './model-usage.js';
 import type { Usage } from './contracts.js';
 import type { ModelStreamOptions } from './provider.js';
 
@@ -122,13 +122,14 @@ export async function openDeepSeekWebStream(options: ModelStreamOptions) {
           signal.throwIfAborted();
           if (done || value.data === '[DONE]') {
             if (!finished) throw new Error('DeepSeek stream closed prematurely.');
+            usage = completeUsage(usage);
             await end({ status: 'done', usage });
             send('done', { usage });
             controller.close();
             return;
           }
           const chunk = chunkSchema.parse(JSON.parse(value.data));
-          usage = mergeUsage(usage, providerUsage(chunk.usage));
+          usage = mergeUsage(usage, providerUsage(chunk.usage, true));
           if (measurement) measurement.usage = usage;
           if (chunk.error) throw new Error('DeepSeek stream failed.');
           const choice = chunk.choices[0];

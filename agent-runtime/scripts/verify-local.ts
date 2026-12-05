@@ -90,6 +90,7 @@ function provider(id: string, usage: boolean) {
       delta('reply');
       send({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] });
       if (usage) send({ choices: [], usage: { prompt_tokens: 9, completion_tokens: 2 } });
+      if (content === 'split-cache-usage') send({ choices: [], usage: { prompt_tokens_details: { cached_tokens: 6 } } });
     }
     res.end('data: [DONE]\n\n');
   });
@@ -236,6 +237,10 @@ try {
       [{ role: 'user', content: 'same prompt' }], undefined],
   ]);
   assert(logs.some((entry) => entry.requestId === alphaResponse.headers.get('X-Request-Id') && entry.status === 'done'));
+  const split = await chat('alpha/small', 'split-cache-usage');
+  assert.deepEqual(sse(await split.text()).at(-1), ['done', { usage: {
+    inputTokens: 9, outputTokens: 2, cacheHitTokens: 6, cacheMissTokens: 3,
+  } }]);
   console.log('PASS per-turn routing, vendor paths/keys, ordered deltas, token usage and request ID');
 
   await expectError(await chat('alpha/unknown', 'unknown'), 404, 'MODEL_NOT_FOUND');
