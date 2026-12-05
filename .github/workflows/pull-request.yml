@@ -84,15 +84,24 @@ jobs:
 
       - name: Verify durable dispatch through RabbitMQ
         run: |
-          docker run -d --name scheduled-rabbitmq -p 127.0.0.1::5672 \
+          docker run -d --name scheduled-rabbitmq --hostname scheduled-rabbitmq -p 127.0.0.1::5672 \
+            -e RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS='+S 2:2 +A 4' -e RABBITMQ_CTL_ERL_ARGS='+S 1:1 +A 2' \
             -e RABBITMQ_DEFAULT_USER=schedule_ci -e RABBITMQ_DEFAULT_PASS=schedule_ci \
             -e RABBITMQ_DEFAULT_VHOST=personal-agent rabbitmq:4.1.8-alpine
-          trap 'docker rm -f scheduled-rabbitmq >/dev/null; node backend-go/scripts/stack.mjs stop auth-test' EXIT
+          cleanup() {
+            status=$?
+            if [ "$status" -ne 0 ]; then docker logs scheduled-rabbitmq; fi
+            node backend-go/scripts/stack.mjs stop auth-test
+            docker rm -f scheduled-rabbitmq >/dev/null
+          }
+          trap cleanup EXIT
           port=$(docker port scheduled-rabbitmq 5672/tcp | cut -d: -f2)
-          for attempt in $(seq 1 30); do
-            if docker exec scheduled-rabbitmq rabbitmq-diagnostics -q check_running; then break; fi
+          for attempt in $(seq 1 60); do
+            if docker exec scheduled-rabbitmq rabbitmq-diagnostics -q check_port_listener 5672 >/dev/null 2>&1; then break; fi
+            test "$(docker inspect -f '{{.State.Running}}' scheduled-rabbitmq)" = true
             sleep 1
           done
+          docker exec scheduled-rabbitmq rabbitmq-diagnostics -q check_port_listener 5672
           docker exec scheduled-rabbitmq rabbitmqctl add_vhost personal-agent-test
           docker exec scheduled-rabbitmq rabbitmqctl set_permissions -p personal-agent-test schedule_ci '.*' '.*' '.*'
           export TEST_RABBITMQ_URL="amqp://schedule_ci:schedule_ci@127.0.0.1:$port/personal-agent-test"
