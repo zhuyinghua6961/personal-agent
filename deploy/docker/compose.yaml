@@ -103,12 +103,48 @@ services:
       db:
         condition: service_healthy
 
+  rabbitmq:
+    image: rabbitmq:4.1.8-alpine
+    hostname: rabbitmq
+    profiles: [rabbitmq]
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-personal_agent}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-}
+      RABBITMQ_DEFAULT_VHOST: personal-agent
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    networks: [queue]
+    healthcheck:
+      test: [CMD, su-exec, rabbitmq, rabbitmq-diagnostics, -q, check_port_listener, '5672']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  work-publisher:
+    <<: *backend-image
+    profiles: [rabbitmq]
+    command: ["/usr/local/bin/work-publisher"]
+    restart: unless-stopped
+    environment:
+      <<: *database-env
+      RABBITMQ_URL: ${RABBITMQ_URL:-}
+    networks: [data, queue]
+    depends_on:
+      db-migrate:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+
   api:
     <<: *backend-image
     restart: unless-stopped
     environment:
       <<: [*database-env, *runtime-client-env, *minio-app-env]
       NODE_ENV: production
+      RABBITMQ_URL: ${RABBITMQ_URL:-}
+      SCHEDULED_TASKS_ENABLED: ${SCHEDULED_TASKS_ENABLED:-false}
+      CONVERSATION_DISPATCH_MODE: ${CONVERSATION_DISPATCH_MODE:-postgres}
       NO_PROXY: minio,gateway,127.0.0.1,localhost
       HOST: 0.0.0.0
       PORT: "3000"
@@ -138,7 +174,7 @@ services:
         read_only: true
         bind:
           create_host_path: false
-    networks: [app, data, sessions, objects]
+    networks: [app, data, sessions, objects, queue]
     depends_on:
       db-migrate:
         condition: service_completed_successfully
@@ -163,9 +199,12 @@ services:
     environment:
       <<: [*database-env, *runtime-client-env, *minio-app-env]
       NODE_ENV: production
+      RABBITMQ_URL: ${RABBITMQ_URL:-}
+      SCHEDULED_TASKS_ENABLED: ${SCHEDULED_TASKS_ENABLED:-false}
+      CONVERSATION_DISPATCH_MODE: ${CONVERSATION_DISPATCH_MODE:-postgres}
     volumes:
       - *internal-ca
-    networks: [app, data, objects]
+    networks: [app, data, objects, queue]
     depends_on:
       api:
         condition: service_healthy
@@ -239,6 +278,8 @@ services:
       retries: 6
 
 networks:
+  queue:
+    internal: true
   app: {}
   data:
     internal: true
@@ -251,3 +292,4 @@ volumes:
   postgres-data: {}
   redis-data: {}
   minio-data: {}
+  rabbitmq-data: {}

@@ -62,3 +62,11 @@ docker compose exec -T api prompts rollback <version>
 - MinIO 镜像由 [固定版本的上游源码](minio.Dockerfile) 构建。初始化服务创建私有桶 `personal-agent`，为应用凭证授予该桶 `avatars/` 与 `files/` 下的对象读写和删除权限。MinIO API（9000）和控制台（9001）仅在内部 `objects` 网络中可达。对象保存在 `minio-data` 卷中，备份时同时保留 PostgreSQL 与该卷。
 - 浏览器通过同源 Go API 上传、预览和下载。头像支持 JPEG、PNG、GIF、WebP，最大 5 MiB，单个附件最大 20 MiB。
 - 删除附件或替换头像后，旧对象立即失去 API 访问权限。Go API 在后台处理 MinIO 对象清理，失败后自动重试。
+
+## RabbitMQ 和定时任务
+
+默认使用 PostgreSQL 对话队列。要验证 RabbitMQ 模式，在部署环境设置 `RABBITMQ_USER`、`RABBITMQ_PASSWORD` 和 `RABBITMQ_URL`，由应用进程连接内部 `queue` 网络上的 broker。这三个值须指向同一个账号，URL 中的凭据需编码。RabbitMQ 使用 `rabbitmq-data` 数据卷和独立的 `personal-agent` vhost。
+
+迁移并重建 Go API、Worker 和 Publisher。先排空正在生成的交互轮次，再切换 `CONVERSATION_DISPATCH_MODE=rabbitmq`。交互链路通过验证后，设置 `SCHEDULED_TASKS_ENABLED=true` 并重建 API、Worker。启动时使用 `docker compose --profile rabbitmq up -d --build`，也可以在环境中设置 `COMPOSE_PROFILES=rabbitmq`。现有 PostgreSQL 上尚未领取的交互轮次由恢复扫描补建 Outbox。消费者验证轮次类型和数据库状态，重复唤醒只会取得一份业务执行权。
+
+回滚可先关闭定时功能并停止 Publisher，等待运行中的 Worker 收尾，然后由包含 0210 迁移适配的兼容 Worker 以 `postgres` 模式领取交互轮次。保留数据库与 RabbitMQ 卷。恢复 RabbitMQ 后重新启用对应角色和定时功能，由业务状态及截止时间收敛待处理记录。

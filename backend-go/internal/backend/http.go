@@ -311,6 +311,7 @@ func (s *Service) Handler() http.Handler {
 	s.modelRoutes(handle)
 	s.llmRoutes(handle)
 	s.conversationRoutes(handle)
+	s.scheduledTaskRoutes(handle)
 	s.storageRoutes(handle)
 	handle("POST", "/v1/speech/transcriptions", s.transcribeSpeech)
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

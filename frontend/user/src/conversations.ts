@@ -33,12 +33,13 @@ export type TurnStep = { id: string; stepKey?: string; kind: string; status: 'ru
   activity?: { tool?: string; inputSummary?: string; sourceRange?: string; resultSummary?: string; visualModel?: string; returnedCount?: number; usedCount?: number; sources?: WebSource[]; result?: string; retryOf?: string; beforeTokens?: number; afterTokens?: number } | null;
   startedAt: string; finishedAt?: string | null; durationMs?: number | null };
 type Attachment = { id: string; name: string; previewable?: boolean };
-export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; steps?: readonly TurnStep[]; contextBudget?: ContextBudget; queuedAt?: string };
-type Detail = { conversation: Summary; messages: Message[]; lastEventId: string };
-type List = { conversations: Summary[]; lastEventId: string };
+export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; steps?: readonly TurnStep[]; contextBudget?: ContextBudget; queuedAt?: string; scheduledRunId?: string; sourceConversationId?: string };
+type Detail = { conversation: Summary; messages: Message[]; lastEventId: string; scheduledExecution?: boolean };
+type List = { conversations: Summary[]; lastEventId: string; scheduledTasksEnabled?: boolean };
 type TurnEvent = { conversationId: string; turnId: string; assistantMessageId: string };
 type Event =
   | { type: 'conversation.created'; data: { conversation: Summary } }
+  | { type: 'conversation.task_result_added'; data: { conversationId: string; updatedAt: string } }
   | { type: 'conversation.updated'; data: { conversation: Summary } }
   | { type: 'turn.queued'; data: TurnEvent & { userMessageId: string; content: string; modelId: string; updatedAt: string; attachments?: Attachment[] } }
   | { type: 'message.attachment_removed'; data: { conversationId: string; attachmentId: string } }
@@ -78,6 +79,7 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
     return { ...detail, lastEventId: id, messages: detail.messages.map((message) => message.attachments?.some(({ id }) => id === event.data.attachmentId)
       ? { ...message, attachments: message.attachments?.filter(({ id }) => id !== event.data.attachmentId) } : message) };
   }
+  if (event.type === 'conversation.task_result_added') return detail;
   if (event.type === 'turn.queued') {
     const { userMessageId, assistantMessageId, turnId, content, modelId } = event.data;
     return { ...detail, lastEventId: id, conversation: { ...detail.conversation, updatedAt: event.data.updatedAt }, messages: [...detail.messages,
@@ -101,9 +103,10 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
   }) };
 }
 
-const knownEvents = new Set(['conversation.created', 'conversation.updated', 'turn.queued', 'turn.started', 'turn.step', 'turn.context', 'message.delta', 'message.web', 'message.attachment_removed', 'turn.completed', 'turn.failed']);
+const knownEvents = new Set(['conversation.created', 'conversation.updated', 'conversation.task_result_added', 'turn.queued', 'turn.started', 'turn.step', 'turn.context', 'message.delta', 'message.web', 'message.attachment_removed', 'turn.completed', 'turn.failed']);
 
 export function useConversations(api: Api, request: Request, selected: string) {
+  const [scheduledTasksEnabled, setScheduledTasksEnabled] = useState(false);
   const [list, setList] = useState<Summary[]>([]);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [connection, setConnection] = useState('正在同步…');
@@ -127,6 +130,7 @@ export function useConversations(api: Api, request: Request, selected: string) {
           const current = selected ? await api<Detail>(`/v1/conversations/${selected}`, options) : null;
           signal.throwIfAborted();
           setList(snapshot.conversations);
+          setScheduledTasksEnabled(snapshot.scheduledTasksEnabled === true);
           setDetail(current);
           setDetailError('');
           cursor = snapshot.lastEventId;
@@ -146,6 +150,11 @@ export function useConversations(api: Api, request: Request, selected: string) {
           if (knownEvents.has(frame.event)) {
             const event = { type: frame.event, data: JSON.parse(frame.data) } as Event;
             setList((current) => updateList(current, event));
+            if (event.type === 'conversation.task_result_added' && event.data.conversationId === selected) {
+              const snapshot = await api<Detail>(`/v1/conversations/${selected}`, options);
+              signal.throwIfAborted();
+              setDetail(snapshot);
+            }
             setDetail((current) => updateDetail(current, frame.id, event));
           }
           cursor = frame.id;
@@ -170,5 +179,5 @@ export function useConversations(api: Api, request: Request, selected: string) {
     return () => { controller.abort(); clearTimeout(retry); };
   }, [api, request, selected]);
 
-  return { list, detail: detail?.conversation.id === selected ? detail : null, detailError, connection, error };
+  return { list, scheduledTasksEnabled, detail: detail?.conversation.id === selected ? detail : null, detailError, connection, error };
 }

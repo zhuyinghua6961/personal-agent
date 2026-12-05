@@ -1,0 +1,26 @@
+.schedule-area {
+  width: min(100%, 54rem);
+  margin-inline: auto;
+  padding: 1.5rem clamp(1rem, 4vw, 2.5rem);
+  overflow-y: auto;
+}
+.schedule-bar, .schedule-run, .schedule-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .65rem;
+}
+.schedule-bar, .schedule-run { justify-content: space-between; }
+.schedule-bar h2, .schedule-bar h3, .schedule-form h3 { margin: 0; }
+.schedule-item, .schedule-form { border-top: 1px solid var(--line, #d9dde2); padding-block: 1rem; margin-top: 1rem; }
+.schedule-item p, .schedule-run p { margin: .4rem 0; overflow-wrap: anywhere; }
+.schedule-form, .schedule-form label { display: grid; gap: .55rem; }
+.schedule-form label { min-width: 0; }
+.schedule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .8rem; }
+.schedule-form input, .schedule-form select, .schedule-form textarea { width: 100%; }
+.schedule-form textarea { resize: vertical; }
+.schedule-actions { margin-top: .5rem; }
+.schedule-runs { border-top: 1px solid var(--line, #d9dde2); margin-top: 1rem; }
+.schedule-run { align-items: flex-start; padding-block: .75rem; border-bottom: 1px solid var(--line, #d9dde2); }
+.schedule-draft { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: .65rem; }
+.schedule-draft p { grid-column: 1 / -1; margin: 0; }

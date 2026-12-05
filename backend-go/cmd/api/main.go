@@ -39,6 +39,7 @@ func run() error {
 	go service.MaintainAccountSelfService(ctx)
 	go service.MaintainObjectStorage(ctx)
 	go service.MaintainAttachmentDocuments(ctx)
+	go service.MaintainScheduledTasks(ctx)
 	go func() { done <- server.ListenAndServe() }()
 	log.Printf("Backend listening at %s", address)
 	select {
