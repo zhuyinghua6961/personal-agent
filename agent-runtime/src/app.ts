@@ -12,7 +12,7 @@ import type { OutboundPolicy } from './outbound.js';
 import { createModelProbe, generateAuxiliary, generateVision, generateSummary, openModelStream } from './provider.js';
 import { mainSystemPrompt } from './profile-preferences.js';
 import type { PromptBundle } from './prompts.js';
-import { intentThinkingMode, supportsThinking } from './thinking.js';
+import { intentThinkingMode, supportsThinking, webEvidenceThinkingEffort } from './thinking.js';
 
 const builtinIntentModelId = 'builtin-deepseek/deepseek-v4-flash';
 
@@ -163,6 +163,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
       const prompts = await promptsFor(promptVersion, signal);
       const systemPrompt = await mainSystemPrompt(prompts, preferences, (version) => promptsFor(version, signal));
       return c.json({ ...model.budget, upstreamModel: model.upstreamModel, thinking: model.summary.thinking,
+        webEvidenceThinkingEffort: webEvidenceThinkingEffort(model),
         systemPrompt, summaryPrompt: prompts['context-summary.txt'] },
       200, { 'Cache-Control': 'no-store' });
     } catch (error) {

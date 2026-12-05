@@ -88,7 +88,7 @@ assert.equal(compileModelCatalog({ providers: [otherProvider] }, outbound).get('
 const declared = { ...lucoo, models: [{ ...lucoo.models[0], reasoning: { efforts: ['high'] } }] };
 assert.deepEqual(compileModelCatalog({ providers: [declared] }, outbound).get('lucoo/chat')?.summary.thinking?.efforts, ['high']);
 
-const yamlCatalog = compileModelCatalog(config, outbound);
+const yamlCatalog = compileModelCatalog({ providers: [...config.providers, lucoo] }, outbound);
 const serviceToken = 'runtime-verification';
 const promptVersion = 'a'.repeat(64);
 const releaseReport = Promise.withResolvers<void>();
@@ -131,6 +131,10 @@ const conversation = (content: string, signal?: AbortSignal) => post('/llm/strea
 }, signal);
 
 try {
+  const lucooBudget = await (await post('/llm/context', { ...session, modelId: 'lucoo/chat' })).json();
+  assert.equal(lucooBudget.webEvidenceThinkingEffort, 'low');
+  const responsesBudget = await (await post('/llm/context', session)).json();
+  assert.equal(responsesBudget.webEvidenceThinkingEffort, undefined);
   const probe = await (await post('/probe')).json();
   assert.equal(probe.ok, true);
   assert.ok(probe.latencyMs >= 0);

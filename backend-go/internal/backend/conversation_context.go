@@ -453,17 +453,22 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	}
 	history := input.Messages[:len(input.Messages)-len(input.turnMessages)]
 	historyTokens = budget.inputTokens(history) - budget.inputTokens(nil)
+	// A mixed evidence message can be shortened without being dropped entirely.
+	webTokens = 0
+	for _, m := range input.turnMessages[:len(input.turnMessages)-1] {
+		if strings.HasPrefix(m.Content, webContextPrefix) {
+			webTokens += budget.messageTokens(m)
+		}
+	}
 	if len(current) != len(input.turnMessages) {
 		for _, m := range current[:len(current)-1] {
-			if !slices.Contains(input.turnMessages, m) {
-				if strings.HasPrefix(m.Content, webContextPrefix) {
-					webTokens -= budget.messageTokens(m)
-				} else {
-					attachmentTokens -= budget.messageTokens(m)
-				}
+			if (strings.HasPrefix(m.Content, attachmentContextPrefix) || strings.HasPrefix(m.Content, visionContextPrefix)) &&
+				!slices.Contains(input.turnMessages, m) {
+				attachmentTokens -= budget.messageTokens(m)
 			}
 		}
 	}
+	budget.applyWebEvidenceThinking(&input)
 	if !budget.fits(input) {
 		return input, summaryTooLarge
 	}
@@ -488,7 +493,8 @@ func localTurnMessages(history, current []message) []message {
 		if i < len(current)-1 {
 			switch {
 			case strings.HasPrefix(m.Content, webContextPrefix):
-				if containsWebEvidence(history, m) {
+				m = omitReplayedWebSources(history, m)
+				if m.Content == "" {
 					continue
 				}
 			case strings.HasPrefix(m.Content, attachmentContextPrefix), strings.HasPrefix(m.Content, visionContextPrefix):
@@ -502,10 +508,10 @@ func localTurnMessages(history, current []message) []message {
 	return local
 }
 
-func containsWebEvidence(history []message, current message) bool {
+func omitReplayedWebSources(history []message, current message) message {
 	var requested []webEvidence
 	if json.Unmarshal([]byte(strings.TrimPrefix(current.Content, webContextPrefix)), &requested) != nil || len(requested) == 0 {
-		return false
+		return current
 	}
 	var submitted []webEvidence
 	for _, previous := range history {
@@ -516,17 +522,42 @@ func containsWebEvidence(history []message, current message) bool {
 			}
 		}
 	}
-	for _, source := range requested {
-		if source.CitationURL == "" || !slices.ContainsFunc(submitted, func(prior webEvidence) bool {
-			if prior.CitationURL != source.CitationURL {
-				return false
-			}
-			return !slices.ContainsFunc(strings.Split(source.Text, "\n\n[…]\n\n"), func(part string) bool {
-				return !strings.Contains(prior.Text, part)
-			})
-		}) {
+	originalCount := len(requested)
+	requested = slices.DeleteFunc(requested, func(source webEvidence) bool {
+		if source.CitationURL == "" || source.Text == "" {
 			return false
 		}
+		return slices.ContainsFunc(submitted, func(prior webEvidence) bool {
+			if prior.CitationURL != source.CitationURL || prior.Kind != source.Kind {
+				return false
+			}
+			return webPassagesCovered(prior, source)
+		})
+	})
+	if len(requested) == originalCount {
+		return current
 	}
-	return true
+	if len(requested) == 0 {
+		return message{}
+	}
+	payload, _ := marshalJSON(requested)
+	current.Content = webContextPrefix + string(payload)
+	return current
+}
+
+func webPassagesCovered(prior, requested webEvidence) bool {
+	if prior.Text == requested.Text {
+		return true
+	}
+	available := []string{prior.Text}
+	if prior.Excerpted {
+		available = strings.Split(prior.Text, webPassageSeparator)
+	}
+	needed := []string{requested.Text}
+	if requested.Excerpted {
+		needed = strings.Split(requested.Text, webPassageSeparator)
+	}
+	return !slices.ContainsFunc(needed, func(part string) bool {
+		return part == "" || !slices.ContainsFunc(available, func(have string) bool { return strings.Contains(have, part) })
+	})
 }

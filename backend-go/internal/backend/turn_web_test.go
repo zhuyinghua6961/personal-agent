@@ -3,11 +3,67 @@ package backend
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/tiktoken-go/tokenizer"
 )
+
+func TestMixedWebEvidenceKeepsCachedPrefixAndSendsOnlyNewSources(t *testing.T) {
+	prior := webEvidence{builtinSource: builtinSource{URL: "https://example.com/report", Text: strings.Repeat("Published inspection results. ", 40)},
+		Kind: "page_body", SnapshotID: "report-original"}
+	newVersion := prior
+	newVersion.SnapshotID = "report-updated"
+	newVersion.Text = "The updated version differs."
+	newSource := webEvidence{builtinSource: builtinSource{URL: "https://example.org/notice", Text: "A separate notice."},
+		Kind: "page_body", SnapshotID: "notice"}
+	whole := func(source webEvidence) webSubmission {
+		return webSubmission{source, []snapshotPassage{{0, len(source.Text)}}}
+	}
+	first := []message{submittedWebMessage([]webSubmission{whole(prior)}), {"user", "Summarize the report."}, {"assistant", "Summary."}}
+	picked := []webSubmission{whole(prior), whole(newVersion), whole(newSource)}
+	question := message{"user", "Compare those results with the updated version and notice."}
+	budget := modelBudget{ContextWindow: 16000, OutputReserve: 1000}
+	current := []message{submittedWebMessage(picked), question}
+	assembled, _, local := selectRecent(budget, chatInput{}, conversationSummary{}, []historyTurn{{messages: first}}, current, budget.inputLimit())
+	if len(assembled) < len(first) || !slices.Equal(assembled[:len(first)], first) {
+		t.Fatal("changed the original provider prefix")
+	}
+	if len(local) != 2 || local[1] != question {
+		t.Fatalf("unexpected turn messages %v", local)
+	}
+	sources := readTestWebEvidence(t, local[0])
+	if len(sources) != 2 || sources[0].CitationURL != prior.URL+"#snapshot-"+newVersion.SnapshotID ||
+		sources[1].CitationURL != newSource.URL+"#snapshot-"+newSource.SnapshotID {
+		t.Fatalf("expected two fresh sources with original citations, got %d", len(sources))
+	}
+}
+
+func TestWebEvidenceUsesTheRouteDefaultOnlyForSubstantialEvidence(t *testing.T) {
+	budget := modelBudget{WebEvidenceThinkingEffort: "low", Thinking: &reasoningCapabilities{Efforts: []string{"low", "max"}}}
+	evidence := message{"user", webContextPrefix + strings.Repeat("Real evidence. ", 100)}
+	question := message{"user", "Compare the results."}
+	for _, sample := range []struct {
+		name, mode, effort, want string
+		messages                 []message
+	}{
+		{name: "first request", messages: []message{evidence, question}, want: "low"},
+		{name: "replayed evidence", messages: []message{evidence, question, {"assistant", "Result"}, question}, want: "low"},
+		{name: "explicit effort", messages: []message{evidence, question}, effort: "max", want: "max"},
+		{name: "explicit mode", messages: []message{evidence, question}, mode: "enabled"},
+		{name: "ordinary chat", messages: []message{question}},
+		{name: "small evidence", messages: []message{{"user", webContextPrefix + "Short."}, question}},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			input := chatInput{Messages: sample.messages, ThinkingMode: sample.mode, ThinkingEffort: sample.effort}
+			budget.applyWebEvidenceThinking(&input)
+			if input.ThinkingEffort != sample.want {
+				t.Fatalf("thought effort %q, want %q", input.ThinkingEffort, sample.want)
+			}
+		})
+	}
+}
 
 func TestWebContextPreservesFullSources(t *testing.T) {
 	codec, err := tokenizer.Get(tokenizer.Encoding("o200k_base"))
