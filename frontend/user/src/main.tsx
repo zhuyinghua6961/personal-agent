@@ -1,12 +1,13 @@
 import type { Skill } from './conversations';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Archive, Check, CircleAlert, Megaphone, PanelLeft, PanelRight, Plus, RefreshCw, X } from 'lucide-react';
+import { Archive, CalendarClock, Check, CircleAlert, Megaphone, PanelLeft, PanelRight, Plus, RefreshCw, X } from 'lucide-react';
 import { ApiError, requireOk, useConversations, type Api, type Request } from './conversations';
 import { createAnnouncementsClient, type Announcement } from './features/announcements/index.mts';
 import { Login } from './Login';
 import { Brand } from './Brand';
 import { ConversationMessages } from './ConversationMessages';
+import { ScheduledTasks } from './ScheduledTasks';
 import { Composer } from './Composer';
 import { ContextUsage, type ModelContext } from './ContextUsage';
 import { trackSessionActivity } from '../../session-activity';
@@ -130,8 +131,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [models, setModels] = useState<Model[]>([]);
   const [defaultModel, setDefaultModel] = useState('');
   const [conversationModels, setConversationModels] = useState<Record<string, string>>({});
-  const { list, detail, detailError, connection, error } = useConversations(api, request, selected);
-  const previousModel = [...(detail?.messages ?? [])].reverse().find(({ role, modelId }) => role === 'assistant' && !!modelId)?.modelId;
+  const { list, scheduledTasksEnabled, detail, detailError, connection, error } = useConversations(api, request, selected);
+  const previousModel = [...(detail?.messages ?? [])].reverse().find(({ role, modelId, scheduledRunId }) => !scheduledRunId && role === 'assistant' && !!modelId)?.modelId;
   const modelId = (selected && (conversationModels[selected] || previousModel)) || defaultModel;
   const currentModel = models.find(({ id }) => id === modelId);
   const thinking = currentModel?.thinking;
@@ -154,11 +155,13 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const composer = useRef<HTMLTextAreaElement>(null);
   const [failure, setFailure] = useState('');
   const [showAnnouncements, setShowAnnouncements] = useState(false);
+  const [showTasks, setShowTasks] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [narrow, setNarrow] = useState(() => matchMedia(drawerQuery).matches);
   const [historyOpen, setHistoryOpen] = useState(!narrow);
   const [detailsOpen, setDetailsOpen] = useState(!narrow || !!documentTarget);
   const [highlighted, setHighlighted] = useState('');
+  const [jumpTarget, setJumpTarget] = useState('');
   const historyToggle = useRef<HTMLButtonElement>(null);
   const historyClose = useRef<HTMLButtonElement>(null);
   const detailsToggle = useRef<HTMLButtonElement>(null);
@@ -198,7 +201,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     if (region && following.current) region.scrollTop = region.scrollHeight;
   }, [detail?.messages, showAnnouncements, showPassword]);
 
-  function openConversation(id: string) {
+  function openConversation(id: string, messageId?: string) {
     if (inFlight.current) return;
     if (documentTarget && documentTarget.conversation !== id) {
       setDocumentTarget(undefined);
@@ -214,8 +217,10 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     }
     setSkillId('');
     select(id);
+    setJumpTarget(messageId ?? '');
     setHighlighted('');
     setShowAnnouncements(false);
+    setShowTasks(false);
     if (narrow) setHistoryOpen(false);
     if (!id) requestAnimationFrame(() => composer.current?.focus());
     else if (narrow && historyOpen) requestAnimationFrame(() => historyToggle.current?.focus());
@@ -231,7 +236,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     requestAnimationFrame(() => detailsToggle.current?.focus());
   }
 
-  function locateMessage(id: string) {
+  const locateMessage = useCallback((id: string) => {
     const message = document.getElementById('message-' + id);
     if (!message) return;
     if (narrow) setDetailsOpen(false);
@@ -244,7 +249,15 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       message.focus({ preventScroll: true });
       message.scrollIntoView({ block: 'center' });
     });
-  }
+  }, [narrow]);
+
+  useLayoutEffect(() => {
+    if (jumpTarget && detail?.messages.some(({ id }) => id === jumpTarget) &&
+        document.getElementById('message-' + jumpTarget)) {
+      locateMessage(jumpTarget);
+      setJumpTarget('');
+    }
+  }, [detail, jumpTarget, locateMessage]);
 
   async function refreshModels() {
     const { models } = await api<{ models: Model[] }>('/v1/models');
@@ -324,7 +337,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     }} finished={(message) => void passwordChanged(message)} />
   </AccountLayout>;
 
-  const sidebarVisible = detailsOpen && !showAnnouncements;
+  const sidebarVisible = detailsOpen && !showAnnouncements && !showTasks;
   return <div className="workspace" data-history-open={historyOpen} data-details-open={sidebarVisible}
     style={{ '--left-width': widths.left + 'px', '--right-width': widths.right + 'px' } as CSSProperties}>
     <a className="skip-link" href="#workspace-main" hidden={modalDrawer}>跳到工作区</a>
@@ -333,18 +346,22 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
         aria-controls="conversation-history" aria-expanded={historyOpen}
         onClick={() => { setHistoryOpen(!historyOpen); if (narrow) setDetailsOpen(false); }}><PanelLeft size={18} /></button>
       <h1 title={showAnnouncements ? undefined : detail?.conversation.title}>
-        {showAnnouncements ? '站内公告' : detail?.conversation.title ?? (selected ? '云端对话' : '新对话')}
+        {showTasks ? '定时任务' : showAnnouncements ? '站内公告' : detail?.conversation.title ?? (selected ? '云端对话' : '新对话')}
       </h1>
       <div className="tools">
-        {!showAnnouncements && detail?.conversation.archived && <span className="archived-status" role="status">
+        {!showAnnouncements && !showTasks && detail?.conversation.archived && <span className="archived-status" role="status">
           <Archive size={14} /> 已归档
         </span>}
-        {!showAnnouncements && <span className="sync-status connection-dot" role="status" data-connected={connection === '实时同步'}>{connection}</span>}
+        {!showAnnouncements && !showTasks && <span className="sync-status connection-dot" role="status" data-connected={connection === '实时同步'}>{connection}</span>}
+        {scheduledTasksEnabled && <button className="icon-button" type="button" aria-label="定时任务" title="定时任务"
+          aria-pressed={showTasks} onClick={() => { if (narrow) setHistoryOpen(false); setShowAnnouncements(false); setShowTasks(!showTasks); }}>
+          <CalendarClock size={17} />
+        </button>}
         <button className="icon-button" aria-label="公告" title="公告" aria-pressed={showAnnouncements}
-          onClick={() => { if (narrow) setHistoryOpen(false); setShowAnnouncements((value) => !value); }}>
+          onClick={() => { if (narrow) setHistoryOpen(false); setShowTasks(false); setShowAnnouncements((value) => !value); }}>
           <Megaphone size={17} />
         </button>
-        {!showAnnouncements && <button ref={detailsToggle} className="icon-button" type="button" aria-label="对话侧栏" title="对话侧栏"
+        {!showAnnouncements && !showTasks && <button ref={detailsToggle} className="icon-button" type="button" aria-label="对话侧栏" title="对话侧栏"
           aria-controls="conversation-sidebar" aria-expanded={sidebarVisible}
           onClick={() => { setDetailsOpen(!detailsOpen); if (narrow) setHistoryOpen(false); }}><PanelRight size={18} /></button>}
       </div>
@@ -368,12 +385,12 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     {!narrow && sidebarVisible && <SidebarResize side="right" width={widths.right} maximum={widths.limit('right')} change={(width) => widths.set('right', width)} />}
     <main id="workspace-main" tabIndex={-1} className="main" inert={modalDrawer}>
       {(failure || error) && <p role="alert" className="error workspace-error"><CircleAlert size={17} /> {failure || error}</p>}
-      {showAnnouncements ? <div className="announcement-area"><Announcements client={announcements} /></div> : <>
+      {showTasks ? <ScheduledTasks api={api} conversations={list} models={models} preferredModel={modelId} selected={selected} openConversation={openConversation} /> : showAnnouncements ? <div className="announcement-area"><Announcements client={announcements} /></div> : <>
         {detail || !selected ? <>
           <ConversationMessages api={api} selected={selected} messages={detail?.messages} highlighted={highlighted}
             canRetry={!!currentModel && !generating && !sending} retryTurn={retryTurn}
             scrollRegion={messageList} following={following} />
-          <Composer key={selected || `new-${newDraft}`} composer={composer} prompt={prompt} onPromptChange={setPrompt}
+          {!detail?.scheduledExecution && <Composer key={selected || `new-${newDraft}`} composer={composer} prompt={prompt} onPromptChange={setPrompt}
             api={api} onTranscript={(text) => setPrompt((draft) => draft + (draft && !/\s$/u.test(draft) ? '\n' : '') + text)}
             sending={sending} canSend={canSend} skills={skills} skillId={skillId} onSkillChange={setSkillId}
             onStop={activeTurn ? () => void stopTurn(activeTurn.turnId) : undefined} stopping={!!activeTurn && stoppingTurn === activeTurn.turnId}
@@ -406,7 +423,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
                 onClick={() => void refreshModels().then(() => setFailure('')).catch((error) => setFailure(errorText(error)))}>
                 <RefreshCw size={17} />
               </button>
-          </Composer>
+          </Composer>}
         </> : <div className="empty-conversation">
           <p role={detailError ? 'alert' : 'status'} className={detailError ? 'error' : 'muted'}>{detailError || '正在加载对话…'}</p>
         </div>}

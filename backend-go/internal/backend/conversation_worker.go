@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"personal-agent/backend-go/internal/messaging"
 	"personal-agent/backend-go/internal/prompts"
 )
 
@@ -28,16 +30,20 @@ func (t *turn) preparationAllowance() time.Duration {
 var generationInterrupted = problem(500, "GENERATION_INTERRUPTED", "Generation was interrupted")
 
 func nextTurn(ctx context.Context, tx pgx.Tx, expired bool) (*turn, error) {
-	filter := "WHERE t.status='queued' ORDER BY t.queued_at,t.id"
+	filter := "WHERE t.dispatch_kind='interactive' AND t.status='queued' ORDER BY t.queued_at,t.id"
 	if expired {
-		filter = "WHERE t.status='generating' AND t.lease_expires_at<=clock_timestamp() ORDER BY t.lease_expires_at,t.id"
+		filter = "WHERE t.dispatch_kind='interactive' AND t.status='generating' AND t.lease_expires_at<=clock_timestamp() ORDER BY t.lease_expires_at,t.id"
 	}
+	return selectTurn(ctx, tx, filter+" LIMIT 1 FOR UPDATE OF t SKIP LOCKED")
+}
+
+func selectTurn(ctx context.Context, tx pgx.Tx, filter string, args ...any) (*turn, error) {
 	var t turn
 	var promptVersion *string
 	err := tx.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.conversation_id,c.account_id,
-		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.queued_at,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences,cardinality(t.attachment_ids)>0,t.time_zone,t.requested_skill_id FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
-		`+filter+" LIMIT 1 FOR UPDATE OF t SKIP LOCKED").
-		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.queuedAt, &t.thinkingMode, &t.thinkingEffort, &t.retryOf, &t.preferences, &t.hasAttachments, &t.timeZone, &t.requestedSkill)
+		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.queued_at,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences,cardinality(t.attachment_ids)>0,t.time_zone,t.dispatch_kind,t.requested_skill_id FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
+		`+filter, args...).
+		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.queuedAt, &t.thinkingMode, &t.thinkingEffort, &t.retryOf, &t.preferences, &t.hasAttachments, &t.timeZone, &t.dispatchKind, &t.requestedSkill)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -67,29 +73,37 @@ func claimTurn(ctx context.Context, db *pgxpool.Pool, lease time.Duration) (clai
 		if err != nil || t == nil {
 			return claimed, err
 		}
-		if t.promptVersion == "" {
-			t.promptVersion, err = prompts.DefaultVersion()
-			if err != nil {
-				return claimed, err
-			}
-		}
-		_, err = tx.Exec(ctx, `UPDATE conversation_turns SET status='generating',
-			lease_expires_at=clock_timestamp()+($2::double precision*interval '1 millisecond'),prompt_version=$3 WHERE id=$1`,
-			t.TurnID, float64((lease + t.preparationAllowance()).Milliseconds()), t.promptVersion)
-		if err != nil {
+		if err := startTurn(ctx, tx, t, lease); err != nil {
 			return claimed, err
 		}
 		claimed.turn = t
-		if err := writeStep(ctx, tx, t, executionStep{key: "queue", kind: "queue"}, "completed", "", ""); err != nil {
-			return claimed, err
-		}
-		if t.retryOf != nil {
-			if err := writeStep(ctx, tx, t, executionStep{key: "retry", kind: "retry"}, "completed", *t.retryOf, ""); err != nil {
-				return claimed, err
-			}
-		}
-		return claimed, appendEvent(ctx, tx, t.accountID, "turn.started", t.event())
+		return claimed, nil
 	})
+}
+
+func startTurn(ctx context.Context, tx pgx.Tx, t *turn, lease time.Duration) error {
+	if t.promptVersion == "" {
+		version, err := prompts.DefaultVersion()
+		if err != nil {
+			return err
+		}
+		t.promptVersion = version
+	}
+	_, err := tx.Exec(ctx, `UPDATE conversation_turns SET status='generating',
+		lease_expires_at=clock_timestamp()+($2::double precision*interval '1 millisecond'),prompt_version=$3 WHERE id=$1`,
+		t.TurnID, float64((lease + t.preparationAllowance()).Milliseconds()), t.promptVersion)
+	if err != nil {
+		return err
+	}
+	if err := writeStep(ctx, tx, t, executionStep{key: "queue", kind: "queue"}, "completed", "", ""); err != nil {
+		return err
+	}
+	if t.retryOf != nil {
+		if err := writeStep(ctx, tx, t, executionStep{key: "retry", kind: "retry"}, "completed", *t.retryOf, ""); err != nil {
+			return err
+		}
+	}
+	return appendEvent(ctx, tx, t.accountID, "turn.started", t.event())
 }
 
 func lockGenerating(ctx context.Context, tx pgx.Tx, t *turn) (bool, error) {
@@ -157,6 +171,9 @@ func finishLocked(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) er
 		code, detail = &failure.Code, &failure.Message
 	}
 	if _, err := tx.Exec(ctx, "UPDATE conversation_turns SET status=$2,lease_expires_at=NULL,failure_code=$3,failure_message=$4 WHERE id=$1", t.TurnID, status, code, detail); err != nil {
+		return err
+	}
+	if err := finishScheduledTurn(ctx, tx, t, failure); err != nil {
 		return err
 	}
 	at, err := touchConversation(ctx, tx, t.conversationID)
@@ -456,6 +473,11 @@ generating:
 		} else if err != nil {
 			return struct{}{}, err
 		}
+		if t.dispatchKind == "scheduled" {
+			if err := lockScheduledTurnTask(writeCtx, tx, t.TurnID); err != nil {
+				return struct{}{}, err
+			}
+		}
 		ok, err := lockGenerating(writeCtx, tx, t)
 		if err == nil && ok {
 			err = finishLocked(writeCtx, tx, t, failure)
@@ -487,6 +509,13 @@ func RunConversationWorker(ctx context.Context, db *pgxpool.Pool) error {
 		runTitleWorker(ctx, db, client)
 	}()
 	defer func() { <-titleDone }()
+	if os.Getenv("CONVERSATION_DISPATCH_MODE") == "rabbitmq" {
+		url := os.Getenv("RABBITMQ_URL")
+		if url == "" {
+			return fmt.Errorf("set RABBITMQ_URL for RabbitMQ conversation dispatch")
+		}
+		return runRabbitConversations(ctx, db, client, storage, url)
+	}
 	for ctx.Err() == nil {
 		claimCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		claimed, err := claimTurn(claimCtx, db, client.timeout+30*time.Second)
@@ -505,5 +534,55 @@ func RunConversationWorker(ctx context.Context, db *pgxpool.Pool) error {
 		}
 		pause(ctx, 200*time.Millisecond)
 	}
+	return nil
+}
+
+func runRabbitConversations(ctx context.Context, db *pgxpool.Pool, client *runtimeClient, storage *objectStorage, url string) error {
+	recovered := make(chan struct{})
+	go func() {
+		defer close(recovered)
+		for ctx.Err() == nil {
+			if err := recoverInteractiveWork(ctx, db); err != nil && ctx.Err() == nil {
+				log.Printf("Conversation recovery failed (%T)", err)
+			}
+			pause(ctx, time.Second)
+		}
+	}()
+	if os.Getenv("SCHEDULED_TASKS_ENABLED") == "true" {
+		finished := make(chan struct{})
+		defer func() { <-finished }()
+		go func() {
+			defer close(finished)
+			consumeWork(ctx, url, scheduledConversationTopic, func(ctx context.Context, work messaging.Work, ack func() error) error {
+				if !uuidPattern.MatchString(work.Target) {
+					return nil
+				}
+				t, err := claimScheduledTurn(ctx, db, work.Target, client.timeout+30*time.Second)
+				if err != nil || t == nil {
+					return err
+				}
+				ackErr := ack()
+				return errors.Join(generateTurn(ctx, db, client, storage, t), ackErr)
+			})
+		}()
+	}
+	consumeWork(ctx, url, interactiveTopic, func(ctx context.Context, work messaging.Work, ack func() error) error {
+		if !uuidPattern.MatchString(work.Target) {
+			return nil
+		}
+		turn, err := transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (*turn, error) {
+			t, err := selectTurn(ctx, tx, `WHERE t.id=$1 AND t.dispatch_kind='interactive' AND t.status='queued' FOR UPDATE OF t`, work.Target)
+			if err != nil || t == nil {
+				return nil, err
+			}
+			return t, startTurn(ctx, tx, t, client.timeout+30*time.Second)
+		})
+		if err != nil || turn == nil {
+			return err
+		}
+		ackErr := ack()
+		return errors.Join(generateTurn(ctx, db, client, storage, turn), ackErr)
+	})
+	<-recovered
 	return nil
 }

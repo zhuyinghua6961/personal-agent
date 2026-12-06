@@ -57,8 +57,8 @@ func readHistoryTurns(ctx context.Context, db database, conversationID string, a
 	// Materialize only IDs and sizes before applying the byte limit. Admit one
 	// large turn so the compactor can process it in pieces and advance.
 	var available int
-	turns, err := queryRows(ctx, db, `WITH recent AS MATERIALIZED (
-		SELECT u.position,u.id AS user_id,a.id AS assistant_id,t.id AS turn_id,
+	turns, err := queryRows(ctx, db, `WITH regular AS (
+		SELECT u.position,u.id AS user_id,a.id AS assistant_id,t.id AS turn_id,false AS report,
 			COALESCE(t.submitted_message_bytes,octet_length(u.content) + COALESCE((
 				SELECT sum(octet_length(s.content)+octet_length(s.url)+octet_length(s.title)+octet_length(w.passages::text)+256)
 				FROM conversation_web_submissions w JOIN conversation_web_snapshots s ON s.id=w.snapshot_id
@@ -67,22 +67,33 @@ func readHistoryTurns(ctx context.Context, db database, conversationID string, a
 		JOIN conversation_turns t ON t.id=u.turn_id AND t.status='completed'
 		JOIN conversation_messages a ON a.id=t.assistant_message_id
 		WHERE u.conversation_id=$1 AND u.role='user' AND u.position>$2 AND u.position<$3
-		ORDER BY u.position `+order+` LIMIT $4
-	), ranked AS (
+        ORDER BY u.position `+order+` LIMIT $4
+    ), delivered AS (
+        SELECT d.position,NULL::uuid AS user_id,a.id AS assistant_id,t.id AS turn_id,true AS report,
+               octet_length(a.content)+128 AS bytes
+        FROM task_run_deliveries d JOIN scheduled_task_runs run ON run.id=d.run_id
+        JOIN conversation_turns t ON t.id=run.turn_id
+        JOIN conversation_messages a ON a.id=t.assistant_message_id
+        WHERE d.destination_id=$1 AND d.status='delivered' AND d.position>$2 AND d.position<$3
+        ORDER BY d.position `+order+` LIMIT $4
+	), recent AS MATERIALIZED (
+        SELECT * FROM regular UNION ALL SELECT * FROM delivered ORDER BY position `+order+` LIMIT $4
+    ), ranked AS (
 		SELECT *,sum(bytes) OVER (ORDER BY position `+order+`) AS running_bytes,
 			row_number() OVER (ORDER BY position `+order+`) AS row_number, count(*) OVER () AS available
 		FROM recent
 	)
-	SELECT u.position,a.position,a.id,u.content,CASE WHEN t.skill_evidence_invalid THEN '' ELSE a.content END,
-		t.submitted_messages,
-		CASE WHEN t.submitted_messages IS NOT NULL THEN '[]'::jsonb ELSE COALESCE((
+	SELECT r.position,CASE WHEN r.report THEN r.position ELSE a.position END,a.id,COALESCE(u.content,''),
+		CASE WHEN t.skill_evidence_invalid THEN '' ELSE a.content END,
+		CASE WHEN r.report THEN '[]'::jsonb ELSE t.submitted_messages END,
+		CASE WHEN r.report OR t.submitted_messages IS NOT NULL THEN '[]'::jsonb ELSE COALESCE((
 			SELECT jsonb_agg(jsonb_build_object('id',s.id,'ranges',w.passages,'source',jsonb_build_object(
 				'url',s.url,'title',s.title,'text',s.content,'kind',s.kind,'clipped',s.clipped,'fetchedAt',s.fetched_at))
 				ORDER BY s.kind,s.fetched_at,s.id)
 			FROM conversation_web_submissions w JOIN conversation_web_snapshots s ON s.id=w.snapshot_id
 			WHERE w.turn_id=t.id), '[]'::jsonb) END,r.available
 		FROM ranked r JOIN conversation_turns t ON t.id=r.turn_id
-		JOIN conversation_messages u ON u.id=r.user_id JOIN conversation_messages a ON a.id=r.assistant_id
+		LEFT JOIN conversation_messages u ON u.id=r.user_id JOIN conversation_messages a ON a.id=r.assistant_id
 		WHERE r.running_bytes<=$5::bigint OR r.row_number=1
 		ORDER BY r.position `+order, func(row rowScanner) (historyTurn, error) {
 		var item historyTurn

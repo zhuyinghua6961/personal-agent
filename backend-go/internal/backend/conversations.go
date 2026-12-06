@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,6 +51,7 @@ type turn struct {
 	timeZone                                      string
 	thinkingMode, thinkingEffort                  string
 	retryOf                                       *string
+	dispatchKind                                  string
 }
 
 func (t turn) attachmentAllowance() time.Duration {
@@ -133,13 +135,13 @@ func (s *Service) conversationRoutes(handle func(string, string, endpoint)) {
 func (s *Service) listConversations(r *request) error {
 	ctx := r.Context()
 	out, err := transaction(ctx, s.db, snapshot, func(tx pgx.Tx) (object, error) {
-		items, err := queryRows(ctx, tx, "SELECT "+conversationColumns+" FROM conversations WHERE account_id=$1 ORDER BY updated_at DESC,id",
+		items, err := queryRows(ctx, tx, "SELECT "+conversationColumns+" FROM conversations WHERE account_id=$1 AND NOT scheduled_execution ORDER BY updated_at DESC,id",
 			scanConversation, r.account.ID)
 		if err != nil {
 			return nil, err
 		}
 		latest, _, err := eventCursor(ctx, tx, r.account.ID)
-		return object{"conversations": items, "lastEventId": strconv.FormatInt(latest, 10)}, err
+		return object{"conversations": items, "lastEventId": strconv.FormatInt(latest, 10), "scheduledTasksEnabled": os.Getenv("SCHEDULED_TASKS_ENABLED") == "true"}, err
 	})
 	if err != nil {
 		return err
@@ -226,24 +228,39 @@ func (s *Service) conversationDetail(r *request) error {
 		if err != nil {
 			return nil, err
 		}
+		var scheduledExecution bool
+		if err := tx.QueryRow(ctx, "SELECT scheduled_execution FROM conversations WHERE id=$1", id).Scan(&scheduledExecution); err != nil {
+			return nil, err
+		}
 		messages, err := queryRows(ctx, tx, `SELECT m.id,m.turn_id,m.role,m.content,t.model_id,t.status,t.failure_code,t.failure_message,m.web,t.retry_of,t.queued_at,
             CASE WHEN m.role='user' THEN (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',f.object_id,'name',o.filename,'previewable',
                     o.content_type IN ('application/pdf','image/png','image/jpeg','image/gif','image/webp')
                     OR o.filename ~* '\.(pdf|txt|md|markdown)$')
               ORDER BY array_position(t.attachment_ids,f.object_id),f.created_at,f.object_id),'[]'::jsonb)
-              FROM conversation_files f JOIN stored_objects o ON o.id=f.object_id WHERE f.conversation_id=m.conversation_id AND (f.message_id=m.id OR f.object_id=ANY(t.attachment_ids)) AND NOT f.generated) END,
+              FROM conversation_files f JOIN stored_objects o ON o.id=f.object_id WHERE f.conversation_id=$1 AND (f.message_id=m.id OR f.object_id=ANY(t.attachment_ids)) AND NOT f.generated) END,
             CASE WHEN m.role='assistant' THEN `+publicTurnStepsJSON+` END,
-            CASE WHEN m.role='assistant' THEN `+publicContextBudgetSQL+` END, CASE WHEN m.role='assistant' THEN t.skill END
-			FROM conversation_messages m JOIN conversation_turns t ON t.id=m.turn_id
-			WHERE m.conversation_id=$1 ORDER BY m.position`, func(row rowScanner) (object, error) {
+            CASE WHEN m.role='assistant' THEN `+publicContextBudgetSQL+` END,
+            CASE WHEN m.role='assistant' THEN t.skill END,m.scheduled_run_id,m.source_conversation
+			FROM (
+    SELECT id,turn_id,role,content,web,position,NULL::uuid AS scheduled_run_id,NULL::uuid AS source_conversation
+     FROM conversation_messages WHERE conversation_id=$1
+    UNION ALL SELECT a.id,a.turn_id,a.role,a.content,a.web,d.position,d.run_id,a.conversation_id
+     FROM task_run_deliveries d JOIN scheduled_task_runs r ON r.id=d.run_id
+     JOIN conversation_turns original ON original.id=r.turn_id
+     JOIN conversation_messages a ON a.id=original.assistant_message_id
+     WHERE d.destination_id=$1 AND d.status='delivered'
+   ) m JOIN conversation_turns t ON t.id=m.turn_id ORDER BY m.position`, func(row rowScanner) (object, error) {
 			var id, turnID, role, content, model, status string
-			var code, failure, retryOf *string
+			var code, failure, retryOf, scheduledRun, sourceConversation *string
 			var queuedAt time.Time
 			var web, attachments, steps, budget, skill json.RawMessage
-			err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure, &web, &retryOf, &queuedAt, &attachments, &steps, &budget, &skill)
+			err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure, &web, &retryOf, &queuedAt, &attachments, &steps, &budget, &skill, &scheduledRun, &sourceConversation)
 			out := object{"id": id, "turnId": turnID, "role": role, "content": content}
 			if role == "user" && len(attachments) > 0 {
 				out["attachments"] = attachments
+			}
+			if scheduledRun != nil {
+				out["scheduledRunId"], out["sourceConversationId"] = *scheduledRun, *sourceConversation
 			}
 			if role == "assistant" {
 				out["modelId"], out["status"], out["steps"], out["queuedAt"] = model, status, steps, isoTime(queuedAt)
@@ -269,7 +286,7 @@ func (s *Service) conversationDetail(r *request) error {
 			return nil, err
 		}
 		latest, _, err := eventCursor(ctx, tx, r.account.ID)
-		return object{"conversation": c, "messages": messages, "lastEventId": strconv.FormatInt(latest, 10)}, err
+		return object{"conversation": c, "messages": messages, "lastEventId": strconv.FormatInt(latest, 10), "scheduledExecution": scheduledExecution}, err
 	})
 	if err != nil {
 		return err
@@ -344,6 +361,7 @@ type turnSubmission struct {
 	attachments                  []string
 	thinkingMode, thinkingEffort string
 	retryOf, timeZone, skillID   string
+	dispatchKind                 string
 }
 
 func readTurnSubmission(r *request) (turnSubmission, error) {
@@ -505,6 +523,13 @@ func (s *Service) enqueueTurn(r *request) error {
 		if _, err := ownedConversation(ctx, tx, accountID, id, lock); err != nil {
 			return nil, err
 		}
+		var internal bool
+		if err := tx.QueryRow(ctx, "SELECT scheduled_execution FROM conversations WHERE id=$1", id).Scan(&internal); err != nil {
+			return nil, err
+		}
+		if internal {
+			return nil, conversationMissing
+		}
 		return checkSubmission(ctx, tx, id, submission)
 	}
 	ids, err := transaction(ctx, s.db, snapshot, func(tx pgx.Tx) (*turnIDs, error) { return check(tx, false) })
@@ -552,7 +577,7 @@ func cancelConversationTurn(ctx context.Context, db *pgxpool.Pool, accountID, co
 		var status string
 		err := tx.QueryRow(ctx, `SELECT t.assistant_message_id,t.status FROM conversation_turns t
 			JOIN conversations c ON c.id=t.conversation_id
-			WHERE c.account_id=$1 AND c.id=$2 AND t.id=$3 FOR UPDATE OF t`,
+			WHERE c.account_id=$1 AND c.id=$2 AND t.id=$3 AND t.dispatch_kind='interactive' FOR UPDATE OF t`,
 			accountID, conversationID, turnID).Scan(&t.AssistantID, &status)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return empty, conversationMissing
@@ -583,18 +608,25 @@ func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, 
 			return turnIDs{}, err
 		}
 	}
-	catalog := snapshotSkillCatalog()
-	if submission.retryOf != "" {
-		if err := tx.QueryRow(ctx, "SELECT skill_catalog FROM conversation_turns WHERE id=$1 AND conversation_id=$2",
-			submission.retryOf, id).Scan(&catalog); err != nil {
-			return turnIDs{}, err
+	kind := submission.dispatchKind
+	if kind == "" {
+		kind = "interactive"
+	}
+	var catalog []pinnedSkill
+	if kind == "interactive" {
+		catalog = snapshotSkillCatalog()
+		if submission.retryOf != "" {
+			if err := tx.QueryRow(ctx, "SELECT skill_catalog FROM conversation_turns WHERE id=$1 AND conversation_id=$2",
+				submission.retryOf, id).Scan(&catalog); err != nil {
+				return turnIDs{}, err
+			}
 		}
 	}
 	ids := turnIDs{uuid.NewString(), uuid.NewString(), uuid.NewString()}
 	if _, err := tx.Exec(ctx, `INSERT INTO conversation_turns
-		(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,prompt_version,status,attachment_ids,thinking_mode,thinking_effort,retry_of,profile_preferences,time_zone,requested_skill_id,skill_catalog)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued',COALESCE($10::text[]::uuid[],'{}'),$11,$12,NULLIF($13,'')::uuid,$14,$15,$16,$17)`, ids.TurnID, id, submission.key, ids.UserID, ids.AssistantID,
-		submission.model, config.modelVersion, requestID, config.promptVersion, submission.attachments, submission.thinkingMode, submission.thinkingEffort, submission.retryOf, personalization, submission.timeZone, submission.skillID, catalog); err != nil {
+		(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,prompt_version,status,attachment_ids,thinking_mode,thinking_effort,retry_of,profile_preferences,time_zone,dispatch_kind,requested_skill_id,skill_catalog)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued',COALESCE($10::text[]::uuid[],'{}'),$11,$12,NULLIF($13,'')::uuid,$14,$15,$16,$17,$18)`, ids.TurnID, id, submission.key, ids.UserID, ids.AssistantID,
+		submission.model, config.modelVersion, requestID, config.promptVersion, submission.attachments, submission.thinkingMode, submission.thinkingEffort, submission.retryOf, personalization, submission.timeZone, kind, submission.skillID, catalog); err != nil {
 		return turnIDs{}, err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO conversation_messages (id,conversation_id,turn_id,role,content)
@@ -622,6 +654,14 @@ func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, 
 		return turnIDs{}, err
 	}
 	dataEvent["attachments"] = attachments
+	if kind == "scheduled" {
+		return ids, enqueueWork(ctx, tx, scheduledConversationTopic, ids.TurnID)
+	}
+	if os.Getenv("CONVERSATION_DISPATCH_MODE") == "rabbitmq" {
+		if err := enqueueWork(ctx, tx, interactiveTopic, ids.TurnID); err != nil {
+			return turnIDs{}, err
+		}
+	}
 	if submission.retryOf != "" {
 		dataEvent["retryOf"] = submission.retryOf
 	}
