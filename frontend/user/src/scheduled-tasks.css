@@ -19,6 +19,21 @@
 .schedule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .8rem; }
 .schedule-form input, .schedule-form select, .schedule-form textarea { width: 100%; }
 .schedule-form textarea { resize: vertical; }
+.schedule-in-conversation {
+  max-height: min(38rem, 68%);
+  flex: 0 0 auto;
+  padding-block: .75rem 1rem;
+  border-block-start: 1px solid var(--line);
+  background: var(--canvas);
+}
+.schedule-in-conversation .schedule-form { margin: 0; padding: 0; border: 0; }
+.schedule-notice { margin: 0 auto .35rem; color: var(--success-ink); }
+.schedule-target { margin: 0; }
+.schedule-calendar { display: grid; gap: .65rem; min-width: 0; margin: 0; padding: .65rem; border: 1px solid var(--line); }
+.schedule-frequency { width: min(100%, 14rem); }
+.schedule-calendar-row { display: flex; gap: .65rem; flex-wrap: wrap; align-items: end; }
+.schedule-calendar-row label { flex: 1 1 7.5rem; max-width: 14rem; }
+.schedule-calendar > button { justify-self: start; }
 .schedule-actions { margin-top: .5rem; }
 .schedule-runs { border-top: 1px solid var(--line, #d9dde2); margin-top: 1rem; }
 .schedule-run { align-items: flex-start; padding-block: .75rem; border-bottom: 1px solid var(--line, #d9dde2); }

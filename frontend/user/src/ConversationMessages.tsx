@@ -44,7 +44,7 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
             {content && (role === 'assistant' ? <AnswerMarkdown content={content} webSources={web?.sources} openSource={openSource}
               citationUrls={message.skill?.citationUrls} /> : <p>{content}</p>)}
             {error && <p className="message-status" data-status="failed">{error.message}</p>}
-            {status === 'failed' && <button type="button" disabled={!canRetry}
+            {status === 'failed' && !message.scheduledRunId && <button type="button" disabled={!canRetry}
               title="使用输入框当前选定的模型和设置" onClick={() => void retryTurn(message.turnId)}>重试本轮</button>}
         </article>; })}
       </div>

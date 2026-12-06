@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"personal-agent/backend-go/internal/messaging"
@@ -29,6 +30,40 @@ func TestCalendarScheduleAcrossDST(t *testing.T) {
 	spring, err := spec.next(time.Date(2026, 3, 8, 5, 0, 0, 0, time.UTC))
 	if err != nil || spring.Format(time.RFC3339) != "2026-03-09T06:30:00Z" {
 		t.Fatalf("spring %v: %v", spring, err)
+	}
+	for _, tc := range []struct {
+		frequency string
+		slots     []calendarTime
+		start     string
+		want      []string
+	}{
+		{"daily", []calendarTime{{Time: "08:00"}, {Time: "17:00"}}, "2026-12-06T09:00:00+08:00",
+			[]string{"2026-12-06T09:00:00Z", "2026-12-07T00:00:00Z"}},
+		{"weekly", []calendarTime{{Day: 1, Time: "09:00"}, {Day: 5, Time: "09:00"}, {Day: 5, Time: "17:00"}}, "2026-12-06T08:00:00+08:00",
+			[]string{"2026-12-07T01:00:00Z", "2026-12-11T01:00:00Z", "2026-12-11T09:00:00Z"}},
+		{"monthly", []calendarTime{{Day: 5, Time: "09:00"}, {Day: 31, Time: "17:00"}}, "2026-02-07T00:00:00+08:00",
+			[]string{"2026-03-05T01:00:00Z", "2026-03-31T09:00:00Z"}},
+	} {
+		t.Run(tc.frequency, func(t *testing.T) {
+			spec := scheduleSpec{Type: "calendar", Timezone: "Asia/Shanghai", Frequency: tc.frequency, Times: tc.slots}
+			at, _ := time.Parse(time.RFC3339, tc.start)
+			for _, want := range tc.want {
+				var err error
+				at, err = spec.next(at)
+				if err != nil || at.Format(time.RFC3339) != want {
+					t.Fatalf("got %v, %v; want %s", at, err, want)
+				}
+			}
+		})
+	}
+	spec = scheduleSpec{Type: "calendar", Timezone: "America/New_York", Frequency: "weekly", Times: []calendarTime{{Day: 7, Time: "01:30"}}}
+	first, err = spec.next(time.Date(2026, 11, 1, 4, 0, 0, 0, time.UTC))
+	if err != nil || first.Format(time.RFC3339) != "2026-11-01T05:30:00Z" {
+		t.Fatalf("calendar fall-back first %v: %v", first, err)
+	}
+	second, err = spec.next(first)
+	if err != nil || second.Format(time.RFC3339) != "2026-11-08T06:30:00Z" {
+		t.Fatalf("calendar fall-back second %v: %v", second, err)
 	}
 }
 
@@ -52,9 +87,12 @@ func TestScheduledTaskRoundTrip(t *testing.T) {
 	defer rt.Close()
 	s := &Service{db: db, runtime: &runtimeClient{base: rt.URL, client: *rt.Client(), timeout: time.Minute}}
 	at := time.Now().Add(time.Hour).UTC()
-	body, _ := json.Marshal(taskInput{Name: "Report", Instruction: "Generate test result", ModelID: "test/model", Destination: destination,
+	body, _ := json.Marshal(taskInput{Name: "Report", Instruction: "Generate test result", ModelID: "test/model",
 		Schedule: scheduleSpec{Type: "once", Timezone: "Asia/Shanghai", RunAt: &at}})
-	req := httptest.NewRequest("POST", "/v1/scheduled-tasks", strings.NewReader(string(body))).WithContext(ctx)
+	route := chi.NewRouteContext()
+	route.URLParams.Add("conversationID", destination)
+	req := httptest.NewRequest("POST", "/v1/conversations/"+destination+"/scheduled-tasks", strings.NewReader(string(body))).
+		WithContext(context.WithValue(ctx, chi.RouteCtxKey, route))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Idempotency-Key", "test-create")
 	out := httptest.NewRecorder()
@@ -62,7 +100,7 @@ func TestScheduledTaskRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	var task scheduledTask
-	if err := json.Unmarshal(out.Body.Bytes(), &task); err != nil || out.Code != 201 {
+	if err := json.Unmarshal(out.Body.Bytes(), &task); err != nil || out.Code != 201 || task.ConversationID == nil || *task.ConversationID != destination {
 		t.Fatalf("create: status %d, %s, %v", out.Code, out.Body.String(), err)
 	}
 	exec("UPDATE scheduled_tasks SET next_at=clock_timestamp()-interval '2 seconds', spec=jsonb_set(spec,'{runAt}',to_jsonb(clock_timestamp()-interval '2 seconds')) WHERE id=$1", task.ID)
@@ -73,6 +111,32 @@ func TestScheduledTaskRoundTrip(t *testing.T) {
 	if err := db.QueryRow(ctx, "SELECT id FROM scheduled_task_runs WHERE task_id=$1", task.ID).Scan(&runID); err != nil {
 		t.Fatal(err)
 	}
+
+	submission := turnSubmission{key: "prior-turn", model: "test/model", content: "Existing conversation context", thinkingMode: "default", timeZone: "Asia/Shanghai"}
+	requestID := uuid.NewString()
+	config, err := s.prepareTurn(ctx, requestID, submission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var interactive turnIDs
+	if err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		var err error
+		interactive, err = queueTurn(ctx, tx, "schedule-user", destination, requestID, submission, config)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.dispatchTaskRun(ctx, runID); err != nil {
+		t.Fatal(err)
+	}
+	var waiting bool
+	if err := db.QueryRow(ctx, `SELECT r.status='queued' AND o.available_at>clock_timestamp()
+		FROM scheduled_task_runs r JOIN message_outbox o ON o.aggregate_id=r.id AND o.topic='schedule.run' WHERE r.id=$1`, runID).Scan(&waiting); err != nil || !waiting {
+		t.Fatalf("run did not wait for the interactive turn: %t %v", waiting, err)
+	}
+	exec("UPDATE conversation_turns SET status='completed' WHERE id=$1", interactive.TurnID)
+	exec("UPDATE conversation_messages SET content='Earlier answer' WHERE id=$1", interactive.AssistantID)
+	exec("UPDATE message_outbox SET available_at=clock_timestamp() WHERE aggregate_id=$1 AND topic='schedule.run'", runID)
 
 	// With an AMQP test vhost, every stage crosses the real publisher, broker, and consumer.
 	runStage := func(topic string, handle func(context.Context, string) error, target string) {
@@ -130,8 +194,8 @@ func TestScheduledTaskRoundTrip(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if turn == nil {
-			t.Fatal("scheduled turn was not claimed")
+		if turn == nil || turn.conversationID != destination {
+			t.Fatalf("scheduled turn not claimed in bound conversation: %+v", turn)
 		}
 		return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
 			if err := lockScheduledTurnTask(ctx, tx, id); err != nil {
@@ -143,17 +207,14 @@ func TestScheduledTaskRoundTrip(t *testing.T) {
 			return finishLocked(ctx, tx, turn, nil)
 		})
 	}, turnID)
-	runStage(scheduledDeliveryTopic, s.deliverTaskRun, runID)
-	if err := s.deliverTaskRun(ctx, runID); err != nil {
+	var runState, taskState string
+	var delivered bool
+	if err := db.QueryRow(ctx, `SELECT t.state,r.status,EXISTS(SELECT 1 FROM task_run_deliveries WHERE run_id=r.id)
+		FROM scheduled_tasks t JOIN scheduled_task_runs r ON r.task_id=t.id WHERE r.id=$1`, runID).Scan(&taskState, &runState, &delivered); err != nil {
 		t.Fatal(err)
 	}
-	var runState, deliveryState, taskState string
-	if err := db.QueryRow(ctx, `SELECT t.state,r.status,d.status FROM scheduled_tasks t JOIN scheduled_task_runs r ON r.task_id=t.id
-		JOIN task_run_deliveries d ON d.run_id=r.id WHERE r.id=$1`, runID).Scan(&taskState, &runState, &deliveryState); err != nil {
-		t.Fatal(err)
-	}
-	if taskState != "completed" || runState != "succeeded" || deliveryState != "delivered" {
-		t.Fatalf("states %s %s %s", taskState, runState, deliveryState)
+	if taskState != "completed" || runState != "succeeded" || delivered {
+		t.Fatalf("states %s %s, forwarded %t", taskState, runState, delivered)
 	}
 	out = httptest.NewRecorder()
 	req = withTestID(httptest.NewRequest("GET", "/", nil).WithContext(ctx), destination)
@@ -164,7 +225,8 @@ func TestScheduledTaskRoundTrip(t *testing.T) {
 		t.Fatalf("detail %s", out.Body.String())
 	}
 	history, _, err := readHistoryTurns(ctx, db, destination, 0, 1<<62, 20, internalContextBodyLimit, true)
-	if err != nil || len(history) != 1 || len(history[0].messages) != 1 || history[0].messages[0].Content != "Test report" {
+	if err != nil || len(history) != 2 || len(history[0].messages) != 2 || history[0].messages[1].Content != "Test report" ||
+		len(history[1].messages) != 2 || history[1].messages[0].Content != "Existing conversation context" {
 		t.Fatalf("follow-up history: %#v %v", history, err)
 	}
 	if err := s.conversationDetail(&request{Request: req, ResponseWriter: httptest.NewRecorder(), account: account{ID: "schedule-outsider"}}); err != conversationMissing {

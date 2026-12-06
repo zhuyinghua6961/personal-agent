@@ -156,6 +156,9 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [failure, setFailure] = useState('');
   const [showAnnouncements, setShowAnnouncements] = useState(false);
   const [showTasks, setShowTasks] = useState(false);
+  const [creatingTask, setCreatingTask] = useState(false);
+  const [scheduleNotice, setScheduleNotice] = useState('');
+  const scheduleTrigger = useRef<HTMLButtonElement>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [narrow, setNarrow] = useState(() => matchMedia(drawerQuery).matches);
   const [historyOpen, setHistoryOpen] = useState(!narrow);
@@ -166,7 +169,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const historyClose = useRef<HTMLButtonElement>(null);
   const detailsToggle = useRef<HTMLButtonElement>(null);
   const accountToggle = useRef<HTMLButtonElement>(null);
-  const modalDrawer = narrow && (historyOpen || (detailsOpen && !showAnnouncements));
+  const modalDrawer = narrow && (historyOpen || (detailsOpen && !showAnnouncements && !showTasks));
   const highlightTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const locateFrame = useRef(0);
   const messageList = useRef<HTMLDivElement>(null);
@@ -221,6 +224,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     setHighlighted('');
     setShowAnnouncements(false);
     setShowTasks(false);
+    setCreatingTask(false);
+    setScheduleNotice('');
     if (narrow) setHistoryOpen(false);
     if (!id) requestAnimationFrame(() => composer.current?.focus());
     else if (narrow && historyOpen) requestAnimationFrame(() => historyToggle.current?.focus());
@@ -353,10 +358,6 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
           <Archive size={14} /> 已归档
         </span>}
         {!showAnnouncements && !showTasks && <span className="sync-status connection-dot" role="status" data-connected={connection === '实时同步'}>{connection}</span>}
-        {scheduledTasksEnabled && <button className="icon-button" type="button" aria-label="定时任务" title="定时任务"
-          aria-pressed={showTasks} onClick={() => { if (narrow) setHistoryOpen(false); setShowAnnouncements(false); setShowTasks(!showTasks); }}>
-          <CalendarClock size={17} />
-        </button>}
         <button className="icon-button" aria-label="公告" title="公告" aria-pressed={showAnnouncements}
           onClick={() => { if (narrow) setHistoryOpen(false); setShowTasks(false); setShowAnnouncements((value) => !value); }}>
           <Megaphone size={17} />
@@ -376,7 +377,18 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
         <Brand />
         <button ref={historyClose} className="icon-button" type="button" aria-label="收起会话列表" onClick={closeHistory}><X size={18} /></button>
       </div>
-      <button className="new-chat primary" disabled={sending} onClick={() => { setFailure(''); openConversation(''); }}><Plus size={17} /> 新建对话</button>
+      <div className="history-start">
+        {scheduledTasksEnabled && <button type="button" className="history-schedules" aria-current={showTasks ? 'page' : undefined}
+          onClick={() => {
+            setShowAnnouncements(false);
+            setCreatingTask(false);
+            if (narrow) setDetailsOpen(false);
+            setShowTasks(true);
+            if (narrow) setHistoryOpen(false);
+            requestAnimationFrame(() => document.getElementById('workspace-main')?.focus());
+          }}><CalendarClock size={17} aria-hidden="true" /> 定时任务</button>}
+        <button className="new-chat primary" disabled={sending} onClick={() => { setFailure(''); openConversation(''); }}><Plus size={17} /> 新建对话</button>
+      </div>
       <ConversationHistory list={list} selected={selected} disabled={sending} api={api}
         open={(id) => { setFailure(''); openConversation(id); }} />
       <AccountMenu toggleRef={accountToggle} api={api} signOut={signOut} changePassword={() => setShowPassword(true)} />
@@ -385,15 +397,22 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     {!narrow && sidebarVisible && <SidebarResize side="right" width={widths.right} maximum={widths.limit('right')} change={(width) => widths.set('right', width)} />}
     <main id="workspace-main" tabIndex={-1} className="main" inert={modalDrawer}>
       {(failure || error) && <p role="alert" className="error workspace-error"><CircleAlert size={17} /> {failure || error}</p>}
-      {showTasks ? <ScheduledTasks api={api} conversations={list} models={models} preferredModel={modelId} selected={selected} openConversation={openConversation} /> : showAnnouncements ? <div className="announcement-area"><Announcements client={announcements} /></div> : <>
+      {showTasks ? <ScheduledTasks api={api} conversations={list} models={models} preferredModel={modelId} openConversation={openConversation} /> : showAnnouncements ? <div className="announcement-area"><Announcements client={announcements} /></div> : <>
         {detail || !selected ? <>
           <ConversationMessages api={api} selected={selected} messages={detail?.messages} highlighted={highlighted}
             canRetry={!!currentModel && !generating && !sending} retryTurn={retryTurn}
             scrollRegion={messageList} following={following} />
-          {!detail?.scheduledExecution && <Composer key={selected || `new-${newDraft}`} composer={composer} prompt={prompt} onPromptChange={setPrompt}
+          {scheduleNotice && <p role="status" className="schedule-notice">{scheduleNotice}</p>}
+          {creatingTask && detail && !detail.conversation.archived ? <ScheduledTasks key={selected} api={api} conversations={list} models={models}
+            preferredModel={modelId} openConversation={openConversation} inConversation={{ id: selected, title: detail.conversation.title, description: prompt,
+              close: (saved) => {
+                setCreatingTask(false);
+                if (saved) setScheduleNotice('定时任务已创建');
+                requestAnimationFrame(() => scheduleTrigger.current?.focus());
+              } }} /> : !detail?.scheduledExecution && <Composer key={selected || `new-${newDraft}`} composer={composer} prompt={prompt} onPromptChange={setPrompt}
             api={api} onTranscript={(text) => setPrompt((draft) => draft + (draft && !/\s$/u.test(draft) ? '\n' : '') + text)}
             sending={sending} canSend={canSend} skills={skills} skillId={skillId} onSkillChange={setSkillId}
-            onStop={activeTurn ? () => void stopTurn(activeTurn.turnId) : undefined} stopping={!!activeTurn && stoppingTurn === activeTurn.turnId}
+            onStop={activeTurn && !activeTurn.scheduledRunId ? () => void stopTurn(activeTurn.turnId) : undefined} stopping={!!activeTurn && stoppingTurn === activeTurn.turnId}
             usage={<ContextUsage key={modelId} model={currentModel} messages={detail?.messages} prompt={prompt} hasAttachments={drafts.files.length > 0} />}
             onSubmit={(event) => void submit(event)} drafts={drafts}>
               <label className="visually-hidden" htmlFor="conversation-model">模型</label>
@@ -423,6 +442,9 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
                 onClick={() => void refreshModels().then(() => setFailure('')).catch((error) => setFailure(errorText(error)))}>
                 <RefreshCw size={17} />
               </button>
+              {scheduledTasksEnabled && detail && !detail.conversation.archived && <button ref={scheduleTrigger} type="button"
+                className="icon-button" aria-label="在此对话创建定时任务" title="在此对话创建定时任务" disabled={sending}
+                onClick={() => { setScheduleNotice(''); setCreatingTask(true); }}><CalendarClock size={17} aria-hidden="true" /></button>}
           </Composer>}
         </> : <div className="empty-conversation">
           <p role={detailError ? 'alert' : 'status'} className={detailError ? 'error' : 'muted'}>{detailError || '正在加载对话…'}</p>

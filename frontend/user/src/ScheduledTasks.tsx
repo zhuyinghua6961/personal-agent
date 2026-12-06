@@ -10,13 +10,19 @@ const states: Record<string, string> = {
 };
 const triggers: Record<string, string> = { scheduled: '定时', manual: '手动', retry: '重跑' };
 
-type Schedule = { type: 'once' | 'cron' | 'interval'; timeZone: string; runAt?: string; expression?: string; anchorAt?: string; intervalSeconds?: number };
-type Task = { id: string; name: string; instruction: string; modelId: string; destinationConversationId: string; schedule: Schedule; state: string; nextAt: string | null; revision: number };
+type Frequency = 'daily' | 'weekly' | 'monthly';
+type CalendarTime = { day?: number; time: string };
+type Schedule = { type: 'once' | 'calendar' | 'cron' | 'interval'; timeZone: string; runAt?: string; expression?: string;
+  anchorAt?: string; intervalSeconds?: number; frequency?: Frequency; times?: CalendarTime[] };
+type Task = { id: string; name: string; instruction: string; modelId: string; conversationId: string | null; schedule: Schedule; state: string; nextAt: string | null; revision: number };
 type Run = { id: string; status: string; trigger: string; requestedAt: string; scheduledAt: string | null;
   startedAt: string | null; finishedAt: string | null; errorCode?: string; deliveryStatus?: string; deliveryErrorCode?: string;
-  executionConversationId: string; turnId?: string; destinationConversationId?: string; assistantMessageId?: string };
-type Draft = { name: string; instruction: string; model: string; destination: string; type: Schedule['type']; timeZone: string;
-  expression: string; runAt: string; anchorAt: string; minutes: number };
+  executionConversationId: string | null; turnId?: string; destinationConversationId?: string; assistantMessageId?: string };
+type Draft = { name: string; instruction: string; model: string; type: Schedule['type']; timeZone: string;
+  expression: string; runAt: string; anchorAt: string; minutes: number; frequency: Frequency; times: CalendarTime[] };
+type ConversationCreation = { id: string; title: string; description: string; close: (saved: boolean) => void };
+const defaultTimes: CalendarTime[] = [{ time: '08:00', day: 1 }];
+const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 
 function dateLabel(value: string, timeZone?: string) {
   return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone }).format(new Date(value));
@@ -46,17 +52,32 @@ function timeInZone(value: string, timeZone: string) {
 function scheduleFrom(draft: Draft): Schedule {
   const { type, timeZone } = draft;
   if (type === 'cron') return { type, timeZone, expression: draft.expression };
+  if (type === 'calendar') return { type, timeZone, frequency: draft.frequency,
+    times: draft.times.map(({ day, time }) => draft.frequency === 'daily' ? { time } : { day, time }) };
   if (type === 'once') return { type, timeZone, runAt: timeInZone(draft.runAt, timeZone) };
   return { type, timeZone, anchorAt: timeInZone(draft.anchorAt, timeZone), intervalSeconds: draft.minutes * 60 };
 }
 
-export function ScheduledTasks({ api, conversations, models, preferredModel, selected, openConversation }: {
-  api: Api; conversations: Summary[]; models: { id: string; name: string }[]; preferredModel: string; selected: string;
+function taskDraft(preferredModel: string, task?: Pick<Task, 'name' | 'instruction' | 'modelId' | 'schedule'>): Draft {
+  const spec = task?.schedule;
+  const zone = spec?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return {
+    name: task?.name ?? '', instruction: task?.instruction ?? '', model: task?.modelId ?? preferredModel,
+    type: spec?.type ?? 'calendar', timeZone: zone, expression: spec?.expression ?? '0 8 * * *',
+    runAt: localInput(spec?.runAt, zone), anchorAt: localInput(spec?.anchorAt ?? new Date().toISOString(), zone),
+    minutes: (spec?.intervalSeconds ?? 300) / 60, frequency: spec?.frequency ?? 'daily',
+    times: spec?.times?.map((slot) => ({ ...slot, day: slot.day ?? 1 })) ?? defaultTimes,
+  };
+}
+
+export function ScheduledTasks({ api, conversations, models, preferredModel, inConversation, openConversation }: {
+  api: Api; conversations: Summary[]; models: { id: string; name: string }[]; preferredModel: string;
+  inConversation?: ConversationCreation;
   openConversation: (id: string, messageId?: string) => void;
 }) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [editing, setEditing] = useState<Task | null>();
-  const [draft, setDraft] = useState<Draft>();
+  const [draft, setDraft] = useState<Draft | undefined>(() => inConversation ? taskDraft(preferredModel) : undefined);
   const [inspecting, setInspecting] = useState('');
   const [runs, setRuns] = useState<Run[]>([]);
   const [runCursor, setRunCursor] = useState<string | null>(null);
@@ -65,12 +86,13 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, sel
   const [error, setError] = useState('');
   const [working, setWorking] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [creationKey, setCreationKey] = useState('');
-  const [description, setDescription] = useState('');
+  const [creationKey, setCreationKey] = useState(() => crypto.randomUUID());
+  const [description, setDescription] = useState(inConversation?.description ?? '');
   const [clarification, setClarification] = useState('');
-  const available = conversations.filter((item) => !item.archived);
+  const contextID = inConversation?.id;
 
   useEffect(() => {
+    if (contextID) return;
     const controller = new AbortController();
     const refresh = async () => {
       try {
@@ -90,22 +112,15 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, sel
     void refresh();
     const interval = setInterval(() => void refresh(), 5000);
     return () => { controller.abort(); clearInterval(interval); };
-  }, [api, inspecting, olderRuns.length]);
+  }, [api, contextID, inspecting, olderRuns.length]);
 
   function edit(task?: Task) {
-    const zone = task?.schedule.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
     setEditing(task ?? null);
     setDescription('');
     setClarification('');
     setPreview(undefined);
     setCreationKey(crypto.randomUUID());
-    setDraft({
-      name: task?.name ?? '', instruction: task?.instruction ?? '', model: task?.modelId ?? preferredModel,
-      destination: task?.destinationConversationId ?? (available.some(({ id }) => id === selected) ? selected : available[0]?.id ?? ''),
-      type: task?.schedule.type ?? 'once', timeZone: zone, expression: task?.schedule.expression ?? '0 8 * * *',
-      runAt: localInput(task?.schedule.runAt, zone), anchorAt: localInput(task?.schedule.anchorAt ?? new Date().toISOString(), zone),
-      minutes: (task?.schedule.intervalSeconds ?? 3600) / 60,
-    });
+    setDraft(taskDraft(preferredModel, task));
   }
 
   const update = <K extends keyof Draft>(key: K, value: Draft[K]) => {
@@ -134,11 +149,13 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, sel
     event.preventDefault();
     if (!draft) return;
     void execute(async () => {
-      await api(editing ? `${endpoint}/${editing.id}` : endpoint, {
+      const target = editing ? `${endpoint}/${editing.id}` : contextID ? `/v1/conversations/${contextID}/scheduled-tasks` : endpoint;
+      await api(target, {
         method: editing ? 'PATCH' : 'POST', headers: { 'Idempotency-Key': creationKey },
         body: JSON.stringify({ name: draft.name, instruction: draft.instruction, modelId: draft.model || preferredModel,
-          destinationConversationId: draft.destination, schedule: scheduleFrom(draft), revision: editing?.revision }),
+          schedule: scheduleFrom(draft), revision: editing?.revision }),
       });
+      if (inConversation) { inConversation.close(true); return; }
       setDraft(undefined);
       await reload();
     });
@@ -151,14 +168,14 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, sel
     });
   }
 
-  return <div className="schedule-area">
-    <div className="schedule-bar"><h2>任务计划</h2>
-      <button type="button" className="primary" onClick={() => edit()} disabled={!available.length || working}>新建任务</button>
-    </div>
+  return <div className={contextID ? 'schedule-area schedule-in-conversation' : 'schedule-area'}>
+    {!contextID && <div className="schedule-bar"><h2>任务计划</h2>
+      <button type="button" className="primary" onClick={() => edit()} disabled={working}>新建任务</button>
+    </div>}
     {error && <p role="alert" className="error">{error}</p>}
-    {!available.length && <p className="muted">请先创建一个对话来接收任务结果。</p>}
     {draft && <form className="schedule-form" onSubmit={save}>
-      <h3>{editing ? '编辑任务' : '新建任务'}</h3>
+      <h3>{editing ? '编辑任务' : '新建定时任务'}</h3>
+      {!editing && <p className="muted schedule-target">{inConversation ? `执行对话 · ${inConversation.title}` : '首次运行时创建对话。'}</p>}
       {!editing && <div className="schedule-draft">
         <label>用一句话起草<input maxLength={8000} placeholder="每天早上 8 点，整理 AI 新闻" value={description} onChange={(e) => { setDescription(e.target.value); setClarification(''); }} /></label>
         <button type="button" disabled={working || !description.trim()} onClick={() => void execute(async () => {
@@ -168,10 +185,10 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, sel
           if (result.clarification) { setClarification(result.clarification); return; }
           const spec = result.schedule;
           if (!spec) return;
-          setDraft({ ...draft, name: result.name ?? draft.name, instruction: result.instruction ?? draft.instruction,
-            type: spec.type, timeZone: spec.timeZone, expression: spec.expression ?? draft.expression,
-            runAt: localInput(spec.runAt, spec.timeZone), anchorAt: localInput(spec.anchorAt ?? new Date().toISOString(), spec.timeZone),
-            minutes: (spec.intervalSeconds ?? 3600) / 60 });
+          setDraft((current) => current && taskDraft(current.model, {
+            name: result.name ?? current.name, instruction: result.instruction ?? current.instruction,
+            modelId: current.model, schedule: spec,
+          }));
           setPreview(undefined);
         })}>生成草稿</button>
         {clarification && <p role="status">{clarification}</p>}
@@ -180,7 +197,8 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, sel
       <label>任务说明<textarea required rows={3} maxLength={16384} value={draft.instruction} onChange={(e) => update('instruction', e.target.value)} /></label>
       <div className="schedule-grid">
         <label>执行周期<select value={draft.type} onChange={(e) => update('type', e.target.value as Schedule['type'])}>
-          <option value="once">一次</option><option value="cron">日历周期</option><option value="interval">固定间隔</option>
+          <option value="calendar">日历周期</option><option value="interval">固定间隔</option>
+          <option value="once">一次</option><option value="cron">Cron 表达式</option>
         </select></label>
         <label>时区<input required value={draft.timeZone} onChange={(e) => update('timeZone', e.target.value)} /></label>
         {draft.type === 'once' && <label>执行时间<input required type="datetime-local" value={draft.runAt} onChange={(e) => update('runAt', e.target.value)} /></label>}
@@ -192,10 +210,31 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, sel
         <label>模型<select required value={draft.model || preferredModel} onChange={(e) => update('model', e.target.value)}>
           {models.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
         </select></label>
-        <label>交付对话<select required value={draft.destination} onChange={(e) => update('destination', e.target.value)}>
-          {available.map(({ id, title }) => <option key={id} value={id}>{title}</option>)}
-        </select></label>
       </div>
+      {draft.type === 'calendar' && <fieldset className="schedule-calendar">
+        <legend>执行时间</legend>
+        <label className="schedule-frequency">重复周期<select value={draft.frequency} onChange={(e) => {
+          const frequency = e.target.value as Frequency;
+          setDraft({ ...draft, frequency, times: draft.times.map((slot) => ({ ...slot, day: frequency === 'weekly' ? Math.min(slot.day ?? 1, 7) : slot.day ?? 1 })) });
+          setPreview(undefined);
+        }}><option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option></select></label>
+        {draft.times.map((slot, index) => <div className="schedule-calendar-row" key={index}>
+          {draft.frequency !== 'daily' && <label>{draft.frequency === 'weekly' ? '星期' : '每月日期'}<select
+            aria-label={draft.frequency === 'weekly' ? '星期' : '每月日期'} value={slot.day} onChange={(e) =>
+            update('times', draft.times.map((item, i) => i === index ? { ...item, day: Number(e.target.value) } : item))}>
+            {draft.frequency === 'weekly' ? weekdays.map((day, i) => <option key={day} value={i + 1}>{day}</option>) :
+              Array.from({ length: 31 }, (_, i) => <option key={i} value={i + 1}>{i + 1} 日</option>)}
+          </select></label>}
+          <label>时间<input type="time" required value={slot.time} onChange={(e) =>
+            update('times', draft.times.map((item, i) => i === index ? { ...item, time: e.target.value } : item))} /></label>
+          {draft.times.length > 1 && <button type="button" aria-label={`移除第 ${index + 1} 个时间点`}
+            onClick={() => update('times', draft.times.filter((_, i) => i !== index))}>移除</button>}
+        </div>)}
+        {draft.frequency === 'monthly' && draft.times.some(({ day }) => (day ?? 0) > 28) &&
+          <small className="muted">当月没有所选日期时，跳过该时间点。</small>}
+        <button type="button" disabled={draft.times.length >= 48} onClick={() =>
+          update('times', [...draft.times, { day: draft.times.at(-1)?.day ?? 1, time: '' }])}>添加时间点</button>
+      </fieldset>}
       {preview && <ul aria-label="未来执行时间">{preview.map((time) => <li key={time}>{dateLabel(time, draft.timeZone)}</li>)}
         {!preview.length && <li>没有未来的执行时间。</li>}</ul>}
       <div className="schedule-actions">
@@ -203,17 +242,22 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, sel
           const result = await api<{ times: string[] }>(`${endpoint}/preview`, { method: 'POST', body: JSON.stringify(scheduleFrom(draft)) });
           setPreview(result.times);
         })}>预览执行时间</button>
-        <button type="button" onClick={() => setDraft(undefined)}>取消</button>
+        <button type="button" disabled={working} onClick={() => inConversation ? inConversation.close(false) : setDraft(undefined)}>取消</button>
         <button type="submit" className="primary" disabled={working}>保存任务</button>
       </div>
     </form>}
-    {loading && <p role="status">正在加载任务…</p>}
-    {!loading && !tasks.length && <p className="muted">还没有定时任务。</p>}
-    <div className="schedule-list">{tasks.map((task) => <article key={task.id} className="schedule-item">
+    {!contextID && loading && <p role="status">正在加载任务…</p>}
+    {!contextID && !loading && !tasks.length && <p className="muted">还没有定时任务。</p>}
+    {!contextID && <div className="schedule-list">{tasks.map((task) => {
+      const conversation = conversations.find(({ id }) => id === task.conversationId);
+      return <article key={task.id} className="schedule-item">
       <div className="schedule-bar"><h3>{task.name}</h3><span>{states[task.state]}</span></div>
       <p>{task.instruction}</p>
       <p className="muted">{task.state === 'active' && task.nextAt ? `下次 ${dateLabel(task.nextAt, task.schedule.timeZone)}` : '没有待执行的计划'} · {task.schedule.timeZone}</p>
+      <p className="muted">{conversation ? `${conversation.title}${conversation.archived ? '（已归档）' : ''}` :
+        task.conversationId ? '已关联对话' : '首次运行时创建对话'}</p>
       <div className="schedule-actions">
+        {task.conversationId && <button type="button" onClick={() => openConversation(task.conversationId!)}>打开对话</button>}
         {['active', 'paused'].includes(task.state) && <button type="button" disabled={working} onClick={() => edit(task)}>编辑</button>}
         {task.state === 'active' && <button type="button" disabled={working} onClick={() => command(task.id, '/pause')}>暂停</button>}
         {task.state === 'paused' && <button type="button" disabled={working} onClick={() => command(task.id, '/resume')}>恢复</button>}
@@ -229,7 +273,7 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, sel
             {(run.errorCode || run.deliveryErrorCode) && <small>{run.errorCode || run.deliveryErrorCode}</small>}
           </div>
           <div className="schedule-actions">
-            {run.turnId && <button type="button" onClick={() => openConversation(run.executionConversationId, run.assistantMessageId)}>查看执行</button>}
+            {run.executionConversationId && <button type="button" onClick={() => openConversation(run.executionConversationId!, run.assistantMessageId)}>查看执行</button>}
             {run.deliveryStatus === 'delivered' && run.destinationConversationId && <button type="button" onClick={() => openConversation(run.destinationConversationId!, run.assistantMessageId)}>查看报告</button>}
             {['queued', 'ready', 'running'].includes(run.status) && <button type="button" disabled={working} onClick={() => command(task.id, `/runs/${run.id}/cancel`)}>取消运行</button>}
             {['failed', 'skipped', 'cancelled'].includes(run.status) && <button type="button" disabled={working} onClick={() => command(task.id, `/runs/${run.id}/retry`)}>重跑</button>}
@@ -242,6 +286,6 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, sel
           setRunCursor(result.nextCursor);
         })}>加载更早的记录</button>}
       </div>}
-    </article>)}</div>
+    </article>; })}</div>}
   </div>;
 }
