@@ -263,7 +263,7 @@ func (s *Store) deliver(ctx context.Context, current job, send Send) error {
 		if err != nil {
 			return setJobState(ctx, tx, current.id, "unknown")
 		}
-		_, err = tx.Exec(ctx, `UPDATE im_jobs SET state='sent',sending_since=NULL,
+		_, err = tx.Exec(ctx, `UPDATE im_jobs SET state='sent',sending_since=NULL,delivered_at=clock_timestamp(),
 			visible_position=CASE WHEN kind='chat' THEN nextval('im_visible_position') END WHERE id=$1`, current.id)
 		return err
 	})
@@ -311,12 +311,16 @@ func (s *Store) history(ctx context.Context, tx pgx.Tx, current job) ([]string, 
 }
 
 func (s *Store) attributed(chatID string, event Event) string {
+	return fmt.Sprintf("%s %s %s", s.speaker(chatID, event), event.At.UTC().Format(time.RFC3339), event.Text)
+}
+
+func (s *Store) speaker(chatID string, event Event) string {
 	name := "用户"
 	if event.Kind == "group" {
 		key := s.digest(chatID+":sender", event.Sender)
 		name = "成员 " + hex.EncodeToString(key[:6])
 	}
-	return fmt.Sprintf("%s %s %s", name, event.At.UTC().Format(time.RFC3339), event.Text)
+	return name
 }
 
 func earlierTime(a, b time.Time) time.Time {

@@ -118,7 +118,8 @@ func (s *Store) Ingest(ctx context.Context, event Event) error {
 		return nil
 	}
 	command, arg, _ := strings.Cut(event.Text, " ")
-	control := command == "/隐私" || command == "/同意" || command == "/撤销"
+	webControl := command == "/网页授权" || command == "/网页同意" || command == "/网页撤销"
+	control := command == "/隐私" || command == "/同意" || command == "/撤销" || webControl
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		if err := s.check(ctx, tx); err != nil {
 			return err
@@ -153,7 +154,11 @@ func (s *Store) Ingest(ctx context.Context, event Event) error {
 		var response string
 		if control {
 			kind, state = "control", "ready"
-			response, err = s.control(ctx, tx, chatID, actor, event, consent, command, strings.TrimSpace(arg))
+			if webControl {
+				response, err = s.webConsent(ctx, tx, chatID, actor, event, consent, command, strings.TrimSpace(arg))
+			} else {
+				response, err = s.control(ctx, tx, chatID, actor, event, consent, command, strings.TrimSpace(arg))
+			}
 			event.Text = ""
 		} else if isMemoryCommand(command) {
 			kind, state = "memory", "ready"
@@ -219,7 +224,7 @@ func readConsent(ctx context.Context, tx pgx.Tx, chatID string, actor []byte) (c
 
 func (s *Store) control(ctx context.Context, tx pgx.Tx, chatID string, actor []byte, event Event, saved consentRecord, command, arg string) (string, error) {
 	if command == "/隐私" || (command == "/同意" && arg != s.settings.NoticeVersion) {
-		return s.settings.Notice + "\n同意请发送 /同意 " + s.settings.NoticeVersion + "。撤销请发送 /撤销。", nil
+		return s.settings.Notice + "\n同意请发送 /同意 " + s.settings.NoticeVersion + "。撤销请发送 /撤销。网页查看授权请发送 /网页授权。", nil
 	}
 	granted := command == "/同意"
 	if granted && !event.At.After(saved.at) {
@@ -230,7 +235,10 @@ func (s *Store) control(ctx context.Context, tx pgx.Tx, chatID string, actor []b
 	_, err := tx.Exec(ctx, `INSERT INTO im_consents(chat_id,sender_key,notice_version,granted,event_time)
 		VALUES ($1,$2,$3,$4,$5)
 		ON CONFLICT (chat_id,sender_key) DO UPDATE SET notice_version=EXCLUDED.notice_version,
-			granted=EXCLUDED.granted,event_time=EXCLUDED.event_time`, chatID,
+			granted=EXCLUDED.granted,event_time=EXCLUDED.event_time,
+			web_granted=EXCLUDED.granted AND im_consents.web_granted,
+			web_event_time=CASE WHEN EXCLUDED.granted THEN im_consents.web_event_time
+				ELSE GREATEST(im_consents.web_event_time,EXCLUDED.event_time) END`, chatID,
 		actor, s.settings.NoticeVersion, granted, maxTime(event.At, saved.at))
 	if err != nil {
 		return "", err
