@@ -34,7 +34,7 @@ func insertTaskRun(ctx context.Context, tx pgx.Tx, task scheduledTask, trigger s
 	if err != nil || status != "queued" {
 		return id, err
 	}
-	return id, enqueueWork(ctx, tx, scheduledRunTopic, id)
+	return id, messaging.Enqueue(ctx, tx, scheduledRunTopic, id)
 }
 
 func scanDueTask(ctx context.Context, db *pgxpool.Pool) error {
@@ -370,7 +370,7 @@ func finishScheduledTurn(ctx context.Context, tx pgx.Tx, t *turn, failure *apiEr
 	if _, err := tx.Exec(ctx, "INSERT INTO task_run_deliveries(run_id,destination_id,status) VALUES($1,$2,'pending') ON CONFLICT DO NOTHING", runID, *destination); err != nil {
 		return err
 	}
-	return enqueueWork(ctx, tx, scheduledDeliveryTopic, runID)
+	return messaging.Enqueue(ctx, tx, scheduledDeliveryTopic, runID)
 }
 
 func (s *Service) MaintainScheduledTasks(ctx context.Context) {
