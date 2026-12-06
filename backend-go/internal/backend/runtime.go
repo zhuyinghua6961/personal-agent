@@ -94,9 +94,10 @@ type chatInput struct {
 	contextInput
 	Preferences       *chatPreferences `json:"preferences,omitempty"`
 	Messages          []message        `json:"messages"`
-	SkillInstructions string           `json:"skillInstructions,omitempty"`
-	ThinkingMode      string           `json:"thinkingMode,omitempty"`
-	ThinkingEffort    string           `json:"thinkingEffort,omitempty"`
+	createSkill       bool
+	SkillInstructions string `json:"skillInstructions,omitempty"`
+	ThinkingMode      string `json:"thinkingMode,omitempty"`
+	ThinkingEffort    string `json:"thinkingEffort,omitempty"`
 }
 
 func (c *runtimeClient) call(ctx context.Context, path, id string, body any) (*http.Response, error) {

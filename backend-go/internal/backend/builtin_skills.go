@@ -43,10 +43,6 @@ func knownSkill(id string) bool {
 	return ok
 }
 
-func (s *Service) builtinSkills(r *request) error {
-	return r.json(200, object{"skills": skills.List()})
-}
-
 func validSkillSelection(selection *skillSelection, request intentQuestion) bool {
 	if !slices.ContainsFunc(request.Skills, func(item skillCandidate) bool { return item.ID == selection.ID }) {
 		return false
@@ -70,6 +66,16 @@ func (e turnExecution) skillCandidates(ctx context.Context) ([]skillCandidate, e
 	}
 	out := make([]skillCandidate, 0, len(catalog))
 	for _, item := range catalog {
+		if (item.ID == skills.CreatorID || !knownSkill(item.ID)) && item.ID != e.turn.requestedSkill {
+			continue
+		}
+		err := checkAvailableSkill(ctx, e.db, e.turn.accountID, item.ID)
+		if err == skillNotInstalled || err == skillDisabledError {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
 		out = append(out, skillCandidate{item.ID, item.Description})
 	}
 	return out, nil
@@ -78,14 +84,6 @@ func (e turnExecution) skillCandidates(ctx context.Context) ([]skillCandidate, e
 type pinnedSkill struct {
 	skills.Definition
 	Instructions string `json:"instructions"`
-}
-
-func snapshotSkillCatalog() []pinnedSkill {
-	var result []pinnedSkill
-	for _, definition := range skills.List() {
-		result = append(result, pinnedSkill{definition, definition.Prompt})
-	}
-	return result
 }
 
 func (e turnExecution) skillCatalog(ctx context.Context) ([]pinnedSkill, error) {
@@ -98,7 +96,8 @@ func (h *turnHarness) selectedSkill(ctx context.Context, proposed *skillSelectio
 	id, activation := h.turn.requestedSkill, "explicit"
 	if h.turn.retryOf != nil {
 		var original *string
-		err := h.db.QueryRow(ctx, "SELECT skill->>'id' FROM conversation_turns WHERE id=$1 AND conversation_id=$2", *h.turn.retryOf, h.turn.conversationID).Scan(&original)
+		err := h.db.QueryRow(ctx, `SELECT COALESCE(skill->>'id',NULLIF(requested_skill_id,''),named_skill_id)
+			FROM conversation_turns WHERE id=$1 AND conversation_id=$2`, *h.turn.retryOf, h.turn.conversationID).Scan(&original)
 		if err != nil {
 			return pinnedSkill{}, skillSelection{}, "", err
 		}
@@ -112,6 +111,12 @@ func (h *turnHarness) selectedSkill(ctx context.Context, proposed *skillSelectio
 	if id == "" {
 		return pinnedSkill{}, skillSelection{}, "", nil
 	}
+	if err := checkAvailableSkill(ctx, h.db, h.turn.accountID, id); err != nil {
+		if activation == "automatic" && (err == skillNotInstalled || err == skillDisabledError) {
+			return pinnedSkill{}, skillSelection{}, "", nil
+		}
+		return pinnedSkill{}, skillSelection{}, "", err
+	}
 	catalog, err := h.skillCatalog(ctx)
 	for _, item := range catalog {
 		if item.ID == id {
@@ -121,7 +126,7 @@ func (h *turnHarness) selectedSkill(ctx context.Context, proposed *skillSelectio
 			return item, skillSelection{ID: id}, activation, nil
 		}
 	}
-	if err == nil && h.turn.requestedSkill != "" {
+	if err == nil && activation != "automatic" {
 		err = skillUnavailable
 	}
 	return pinnedSkill{}, skillSelection{}, "", err
@@ -189,6 +194,9 @@ func (h *turnHarness) saveSkill(ctx context.Context, metadata object, attachment
 		if current != revision || invalid {
 			return empty, skillEvidenceChanged
 		}
+		if err := checkAvailableSkill(ctx, tx, h.turn.accountID, textValue(metadata["id"])); err != nil {
+			return empty, err
+		}
 		_, err = tx.Exec(ctx, `UPDATE conversation_turns SET skill=$2,skill_evidence_revision=$3,
 			skill_attachment_ids=COALESCE($4::text[]::uuid[],'{}') WHERE id=$1`, h.turn.TurnID, metadata, revision, attachmentIDs)
 		if err != nil {
@@ -225,10 +233,17 @@ func authorizeSkillDispatch(ctx context.Context, db *pgxpool.Pool, t *turn) erro
 			return struct{}{}, err
 		}
 		ok, err := lockGenerating(ctx, tx, t)
-		if err == nil && !ok {
-			err = generationInterrupted
+		if err != nil {
+			return struct{}{}, err
 		}
-		return struct{}{}, err
+		if !ok {
+			return struct{}{}, generationInterrupted
+		}
+		var id string
+		if err := tx.QueryRow(ctx, "SELECT COALESCE(skill->>'id','') FROM conversation_turns WHERE id=$1", t.TurnID).Scan(&id); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, checkAvailableSkill(ctx, tx, t.accountID, id)
 	})
 	if errors.Is(err, contextEvidenceChanged) {
 		return skillEvidenceChanged
@@ -249,6 +264,7 @@ func finishSkill(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError, pay
 		return err
 	}
 	var metadata struct {
+		ID           string
 		Status       string
 		CitationURLs []string
 	}
@@ -264,7 +280,7 @@ func finishSkill(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError, pay
 	case status == "running":
 		status = "completed"
 	}
-	if failure == nil && status != "needs_input" {
+	if failure == nil && status != "needs_input" && metadata.ID != skills.CreatorID && knownSkill(metadata.ID) {
 		var answer string
 		if err := tx.QueryRow(ctx, "SELECT content FROM conversation_messages WHERE id=$1", t.AssistantID).Scan(&answer); err != nil {
 			return err
@@ -280,7 +296,16 @@ func finishSkill(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError, pay
 			payload["content"] = verified
 		}
 	}
-	err = tx.QueryRow(ctx, `UPDATE conversation_turns SET skill=jsonb_set(skill,'{status}',to_jsonb($2::text)) WHERE id=$1 RETURNING skill`, t.TurnID, status).Scan(&value)
+	var draft *skillDraft
+	if failure == nil && metadata.ID == skills.CreatorID {
+		draft = t.skillDraft
+		if draft == nil {
+			status = "needs_input"
+		}
+	}
+	err = tx.QueryRow(ctx, `UPDATE conversation_turns
+		SET skill=skill || jsonb_strip_nulls(jsonb_build_object('status',$2::text,'draft',$3::jsonb))
+		WHERE id=$1 RETURNING skill`, t.TurnID, status, draft).Scan(&value)
 	payload["skill"] = value
 	return err
 }

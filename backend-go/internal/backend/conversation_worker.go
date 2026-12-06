@@ -41,7 +41,7 @@ func selectTurn(ctx context.Context, tx pgx.Tx, filter string, args ...any) (*tu
 	var t turn
 	var promptVersion *string
 	err := tx.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.conversation_id,c.account_id,
-		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.queued_at,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences,cardinality(t.attachment_ids)>0,t.time_zone,t.dispatch_kind,t.requested_skill_id FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
+		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.queued_at,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences,cardinality(t.attachment_ids)>0,t.time_zone,t.dispatch_kind,COALESCE(NULLIF(t.requested_skill_id,''),t.named_skill_id,'') FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
 		`+filter, args...).
 		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.queuedAt, &t.thinkingMode, &t.thinkingEffort, &t.retryOf, &t.preferences, &t.hasAttachments, &t.timeZone, &t.dispatchKind, &t.requestedSkill)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -335,8 +335,9 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 		<-watcherDone
 	}()
 	type result struct {
-		text string
-		err  error
+		text  string
+		draft *skillDraft
+		err   error
 	}
 	stream := make(chan result)
 	ended := make(chan struct{})
@@ -364,7 +365,15 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 				err = markSubmitted(ctx, db, t, input)
 			}
 			if err == nil {
+				var draftReply strings.Builder
 				err = readTurnStream(body, func(text string) error {
+					if input.createSkill {
+						if draftReply.Len()+len(text) > 32768 {
+							return skillDraftInvalid
+						}
+						draftReply.WriteString(text)
+						return nil
+					}
 					if text == "" {
 						return nil
 					}
@@ -383,6 +392,18 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 				}, func(frame object) error {
 					return saveProviderUsage(ctx, db, t, frame)
 				})
+				if err == nil && input.createSkill {
+					var draft *skillDraft
+					var reply string
+					draft, reply, err = parseSkillDraft(draftReply.String())
+					if err == nil {
+						select {
+						case stream <- result{text: reply, draft: draft}:
+						case <-ctx.Done():
+							err = ctx.Err()
+						}
+					}
+				}
 			}
 		}
 		if err != nil {
@@ -435,6 +456,9 @@ generating:
 					failure = upstreamError
 				}
 				break generating
+			}
+			if next.draft != nil {
+				t.skillDraft = next.draft
 			}
 			pending.WriteString(next.text)
 			if textLength(pending.String()) >= 2048 {

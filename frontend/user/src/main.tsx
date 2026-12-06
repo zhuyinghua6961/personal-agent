@@ -1,13 +1,14 @@
 import type { Skill } from './conversations';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Archive, CalendarClock, Check, CircleAlert, Megaphone, PanelLeft, PanelRight, Plus, RefreshCw, X } from 'lucide-react';
+import { Archive, CalendarClock, Check, CircleAlert, Megaphone, PanelLeft, PanelRight, Plus, RefreshCw, Store, X } from 'lucide-react';
 import { ApiError, requireOk, useConversations, type Api, type Request } from './conversations';
 import { createAnnouncementsClient, type Announcement } from './features/announcements/index.mts';
 import { Login } from './Login';
 import { Brand } from './Brand';
 import { ConversationMessages } from './ConversationMessages';
 import { ScheduledTasks } from './ScheduledTasks';
+import { SkillMarket } from './SkillMarket';
 import { Composer } from './Composer';
 import { ContextUsage, type ModelContext } from './ContextUsage';
 import { trackSessionActivity } from '../../session-activity';
@@ -154,8 +155,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const pendingSubmission = useRef<{ body: string; key: string } | null>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const [failure, setFailure] = useState('');
-  const [showAnnouncements, setShowAnnouncements] = useState(false);
-  const [showTasks, setShowTasks] = useState(false);
+  const [workspacePage, setWorkspacePage] = useState<'chat' | 'announcements' | 'tasks' | 'skills'>('chat');
+  const showChat = workspacePage === 'chat';
   const [creatingTask, setCreatingTask] = useState(false);
   const [scheduleNotice, setScheduleNotice] = useState('');
   const scheduleTrigger = useRef<HTMLButtonElement>(null);
@@ -169,7 +170,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const historyClose = useRef<HTMLButtonElement>(null);
   const detailsToggle = useRef<HTMLButtonElement>(null);
   const accountToggle = useRef<HTMLButtonElement>(null);
-  const modalDrawer = narrow && (historyOpen || (detailsOpen && !showAnnouncements && !showTasks));
+  const modalDrawer = narrow && (historyOpen || (detailsOpen && showChat));
   const highlightTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const locateFrame = useRef(0);
   const messageList = useRef<HTMLDivElement>(null);
@@ -191,10 +192,10 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   }, []);
   useEffect(() => {
     if (narrow && historyOpen) historyClose.current?.focus();
-    if (narrow && detailsOpen && !showAnnouncements) {
+    if (narrow && detailsOpen && showChat) {
       document.querySelector<HTMLButtonElement>('#conversation-sidebar [aria-selected="true"]')?.focus();
     }
-  }, [narrow, historyOpen, detailsOpen, showAnnouncements]);
+  }, [narrow, historyOpen, detailsOpen, showChat]);
   useEffect(() => () => {
     clearTimeout(highlightTimer.current);
     cancelAnimationFrame(locateFrame.current);
@@ -202,7 +203,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   useLayoutEffect(() => {
     const region = messageList.current;
     if (region && following.current) region.scrollTop = region.scrollHeight;
-  }, [detail?.messages, showAnnouncements, showPassword]);
+  }, [detail?.messages, showChat, showPassword]);
 
   function openConversation(id: string, messageId?: string) {
     if (inFlight.current) return;
@@ -222,8 +223,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     select(id);
     setJumpTarget(messageId ?? '');
     setHighlighted('');
-    setShowAnnouncements(false);
-    setShowTasks(false);
+    setWorkspacePage('chat');
     setCreatingTask(false);
     setScheduleNotice('');
     if (narrow) setHistoryOpen(false);
@@ -273,13 +273,20 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       setThinkingEffort('');
     }
   }
+  const refreshSkills = useCallback(async (signal?: AbortSignal) => {
+    const { skills } = await api<{ skills: Skill[] }>('/v1/skills', { signal });
+    if (!signal?.aborted) setSkills(skills);
+  }, [api]);
   useEffect(() => {
     void refreshModels().catch((error) => setFailure(errorText(error)));
-    const controller = new AbortController();
-    void api<{ skills: Skill[] }>('/v1/skills', { signal: controller.signal })
-      .then(({ skills }) => { if (!controller.signal.aborted) setSkills(skills); }).catch(() => undefined);
-    return () => controller.abort();
   }, [api]);
+  useEffect(() => {
+    const controller = new AbortController();
+    const refresh = () => void refreshSkills(controller.signal).catch(() => undefined);
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => { controller.abort(); window.removeEventListener('focus', refresh); };
+  }, [refreshSkills]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -328,7 +335,10 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       }
     } catch (error) {
       setFailure(error instanceof ApiError ? error.message : '发送未获确认，请重试。');
-      if (error instanceof ApiError && error.code === 'MODEL_NOT_FOUND') await refreshModels().catch(() => undefined);
+      if (error instanceof ApiError) {
+        if (error.code === 'MODEL_NOT_FOUND') await refreshModels().catch(() => undefined);
+        if (['SKILL_NOT_INSTALLED', 'SKILL_DISABLED'].includes(error.code)) await refreshSkills().catch(() => undefined);
+      }
     } finally {
       inFlight.current = false;
       setSending(false);
@@ -342,7 +352,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     }} finished={(message) => void passwordChanged(message)} />
   </AccountLayout>;
 
-  const sidebarVisible = detailsOpen && !showAnnouncements && !showTasks;
+  const sidebarVisible = detailsOpen && showChat;
   return <div className="workspace" data-history-open={historyOpen} data-details-open={sidebarVisible}
     style={{ '--left-width': widths.left + 'px', '--right-width': widths.right + 'px' } as CSSProperties}>
     <a className="skip-link" href="#workspace-main" hidden={modalDrawer}>跳到工作区</a>
@@ -350,19 +360,19 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       <button ref={historyToggle} className="icon-button history-toggle" type="button" aria-label="会话列表"
         aria-controls="conversation-history" aria-expanded={historyOpen}
         onClick={() => { setHistoryOpen(!historyOpen); if (narrow) setDetailsOpen(false); }}><PanelLeft size={18} /></button>
-      <h1 title={showAnnouncements ? undefined : detail?.conversation.title}>
-        {showTasks ? '定时任务' : showAnnouncements ? '站内公告' : detail?.conversation.title ?? (selected ? '云端对话' : '新对话')}
+      <h1 title={showChat ? detail?.conversation.title : undefined}>
+        {workspacePage === 'skills' ? '技能市场' : workspacePage === 'tasks' ? '定时任务' : workspacePage === 'announcements' ? '站内公告' : detail?.conversation.title ?? (selected ? '云端对话' : '新对话')}
       </h1>
       <div className="tools">
-        {!showAnnouncements && !showTasks && detail?.conversation.archived && <span className="archived-status" role="status">
+        {showChat && detail?.conversation.archived && <span className="archived-status" role="status">
           <Archive size={14} /> 已归档
         </span>}
-        {!showAnnouncements && !showTasks && <span className="sync-status connection-dot" role="status" data-connected={connection === '实时同步'}>{connection}</span>}
-        <button className="icon-button" aria-label="公告" title="公告" aria-pressed={showAnnouncements}
-          onClick={() => { if (narrow) setHistoryOpen(false); setShowTasks(false); setShowAnnouncements((value) => !value); }}>
+        {showChat && <span className="sync-status connection-dot" role="status" data-connected={connection === '实时同步'}>{connection}</span>}
+        <button className="icon-button" aria-label="公告" title="公告" aria-pressed={workspacePage === 'announcements'}
+          onClick={() => { if (narrow) setHistoryOpen(false); setWorkspacePage((value) => value === 'announcements' ? 'chat' : 'announcements'); }}>
           <Megaphone size={17} />
         </button>
-        {!showAnnouncements && !showTasks && <button ref={detailsToggle} className="icon-button" type="button" aria-label="对话侧栏" title="对话侧栏"
+        {showChat && <button ref={detailsToggle} className="icon-button" type="button" aria-label="对话侧栏" title="对话侧栏"
           aria-controls="conversation-sidebar" aria-expanded={sidebarVisible}
           onClick={() => { setDetailsOpen(!detailsOpen); if (narrow) setHistoryOpen(false); }}><PanelRight size={18} /></button>}
       </div>
@@ -378,15 +388,21 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
         <button ref={historyClose} className="icon-button" type="button" aria-label="收起会话列表" onClick={closeHistory}><X size={18} /></button>
       </div>
       <div className="history-start">
-        {scheduledTasksEnabled && <button type="button" className="history-schedules" aria-current={showTasks ? 'page' : undefined}
+        {scheduledTasksEnabled && <button type="button" className="history-schedules" aria-current={workspacePage === 'tasks' ? 'page' : undefined}
           onClick={() => {
-            setShowAnnouncements(false);
             setCreatingTask(false);
             if (narrow) setDetailsOpen(false);
-            setShowTasks(true);
+            setWorkspacePage('tasks');
             if (narrow) setHistoryOpen(false);
             requestAnimationFrame(() => document.getElementById('workspace-main')?.focus());
           }}><CalendarClock size={17} aria-hidden="true" /> 定时任务</button>}
+        <button type="button" className="history-schedules" aria-current={workspacePage === 'skills' ? 'page' : undefined}
+          onClick={() => {
+            setCreatingTask(false);
+            setWorkspacePage('skills');
+            if (narrow) { setHistoryOpen(false); setDetailsOpen(false); }
+            requestAnimationFrame(() => document.getElementById('workspace-main')?.focus());
+          }}><Store size={17} aria-hidden="true" /> 技能市场</button>
         <button className="new-chat primary" disabled={sending} onClick={() => { setFailure(''); openConversation(''); }}><Plus size={17} /> 新建对话</button>
       </div>
       <ConversationHistory list={list} selected={selected} disabled={sending} api={api}
@@ -397,9 +413,9 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     {!narrow && sidebarVisible && <SidebarResize side="right" width={widths.right} maximum={widths.limit('right')} change={(width) => widths.set('right', width)} />}
     <main id="workspace-main" tabIndex={-1} className="main" inert={modalDrawer}>
       {(failure || error) && <p role="alert" className="error workspace-error"><CircleAlert size={17} /> {failure || error}</p>}
-      {showTasks ? <ScheduledTasks api={api} conversations={list} models={models} preferredModel={modelId} openConversation={openConversation} /> : showAnnouncements ? <div className="announcement-area"><Announcements client={announcements} /></div> : <>
+      {workspacePage === 'skills' ? <SkillMarket api={api} onChange={refreshSkills} /> : workspacePage === 'tasks' ? <ScheduledTasks api={api} conversations={list} models={models} preferredModel={modelId} openConversation={openConversation} /> : workspacePage === 'announcements' ? <div className="announcement-area"><Announcements client={announcements} /></div> : <>
         {detail || !selected ? <>
-          <ConversationMessages api={api} selected={selected} messages={detail?.messages} highlighted={highlighted}
+          <ConversationMessages api={api} onSkillSaved={refreshSkills} selected={selected} messages={detail?.messages} highlighted={highlighted}
             canRetry={!!currentModel && !generating && !sending} retryTurn={retryTurn}
             scrollRegion={messageList} following={following} />
           {scheduleNotice && <p role="status" className="schedule-notice">{scheduleNotice}</p>}

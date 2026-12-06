@@ -1,8 +1,9 @@
-import { useLayoutEffect, useRef, type FormEventHandler, type ReactNode, type RefObject } from 'react';
-import { Mic, Paperclip, Plus, Send, Square, X } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type FormEventHandler, type ReactNode, type RefObject } from 'react';
+import { Mic, Paperclip, Plus, Send, Sparkles, Square, X } from 'lucide-react';
 import type { Api, Skill } from './conversations';
 import { useSpeechInput } from './useSpeechInput';
 import type { useDraftAttachments } from './useDraftAttachments';
+import './skills.css';
 
 export function Composer({ composer, prompt, onPromptChange, sending, canSend, onSubmit, drafts, api, onTranscript, usage, skills, skillId, onSkillChange, onStop, stopping, children }: {
   composer: RefObject<HTMLTextAreaElement | null>;
@@ -22,7 +23,14 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
   stopping: boolean;
   children: ReactNode;
 }) {
-  const skillSelect = useRef<HTMLSelectElement>(null);
+  const [popup, setPopup] = useState<'add' | 'skills' | 'slash'>();
+  const [query, setQuery] = useState('');
+  const [slash, setSlash] = useState<{ start: number; end: number }>();
+  const [activeIndex, setActiveIndex] = useState(0);
+  const form = useRef<HTMLFormElement>(null);
+  const add = useRef<HTMLButtonElement>(null);
+  const addChoices = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
   const activeSkill = skills.find(({ id }) => id === skillId);
   const picker = useRef<HTMLInputElement>(null);
   const mic = useRef<HTMLButtonElement>(null);
@@ -55,21 +63,117 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
     }
   }, [composer, phase]);
 
+  const skillPopup = popup === 'slash' || popup === 'skills';
+  const matches = skills.filter(({ name, id, description }) =>
+    [name, id, description].some((text) => text.toLowerCase().includes(query.trim().toLowerCase())));
+  const index = Math.min(activeIndex, matches.length - 1);
+  const activeOption = index >= 0 ? `composer-skill-${index}` : undefined;
+
+  function openPopup(mode: typeof popup, value = '') {
+    setQuery(value);
+    setActiveIndex(0);
+    setPopup(mode);
+  }
+
+  useEffect(() => {
+    if (!popup) return;
+    const closeOutside = (event: PointerEvent) => {
+      if (!form.current?.contains(event.target as Node)) setPopup(undefined);
+    };
+    document.addEventListener('pointerdown', closeOutside);
+    return () => document.removeEventListener('pointerdown', closeOutside);
+  }, [popup]);
+
+  useLayoutEffect(() => {
+    if (popup === 'add') addChoices.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+    if (popup === 'skills') search.current?.focus();
+  }, [popup]);
+
+  useLayoutEffect(() => {
+    if (skillPopup && activeOption) document.getElementById(activeOption)?.scrollIntoView({ block: 'nearest' });
+  }, [skillPopup, activeOption]);
+
+  function chooseSkill(skill: Skill) {
+    onSkillChange(skill.id);
+    if (popup === 'slash' && slash) {
+      onPromptChange(prompt.slice(0, slash.start) + prompt.slice(slash.end));
+      requestAnimationFrame(() => composer.current?.setSelectionRange(slash.start, slash.start));
+    }
+    setPopup(undefined);
+    composer.current?.focus({ preventScroll: true });
+  }
+
+  function navigateSkills(event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) {
+    if (!skillPopup || event.nativeEvent.isComposing || event.keyCode === 229) return false;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (matches.length) setActiveIndex((index + (event.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length);
+      return true;
+    }
+    if (event.key === 'Enter' && !event.shiftKey && matches[index]) {
+      event.preventDefault();
+      chooseSkill(matches[index]);
+      return true;
+    }
+    return false;
+  }
+
   return (
     <div className="composer-area">
-      <form className="composer" onSubmit={(event) => {
+      <form ref={form} className="composer" onSubmit={(event) => {
         if (busy) event.preventDefault();
-        else onSubmit(event);
+        else { setPopup(undefined); onSubmit(event); }
+      }} onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node)) setPopup(undefined);
       }} onKeyDown={(event) => {
-        if (busy && event.key === 'Escape' && !event.nativeEvent.isComposing) {
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (popup) {
+          event.preventDefault();
+          (popup === 'slash' ? composer : add).current?.focus();
+          setPopup(undefined);
+        } else if (busy) {
           event.preventDefault();
           voice.cancel();
         }
       }}>
+        {popup === 'add' && !sending && <div ref={addChoices} id="composer-add-options" className="composer-popover composer-add-options" role="group" aria-label="添加内容">
+          <button type="button" disabled={drafts.files.length >= 8} onClick={() => {
+            add.current?.focus();
+            setPopup(undefined);
+            picker.current?.click();
+          }}><Paperclip size={17} aria-hidden="true" /> 添加文件</button>
+          <button type="button" onClick={() => openPopup('skills')}><Sparkles size={17} aria-hidden="true" /> 添加技能</button>
+        </div>}
+        {skillPopup && !sending && <div className="composer-popover composer-skill-picker">
+          {popup === 'skills' && <input ref={search} type="search" role="combobox" aria-label="搜索技能" aria-expanded="true"
+            aria-controls="composer-skill-options" aria-activedescendant={activeOption} aria-autocomplete="list"
+            placeholder="搜索技能" value={query} onChange={(event) => openPopup('skills', event.target.value)}
+            onKeyDown={(event) => { if (!navigateSkills(event) && event.key === 'Enter' && !event.nativeEvent.isComposing) event.preventDefault(); }} />}
+          <div id="composer-skill-options" className="composer-skill-options" role="listbox" aria-label="可用技能">
+            {matches.map((skill, position) => <button key={skill.id} id={`composer-skill-${position}`} type="button"
+              role="option" tabIndex={-1} aria-selected={position === index} onPointerDown={(event) => {
+                if (event.pointerType === 'mouse') event.preventDefault();
+              }} onClick={() => chooseSkill(skill)}>
+              <Sparkles size={17} aria-hidden="true" /><span><strong>{skill.name}</strong><small>{skill.description}</small></span>
+            </button>)}
+          </div>
+          {!matches.length && <p role="status">{query ? '没有匹配的技能' : '暂无可用技能，请到技能市场安装或启用。'}</p>}
+        </div>}
         <div className="input-label">
           <label className="visually-hidden" htmlFor="conversation-message">消息</label>
           <textarea ref={composer} id="conversation-message" name="message" autoComplete="off" rows={2} placeholder="输入消息…" value={prompt} readOnly={sending}
-            onChange={(event) => onPromptChange(event.target.value)}
+            aria-controls={popup === 'slash' ? 'composer-skill-options' : undefined}
+            aria-activedescendant={popup === 'slash' ? activeOption : undefined}
+            onChange={(event) => {
+              const { value, selectionStart } = event.target;
+              onPromptChange(value);
+              const match = /(?:^|\s)\/([^\s/]*)$/u.exec(value.slice(0, selectionStart));
+              if (match) {
+                setSlash({ start: selectionStart - match[1].length - 1, end: selectionStart });
+                openPopup('slash', match[1]);
+              } else if (popup === 'slash') setPopup(undefined);
+            }}
+            onClick={() => { if (popup === 'slash') setPopup(undefined); }}
             onPaste={(event) => {
               const images = [...event.clipboardData.files].filter(({ type }) => /^image\/(png|jpeg|webp|gif)$/.test(type));
               if (!sending && drafts.files.length < 8 && images.length) {
@@ -78,6 +182,7 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
               }
             }}
             onKeyDown={(event) => {
+              if (popup === 'slash' && navigateSkills(event)) return;
               if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
               event.preventDefault();
               event.currentTarget.form?.requestSubmit();
@@ -94,9 +199,10 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
           </li>)}
         </ul>}
         {activeSkill && <div className="composer-skill-selection">
+          <span className="skill-pill"><Sparkles size={14} aria-hidden="true" />{activeSkill.name}</span>
           <span>{activeSkill.inputHint}</span>
           <button type="button" className="icon-button" disabled={sending} aria-label={'移除技能 ' + activeSkill.name}
-            onClick={() => { onSkillChange(''); skillSelect.current?.focus(); }}><X size={15} aria-hidden="true" /></button>
+            onClick={() => { onSkillChange(''); composer.current?.focus(); }}><X size={15} aria-hidden="true" /></button>
         </div>}
         <div className="composer-voice" data-phase={phase} data-error={!!error} data-visible={!!status}>
           <span className="composer-voice-status" role="status">{!error && status}</span>
@@ -114,13 +220,10 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
             if (event.target.files?.length) drafts.add(event.target.files);
             event.target.value = '';
           }} />
-          <button type="button" className="icon-button add-attachment" disabled={sending || drafts.files.length >= 8}
-            aria-label="添加附件" title="添加附件" onClick={() => picker.current?.click()}><Plus size={18} aria-hidden="true" /></button>
-          {skills.length > 0 && <select ref={skillSelect} className="composer-skill-select" aria-label="本轮技能"
-            value={skillId} disabled={sending} onChange={(event) => onSkillChange(event.target.value)}>
-            <option value="">技能 · 自动</option>
-            {skills.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-          </select>}
+          <button ref={add} type="button" className="icon-button add-attachment" disabled={sending}
+            aria-label="添加内容" title="添加内容" aria-expanded={popup === 'add' || popup === 'skills'}
+            aria-controls={popup === 'add' ? 'composer-add-options' : popup === 'skills' ? 'composer-skill-options' : undefined}
+            onClick={() => openPopup(popup === 'add' || popup === 'skills' ? undefined : 'add')}><Plus size={18} aria-hidden="true" /></button>
           {children}
           <div className="composer-submit-actions">
             <button ref={mic} type="button" className="icon-button composer-mic" aria-label="语音输入"
