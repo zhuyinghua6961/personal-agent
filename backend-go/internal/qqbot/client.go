@@ -18,15 +18,15 @@ import (
 type Client struct {
 	appID, secret    string
 	tokenURL, apiURL string
-	http, tokenHTTP  *http.Client
+	http             *http.Client
 	mu               sync.Mutex
 	token            string
 	expiry           time.Time
 }
 
-var tokenTransport = func() *http.Transport {
+var qqHTTPTransport = func() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	// The QQ token endpoint can fail with bad record MAC on TLS 1.3.
+	// QQ's token and message endpoints can fail to respond over TLS 1.3.
 	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12}
 	return transport
 }()
@@ -35,17 +35,16 @@ func New(appID, secret string) (*Client, error) {
 	if appID == "" || secret == "" {
 		return nil, errors.New("QQ AppID and AppSecret are required")
 	}
-	client := http.Client{
-		Timeout: 9 * time.Second,
+	client := &http.Client{
+		Timeout:   9 * time.Second,
+		Transport: qqHTTPTransport,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
-	tokenHTTP := client
-	tokenHTTP.Transport = tokenTransport
 	return &Client{appID: appID, secret: secret,
 		tokenURL: "https://bots.qq.com/app/getAppAccessToken", apiURL: "https://api.sgroup.qq.com",
-		http: &client, tokenHTTP: &tokenHTTP}, nil
+		http: client}, nil
 }
 
 func (c *Client) accessToken(ctx context.Context) (string, error) {
@@ -94,11 +93,7 @@ func (c *Client) request(ctx context.Context, method, address, token string, bod
 	if token != "" {
 		req.Header.Set("Authorization", "QQBot "+token)
 	}
-	client := c.http
-	if address == c.tokenURL {
-		client = c.tokenHTTP
-	}
-	response, err := client.Do(req)
+	response, err := c.http.Do(req)
 	if err != nil {
 		return err
 	}
