@@ -7,6 +7,7 @@ import { safeExternalLink } from './links';
 const styles = {
   retry: ['重试', '正在重试…', Clock3],
   queue: ['排队', '排队中…', Clock3],
+  skill: ['运行技能', '正在运行技能…', ListTree],
   harness: ['准备资料', '正在准备资料…', ListTree],
   intent: ['识别请求', '正在识别请求…', ListTree],
   vision: ['图片理解', '正在理解图片…', FileScan],
@@ -54,7 +55,7 @@ const toolLabels: Record<string, string> = {
 function Step({ step, now, openSource }: { step: TurnStep; now: number; openSource: (source: WebSource, trigger: HTMLButtonElement) => void }) {
   const [defaultLabel, , Icon] = stepStyle(step);
   const { status, activity, errorCode } = step;
-  const label = toolLabels[activity?.tool ?? ''] ?? defaultLabel;
+  const label = toolLabels[activity?.tool ?? ''] ?? activity?.skillStage ?? defaultLabel;
   const state = errorCode === 'TURN_CANCELLED' ? '已取消' : status === 'running' ? '进行中' : status === 'completed' ? '已完成' : '失败';
   const elapsed = step.durationMs ?? (status === 'running' ? Math.max(0, now - Date.parse(step.startedAt)) : undefined);
   const count = step.kind === 'web_search' && activity?.returnedCount != null ? '返回 ' + number.format(activity.returnedCount) + ' 条'
@@ -91,7 +92,7 @@ function Step({ step, now, openSource }: { step: TurnStep; now: number; openSour
 }
 
 export function TurnProcess({ message, openSource }: { message: Message; openSource: (source: WebSource, trigger: HTMLButtonElement) => void }) {
-  const { status, steps = [], error, web } = message;
+  const { status, steps = [], error, web, skill } = message;
   const active = status === 'queued' || status === 'generating';
   const [now, tick] = useState(Date.now);
   useEffect(() => {
@@ -101,7 +102,8 @@ export function TurnProcess({ message, openSource }: { message: Message; openSou
     return () => clearInterval(timer);
   }, [active]);
   const running = [...steps].reverse().find((step) => step.status === 'running');
-  const state = status === 'queued' ? '排队中…' : status === 'completed' ? '已完成'
+  const completedState = skill?.status === 'needs_input' ? '待补充资料' : skill?.status === 'partial' ? '部分完成' : '已完成';
+  const state = status === 'queued' ? '排队中…' : status === 'completed' ? completedState
     : error?.code === 'TURN_CANCELLED' ? '已取消' : status === 'failed' ? '生成失败'
     : message.content ? '正在回答' : running ? stepStyle(running)[1] : '准备回答…';
   const start = Date.parse(steps[0]?.startedAt ?? message.queuedAt ?? '');
@@ -111,11 +113,13 @@ export function TurnProcess({ message, openSource }: { message: Message; openSou
 
   return <details className="turn-process" data-state={status}>
     <summary>
-      <ListTree size={16} aria-hidden="true" /><span>执行过程</span>
+      <ListTree size={16} aria-hidden="true" /><span>{skill?.name ?? '执行过程'}</span>
       <span className="turn-overview message-status" data-status={status} role="status" aria-live="polite">{state}</span>
       {elapsed && <span className="turn-time">{elapsed}</span>}
       <ChevronDown className="disclosure-chevron" size={15} aria-hidden="true" />
     </summary>
+    {skill?.status === 'partial' && <p className="turn-empty">已完成可用资料的分析，部分范围待补充。</p>}
+    {skill?.coverage?.segmentsPlanned ? <p className="turn-empty">已读取 {skill.coverage.segmentsRead ?? 0} / {skill.coverage.segmentsPlanned} 个资料片段</p> : null}
     {message.contextBudget?.submitted && !active && <p className="turn-empty turn-cache-usage">本轮缓存命中 {cacheUsageLabel(message.contextBudget)}</p>}
     {steps.length ? <ol className="turn-timeline" role="list">{steps.map((step) => <Step key={step.id} step={step} now={now} openSource={openSource} />)}</ol> :
       <p className="turn-empty">{active ? '开始处理后将在这里显示步骤。' : '暂无执行记录'}</p>}

@@ -25,7 +25,7 @@ server {
     listen 3001;
     client_max_body_size 0;
     location = /internal/v1/model-config/capabilities { return 204; }
-    location ~ ^/internal/v1/llm/(stream|summary|context|vision|intent)$ { return 204; }
+    location ~ ^/internal/v1/llm/(stream|summary|skill-analysis|context|vision|intent)$ { return 204; }
     location ~ ^/internal/v1/builtin-tools/(ocr|search|fetch|asr)$ { return 204; }
     location / { return 404; }
 }
@@ -91,7 +91,7 @@ truncate -s 8404993 "$fixture/asr.bin"
 printf '%s\n' 'PASS the internal and public ASR gateways route 8 MiB uploads and enforce body limits'
 
 truncate -s 5242880 "$fixture/context.bin"
-for endpoint in stream summary; do
+for endpoint in stream summary skill-analysis; do
     path=/internal/v1/llm/$endpoint
     [ "$(post_status --data-binary "@$fixture/context.bin" "https://$internal$path")" = 204 ]
     [ "$(post_status --data-binary "@$fixture/context.bin" "https://$public$path")" = 413 ]
@@ -101,7 +101,7 @@ done
 [ "$(post_status --data-binary "@$fixture/context.bin" "https://$internal/internal/v1/llm/context")" = 413 ]
 truncate -s 16777217 "$fixture/context.bin"
 [ "$(post_status --data-binary "@$fixture/context.bin" "https://$internal/internal/v1/llm/stream")" = 413 ]
-printf '%s\n' 'PASS long stream and summary requests use the internal 16 MiB boundary'
+printf '%s\n' 'PASS long stream, summary and skill analysis requests use the internal 16 MiB boundary'
 
 route=/internal/v1/llm/vision
 [ "$(status "$internal" POST)" = 204 ]

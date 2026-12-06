@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"regexp"
 	"slices"
@@ -10,6 +11,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const maxSearchTopic = 128
@@ -44,9 +47,13 @@ type intentQuestion struct {
 	ReferenceTime  string             `json:"referenceTime,omitempty"`
 	TimeZone       string             `json:"timeZone,omitempty"`
 	Attachments    []intentAttachment `json:"attachments,omitempty"`
+	Skills         []skillCandidate   `json:"skills,omitempty"`
+	PriorSkill     string             `json:"priorSkill,omitempty"`
+	RequestedSkill string             `json:"requestedSkill,omitempty"`
 }
 
 type turnIntent struct {
+	Skill         *skillSelection `json:"skill,omitempty"`
 	Web           string          `json:"web"`
 	Attachment    bool            `json:"attachment"`
 	Clarify       bool            `json:"clarify"`
@@ -122,7 +129,7 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 		return i, invalidIntent
 	}
 	fields := map[string]any{"web": &i.Web, "attachment": &i.Attachment, "clarify": &i.Clarify, "links": &i.Links, "topic": &i.Topic}
-	optional := map[string]any{"evidenceQuery": &i.EvidenceQuery, "tools": &i.Tools, "vision": &i.Vision}
+	optional := map[string]any{"evidenceQuery": &i.EvidenceQuery, "tools": &i.Tools, "vision": &i.Vision, "skill": &i.Skill}
 	for decoder.More() {
 		key, err := decoder.Token()
 		if err != nil {
@@ -142,6 +149,9 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 	}
 	if len(fields) != 0 || !json.Valid([]byte(raw)) || !oneOf(i.Web, "none", "search", "read", "search_then_read", "search_then_read_multiple", "read_then_search", "reuse_snapshot", "supplement_snapshot", "refresh_snapshot") ||
 		(i.Attachment && !question.HasAttachments) || len(i.Links) > maxFetches {
+		return i, invalidIntent
+	}
+	if i.Skill != nil && !validSkillSelection(i.Skill, question) {
 		return i, invalidIntent
 	}
 	if len(i.Tools) > 6 || len(i.Vision) > 6 || slices.ContainsFunc(i.Tools, func(call toolRequest) bool { return !validateToolRequest(call) }) || !validateVisionRequests(i.Vision, question.Attachments) {
@@ -256,8 +266,24 @@ func (e turnExecution) classifyTurn(ctx context.Context, question string, files 
 	}
 	loc, _ := loadToolZone(questionToolZone(question, e.turn.timeZone))
 	now := e.turn.queuedAt.In(loc)
+	var previous *string
+	err = e.db.QueryRow(ctx, `SELECT skill->>'id' FROM conversation_turns
+		WHERE conversation_id=$1 AND status='completed' AND skill IS NOT NULL AND NOT skill_evidence_invalid
+		ORDER BY queued_at DESC,id DESC LIMIT 1`, e.turn.conversationID).Scan(&previous)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return turnIntent{}, nil, false, err
+	}
+	skillCatalog, err := e.skillCandidates(ctx)
+	if err != nil {
+		return turnIntent{}, nil, false, err
+	}
+	prior := ""
+	if previous != nil {
+		prior = *previous
+	}
 	intent, err := e.recognizeIntent(intentCtx, intentQuestion{
 		Question: question, HasAttachments: len(files) > 0, WebAllowed: !noWeb.MatchString(quotedText.ReplaceAllString(question, "")),
+		Skills: skillCatalog, RequestedSkill: e.turn.requestedSkill, PriorSkill: prior,
 		Links: links, Date: now.Format(time.DateOnly), ReferenceTime: now.Format(time.RFC3339), TimeZone: loc.String(), Attachments: attachments,
 	}, models)
 	if err == nil {

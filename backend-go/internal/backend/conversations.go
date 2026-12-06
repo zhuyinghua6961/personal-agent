@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 var (
@@ -45,6 +46,7 @@ type turn struct {
 	promptVersion                                 string
 	preferences                                   *chatPreferences
 	hasAttachments                                bool
+	requestedSkill                                string
 	queuedAt                                      time.Time
 	timeZone                                      string
 	thinkingMode, thinkingEffort                  string
@@ -118,6 +120,7 @@ func eventCursor(ctx context.Context, db database, accountID string) (latest, re
 }
 
 func (s *Service) conversationRoutes(handle func(string, string, endpoint)) {
+	handle("GET", "/v1/skills", s.builtinSkills)
 	handle("POST", "/v1/conversations/{id}/title-suggestion", s.suggestTitle)
 	handle("POST", "/v1/conversations", s.createConversation)
 	handle("GET", "/v1/conversations", s.listConversations)
@@ -125,6 +128,7 @@ func (s *Service) conversationRoutes(handle func(string, string, endpoint)) {
 	handle("GET", "/v1/conversations/{id}/web-snapshots/{snapshotID}", s.getWebSnapshot)
 	handle("PATCH", "/v1/conversations/{id}", s.updateConversation)
 	handle("POST", "/v1/conversations/{id}/turns", s.enqueueTurn)
+	handle("POST", "/v1/conversations/{id}/turns/{turnID}/cancel", s.cancelTurn)
 	handle("GET", "/v1/events", s.events)
 }
 
@@ -235,7 +239,8 @@ func (s *Service) conversationDetail(r *request) error {
               ORDER BY array_position(t.attachment_ids,f.object_id),f.created_at,f.object_id),'[]'::jsonb)
               FROM conversation_files f JOIN stored_objects o ON o.id=f.object_id WHERE f.conversation_id=$1 AND (f.message_id=m.id OR f.object_id=ANY(t.attachment_ids)) AND NOT f.generated) END,
             CASE WHEN m.role='assistant' THEN `+publicTurnStepsJSON+` END,
-            CASE WHEN m.role='assistant' THEN `+publicContextBudgetSQL+` END,m.scheduled_run_id,m.source_conversation
+            CASE WHEN m.role='assistant' THEN `+publicContextBudgetSQL+` END,
+            CASE WHEN m.role='assistant' THEN t.skill END,m.scheduled_run_id,m.source_conversation
 			FROM (
     SELECT id,turn_id,role,content,web,position,NULL::uuid AS scheduled_run_id,NULL::uuid AS source_conversation
      FROM conversation_messages WHERE conversation_id=$1
@@ -248,8 +253,8 @@ func (s *Service) conversationDetail(r *request) error {
 			var id, turnID, role, content, model, status string
 			var code, failure, retryOf, scheduledRun, sourceConversation *string
 			var queuedAt time.Time
-			var web, attachments, steps, budget json.RawMessage
-			err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure, &web, &retryOf, &queuedAt, &attachments, &steps, &budget, &scheduledRun, &sourceConversation)
+			var web, attachments, steps, budget, skill json.RawMessage
+			err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure, &web, &retryOf, &queuedAt, &attachments, &steps, &budget, &skill, &scheduledRun, &sourceConversation)
 			out := object{"id": id, "turnId": turnID, "role": role, "content": content}
 			if role == "user" && len(attachments) > 0 {
 				out["attachments"] = attachments
@@ -259,6 +264,9 @@ func (s *Service) conversationDetail(r *request) error {
 			}
 			if role == "assistant" {
 				out["modelId"], out["status"], out["steps"], out["queuedAt"] = model, status, steps, isoTime(queuedAt)
+				if len(skill) > 0 {
+					out["skill"] = skill
+				}
 				if len(budget) > 0 {
 					out["contextBudget"] = budget
 				}
@@ -289,14 +297,14 @@ func (s *Service) conversationDetail(r *request) error {
 func checkSubmission(ctx context.Context, db database, id string, submission turnSubmission) (*turnIDs, error) {
 	var ids turnIDs
 	var savedModel, savedContent, mode, effort string
-	var retryOf, timeZone string
+	var retryOf, timeZone, requestedSkill string
 	var attachments []string
-	err := db.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.model_id,m.content,t.attachment_ids::text[],t.thinking_mode,t.thinking_effort,COALESCE(t.retry_of::text,''),t.time_zone
+	err := db.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.model_id,m.content,t.attachment_ids::text[],t.thinking_mode,t.thinking_effort,COALESCE(t.retry_of::text,''),t.time_zone,t.requested_skill_id
 		FROM conversation_turns t JOIN conversation_messages m ON m.id=t.user_message_id
 		WHERE t.conversation_id=$1 AND t.idempotency_key=$2`, id, submission.key).
-		Scan(&ids.TurnID, &ids.UserID, &ids.AssistantID, &savedModel, &savedContent, &attachments, &mode, &effort, &retryOf, &timeZone)
+		Scan(&ids.TurnID, &ids.UserID, &ids.AssistantID, &savedModel, &savedContent, &attachments, &mode, &effort, &retryOf, &timeZone, &requestedSkill)
 	if err == nil {
-		if savedModel != submission.model || savedContent != submission.content || mode != submission.thinkingMode || effort != submission.thinkingEffort || retryOf != submission.retryOf || timeZone != submission.timeZone || !slices.Equal(attachments, submission.attachments) {
+		if savedModel != submission.model || savedContent != submission.content || mode != submission.thinkingMode || effort != submission.thinkingEffort || retryOf != submission.retryOf || timeZone != submission.timeZone || requestedSkill != submission.skillID || !slices.Equal(attachments, submission.attachments) {
 			return nil, problem(409, "IDEMPOTENCY_CONFLICT", "Idempotency key was used with different input")
 		}
 		return &ids, nil
@@ -352,7 +360,7 @@ type turnSubmission struct {
 	key, model, content          string
 	attachments                  []string
 	thinkingMode, thinkingEffort string
-	retryOf, timeZone            string
+	retryOf, timeZone, skillID   string
 	dispatchKind                 string
 }
 
@@ -364,11 +372,18 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 	}
 	model, content := textValue(input["modelId"]), textValue(input["content"])
 	key := r.Request.Header.Get("Idempotency-Key")
-	if key == "" || textLength(key) > 200 || strings.ContainsRune(key, 0) || !allowedFields(input, "content", "modelId", "webEnabled", "attachmentIds", "thinkingMode", "thinkingEffort", "retryOf", "timeZone") ||
+	if key == "" || textLength(key) > 200 || strings.ContainsRune(key, 0) || !allowedFields(input, "content", "modelId", "webEnabled", "attachmentIds", "thinkingMode", "thinkingEffort", "retryOf", "timeZone", "skillId") ||
 		!modelIDPattern.MatchString(model) || !validText(content, runtimeBodyLimit) || !wellFormedField(r.rawBody, "content") {
 		return submission, conversationInvalid
 	}
 	submission = turnSubmission{key: key, model: model, content: content, attachments: []string{}, thinkingMode: "default"}
+	if raw, exists := input["skillId"]; exists {
+		var ok bool
+		submission.skillID, ok = raw.(string)
+		if !ok || !knownSkill(submission.skillID) {
+			return submission, skillUnavailable
+		}
+	}
 	if raw, exists := input["timeZone"]; exists {
 		submission.timeZone = textValue(raw)
 		if _, err := loadToolZone(submission.timeZone); err != nil || submission.timeZone == "" {
@@ -543,6 +558,38 @@ func (s *Service) enqueueTurn(r *request) error {
 	return r.json(202, ids)
 }
 
+func (s *Service) cancelTurn(r *request) error {
+	conversationID, turnID := r.param("id"), r.param("turnID")
+	if !uuidPattern.MatchString(conversationID) || !uuidPattern.MatchString(turnID) {
+		return conversationMissing
+	}
+	if err := cancelConversationTurn(r.Context(), s.db, r.account.ID, conversationID, turnID); err != nil {
+		return err
+	}
+	r.WriteHeader(204)
+	return nil
+}
+
+func cancelConversationTurn(ctx context.Context, db *pgxpool.Pool, accountID, conversationID, turnID string) error {
+	_, err := transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
+		var empty struct{}
+		t := turn{turnIDs: turnIDs{TurnID: turnID}, accountID: accountID, conversationID: conversationID}
+		var status string
+		err := tx.QueryRow(ctx, `SELECT t.assistant_message_id,t.status FROM conversation_turns t
+			JOIN conversations c ON c.id=t.conversation_id
+			WHERE c.account_id=$1 AND c.id=$2 AND t.id=$3 AND t.dispatch_kind='interactive' FOR UPDATE OF t`,
+			accountID, conversationID, turnID).Scan(&t.AssistantID, &status)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return empty, conversationMissing
+		}
+		if err != nil || status != "queued" && status != "generating" {
+			return empty, err
+		}
+		return empty, finishLocked(ctx, tx, &t, turnCancelled)
+	})
+	return err
+}
+
 func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, submission turnSubmission, config turnConfig) (turnIDs, error) {
 	preferences, err := readProfilePreferences(ctx, tx, accountID)
 	if err != nil {
@@ -565,11 +612,21 @@ func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, 
 	if kind == "" {
 		kind = "interactive"
 	}
+	var catalog []pinnedSkill
+	if kind == "interactive" {
+		catalog = snapshotSkillCatalog()
+		if submission.retryOf != "" {
+			if err := tx.QueryRow(ctx, "SELECT skill_catalog FROM conversation_turns WHERE id=$1 AND conversation_id=$2",
+				submission.retryOf, id).Scan(&catalog); err != nil {
+				return turnIDs{}, err
+			}
+		}
+	}
 	ids := turnIDs{uuid.NewString(), uuid.NewString(), uuid.NewString()}
 	if _, err := tx.Exec(ctx, `INSERT INTO conversation_turns
-		(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,prompt_version,status,attachment_ids,thinking_mode,thinking_effort,retry_of,profile_preferences,time_zone,dispatch_kind)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued',COALESCE($10::text[]::uuid[],'{}'),$11,$12,NULLIF($13,'')::uuid,$14,$15,$16)`, ids.TurnID, id, submission.key, ids.UserID, ids.AssistantID,
-		submission.model, config.modelVersion, requestID, config.promptVersion, submission.attachments, submission.thinkingMode, submission.thinkingEffort, submission.retryOf, personalization, submission.timeZone, kind); err != nil {
+		(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,prompt_version,status,attachment_ids,thinking_mode,thinking_effort,retry_of,profile_preferences,time_zone,dispatch_kind,requested_skill_id,skill_catalog)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued',COALESCE($10::text[]::uuid[],'{}'),$11,$12,NULLIF($13,'')::uuid,$14,$15,$16,$17,$18)`, ids.TurnID, id, submission.key, ids.UserID, ids.AssistantID,
+		submission.model, config.modelVersion, requestID, config.promptVersion, submission.attachments, submission.thinkingMode, submission.thinkingEffort, submission.retryOf, personalization, submission.timeZone, kind, submission.skillID, catalog); err != nil {
 		return turnIDs{}, err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO conversation_messages (id,conversation_id,turn_id,role,content)
