@@ -27,12 +27,13 @@ type gatewaySession struct {
 	sequence atomic.Int64
 }
 
-func (c *Client) Run(ctx context.Context, ingest func(context.Context, im.Event) error) {
+func (c *Client) Run(ctx context.Context, ingest func(context.Context, im.Event) error, status func(bool)) {
 	var session gatewaySession
 	delay := time.Second
 	for ctx.Err() == nil {
 		started := time.Now()
-		err := c.connect(ctx, &session, ingest)
+		err := c.connect(ctx, &session, ingest, status)
+		status(false)
 		if ctx.Err() != nil {
 			return
 		}
@@ -51,7 +52,7 @@ func (c *Client) Run(ctx context.Context, ingest func(context.Context, im.Event)
 	}
 }
 
-func (c *Client) connect(ctx context.Context, session *gatewaySession, ingest func(context.Context, im.Event) error) error {
+func (c *Client) connect(ctx context.Context, session *gatewaySession, ingest func(context.Context, im.Event) error, status func(bool)) error {
 	token, err := c.accessToken(ctx)
 	if err != nil {
 		return err
@@ -75,7 +76,7 @@ func (c *Client) connect(ctx context.Context, session *gatewaySession, ingest fu
 		}
 		return err
 	}
-	err = runSession(ctx, ws, token, session, ingest)
+	err = runSession(ctx, ws, token, session, ingest, status)
 	if websocket.IsCloseError(err, 4006, 4007) {
 		session.id = ""
 		session.sequence.Store(0)
@@ -83,7 +84,7 @@ func (c *Client) connect(ctx context.Context, session *gatewaySession, ingest fu
 	return err
 }
 
-func runSession(ctx context.Context, ws *websocket.Conn, token string, session *gatewaySession, ingest func(context.Context, im.Event) error) error {
+func runSession(ctx context.Context, ws *websocket.Conn, token string, session *gatewaySession, ingest func(context.Context, im.Event) error, status func(bool)) error {
 	defer ws.Close()
 	stop := context.AfterFunc(ctx, func() { ws.Close() })
 	defer stop()
@@ -156,6 +157,9 @@ func runSession(ctx context.Context, ws *websocket.Conn, token string, session *
 					return errors.New("invalid QQ ready event")
 				}
 				session.id = ready.ID
+			}
+			if frame.Event == "READY" || frame.Event == "RESUMED" {
+				status(true)
 			}
 			event, accepted := textEvent(frame)
 			if accepted {
