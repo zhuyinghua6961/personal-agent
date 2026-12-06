@@ -6,23 +6,15 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"personal-agent/backend-go/internal/im"
 	"personal-agent/backend-go/internal/prompts"
 )
 
-func NewQQGenerator(db *pgxpool.Pool, modelID string) (im.Generate, error) {
-	runtime, err := newRuntimeClient()
-	if err != nil {
-		return nil, err
-	}
+func (s *Service) qqGenerator(modelID string) (im.Generate, error) {
+	runtime, models := s.runtime, s.models
 	if runtime == nil || modelID == "" {
-		return nil, errors.New("QQ requires LLM Runtime and QQ_MODEL_ID")
-	}
-	models, err := newModelConfig(db, runtime)
-	if err != nil {
-		return nil, err
+		return nil, errors.New("QQ requires LLM Runtime and a reply model")
 	}
 	promptVersion, err := prompts.DefaultVersion()
 	if err != nil {

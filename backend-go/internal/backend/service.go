@@ -82,6 +82,7 @@ type Service struct {
 	self    *selfService
 	storage *objectStorage
 	prompts prompts.Store
+	qq      *qqBindings
 }
 
 func envDefault(name, fallback string) string {
@@ -145,6 +146,10 @@ func NewService(db *pgxpool.Pool) (*Service, error) {
 	if os.Getenv("SCHEDULED_TASKS_ENABLED") == "true" && (os.Getenv("RABBITMQ_URL") == "" || os.Getenv("CONVERSATION_DISPATCH_MODE") != "rabbitmq") {
 		return nil, fmt.Errorf("scheduled tasks require RABBITMQ_URL and CONVERSATION_DISPATCH_MODE=rabbitmq")
 	}
+	qq, err := newQQBindings()
+	if err != nil {
+		return nil, err
+	}
 	storage, err := newObjectStorage()
 	if err != nil {
 		return nil, err
@@ -172,7 +177,7 @@ func NewService(db *pgxpool.Pool) (*Service, error) {
 		auth.redis.Close()
 		return nil, fmt.Errorf("initialize prompts: %w", err)
 	}
-	return &Service{db: db, auth: auth, runtime: runtime, models: models, self: self, storage: storage, prompts: store}, nil
+	return &Service{db: db, auth: auth, runtime: runtime, models: models, self: self, storage: storage, prompts: store, qq: qq}, nil
 }
 
 func (s *Service) Close() { _ = s.auth.redis.Close() }

@@ -131,6 +131,9 @@ func (s *Store) recoverQueue(ctx context.Context) error {
 func (s *Store) Step(ctx context.Context, generate Generate, send Send) (bool, error) {
 	var current job
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if err := s.check(ctx, tx); err != nil {
+			return err
+		}
 		err := tx.QueryRow(ctx, `SELECT c.id
 			FROM im_chats c
 			CROSS JOIN LATERAL (
@@ -221,6 +224,9 @@ func (s *Store) generate(ctx context.Context, tx pgx.Tx, current job, generate G
 
 func (s *Store) deliver(ctx context.Context, current job, send Send) error {
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if err := s.check(ctx, tx); err != nil {
+			return err
+		}
 		var id string
 		err := tx.QueryRow(ctx, "SELECT id FROM im_chats WHERE id=$1 FOR UPDATE", current.chatID).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {

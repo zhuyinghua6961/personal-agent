@@ -25,7 +25,7 @@ type Client struct {
 
 func New(appID, secret string) (*Client, error) {
 	if appID == "" || secret == "" {
-		return nil, errors.New("QQ_APP_ID and QQ_APP_SECRET are required")
+		return nil, errors.New("QQ AppID and AppSecret are required")
 	}
 	return &Client{appID: appID, secret: secret,
 		tokenURL: "https://bots.qq.com/app/getAppAccessToken", apiURL: "https://api.sgroup.qq.com",
@@ -128,4 +128,10 @@ func (c *Client) Send(ctx context.Context, reply im.Reply) error {
 		return errors.New("QQ did not confirm the reply ID")
 	}
 	return nil
+}
+
+// Verify checks that the application credentials can obtain an access token.
+func (c *Client) Verify(ctx context.Context) error {
+	_, err := c.accessToken(ctx)
+	return err
 }

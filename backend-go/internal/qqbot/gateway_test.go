@@ -97,7 +97,7 @@ func TestQQGatewayDispatchAndReply(t *testing.T) {
 	_ = runSession(ctx, ws, "token", &session, func(ctx context.Context, event im.Event) error {
 		delivered = append(delivered, event)
 		return client.Send(ctx, im.Reply{Kind: event.Kind, Peer: event.Peer, EventID: event.ID, Text: event.Text})
-	})
+	}, func(bool) {})
 	if len(delivered) != 2 || delivered[0].Role != "owner" || delivered[1].Sender != "A" ||
 		session.id != "session" || session.sequence.Load() != 5 {
 		t.Fatalf("unexpected QQ dispatch: %#v, session %s at %d", delivered, session.id, session.sequence.Load())

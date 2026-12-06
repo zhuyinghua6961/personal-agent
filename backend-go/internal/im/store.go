@@ -41,6 +41,8 @@ type Input struct {
 }
 
 type Settings struct {
+	Owner                 string
+	Check                 func(context.Context, pgx.Tx) error
 	Instance              uuid.UUID
 	AppID                 string
 	Key                   []byte
@@ -118,6 +120,9 @@ func (s *Store) Ingest(ctx context.Context, event Event) error {
 	command, arg, _ := strings.Cut(event.Text, " ")
 	control := command == "/隐私" || command == "/同意" || command == "/撤销"
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if err := s.check(ctx, tx); err != nil {
+			return err
+		}
 		chatID, err := s.lockChat(ctx, tx, event, control)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -299,23 +304,38 @@ func (s *Store) Activate(ctx context.Context) (func(), error) {
 		// Closing the actual session releases the advisory lock even on error.
 		_ = conn.Hijack().Close(shutdown)
 	}
+	err = s.Initialize(ctx)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
+// Initialize verifies the persisted bot identity and prepares its memory scope.
+func (s *Store) Initialize(ctx context.Context) error {
 	binding := s.digest("binding", s.settings.AppID)
 	notice := s.digest("notice", s.settings.Notice)
-	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `INSERT INTO im_instances(id,binding_key,notice_key,notice_version)
-			VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, s.settings.Instance, binding, notice, s.settings.NoticeVersion)
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if err := s.check(ctx, tx); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO im_instances(id,binding_key,notice_key,notice_version,owner_account_id)
+			VALUES ($1,$2,$3,$4,NULLIF($5,'')) ON CONFLICT DO NOTHING`, s.settings.Instance, binding, notice, s.settings.NoticeVersion, s.settings.Owner)
 		if err != nil {
 			return err
 		}
 		var priorBinding, priorNotice []byte
 		var priorVersion string
+		var priorOwner *string
 		var floor *time.Time
-		err = tx.QueryRow(ctx, `SELECT binding_key,notice_key,notice_version,accept_after
-			FROM im_instances WHERE id=$1 FOR UPDATE`, s.settings.Instance).Scan(&priorBinding, &priorNotice, &priorVersion, &floor)
+		err = tx.QueryRow(ctx, `SELECT binding_key,notice_key,notice_version,accept_after,owner_account_id
+			FROM im_instances WHERE id=$1 FOR UPDATE`, s.settings.Instance).Scan(&priorBinding, &priorNotice, &priorVersion, &floor, &priorOwner)
 		if err != nil {
 			return err
 		}
-		if !hmac.Equal(binding, priorBinding) {
+		if !hmac.Equal(binding, priorBinding) || (priorOwner == nil && s.settings.Owner != "") ||
+			(priorOwner != nil && *priorOwner != s.settings.Owner) {
 			return errors.New("QQ bot or memory key differs from the instance binding")
 		}
 		if floor != nil {
@@ -337,9 +357,11 @@ func (s *Store) Activate(ctx context.Context) (func(), error) {
 			s.settings.Instance, notice, s.settings.NoticeVersion, s.settings.AcceptAfter)
 		return err
 	})
-	if err != nil {
-		release()
-		return nil, err
+}
+
+func (s *Store) check(ctx context.Context, tx pgx.Tx) error {
+	if s.settings.Check == nil {
+		return nil
 	}
-	return release, nil
+	return s.settings.Check(ctx, tx)
 }

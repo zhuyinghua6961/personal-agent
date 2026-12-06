@@ -51,7 +51,11 @@ func TestQQGeneratorUsesTextOnlyRuntime(t *testing.T) {
 	t.Setenv("RUNTIME_SERVICE_TOKEN", "qq-test-token")
 	t.Setenv("MODEL_CONFIG_YAML_PATH", "")
 	t.Setenv("MODEL_CONFIG_READ_TOKEN", "")
-	generate, err := NewQQGenerator(nil, "mock/chat")
+	runtime, err := newRuntimeClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	generate, err := (&Service{runtime: runtime}).qqGenerator("mock/chat")
 	if err != nil {
 		t.Fatal(err)
 	}

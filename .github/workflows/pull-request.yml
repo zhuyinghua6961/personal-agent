@@ -137,6 +137,7 @@ jobs:
           node backend-go/scripts/verify-multi-provider.mjs
           node backend-go/scripts/verify-openai-responses.mjs
           node backend-go/scripts/verify-profile-preferences.mjs
+          node backend-go/scripts/verify-qq-settings.mjs
           node backend-go/scripts/verify-adaptive-reasoning.mjs
 
       - name: Show test service logs on failure
