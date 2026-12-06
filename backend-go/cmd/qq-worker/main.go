@@ -39,6 +39,17 @@ func run() error {
 			return fmt.Errorf("QQ_ACCEPT_AFTER must be RFC3339")
 		}
 	}
+	var rabbitURL string
+	switch os.Getenv("QQ_DISPATCH_MODE") {
+	case "", "postgres":
+	case "rabbitmq":
+		rabbitURL = os.Getenv("RABBITMQ_URL")
+		if rabbitURL == "" {
+			return fmt.Errorf("QQ RabbitMQ dispatch requires RABBITMQ_URL")
+		}
+	default:
+		return fmt.Errorf("QQ_DISPATCH_MODE must be postgres or rabbitmq")
+	}
 	db, err := backend.OpenDB(ctx)
 	if err != nil {
 		return err
@@ -46,7 +57,7 @@ func run() error {
 	defer db.Close()
 	store, err := im.NewStore(db, im.Settings{
 		Instance: instance, Key: key, AcceptAfter: acceptAfter,
-		AppID:  os.Getenv("QQ_APP_ID"),
+		AppID: os.Getenv("QQ_APP_ID"), RabbitURL: rabbitURL,
 		Notice: os.Getenv("QQ_PRIVACY_NOTICE"), NoticeVersion: os.Getenv("QQ_PRIVACY_VERSION"),
 	})
 	clear(key)

@@ -11,6 +11,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+
+	"personal-agent/backend-go/internal/messaging"
 )
 
 type Generate func(context.Context, Input) (string, error)
@@ -26,31 +28,102 @@ type job struct {
 func (s *Store) Run(ctx context.Context, generate Generate, send Send) {
 	poll := time.NewTicker(250 * time.Millisecond)
 	defer poll.Stop()
-	prune := time.NewTicker(time.Minute)
-	defer prune.Stop()
+	housekeeping := time.NewTicker(time.Minute)
+	defer housekeeping.Stop()
+	var ready <-chan time.Time = poll.C
+	if s.settings.RabbitURL != "" {
+		ready = nil
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			s.consume(ctx, generate, send)
+		}()
+		defer func() { <-done }()
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-prune.C:
+		case <-housekeeping.C:
 			if err := s.Prune(ctx); err != nil && ctx.Err() == nil {
 				log.Printf("QQ retention sweep failed (%T)", err)
 			}
-		case <-poll.C:
-			for attempt := 0; attempt < 16 && ctx.Err() == nil; attempt++ {
-				worked, err := s.Step(ctx, generate, send)
-				if err != nil {
-					if ctx.Err() == nil {
-						log.Printf("QQ job processing failed (%T)", err)
-					}
-					break
+			if s.settings.RabbitURL != "" {
+				if err := s.recoverQueue(ctx); err != nil && ctx.Err() == nil {
+					log.Printf("QQ queue recovery failed (%T)", err)
 				}
-				if !worked {
-					break
-				}
+			}
+		case <-ready:
+			if err := s.drain(ctx, generate, send); err != nil && ctx.Err() == nil {
+				log.Printf("QQ job processing failed (%T)", err)
 			}
 		}
 	}
+}
+
+func (s *Store) drain(ctx context.Context, generate Generate, send Send) error {
+	for attempt := 0; attempt < 16 && ctx.Err() == nil; attempt++ {
+		worked, err := s.Step(ctx, generate, send)
+		if err != nil || !worked {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) consume(ctx context.Context, generate Generate, send Send) {
+	for ctx.Err() == nil {
+		err := s.recoverQueue(ctx)
+		if err == nil {
+			conn, openErr := messaging.Open(ctx, s.settings.RabbitURL)
+			err = openErr
+			if err == nil {
+				stopClosing := context.AfterFunc(ctx, func() {
+					_ = conn.CloseDeadline(time.Now().Add(3 * time.Second))
+				})
+				err = messaging.Consume(ctx, conn, messaging.QQTopic(s.settings.Instance),
+					func(ctx context.Context, _ messaging.Work, _ func() error) error {
+						return s.drain(ctx, generate, send)
+					})
+				if stopClosing() {
+					_ = conn.CloseDeadline(time.Now().Add(3 * time.Second))
+				}
+			}
+		}
+		if ctx.Err() == nil {
+			log.Printf("QQ queue reconnecting (%T)", err)
+		}
+		timer := time.NewTimer(2 * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+}
+
+func (s *Store) recoverQueue(ctx context.Context) error {
+	topic := messaging.QQTopic(s.settings.Instance)
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `WITH due AS (
+			SELECT j.id FROM im_jobs j JOIN im_chats c ON c.id=j.chat_id
+			LEFT JOIN message_outbox o ON o.topic=$1 AND o.aggregate_id=j.id
+			WHERE c.instance_id=$2 AND (j.state IN ('queued','ready') OR
+				(j.state='sending' AND j.sending_since<=clock_timestamp()-interval '30 seconds'))
+				AND (o.id IS NULL OR o.published_at<=clock_timestamp()-interval '60 seconds')
+			ORDER BY j.trigger_position LIMIT 128
+		) INSERT INTO message_outbox (id,topic,aggregate_id)
+			SELECT gen_random_uuid(),$1,id FROM due
+			ON CONFLICT (topic,aggregate_id) DO UPDATE SET published_at=NULL,claimed_until=NULL,
+				generation=message_outbox.generation+1,available_at=clock_timestamp()
+			WHERE message_outbox.published_at<=clock_timestamp()-interval '60 seconds'`, topic, s.settings.Instance)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM message_outbox o WHERE o.topic=$1
+			AND NOT EXISTS (SELECT 1 FROM im_jobs j WHERE j.id=o.aggregate_id)`, topic)
+		return err
+	})
 }
 
 // Step commits a send-attempt marker before making the external request. A

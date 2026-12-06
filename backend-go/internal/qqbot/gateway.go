@@ -59,7 +59,7 @@ func (c *Client) connect(ctx context.Context, session *gatewaySession, ingest fu
 	var gateway struct {
 		URL string `json:"url"`
 	}
-	if err := c.request(ctx, http.MethodGet, c.apiURL+"/gateway", token, nil, &gateway); err != nil {
+	if err := c.request(ctx, http.MethodGet, c.apiURL+"/gateway/bot", token, nil, &gateway); err != nil {
 		return err
 	}
 	address, err := url.Parse(gateway.URL)

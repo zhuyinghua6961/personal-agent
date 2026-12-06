@@ -66,6 +66,18 @@ func (s *Store) memoryCommand(ctx context.Context, tx pgx.Tx, chatID string, pos
 		if err != nil {
 			return "", err
 		}
+		if id, err := uuid.Parse(arg); err == nil {
+			for _, t := range all {
+				if t.id == id.String() {
+					document, err := s.topicText(ctx, tx, chatID, t, position, false)
+					if err != nil {
+						return "", err
+					}
+					return limitReply(document), nil
+				}
+			}
+			return "本会话没有这个记忆条目。", nil
+		}
 		var index strings.Builder
 		index.WriteString("# MEMORY.md\n")
 		for _, t := range all {

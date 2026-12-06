@@ -71,3 +71,9 @@ CREATE TABLE im_memory_revisions (
     PRIMARY KEY (chat_id, topic_id, source_position),
     FOREIGN KEY (chat_id, topic_id) REFERENCES im_memory_topics(chat_id, id) ON DELETE CASCADE
 );
+
+ALTER TABLE message_outbox DROP CONSTRAINT message_outbox_topic_check;
+ALTER TABLE message_outbox ADD CONSTRAINT message_outbox_topic_check CHECK (
+    topic IN ('conversation.interactive','conversation.scheduled','schedule.run','result.conversation')
+    OR topic ~ '^im[.]qq[.][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+);

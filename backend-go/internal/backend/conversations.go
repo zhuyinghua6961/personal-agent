@@ -14,6 +14,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"personal-agent/backend-go/internal/messaging"
 )
 
 var (
@@ -665,12 +667,12 @@ func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, 
 	}
 	dataEvent["attachments"] = attachments
 	if kind == "scheduled" {
-		if err := enqueueWork(ctx, tx, scheduledConversationTopic, ids.TurnID); err != nil {
+		if err := messaging.Enqueue(ctx, tx, scheduledConversationTopic, ids.TurnID); err != nil {
 			return turnIDs{}, err
 		}
 		dataEvent["scheduledRunId"] = submission.scheduledRunID
 	} else if os.Getenv("CONVERSATION_DISPATCH_MODE") == "rabbitmq" {
-		if err := enqueueWork(ctx, tx, interactiveTopic, ids.TurnID); err != nil {
+		if err := messaging.Enqueue(ctx, tx, interactiveTopic, ids.TurnID); err != nil {
 			return turnIDs{}, err
 		}
 	}

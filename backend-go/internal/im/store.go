@@ -16,6 +16,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"personal-agent/backend-go/internal/messaging"
 )
 
 const (
@@ -43,6 +45,7 @@ type Settings struct {
 	AppID                 string
 	Key                   []byte
 	NoticeVersion, Notice string
+	RabbitURL             string
 	AcceptAfter           time.Time
 }
 
@@ -170,7 +173,10 @@ func (s *Store) Ingest(ctx context.Context, event Event) error {
 		_, err = tx.Exec(ctx, `INSERT INTO im_jobs(id,chat_id,trigger_position,kind,state,request,response,deadline)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, jobID, chatID, position, kind, state, request, result,
 			event.At.Add(replyWindow))
-		return err
+		if err != nil || s.settings.RabbitURL == "" {
+			return err
+		}
+		return messaging.Enqueue(ctx, tx, messaging.QQTopic(s.settings.Instance), jobID)
 	})
 }
 

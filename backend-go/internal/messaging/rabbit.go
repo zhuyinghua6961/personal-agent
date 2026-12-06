@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -58,26 +59,38 @@ func declare(ch *amqp.Channel) error {
 		}
 	}
 	for _, topic := range topics {
-		if _, err := ch.QueueDeclare(queue(topic)+".dead", true, false, false, false, amqp.Table{"x-queue-type": "quorum"}); err != nil {
-			return err
-		}
-		if err := ch.QueueBind(queue(topic)+".dead", topic, deadExchange, false, nil); err != nil {
-			return err
-		}
-		args := amqp.Table{"x-queue-type": "quorum", "x-dead-letter-exchange": deadExchange}
-		if _, err := ch.QueueDeclare(queue(topic), true, false, false, false, args); err != nil {
-			return err
-		}
-		if err := ch.QueueBind(queue(topic), topic, exchange, false, nil); err != nil {
+		if err := declareTopic(ch, topic); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+func QQTopic(instance uuid.UUID) string { return "im.qq." + instance.String() }
+
+func qqTopic(topic string) bool {
+	id, ok := strings.CutPrefix(topic, "im.qq.")
+	return ok && validID(id)
+}
+
+func declareTopic(ch *amqp.Channel, topic string) error {
+	if _, err := ch.QueueDeclare(queue(topic)+".dead", true, false, false, false, amqp.Table{"x-queue-type": "quorum"}); err != nil {
+		return err
+	}
+	if err := ch.QueueBind(queue(topic)+".dead", topic, deadExchange, false, nil); err != nil {
+		return err
+	}
+	args := amqp.Table{"x-queue-type": "quorum", "x-dead-letter-exchange": deadExchange}
+	if _, err := ch.QueueDeclare(queue(topic), true, false, false, false, args); err != nil {
+		return err
+	}
+	return ch.QueueBind(queue(topic), topic, exchange, false, nil)
+}
+
 type Publisher struct {
-	channel *amqp.Channel
-	returns <-chan amqp.Return
+	channel  *amqp.Channel
+	returns  <-chan amqp.Return
+	declared map[string]bool
 }
 
 func NewPublisher(conn *amqp.Connection) (*Publisher, error) {
@@ -89,11 +102,17 @@ func NewPublisher(conn *amqp.Connection) (*Publisher, error) {
 		_ = ch.Close()
 		return nil, err
 	}
-	return &Publisher{channel: ch, returns: ch.NotifyReturn(make(chan amqp.Return, 1))}, nil
+	return &Publisher{channel: ch, returns: ch.NotifyReturn(make(chan amqp.Return, 1)), declared: make(map[string]bool)}, nil
 }
 
 // Send serializes publications on a single channel. Drop the channel on ambiguous outcomes.
 func (p *Publisher) Send(ctx context.Context, work Work) error {
+	if qqTopic(work.Topic) && !p.declared[work.Topic] {
+		if err := declareTopic(p.channel, work.Topic); err != nil {
+			return err
+		}
+		p.declared[work.Topic] = true
+	}
 	body, err := json.Marshal(work)
 	if err != nil {
 		return err
@@ -129,6 +148,11 @@ func Consume(ctx context.Context, conn *amqp.Connection, topic string, handle fu
 		return err
 	}
 	defer ch.Close()
+	if qqTopic(topic) {
+		if err := declareTopic(ch, topic); err != nil {
+			return err
+		}
+	}
 	if err := ch.Qos(1, 0, false); err != nil {
 		return err
 	}
