@@ -242,8 +242,10 @@ func (s *Service) conversationDetail(r *request) error {
             CASE WHEN m.role='assistant' THEN `+publicContextBudgetSQL+` END,
             CASE WHEN m.role='assistant' THEN t.skill END,m.scheduled_run_id,m.source_conversation
 			FROM (
-    SELECT id,turn_id,role,content,web,position,NULL::uuid AS scheduled_run_id,NULL::uuid AS source_conversation
-     FROM conversation_messages WHERE conversation_id=$1
+    SELECT m.id,m.turn_id,m.role,m.content,m.web,m.position,r.id AS scheduled_run_id,NULL::uuid AS source_conversation
+     FROM conversation_messages m LEFT JOIN scheduled_task_runs r ON r.turn_id=m.turn_id
+        AND m.role='assistant' AND r.snapshot->>'destinationConversationId' IS NULL
+     WHERE m.conversation_id=$1
     UNION ALL SELECT a.id,a.turn_id,a.role,a.content,a.web,d.position,d.run_id,a.conversation_id
      FROM task_run_deliveries d JOIN scheduled_task_runs r ON r.id=d.run_id
      JOIN conversation_turns original ON original.id=r.turn_id
@@ -260,7 +262,10 @@ func (s *Service) conversationDetail(r *request) error {
 				out["attachments"] = attachments
 			}
 			if scheduledRun != nil {
-				out["scheduledRunId"], out["sourceConversationId"] = *scheduledRun, *sourceConversation
+				out["scheduledRunId"] = *scheduledRun
+			}
+			if sourceConversation != nil {
+				out["sourceConversationId"] = *sourceConversation
 			}
 			if role == "assistant" {
 				out["modelId"], out["status"], out["steps"], out["queuedAt"] = model, status, steps, isoTime(queuedAt)
@@ -312,13 +317,18 @@ func checkSubmission(ctx context.Context, db database, id string, submission tur
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
-	var active bool
-	err = db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_turns
-		WHERE conversation_id=$1 AND status IN ('queued','generating'))`, id).Scan(&active)
+	active, err := conversationTurnActive(ctx, db, id)
 	if active {
 		return nil, problem(409, "TURN_IN_PROGRESS", "A turn is already in progress")
 	}
 	return nil, err
+}
+
+func conversationTurnActive(ctx context.Context, db database, id string) (bool, error) {
+	var active bool
+	err := db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_turns
+		WHERE conversation_id=$1 AND status IN ('queued','generating'))`, id).Scan(&active)
+	return active, err
 }
 
 type turnConfig struct {
@@ -361,7 +371,7 @@ type turnSubmission struct {
 	attachments                  []string
 	thinkingMode, thinkingEffort string
 	retryOf, timeZone, skillID   string
-	dispatchKind                 string
+	dispatchKind, scheduledRunID string
 }
 
 func readTurnSubmission(r *request) (turnSubmission, error) {
@@ -655,9 +665,11 @@ func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, 
 	}
 	dataEvent["attachments"] = attachments
 	if kind == "scheduled" {
-		return ids, enqueueWork(ctx, tx, scheduledConversationTopic, ids.TurnID)
-	}
-	if os.Getenv("CONVERSATION_DISPATCH_MODE") == "rabbitmq" {
+		if err := enqueueWork(ctx, tx, scheduledConversationTopic, ids.TurnID); err != nil {
+			return turnIDs{}, err
+		}
+		dataEvent["scheduledRunId"] = submission.scheduledRunID
+	} else if os.Getenv("CONVERSATION_DISPATCH_MODE") == "rabbitmq" {
 		if err := enqueueWork(ctx, tx, interactiveTopic, ids.TurnID); err != nil {
 			return turnIDs{}, err
 		}

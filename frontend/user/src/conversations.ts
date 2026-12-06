@@ -43,7 +43,7 @@ type Event =
   | { type: 'conversation.created'; data: { conversation: Summary } }
   | { type: 'conversation.task_result_added'; data: { conversationId: string; updatedAt: string } }
   | { type: 'conversation.updated'; data: { conversation: Summary } }
-  | { type: 'turn.queued'; data: TurnEvent & { userMessageId: string; content: string; modelId: string; updatedAt: string; attachments?: Attachment[] } }
+  | { type: 'turn.queued'; data: TurnEvent & { userMessageId: string; content: string; modelId: string; updatedAt: string; attachments?: Attachment[]; scheduledRunId?: string } }
   | { type: 'message.attachment_removed'; data: { conversationId: string; attachmentId: string } }
   | { type: 'turn.started'; data: TurnEvent }
   | { type: 'turn.skill'; data: TurnEvent & { skill: SkillRun } }
@@ -84,10 +84,10 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
   }
   if (event.type === 'conversation.task_result_added') return detail;
   if (event.type === 'turn.queued') {
-    const { userMessageId, assistantMessageId, turnId, content, modelId } = event.data;
+    const { userMessageId, assistantMessageId, turnId, content, modelId, scheduledRunId } = event.data;
     return { ...detail, lastEventId: id, conversation: { ...detail.conversation, updatedAt: event.data.updatedAt }, messages: [...detail.messages,
       { id: userMessageId, turnId, role: 'user', content, attachments: event.data.attachments },
-      { id: assistantMessageId, turnId, role: 'assistant', content: '', modelId, status: 'queued', queuedAt: event.data.updatedAt }] };
+      { id: assistantMessageId, turnId, role: 'assistant', content: '', modelId, status: 'queued', queuedAt: event.data.updatedAt, scheduledRunId }] };
   }
   const conversation = 'updatedAt' in data ? { ...detail.conversation, updatedAt: data.updatedAt } : detail.conversation;
   return { ...detail, lastEventId: id, conversation, messages: detail.messages.map((message) => {

@@ -127,6 +127,9 @@ button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accen
 .history-heading .brand { font-size: 14px; gap: 6px; }
 .history-heading .workspace-mark { width: 26px; height: 26px; }
 .history-heading .icon-button { display: none; }
+.history-start { display: grid; gap: 5px; }
+.history-schedules { justify-content: flex-start; margin-inline: 3px; border-color: transparent; background: transparent; }
+.history-schedules:hover, .history-schedules[aria-current] { color: var(--accent-hover); background: var(--paper); }
 .new-chat { min-height: 36px; margin-inline: 3px; justify-content: flex-start; }
 .history-empty { padding: 7px 10px; }
 .history-label { padding-inline: 10px; color: var(--muted); font-size: 12px; font-weight: 600; }

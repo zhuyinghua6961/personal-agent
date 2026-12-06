@@ -14,32 +14,31 @@ import (
 
 var taskMissing = problem(404, "SCHEDULED_TASK_NOT_FOUND", "未找到定时任务。")
 var taskBusy = problem(409, "SCHEDULED_TASK_BUSY", "该任务已有等待或正在执行的运行。")
-var taskInvalid = invalid("请检查任务名称、时间、模型和交付对话。")
+var taskInvalid = invalid("请检查任务名称、执行内容、时间和模型。")
 
 type taskInput struct {
 	Name        string       `json:"name"`
 	Instruction string       `json:"instruction"`
 	Schedule    scheduleSpec `json:"schedule"`
 	ModelID     string       `json:"modelId"`
-	Destination string       `json:"destinationConversationId"`
 	Revision    int64        `json:"revision,omitempty"`
 }
 
 type scheduledTask struct {
 	taskInput
-	ID        string     `json:"id"`
-	AccountID string     `json:"-"`
-	Execution string     `json:"-"`
-	State     string     `json:"state"`
-	NextAt    *time.Time `json:"nextAt"`
+	ID             string     `json:"id"`
+	AccountID      string     `json:"-"`
+	ConversationID *string    `json:"conversationId"`
+	State          string     `json:"state"`
+	NextAt         *time.Time `json:"nextAt"`
 }
 
-const taskColumns = "id,account_id,name,instruction,spec,model_id,destination_id,execution_id,state,next_at,revision"
+const taskColumns = "id,account_id,name,instruction,spec,model_id,conversation_id,state,next_at,revision"
 
 func scanTask(row rowScanner) (scheduledTask, error) {
 	var task scheduledTask
-	err := row.Scan(&task.ID, &task.AccountID, &task.Name, &task.Instruction, &task.Schedule, &task.ModelID, &task.Destination,
-		&task.Execution, &task.State, &task.NextAt, &task.Revision)
+	err := row.Scan(&task.ID, &task.AccountID, &task.Name, &task.Instruction, &task.Schedule, &task.ModelID,
+		&task.ConversationID, &task.State, &task.NextAt, &task.Revision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = taskMissing
 	}
@@ -53,6 +52,7 @@ func (s *Service) scheduledTaskRoutes(handle func(string, string, endpoint)) {
 	}
 	handle("GET", root, s.listTasks)
 	handle("POST", root, s.saveTask)
+	handle("POST", "/v1/conversations/{conversationID}/scheduled-tasks", s.saveTask)
 	handle("POST", root+"/preview", previewTask)
 	handle("POST", root+"/draft", s.draftScheduledTask)
 	handle("PATCH", root+"/{id}", s.saveTask)
@@ -114,13 +114,20 @@ func (s *Service) saveTask(r *request) error {
 	decoder := json.NewDecoder(strings.NewReader(string(r.rawBody)))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&input) != nil || !validText(input.Name, 120) || !validText(input.Instruction, 16<<10) ||
-		!modelIDPattern.MatchString(input.ModelID) || !uuidPattern.MatchString(input.Destination) {
+		!modelIDPattern.MatchString(input.ModelID) {
 		return taskInvalid
 	}
 	id := r.param("id")
+	conversationID := r.param("conversationID")
+	if conversationID != "" && !uuidPattern.MatchString(conversationID) {
+		return conversationMissing
+	}
 	key := r.Request.Header.Get("Idempotency-Key")
 	if id == "" && !validText(key, 200) {
 		return taskInvalid
+	}
+	if conversationID != "" {
+		key = strings.ToLower(conversationID) + ":" + key
 	}
 	next, err := input.Schedule.next(time.Now())
 	if err != nil || next.IsZero() {
@@ -152,20 +159,6 @@ func (s *Service) saveTask(r *request) error {
 				return scheduledTask{}, err
 			}
 		}
-		target, err := ownedConversation(ctx, tx, r.account.ID, input.Destination, true)
-		if err != nil {
-			return scheduledTask{}, err
-		}
-		if target.Archived {
-			return scheduledTask{}, taskInvalid
-		}
-		var internal bool
-		if err := tx.QueryRow(ctx, "SELECT scheduled_execution FROM conversations WHERE id=$1", target.ID).Scan(&internal); err != nil {
-			return scheduledTask{}, err
-		}
-		if internal {
-			return scheduledTask{}, taskInvalid
-		}
 		if id != "" {
 			if current.Revision != input.Revision {
 				return current, problem(409, "SCHEDULED_TASK_REVISION", "任务已有更新，请刷新后重试。")
@@ -174,8 +167,8 @@ func (s *Service) saveTask(r *request) error {
 				return current, taskInvalid
 			}
 			return scanTask(tx.QueryRow(ctx, `UPDATE scheduled_tasks SET name=$2,instruction=$3,spec=$4,model_id=$5,
-    destination_id=$6,next_at=$7,revision=revision+1 WHERE id=$1 RETURNING `+taskColumns,
-				id, input.Name, input.Instruction, input.Schedule, input.ModelID, input.Destination, next))
+    next_at=$6,revision=revision+1 WHERE id=$1 RETURNING `+taskColumns,
+				id, input.Name, input.Instruction, input.Schedule, input.ModelID, next))
 		}
 		var count int
 		if err := tx.QueryRow(ctx, "SELECT count(*) FROM scheduled_tasks WHERE account_id=$1 AND state IN ('active','paused')", r.account.ID).Scan(&count); err != nil {
@@ -184,13 +177,24 @@ func (s *Service) saveTask(r *request) error {
 		if count >= 20 {
 			return scheduledTask{}, problem(409, "SCHEDULED_TASK_LIMIT", "最多保留 20 个启用或暂停的任务。")
 		}
-		id, execution := uuid.NewString(), uuid.NewString()
-		if _, err := tx.Exec(ctx, "INSERT INTO conversations (id,account_id,title,scheduled_execution) VALUES ($1,$2,$3,true)", execution, r.account.ID, input.Name); err != nil {
-			return scheduledTask{}, err
+		if conversationID != "" {
+			var usable bool
+			err := tx.QueryRow(ctx, `SELECT NOT archived AND NOT scheduled_execution
+				FROM conversations WHERE id=$1 AND account_id=$2`, conversationID, r.account.ID).Scan(&usable)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return scheduledTask{}, conversationMissing
+			}
+			if err != nil {
+				return scheduledTask{}, err
+			}
+			if !usable {
+				return scheduledTask{}, problem(409, "SCHEDULED_CONVERSATION_UNAVAILABLE", "请在未归档的对话中创建定时任务。")
+			}
 		}
 		status = http.StatusCreated
-		return scanTask(tx.QueryRow(ctx, `INSERT INTO scheduled_tasks (id,account_id,name,instruction,spec,model_id,destination_id,execution_id,next_at,creation_key)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING `+taskColumns, id, r.account.ID, input.Name, input.Instruction, input.Schedule, input.ModelID, input.Destination, execution, next, key))
+		return scanTask(tx.QueryRow(ctx, `INSERT INTO scheduled_tasks (id,account_id,name,instruction,spec,model_id,conversation_id,next_at,creation_key)
+     VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,'')::uuid,$8,$9) RETURNING `+taskColumns,
+			uuid.NewString(), r.account.ID, input.Name, input.Instruction, input.Schedule, input.ModelID, conversationID, next, key))
 	})
 	if err != nil {
 		return err
@@ -218,7 +222,7 @@ func (s *Service) transitionTask(state string) endpoint {
 				next = &at
 			}
 			if state == "paused" || state == "deleted" {
-				if err := cancelPendingTaskRuns(ctx, tx, task.ID, state == "deleted"); err != nil {
+				if err := cancelPendingTaskRuns(ctx, tx, task, state == "deleted"); err != nil {
 					return task, err
 				}
 			}
@@ -295,17 +299,17 @@ func (s *Service) listTaskRuns(r *request) error {
 		return taskInvalid
 	}
 	rows, err := queryRows(r.Context(), s.db, `SELECT r.id,r.trigger,r.status,r.requested_at,r.started_at,r.finished_at,
-   r.scheduled_at,r.error_code,d.status,d.error_code,r.turn_id,t.execution_id,d.destination_id,turn.assistant_message_id
+   r.scheduled_at,r.error_code,d.status,d.error_code,r.turn_id,turn.conversation_id,d.destination_id,turn.assistant_message_id
    FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id=r.task_id LEFT JOIN task_run_deliveries d ON d.run_id=r.id
    LEFT JOIN conversation_turns turn ON turn.id=r.turn_id
    WHERE r.task_id=$1 AND t.account_id=$2
      AND ($3::uuid IS NULL OR (r.requested_at,r.id) < (SELECT prev.requested_at,prev.id
           FROM scheduled_task_runs prev WHERE prev.id=$3 AND prev.task_id=$1))
    ORDER BY r.requested_at DESC,r.id DESC LIMIT $4`, func(row rowScanner) (object, error) {
-		var id, trigger, status, execution string
+		var id, trigger, status string
 		var requested time.Time
 		var started, finished, scheduled *time.Time
-		var code, delivery, deliveryCode, turn, destination, messageID *string
+		var code, delivery, deliveryCode, turn, execution, destination, messageID *string
 		err := row.Scan(&id, &trigger, &status, &requested, &started, &finished, &scheduled, &code, &delivery, &deliveryCode, &turn, &execution, &destination, &messageID)
 		return object{"id": id, "trigger": trigger, "status": status, "requestedAt": requested, "startedAt": started, "finishedAt": finished,
 			"scheduledAt": scheduled, "errorCode": code, "deliveryStatus": delivery, "deliveryErrorCode": deliveryCode, "turnId": turn,

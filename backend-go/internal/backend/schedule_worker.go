@@ -159,6 +159,34 @@ func usableTaskRun(ctx context.Context, tx pgx.Tx, task scheduledTask, run taskR
 	return "", "", nil
 }
 
+func taskConversation(ctx context.Context, tx pgx.Tx, task scheduledTask, title string) (string, error) {
+	if task.ConversationID != nil {
+		current, err := ownedConversation(ctx, tx, task.AccountID, *task.ConversationID, true)
+		if err == nil && !current.Archived {
+			return current.ID, nil
+		}
+		if err != nil && !errors.Is(err, conversationMissing) {
+			return "", err
+		}
+	}
+	id := uuid.NewString()
+	c, err := scanConversation(tx.QueryRow(ctx, "INSERT INTO conversations (id,account_id,title) VALUES ($1,$2,$3) RETURNING "+conversationColumns,
+		id, task.AccountID, title))
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(ctx, "UPDATE scheduled_tasks SET conversation_id=$2 WHERE id=$1", task.ID, id); err != nil {
+		return "", err
+	}
+	return id, appendEvent(ctx, tx, task.AccountID, "conversation.created", object{"conversation": c})
+}
+
+func deferTaskDispatch(ctx context.Context, tx pgx.Tx, id string) error {
+	_, err := tx.Exec(ctx, `UPDATE message_outbox SET published_at=NULL,claimed_until=NULL,generation=generation+1,
+    available_at=clock_timestamp()+ interval '15 seconds' WHERE topic=$1 AND aggregate_id=$2`, scheduledRunTopic, id)
+	return err
+}
+
 func (s *Service) dispatchTaskRun(ctx context.Context, id string) error {
 	var draft taskInput
 	err := s.db.QueryRow(ctx, `SELECT r.snapshot FROM scheduled_task_runs r JOIN message_outbox o ON o.topic='schedule.run' AND o.aggregate_id=r.id
@@ -169,7 +197,7 @@ func (s *Service) dispatchTaskRun(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	submission := turnSubmission{key: "task-run:" + id, model: draft.ModelID, content: draft.Instruction, thinkingMode: "default", timeZone: draft.Schedule.Timezone, dispatchKind: "scheduled"}
+	submission := turnSubmission{key: "task-run:" + id, model: draft.ModelID, content: draft.Instruction, thinkingMode: "default", timeZone: draft.Schedule.Timezone, dispatchKind: "scheduled", scheduledRunID: id}
 	requestID := uuid.NewString()
 	config, resolveErr := s.prepareTurn(ctx, requestID, submission)
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
@@ -182,6 +210,11 @@ func (s *Service) dispatchTaskRun(ctx context.Context, id string) error {
 		}
 		run, err := lockTaskRun(ctx, tx, id)
 		if err != nil || run.Status != "queued" {
+			return err
+		}
+		var due bool
+		if err := tx.QueryRow(ctx, "SELECT available_at<=clock_timestamp() FROM message_outbox WHERE topic=$1 AND aggregate_id=$2",
+			scheduledRunTopic, id).Scan(&due); err != nil || !due {
 			return err
 		}
 		status, code, err := usableTaskRun(ctx, tx, task, run)
@@ -199,18 +232,20 @@ func (s *Service) dispatchTaskRun(ctx context.Context, id string) error {
 			if times >= 5 || errors.Is(resolveErr, modelMissing) {
 				return settleTaskRun(ctx, tx, task, run, "failed", "SCHEDULED_MODEL_UNAVAILABLE")
 			}
-			_, err = tx.Exec(ctx, `UPDATE message_outbox SET published_at=NULL,claimed_until=NULL,generation=generation+1,
-    available_at=clock_timestamp()+ interval '15 seconds' WHERE topic=$1 AND aggregate_id=$2`, scheduledRunTopic, id)
-			return err
+			return deferTaskDispatch(ctx, tx, id)
 		}
-		target, err := ownedConversation(ctx, tx, task.AccountID, run.Input.Destination, true)
-		if errors.Is(err, conversationMissing) || err == nil && target.Archived {
-			return settleTaskRun(ctx, tx, task, run, "failed", "DESTINATION_UNAVAILABLE")
-		}
+		conversationID, err := taskConversation(ctx, tx, task, run.Input.Name)
 		if err != nil {
 			return err
 		}
-		ids, err := queueTurn(ctx, tx, task.AccountID, task.Execution, requestID, submission, config)
+		busy, err := conversationTurnActive(ctx, tx, conversationID)
+		if err != nil {
+			return err
+		}
+		if busy {
+			return deferTaskDispatch(ctx, tx, id)
+		}
+		ids, err := queueTurn(ctx, tx, task.AccountID, conversationID, requestID, submission, config)
 		if err != nil {
 			return err
 		}
@@ -258,33 +293,52 @@ func claimScheduledTurn(ctx context.Context, db *pgxpool.Pool, id string, lease 
 
 func cancelQueuedTaskTurn(ctx context.Context, tx pgx.Tx, task scheduledTask, run taskRun, status, code string) error {
 	if run.Turn != nil {
-		_, err := tx.Exec(ctx, "UPDATE conversation_turns SET status='failed',failure_code=$2,failure_message='定时执行已结束。' WHERE id=$1 AND status='queued'", *run.Turn, code)
+		t, err := selectTurn(ctx, tx, "WHERE t.id=$1 AND t.status='queued' FOR UPDATE OF t", *run.Turn)
 		if err != nil {
 			return err
+		}
+		if t != nil {
+			failure := problem(409, code, "定时执行已结束。")
+			if _, err := tx.Exec(ctx, "UPDATE conversation_turns SET status='failed',failure_code=$2,failure_message=$3 WHERE id=$1",
+				t.TurnID, failure.Code, failure.Message); err != nil {
+				return err
+			}
+			payload := t.event()
+			if payload["updatedAt"], err = touchConversation(ctx, tx, t.conversationID); err != nil {
+				return err
+			}
+			payload["error"] = failure
+			if err := appendEvent(ctx, tx, t.accountID, "turn.failed", payload); err != nil {
+				return err
+			}
 		}
 	}
 	return settleTaskRun(ctx, tx, task, run, status, code)
 }
 
-func cancelPendingTaskRuns(ctx context.Context, tx pgx.Tx, id string, all bool) error {
-	var turnID *string
-	err := tx.QueryRow(ctx, `UPDATE scheduled_task_runs SET status='cancelled',finished_at=clock_timestamp(),error_code='TASK_PAUSED'
-  WHERE task_id=$1 AND status IN ('queued','ready') AND ($2 OR trigger='scheduled') RETURNING turn_id`, id, all).Scan(&turnID)
+func cancelPendingTaskRuns(ctx context.Context, tx pgx.Tx, task scheduledTask, all bool) error {
+	var runID string
+	err := tx.QueryRow(ctx, `SELECT id FROM scheduled_task_runs
+  WHERE task_id=$1 AND status IN ('queued','ready') AND ($2 OR trigger='scheduled')`, task.ID, all).Scan(&runID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
-	if err != nil || turnID == nil {
+	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, "UPDATE conversation_turns SET status='failed',failure_code='TURN_CANCELLED',failure_message='本轮已取消。' WHERE id=$1 AND status='queued'", *turnID)
-	return err
+	run, err := lockTaskRun(ctx, tx, runID)
+	if err != nil {
+		return err
+	}
+	return cancelQueuedTaskTurn(ctx, tx, task, run, "cancelled", "TASK_PAUSED")
 }
 
 func finishScheduledTurn(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) error {
 	if t.dispatchKind != "scheduled" {
 		return nil
 	}
-	var runID, taskID, destination, trigger string
+	var runID, taskID, trigger string
+	var destination *string
 	if err := tx.QueryRow(ctx, `SELECT id,task_id,snapshot->>'destinationConversationId',trigger
   FROM scheduled_task_runs WHERE turn_id=$1`, t.TurnID).Scan(&runID, &taskID, &destination, &trigger); err != nil {
 		return err
@@ -310,10 +364,10 @@ func finishScheduledTurn(ctx context.Context, tx pgx.Tx, t *turn, failure *apiEr
 			return err
 		}
 	}
-	if failure != nil {
+	if failure != nil || destination == nil {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, "INSERT INTO task_run_deliveries(run_id,destination_id,status) VALUES($1,$2,'pending') ON CONFLICT DO NOTHING", runID, destination); err != nil {
+	if _, err := tx.Exec(ctx, "INSERT INTO task_run_deliveries(run_id,destination_id,status) VALUES($1,$2,'pending') ON CONFLICT DO NOTHING", runID, *destination); err != nil {
 		return err
 	}
 	return enqueueWork(ctx, tx, scheduledDeliveryTopic, runID)
