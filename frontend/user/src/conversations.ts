@@ -33,7 +33,8 @@ export type TurnStep = { id: string; stepKey?: string; kind: string; status: 'ru
   activity?: { skillStage?: string; tool?: string; inputSummary?: string; sourceRange?: string; resultSummary?: string; visualModel?: string; returnedCount?: number; usedCount?: number; sources?: WebSource[]; result?: string; retryOf?: string; beforeTokens?: number; afterTokens?: number } | null;
   startedAt: string; finishedAt?: string | null; durationMs?: number | null };
 export type Skill = { id: string; version: string; name: string; description: string; inputHint: string };
-export type SkillRun = Pick<Skill, "id" | "version" | "name"> & { status: string; activation: string; citationUrls?: string[]; coverage?: { sourcesRead?: number; sourcesPlanned?: number; segmentsRead?: number; segmentsPlanned?: number; webSourcesUsed?: number } };
+export type SkillDraft = Pick<Skill, 'name' | 'description' | 'inputHint'> & { instructions: string };
+export type SkillRun = Pick<Skill, "id" | "version" | "name"> & { status: string; activation: string; draft?: SkillDraft; draftSaved?: boolean; citationUrls?: string[]; coverage?: { sourcesRead?: number; sourcesPlanned?: number; segmentsRead?: number; segmentsPlanned?: number; webSourcesUsed?: number } };
 type Attachment = { id: string; name: string; previewable?: boolean };
 export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; steps?: readonly TurnStep[]; contextBudget?: ContextBudget; queuedAt?: string; skill?: SkillRun; scheduledRunId?: string; sourceConversationId?: string };
 type Detail = { conversation: Summary; messages: Message[]; lastEventId: string; scheduledExecution?: boolean };
