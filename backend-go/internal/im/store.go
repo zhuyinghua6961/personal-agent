@@ -1,0 +1,339 @@
+package im
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const (
+	retention   = 7 * 24 * time.Hour
+	replyWindow = 59 * time.Minute
+)
+
+type Event struct {
+	Kind, Peer, Sender, ID, Role, Text string
+	At                                 time.Time
+}
+
+type Reply struct {
+	Kind, Peer, EventID, Text string
+}
+
+type Input struct {
+	Question string
+	History  []string
+	Memory   []string
+}
+
+type Settings struct {
+	Instance              uuid.UUID
+	AppID                 string
+	Key                   []byte
+	NoticeVersion, Notice string
+	AcceptAfter           time.Time
+}
+
+type Store struct {
+	db       *pgxpool.Pool
+	settings Settings
+	aead     cipher.AEAD
+	hashKey  []byte
+}
+
+func NewStore(db *pgxpool.Pool, settings Settings) (*Store, error) {
+	if settings.Instance == uuid.Nil || settings.AppID == "" || len(settings.Key) != 32 ||
+		strings.TrimSpace(settings.Notice) == "" || len(settings.Notice) > 1100 ||
+		len(settings.NoticeVersion) > 32 || len(strings.Fields(settings.NoticeVersion)) != 1 ||
+		strings.TrimSpace(settings.NoticeVersion) != settings.NoticeVersion {
+		return nil, errors.New("QQ instance, 32-byte key and privacy notice/version are required")
+	}
+	derive := func(label string) []byte {
+		mac := hmac.New(sha256.New, settings.Key)
+		mac.Write([]byte(label))
+		mac.Write(settings.Instance[:])
+		return mac.Sum(nil)
+	}
+	block, err := aes.NewCipher(derive("qq-content"))
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		return nil, err
+	}
+	settings.Key = nil
+	return &Store{db: db, settings: settings, aead: aead, hashKey: derive("qq-identifiers")}, nil
+}
+
+func (s *Store) digest(scope, value string) []byte {
+	mac := hmac.New(sha256.New, s.hashKey)
+	mac.Write([]byte(scope))
+	mac.Write([]byte{0})
+	mac.Write([]byte(value))
+	return mac.Sum(nil)
+}
+
+func (s *Store) seal(scope string, value any) ([]byte, error) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	return s.aead.Seal(nil, nil, data, []byte(scope)), nil
+}
+
+func (s *Store) open(scope string, data []byte, value any) error {
+	plain, err := s.aead.Open(nil, nil, data, []byte(scope))
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(plain, value)
+}
+
+func (s *Store) Ingest(ctx context.Context, event Event) error {
+	now := time.Now()
+	event.Text = strings.TrimSpace(event.Text)
+	if (event.Kind != "group" && event.Kind != "direct") ||
+		event.Peer == "" || event.Sender == "" || event.ID == "" ||
+		event.Text == "" || len(event.Text) > 6000 || !utf8.ValidString(event.Text) ||
+		event.At.After(now.Add(time.Minute)) || !event.At.After(now.Add(-replyWindow)) ||
+		!event.At.After(s.settings.AcceptAfter) {
+		return nil
+	}
+	command, arg, _ := strings.Cut(event.Text, " ")
+	control := command == "/隐私" || command == "/同意" || command == "/撤销"
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		chatID, err := s.lockChat(ctx, tx, event, control)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		actor := s.digest(chatID+":sender", event.Sender)
+		consent, err := readConsent(ctx, tx, chatID, actor)
+		if err != nil {
+			return err
+		}
+		if !control && (!consent.granted || consent.version != s.settings.NoticeVersion ||
+			!event.At.After(consent.at)) {
+			return nil
+		}
+		var position int64
+		err = tx.QueryRow(ctx, `INSERT INTO im_events(chat_id,message_key,expires_at)
+			VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING position`, chatID,
+			s.digest(chatID+":event", event.ID), now.Add(retention)).Scan(&position)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		kind, state := "chat", "queued"
+		var response string
+		if control {
+			kind, state = "control", "ready"
+			response, err = s.control(ctx, tx, chatID, actor, event, consent, command, strings.TrimSpace(arg))
+			event.Text = ""
+		} else if isMemoryCommand(command) {
+			kind, state = "memory", "ready"
+			response, err = s.memoryCommand(ctx, tx, chatID, position, actor, event, command, strings.TrimSpace(arg))
+			event.Text = ""
+		}
+		if err != nil || (state == "ready" && response == "") {
+			return err
+		}
+		jobID := uuid.NewString()
+		request, err := s.seal(chatID+":"+jobID+":request", event)
+		if err != nil {
+			return err
+		}
+		var result []byte
+		if response != "" {
+			result, err = s.seal(chatID+":"+jobID+":response", response)
+			if err != nil {
+				return err
+			}
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO im_jobs(id,chat_id,trigger_position,kind,state,request,response,deadline)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, jobID, chatID, position, kind, state, request, result,
+			event.At.Add(replyWindow))
+		return err
+	})
+}
+
+func (s *Store) lockChat(ctx context.Context, tx pgx.Tx, event Event, create bool) (string, error) {
+	peer := s.digest(event.Kind+":peer", event.Peer)
+	if create {
+		_, err := tx.Exec(ctx, `INSERT INTO im_chats(id,instance_id,kind,peer_key)
+			VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, uuid.New(), s.settings.Instance, event.Kind, peer)
+		if err != nil {
+			return "", err
+		}
+	}
+	var id string
+	err := tx.QueryRow(ctx, `SELECT id FROM im_chats
+		WHERE instance_id=$1 AND kind=$2 AND peer_key=$3 FOR UPDATE`,
+		s.settings.Instance, event.Kind, peer).Scan(&id)
+	return id, err
+}
+
+type consentRecord struct {
+	granted bool
+	version string
+	at      time.Time
+}
+
+func readConsent(ctx context.Context, tx pgx.Tx, chatID string, actor []byte) (consentRecord, error) {
+	var result consentRecord
+	err := tx.QueryRow(ctx, `SELECT granted,notice_version,event_time FROM im_consents
+		WHERE chat_id=$1 AND sender_key=$2`, chatID, actor).Scan(&result.granted, &result.version, &result.at)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return result, err
+}
+
+func (s *Store) control(ctx context.Context, tx pgx.Tx, chatID string, actor []byte, event Event, saved consentRecord, command, arg string) (string, error) {
+	if command == "/隐私" || (command == "/同意" && arg != s.settings.NoticeVersion) {
+		return s.settings.Notice + "\n同意请发送 /同意 " + s.settings.NoticeVersion + "。撤销请发送 /撤销。", nil
+	}
+	granted := command == "/同意"
+	if granted && !event.At.After(saved.at) {
+		return "", nil
+	}
+	// A delayed revocation is conservative. A subsequent opt-in must be newer
+	// than both the revocation and any previously seen consent event.
+	_, err := tx.Exec(ctx, `INSERT INTO im_consents(chat_id,sender_key,notice_version,granted,event_time)
+		VALUES ($1,$2,$3,$4,$5)
+		ON CONFLICT (chat_id,sender_key) DO UPDATE SET notice_version=EXCLUDED.notice_version,
+			granted=EXCLUDED.granted,event_time=EXCLUDED.event_time`, chatID,
+		actor, s.settings.NoticeVersion, granted, maxTime(event.At, saved.at))
+	if err != nil {
+		return "", err
+	}
+	if granted {
+		return "已记录同意。之后发来的消息可用于本会话。", nil
+	}
+	// Conservatively invalidate all short-term context in this chat, including
+	// assistant text that could have quoted the withdrawing sender.
+	_, err = tx.Exec(ctx, "DELETE FROM im_jobs WHERE chat_id=$1", chatID)
+	if err != nil {
+		return "", err
+	}
+	_, err = tx.Exec(ctx, `DELETE FROM im_memory_topics t WHERE t.chat_id=$1 AND
+		(t.author_key=$2 OR EXISTS (SELECT 1 FROM im_memory_revisions r
+			WHERE r.chat_id=t.chat_id AND r.topic_id=t.id AND r.author_key=$2))`, chatID, actor)
+	return "已撤销本会话授权，并清除相关本地记忆。", err
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+func (s *Store) Prune(ctx context.Context) error {
+	_, err := s.db.Exec(ctx, `DELETE FROM im_events e USING im_chats c
+		WHERE c.id=e.chat_id AND c.instance_id=$1 AND e.expires_at<=clock_timestamp()`, s.settings.Instance)
+	return err
+}
+
+// FenceRestore discards work restored from a backup before connecting to QQ.
+// An independently maintained deletion ledger must be replayed before calling it.
+func (s *Store) FenceRestore(ctx context.Context) error {
+	if s.settings.AcceptAfter.IsZero() {
+		return fmt.Errorf("QQ restore requires an acceptance floor")
+	}
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE im_jobs j SET state='unknown',sending_since=NULL,response=NULL
+			FROM im_chats c WHERE c.id=j.chat_id AND c.instance_id=$1
+			AND j.state IN ('queued','ready','sending')`, s.settings.Instance); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "UPDATE im_instances SET accept_after=$2 WHERE id=$1",
+			s.settings.Instance, s.settings.AcceptAfter)
+		return err
+	})
+}
+
+// Activate owns the gateway connection for this instance and verifies that a
+// restart uses the same key and bot. It returns a dedicated connection release.
+func (s *Store) Activate(ctx context.Context) (func(), error) {
+	conn, err := s.db.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var locked bool
+	err = conn.QueryRow(ctx, "SELECT pg_try_advisory_lock(hashtextextended($1,0))",
+		"qq-worker:"+s.settings.Instance.String()).Scan(&locked)
+	if err != nil || !locked {
+		conn.Release()
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("QQ instance already has an active gateway")
+	}
+	release := func() {
+		shutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		// Closing the actual session releases the advisory lock even on error.
+		_ = conn.Hijack().Close(shutdown)
+	}
+	binding := s.digest("binding", s.settings.AppID)
+	notice := s.digest("notice", s.settings.Notice)
+	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO im_instances(id,binding_key,notice_key,notice_version)
+			VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, s.settings.Instance, binding, notice, s.settings.NoticeVersion)
+		if err != nil {
+			return err
+		}
+		var priorBinding, priorNotice []byte
+		var priorVersion string
+		var floor *time.Time
+		err = tx.QueryRow(ctx, `SELECT binding_key,notice_key,notice_version,accept_after
+			FROM im_instances WHERE id=$1 FOR UPDATE`, s.settings.Instance).Scan(&priorBinding, &priorNotice, &priorVersion, &floor)
+		if err != nil {
+			return err
+		}
+		if !hmac.Equal(binding, priorBinding) {
+			return errors.New("QQ bot or memory key differs from the instance binding")
+		}
+		if floor != nil {
+			s.settings.AcceptAfter = maxTime(s.settings.AcceptAfter, *floor)
+		}
+		if priorVersion == s.settings.NoticeVersion {
+			if !hmac.Equal(notice, priorNotice) {
+				return errors.New("QQ_PRIVACY_VERSION must change with the privacy notice")
+			}
+			return nil
+		}
+		// Bind all earlier content to the notice under which it was collected.
+		// A changed notice requires fresh opt-in and a clean conversation view.
+		if _, err := tx.Exec(ctx, "DELETE FROM im_chats WHERE instance_id=$1", s.settings.Instance); err != nil {
+			return err
+		}
+		s.settings.AcceptAfter = maxTime(s.settings.AcceptAfter, time.Now())
+		_, err = tx.Exec(ctx, `UPDATE im_instances SET notice_key=$2,notice_version=$3,accept_after=$4 WHERE id=$1`,
+			s.settings.Instance, notice, s.settings.NoticeVersion, s.settings.AcceptAfter)
+		return err
+	})
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}

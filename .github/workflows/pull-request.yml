@@ -119,6 +119,7 @@ jobs:
           node backend-go/scripts/stack.mjs start auth-test
           TEST_DATABASE_URL=$(node --input-type=module -e "import { localConfig } from './backend-go/scripts/local-config.mjs'; console.log(localConfig('auth-test').dsn)")
           export TEST_DATABASE_URL
+          (cd backend-go && go test -race -count=1 ./internal/im ./internal/qqbot)
           npm run check --prefix agent-runtime
           npm run verify:local --prefix agent-runtime
           npm run verify:responses --prefix agent-runtime
