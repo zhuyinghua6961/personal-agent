@@ -156,7 +156,12 @@ func toolCell(r tableRow, c documentCell) object {
 }
 
 func runTableTool(ctx context.Context, db database, t *turn, files []turnAttachment, call toolRequest) (object, any, error) {
-	load := func(a tableRange) ([]tableRow, error) { return loadTableRange(ctx, db, t, files, a) }
+	return executeTableTool(call, func(a tableRange) ([]tableRow, error) {
+		return loadTableRange(ctx, db, t, files, a)
+	})
+}
+
+func executeTableTool(call toolRequest, load func(tableRange) ([]tableRow, error)) (object, any, error) {
 	switch call.Name {
 	case "table_read", "table_filter":
 		var a struct {

@@ -19,11 +19,11 @@ type modelCallUsage struct {
 }
 
 type modelCallRecord struct {
-	ID, RequestID, TurnID, Provider, Model, ModelID, Purpose, Status string
-	StartedAt                                                        time.Time
-	DurationMs                                                       int
-	FirstTokenMs                                                     *int
-	Usage                                                            modelCallUsage
+	ID, RequestID, TurnID, IMJobID, Provider, Model, ModelID, Purpose, Status string
+	StartedAt                                                                 time.Time
+	DurationMs                                                                int
+	FirstTokenMs                                                              *int
+	Usage                                                                     modelCallUsage
 }
 
 type modelTokenPrice struct {
@@ -73,6 +73,7 @@ func (m *modelConfig) recordModelCall(r *request) error {
 	}
 	var call modelCallRecord
 	if json.Unmarshal(r.rawBody, &call) != nil || !uuidPattern.MatchString(call.ID) ||
+		(call.IMJobID != "" && (call.TurnID != "" || !uuidPattern.MatchString(call.IMJobID))) ||
 		(call.TurnID != "" && !uuidPattern.MatchString(call.TurnID)) || !validText(call.RequestID, 128) ||
 		!modelIDPattern.MatchString(call.ModelID) || !validText(call.Provider, 128) || !validText(call.Model, 512) ||
 		!oneOf(call.Purpose, "answer", "intent", "summary", "vision", "ocr", "title", "skill_analysis") ||
@@ -94,11 +95,18 @@ func (m *modelConfig) recordModelCall(r *request) error {
 	cost, savings := modelCallPrice(m.cachePrices, call.Provider, call.Model, u)
 	_, err := m.db.Exec(r.Context(), `INSERT INTO model_calls
 		(id,turn_id,request_id,provider,model,model_id,purpose,status,started_at,duration_ms,first_token_ms,
-		input_tokens,output_tokens,cache_hit_tokens,cache_miss_tokens,cache_write_tokens,cost_usd,savings_usd)
-		VALUES ($1,(SELECT id FROM conversation_turns WHERE id=NULLIF($2,'')::uuid),$3,$4,$5,$6,$7,$8,$9,$10,$11,
-			$12,$13,$14,$15,$16,$17::float8,$18::float8) ON CONFLICT (id) DO NOTHING`,
+		input_tokens,output_tokens,cache_hit_tokens,cache_miss_tokens,cache_write_tokens,cost_usd,savings_usd,channel,im_job_id,qq_account_id,qq_session_id)
+		SELECT $1,(SELECT id FROM conversation_turns WHERE id=NULLIF($2,'')::uuid),$3,$4,$5,$6,$7,$8,$9,$10,$11,
+			$12,$13,$14,$15,$16,$17::float8,$18::float8,
+			CASE WHEN $19<>'' THEN 'qq' WHEN $2<>'' THEN 'web' ELSE 'unknown' END,
+			q.id,q.owner_account_id,q.chat_id
+		FROM (SELECT 1) base LEFT JOIN LATERAL (
+			SELECT j.id,i.owner_account_id,j.chat_id FROM im_jobs j
+			JOIN im_chats c ON c.id=j.chat_id JOIN im_instances i ON i.id=c.instance_id
+			WHERE j.id=NULLIF($19,'')::uuid AND j.kind='chat'
+		) q ON true ON CONFLICT (id) DO NOTHING`,
 		call.ID, call.TurnID, call.RequestID, call.Provider, call.Model, call.ModelID, call.Purpose, call.Status, call.StartedAt,
-		call.DurationMs, call.FirstTokenMs, u.InputTokens, u.OutputTokens, u.CacheHitTokens, u.CacheMissTokens, u.CacheWriteTokens, cost, savings)
+		call.DurationMs, call.FirstTokenMs, u.InputTokens, u.OutputTokens, u.CacheHitTokens, u.CacheMissTokens, u.CacheWriteTokens, cost, savings, call.IMJobID)
 	if err == nil {
 		r.WriteHeader(http.StatusNoContent)
 	}
@@ -117,6 +125,12 @@ func (s *Service) modelCache(r *request) error {
 			}
 			*target = date
 		}
+	}
+	channel, account, conversation, status := q.Get("channel"), q.Get("accountId"), q.Get("conversationId"), q.Get("status")
+	if !oneOf(channel, "", "web", "qq", "unknown") || len(account) > 256 ||
+		(conversation != "" && !uuidPattern.MatchString(conversation)) ||
+		!oneOf(status, "", "completed", "failed", "cancelled", "timeout") {
+		return modelInvalid
 	}
 	provider, model, purpose := q.Get("provider"), q.Get("model"), q.Get("purpose")
 	page := 1
@@ -137,7 +151,7 @@ func (s *Service) modelCache(r *request) error {
 	from = time.Date(from.Year(), from.Month(), from.Day(), 0, 0, 0, 0, loc)
 	to = time.Date(to.Year(), to.Month(), to.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, 1)
 	var payload json.RawMessage
-	err = s.db.QueryRow(r.Context(), cacheReportSQL, pgx.QueryExecModeExec, from, to, provider, model, purpose, q.Get("timeZone"), (page-1)*30).Scan(&payload)
+	err = s.db.QueryRow(r.Context(), cacheReportSQL, pgx.QueryExecModeExec, from, to, provider, model, purpose, q.Get("timeZone"), (page-1)*30, channel, account, conversation, status).Scan(&payload)
 	if err != nil {
 		return err
 	}
@@ -146,24 +160,37 @@ func (s *Service) modelCache(r *request) error {
 
 const cacheReportSQL = `
 WITH period AS (
-	SELECT * FROM model_calls WHERE started_at >= $1 AND started_at < $2
+	SELECT m.*,COALESCE(m.qq_account_id,i.owner_account_id,c.account_id) AS account_id,
+		COALESCE(m.qq_session_id,j.chat_id,t.conversation_id) AS conversation_id
+	FROM model_calls m
+	LEFT JOIN conversation_turns t ON t.id=m.turn_id
+	LEFT JOIN conversations c ON c.id=t.conversation_id
+	LEFT JOIN im_jobs j ON j.id=m.im_job_id
+	LEFT JOIN im_chats ic ON ic.id=j.chat_id
+	LEFT JOIN im_instances i ON i.id=ic.instance_id
+	WHERE m.started_at >= $1 AND m.started_at < $2 AND ($8='' OR m.channel=$8)
 ), filtered AS (
 	SELECT *, (started_at AT TIME ZONE COALESCE(NULLIF($6,''),'UTC'))::date AS day FROM period
 	WHERE ($3='' OR provider=$3) AND ($4='' OR model=$4) AND ($5='' OR purpose=$5)
+		AND ($9='' OR account_id=$9) AND ($10='' OR conversation_id=NULLIF($10,'')::uuid)
+		AND ($11='' OR status=$11)
 ), breakdown AS (
 	SELECT day,
-		count(*) AS requests, count(input_tokens) AS "inputReported", sum(input_tokens) AS "inputTokens",
+		count(*) AS requests, count(DISTINCT conversation_id) AS sessions, count(*) FILTER (WHERE status='completed') AS completed,
+		count(*) FILTER (WHERE status IN ('failed','timeout')) AS failures,
+		sum(output_tokens) AS "outputTokens", count(input_tokens) AS "inputReported", sum(input_tokens) AS "inputTokens",
 		sum(cache_hit_tokens) AS "cacheHitTokens", count(cache_hit_tokens) AS "cacheReported",
 		sum(input_tokens) FILTER (WHERE cache_hit_tokens IS NOT NULL) AS "cacheKnownInputTokens",
 		sum(cache_hit_tokens)::float8 / NULLIF(sum(input_tokens) FILTER (WHERE cache_hit_tokens IS NOT NULL),0) AS "hitRate",
 		sum(savings_usd) AS "savingsUsd", count(savings_usd) AS "priceReported",
-		sum(cost_usd) AS "costUsd", avg(first_token_ms) AS "firstTokenMs"
+		sum(cost_usd) AS "costUsd", avg(duration_ms) AS "durationMs", avg(first_token_ms) AS "firstTokenMs"
 	FROM filtered GROUP BY GROUPING SETS ((day),())
 ), recent AS (
 	SELECT id, request_id AS "requestId", started_at AS "startedAt", provider, model, model_id AS "modelId", purpose, status,
 		duration_ms AS "durationMs", first_token_ms AS "firstTokenMs", input_tokens AS "inputTokens", output_tokens AS "outputTokens",
 		cache_hit_tokens AS "cacheHitTokens", cache_miss_tokens AS "cacheMissTokens", cache_write_tokens AS "cacheWriteTokens",
-		savings_usd AS "savingsUsd", cost_usd AS "costUsd", historical FROM filtered
+		savings_usd AS "savingsUsd", cost_usd AS "costUsd", historical,channel,
+		account_id AS "accountId", conversation_id AS "conversationId",COALESCE(im_job_id,turn_id) AS "traceId" FROM filtered
 	ORDER BY started_at DESC,id DESC LIMIT 30 OFFSET $7
 )
 SELECT json_build_object(

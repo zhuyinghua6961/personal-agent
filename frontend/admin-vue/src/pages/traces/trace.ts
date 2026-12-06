@@ -2,7 +2,7 @@ export const tracePath = '/v1/admin/conversation-traces';
 export const missing = '未记录';
 
 export const states: Record<string, string> = {
-  queued: '排队中', generating: '执行中', completed: '已完成', running: '进行中', failed: '失败',
+  queued: '排队中', generating: '执行中', completed: '已完成', running: '进行中', failed: '失败', cancelled: '已取消', timeout: '超时',
 };
 export const statusLabel = (status?: string | null) => status ? states[status] ?? status : missing;
 export const statusTone = (status: string) => status === 'failed' ? 'red' : status === 'completed' ? 'green' : 'amber';
@@ -10,6 +10,7 @@ export const statusTone = (status: string) => status === 'failed' ? 'red' : stat
 export interface Turn {
   id: string;
   accountId: string;
+  channel?: 'web' | 'qq';
   conversationId: string;
   status: string;
   queuedAt: string;
@@ -45,7 +46,7 @@ export const lanes: { id: Lane; label: string }[] = [
 ];
 
 const stepLabels: Record<string, string> = {
-  harness: '本轮编排', web_evidence: '采用网页资料', compression: '压缩对话历史', answer: '撰写回答',
+  delivery: 'QQ 投递', skill: '技能', harness: '本轮编排', web_evidence: '采用网页资料', compression: '压缩对话历史', answer: '撰写回答',
   retry: '重试', queue: '排队', model: '问答模型', intent: '意图识别', ocr: 'OCR', vision: '图片理解', tool: '基础工具',
   document: '文档解析', web_search: '网页搜索', web_fetch: '网页读取', reasoning: '公开推理状态', fallback: '切换备用模型',
 };

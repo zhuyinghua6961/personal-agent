@@ -13,7 +13,7 @@ import { missing, statusLabel, statusTone, timeValue, tracePath, type Turn, type
 
 const TraceWorkspace = defineAsyncComponent(() => import('./traces/TraceWorkspace.vue'));
 const route = useRoute();
-const form = ref({ accountId: '', conversationId: '', status: '', from: '', to: '' });
+const form = ref({ channel: '', accountId: '', conversationId: '', status: '', from: '', to: '' });
 const filterError = ref('');
 const endDate = ref<HTMLInputElement>();
 const queryView = ref<HTMLElement>();
@@ -59,6 +59,9 @@ watch(activeTurn, async (id, previousId) => {
     <div v-show="!activeTurn" ref="queryView">
       <PageHeading title="对话轨迹" />
       <form class="filters audit-filters surface" autocomplete="off" @submit.prevent="filter">
+        <label>渠道<select v-model="form.channel" name="channel">
+          <option value="">全部渠道</option><option value="web">网页</option><option value="qq">QQ</option>
+        </select></label>
         <label>用户 ID<input v-model="form.accountId" name="accountId" maxlength="256" spellcheck="false" /></label>
         <label>对话 ID<input v-model="form.conversationId" name="conversationId" maxlength="36" spellcheck="false" /></label>
         <label>状态<select v-model="form.status" name="status">
@@ -73,13 +76,14 @@ watch(activeTurn, async (id, previousId) => {
       <Feedback id="trace-filter-error" :error="filterError" />
       <RecordTable label="对话轨迹列表" :loading="loading" sticky-actions>
         <table class="audit-table trace-query-table">
-          <thead><tr><th scope="col">时间</th><th scope="col">用户</th><th scope="col">对话</th><th scope="col">问题</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
+          <thead><tr><th scope="col">时间</th><th scope="col">渠道</th><th scope="col">用户</th><th scope="col">对话</th><th scope="col">问题</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
           <tbody>
             <tr v-for="item in items" :key="item.id">
               <td class="date-cell"><time v-if="timeValue(item.queuedAt) !== undefined" :datetime="item.queuedAt">{{ dateLabel(item.queuedAt) }}</time><template v-else>{{ missing }}</template></td>
+              <td>{{ item.channel === 'qq' ? 'QQ' : '网页' }}</td>
               <td class="audit-target" :title="item.accountId" translate="no">{{ item.accountId }}</td>
               <td class="audit-target mono" :title="item.conversationId" translate="no">{{ item.conversationId }}</td>
-              <td class="audit-target" :title="item.query">{{ item.query || missing }}</td>
+              <td class="audit-target" :title="item.query">{{ item.query || (item.channel === 'qq' ? 'QQ 消息' : missing) }}</td>
               <td><span class="badge state-dot" :class="statusTone(item.status)">{{ statusLabel(item.status) }}</span></td>
               <td><RouterLink class="trace-query-link link" :to="{ query: { ...route.query, turn: item.id } }" :data-turn="item.id">
                 查看轨迹<ArrowUpRight :size="13" aria-hidden="true" />

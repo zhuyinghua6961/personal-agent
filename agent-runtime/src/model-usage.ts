@@ -50,7 +50,7 @@ export function completeUsage(usage: Usage | null): Usage | null {
 export type ModelPurpose = 'answer' | 'intent' | 'summary' | 'vision' | 'ocr' | 'title' | 'skill_analysis';
 export type CallStatus = 'completed' | 'failed' | 'cancelled' | 'timeout';
 export type ModelCall = {
-  id: string; requestId: string; turnId?: string; provider: string; model: string; modelId: string;
+  id: string; requestId: string; turnId?: string; imJobId?: string; provider: string; model: string; modelId: string;
   purpose: ModelPurpose; status: CallStatus; startedAt: string; durationMs: number; firstTokenMs?: number;
   usage: Usage | null;
 };
@@ -89,7 +89,7 @@ export class ModelMeasurement {
 
   constructor(private readonly route: Pick<ModelCall, 'provider' | 'model' | 'modelId'>, private readonly purpose: ModelPurpose,
     private readonly requestId: string, private readonly turnId: string | undefined,
-    private readonly report?: (call: ModelCall) => void) {}
+    private readonly report?: (call: ModelCall) => void, private readonly imJobId?: string) {}
 
   firstToken() {
     this.firstTokenMs ??= Math.round(performance.now() - this.started);
@@ -99,7 +99,7 @@ export class ModelMeasurement {
     if (this.finished) return;
     this.finished = true;
     this.report?.({
-      id: this.id, requestId: this.requestId, turnId: this.turnId, ...this.route,
+      id: this.id, requestId: this.requestId, turnId: this.turnId, imJobId: this.imJobId, ...this.route,
       purpose: this.purpose, status, startedAt: this.startedAt.toISOString(),
       durationMs: Math.round(performance.now() - this.started), firstTokenMs: this.firstTokenMs, usage: completeUsage(this.usage),
     });

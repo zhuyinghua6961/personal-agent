@@ -9,6 +9,12 @@ import RecordTable from '../components/RecordTable.vue';
 
 interface Totals {
   requests: number;
+  sessions: number;
+  costUsd: number | null;
+  durationMs: number | null;
+  completed: number;
+  failures: number;
+  outputTokens: number | null;
   inputTokens: number | null;
   cacheHitTokens: number | null;
   cacheReported: number;
@@ -20,6 +26,7 @@ interface Totals {
 }
 
 interface Call {
+  channel: string; traceId?: string | null; accountId?: string | null; conversationId?: string | null;
   id: string; requestId: string; startedAt: string; provider: string; model: string; purpose: string; status: string;
   inputTokens: number | null; outputTokens: number | null; cacheHitTokens: number | null; cacheMissTokens: number | null;
   cacheWriteTokens: number | null; savingsUsd: number | null; firstTokenMs: number | null; durationMs: number | null;
@@ -38,7 +45,7 @@ const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const localDate = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit' });
 const weekAgo = new Date();
 weekAgo.setDate(weekAgo.getDate() - 6);
-const form = ref({ from: localDate.format(weekAgo), to: localDate.format(new Date()), provider: '', model: '', purpose: '' });
+const form = ref({ from: localDate.format(weekAgo), to: localDate.format(new Date()), provider: '', model: '', purpose: '', channel: '', status: '', accountId: '', conversationId: '' });
 const report = ref<Report>();
 const routeOptions = ref<Report['routes']>([]);
 const providers = computed(() => [...new Set(routeOptions.value.map(({ provider }) => provider))]);
@@ -110,6 +117,10 @@ onBeforeUnmount(() => active?.abort());
   <section class="cache-page">
     <PageHeading title="模型缓存" />
     <form class="filters surface cache-filters" @submit.prevent="filter">
+      <label>渠道<select v-model="form.channel"><option value="">全部渠道</option><option value="web">网页</option><option value="qq">QQ</option><option value="unknown">历史未标记</option></select></label>
+      <label>用户 ID<input v-model.trim="form.accountId" maxlength="256" /></label>
+      <label>会话 ID<input v-model.trim="form.conversationId" maxlength="36" /></label>
+      <label>结果<select v-model="form.status"><option value="">全部结果</option><option v-for="(label, value) in statuses" :key="value" :value="value">{{ label }}</option></select></label>
       <label>开始日期<input v-model="form.from" type="date" :max="form.to" required /></label>
       <label>结束日期<input v-model="form.to" type="date" :min="form.from" required /></label>
       <label><span id="cache-provider-label">供应商</span><select aria-labelledby="cache-provider-label" v-model="form.provider" @change="form.model = ''">
@@ -130,10 +141,16 @@ onBeforeUnmount(() => active?.abort());
     </form>
     <section v-if="report?.summary.requests" class="surface cache-overview" aria-labelledby="cache-trend-title">
       <dl class="cache-totals">
+        <div><dt>会话数</dt><dd>{{ quantity(report.summary.sessions) }}</dd></div>
+        <div><dt>请求数</dt><dd>{{ quantity(report.summary.requests) }}</dd></div>
+        <div><dt>成功 / 失败或超时</dt><dd>{{ quantity(report.summary.completed) }} / {{ quantity(report.summary.failures) }}</dd></div>
+        <div><dt>输出 Token</dt><dd>{{ quantity(report.summary.outputTokens) }}</dd></div>
         <div><dt>输入 Token</dt><dd>{{ quantity(report.summary.inputTokens) }}</dd></div>
         <div><dt>缓存命中 Token</dt><dd>{{ quantity(report.summary.cacheHitTokens) }}</dd></div>
         <div><dt>缓存命中率</dt><dd>{{ ratio(report.summary.hitRate) }}</dd></div>
         <div><dt>缓存节省（USD）</dt><dd>{{ money(report.summary.savingsUsd) }}</dd></div>
+        <div><dt>费用（USD）</dt><dd>{{ money(report.summary.costUsd) }}</dd></div>
+        <div><dt>平均总耗时</dt><dd>{{ latency(report.summary.durationMs) }}</dd></div>
         <div><dt>平均首字延迟</dt><dd>{{ latency(report.summary.firstTokenMs) }}</dd></div>
       </dl>
       <div class="cache-trend">
@@ -153,7 +170,7 @@ onBeforeUnmount(() => active?.abort());
     <RecordTable label="模型请求缓存用量" :loading="loading">
       <table class="cache-records">
         <thead><tr>
-          <th scope="col">时间 / 请求 ID</th><th scope="col">供应商 / 模型</th><th scope="col">用途 / 状态</th>
+          <th scope="col">时间 / 请求 ID</th><th scope="col">供应商 / 模型</th><th scope="col">用途 / 状态</th><th scope="col">渠道 / 轨迹</th>
           <th scope="col">输入</th><th scope="col">命中</th><th scope="col">未命中</th><th scope="col">写入</th>
           <th scope="col">输出</th><th scope="col">首字 / 总耗时</th><th scope="col">节省（USD）</th>
         </tr></thead>
@@ -161,6 +178,9 @@ onBeforeUnmount(() => active?.abort());
           <td>{{ dateLabel(call.startedAt) }}<small :title="call.requestId">{{ call.requestId }}</small></td>
           <td>{{ call.provider }}<small>{{ call.model }}</small></td>
           <td>{{ purposes[call.purpose] }}<small>{{ statuses[call.status] }}</small></td>
+          <td>{{ call.channel === 'qq' ? 'QQ' : call.channel === 'web' ? '网页' : '历史未标记' }}
+            <small v-if="call.traceId"><RouterLink class="link" :to="{ path: '/conversation-traces', query: { turn: call.traceId } }">查看轨迹</RouterLink></small>
+          </td>
           <td>{{ quantity(call.inputTokens) }}</td><td>{{ quantity(call.cacheHitTokens) }}</td>
           <td>{{ quantity(call.cacheMissTokens) }}</td><td>{{ quantity(call.cacheWriteTokens) }}</td>
           <td>{{ quantity(call.outputTokens) }}</td><td>{{ latency(call.firstTokenMs) }}<small>{{ latency(call.durationMs) }}</small></td>
@@ -196,5 +216,5 @@ onBeforeUnmount(() => active?.abort());
 .cache-records { font-variant-numeric: tabular-nums; }
 .cache-records td { white-space: nowrap; }
 .cache-records small { display: block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; color: var(--secondary); margin-top: 3px; }
-.cache-records :is(th, td):nth-child(n+4) { text-align: right; }
+.cache-records :is(th, td):nth-child(n+5) { text-align: right; }
 </style>

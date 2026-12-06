@@ -114,6 +114,7 @@ func (c *runtimeClient) call(ctx context.Context, path, id string, body any) (*h
 }
 
 type modelTurnKey struct{}
+type imJobKey struct{}
 
 func (c *runtimeClient) callWithBody(ctx context.Context, method, path, id, contentType string, body io.Reader) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
@@ -129,6 +130,9 @@ func (c *runtimeClient) callWithBody(ctx context.Context, method, path, id, cont
 	}
 	if turnID, ok := ctx.Value(modelTurnKey{}).(string); ok {
 		req.Header.Set("X-Turn-Id", turnID)
+	}
+	if jobID, ok := ctx.Value(imJobKey{}).(string); ok {
+		req.Header.Set("X-IM-Job-Id", jobID)
 	}
 	return c.client.Do(req)
 }
