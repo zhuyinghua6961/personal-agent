@@ -75,14 +75,15 @@ func withRequest(req *http.Request, r *request) *http.Request {
 }
 
 type Service struct {
-	db      *pgxpool.Pool
-	auth    *authenticator
-	runtime *runtimeClient
-	models  *modelConfig
-	self    *selfService
-	storage *objectStorage
-	prompts prompts.Store
-	qq      *qqBindings
+	qqMediaReader func(context.Context, string, int) ([]byte, string, error)
+	db            *pgxpool.Pool
+	auth          *authenticator
+	runtime       *runtimeClient
+	models        *modelConfig
+	self          *selfService
+	storage       *objectStorage
+	prompts       prompts.Store
+	qq            *qqBindings
 }
 
 func envDefault(name, fallback string) string {

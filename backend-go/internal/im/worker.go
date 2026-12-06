@@ -3,6 +3,7 @@ package im
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -202,11 +203,24 @@ func (s *Store) generate(ctx context.Context, tx pgx.Tx, current job, generate G
 	if err != nil {
 		return err
 	}
-	cutoff := earlierTime(time.Now().Add(25*time.Second), current.deadline.Add(-5*time.Second))
+	cutoff := earlierTime(time.Now().Add(100*time.Second), current.deadline.Add(-5*time.Second))
 	generation, cancel := context.WithDeadline(ctx, cutoff)
 	defer cancel()
 	question := s.attributed(current.chatID, event)
-	answer, err := generate(generation, Input{Question: question, History: history, Memory: memory})
+	consent, err := readConsent(ctx, tx, current.chatID, s.digest(current.chatID+":sender", event.Sender))
+	if err != nil {
+		return err
+	}
+	allowed := consent.granted && consent.version == s.settings.NoticeVersion && consent.toolsGranted &&
+		consent.toolsAt != nil && event.At.After(*consent.toolsAt)
+	var steps []Step
+	answer, err := generate(generation, Input{Question: question, Text: event.Text, History: history, Memory: memory,
+		Owner: s.settings.Owner, ChatID: current.chatID, JobID: current.id, At: event.At, Images: event.Images, Attachments: event.Attachments, ToolsAllowed: allowed,
+		Trace: func(step Step) { steps = append(steps, step) }})
+	execution, marshalErr := json.Marshal(steps)
+	if marshalErr != nil {
+		return marshalErr
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -218,7 +232,7 @@ func (s *Store) generate(ctx context.Context, tx pgx.Tx, current job, generate G
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, "UPDATE im_jobs SET state='ready',response=$2 WHERE id=$1", current.id, data)
+	_, err = tx.Exec(ctx, "UPDATE im_jobs SET state='ready',response=$2,execution=$3 WHERE id=$1", current.id, data, execution)
 	return err
 }
 
@@ -311,7 +325,17 @@ func (s *Store) history(ctx context.Context, tx pgx.Tx, current job) ([]string, 
 }
 
 func (s *Store) attributed(chatID string, event Event) string {
-	return fmt.Sprintf("%s %s %s", s.speaker(chatID, event), event.At.UTC().Format(time.RFC3339), event.Text)
+	return fmt.Sprintf("%s %s %s", s.speaker(chatID, event), event.At.UTC().Format(time.RFC3339), eventDisplay(event))
+}
+
+func eventDisplay(event Event) string {
+	if len(event.Images) > 0 {
+		event.Text += " [图片]"
+	}
+	if len(event.Attachments) > 0 {
+		event.Text += " [附件]"
+	}
+	return strings.TrimSpace(event.Text)
 }
 
 func (s *Store) speaker(chatID string, event Event) string {

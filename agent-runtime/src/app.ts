@@ -64,7 +64,8 @@ export function createRuntimeApp(options: RuntimeOptions) {
 
   function measure(c: Context<RuntimeEnv>, route: Pick<ModelCall, 'provider' | 'model' | 'modelId'>, purpose: ModelPurpose) {
     const turn = z.uuid().safeParse(c.req.header('X-Turn-Id'));
-    return new ModelMeasurement(route, purpose, c.get('requestId'), turn.data, reportModelCall);
+    const imJob = z.uuid().safeParse(c.req.header('X-IM-Job-Id'));
+    return new ModelMeasurement(route, purpose, c.get('requestId'), turn.data, reportModelCall, imJob.data);
   }
 
   function modelRoute(model: ConfiguredModel) {

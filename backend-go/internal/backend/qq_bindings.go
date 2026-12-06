@@ -273,6 +273,10 @@ func (s *Service) removeQQBinding(r *request) error {
 		if deleted.RowsAffected() != 1 {
 			return qqBindingConflict
 		}
+		if _, err := tx.Exec(r.Context(), `UPDATE model_calls m SET qq_account_id=NULL,qq_session_id=NULL
+			FROM im_chats c WHERE m.qq_session_id=c.id AND c.instance_id=$1`, id); err != nil {
+			return err
+		}
 		_, err = tx.Exec(r.Context(), "DELETE FROM im_instances WHERE id=$1 AND owner_account_id=$2", id, r.account.ID)
 		return err
 	})

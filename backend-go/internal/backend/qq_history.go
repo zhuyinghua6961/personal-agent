@@ -82,6 +82,14 @@ func (s *Service) readQQSession(r *request) error {
 }
 
 func (s *Service) readOwnedQQHistory(ctx context.Context, tx pgx.Tx, owner, chat string, before *int64) (im.WebHistory, error) {
+	store, err := s.ownedQQStore(ctx, tx, owner, chat)
+	if err != nil {
+		return im.WebHistory{}, err
+	}
+	return store.ReadWebHistory(ctx, tx, chat, before)
+}
+
+func (s *Service) ownedQQStore(ctx context.Context, tx pgx.Tx, owner, chat string) (*im.Store, error) {
 	var id uuid.UUID
 	var appID string
 	var sealed []byte
@@ -90,18 +98,14 @@ func (s *Service) readOwnedQQHistory(ctx context.Context, tx pgx.Tx, owner, chat
 		JOIN im_chats c ON c.instance_id=i.id
 		WHERE q.account_id=$1 AND c.id=$2 FOR SHARE OF q`, owner, chat).Scan(&id, &appID, &sealed)
 	if err != nil {
-		return im.WebHistory{}, err
+		return nil, err
 	}
 	credentials, err := s.qq.open(owner, id.String(), sealed)
 	if err != nil {
-		return im.WebHistory{}, err
+		return nil, err
 	}
 	defer clear(credentials.MemoryKey)
-	store, err := im.NewStore(s.db, im.Settings{
+	return im.NewStore(s.db, im.Settings{
 		Instance: id, AppID: appID, Owner: owner, Key: credentials.MemoryKey, Notice: "QQ", NoticeVersion: "v1",
 	})
-	if err != nil {
-		return im.WebHistory{}, err
-	}
-	return store.ReadWebHistory(ctx, tx, chat, before)
 }

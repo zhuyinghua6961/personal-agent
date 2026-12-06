@@ -93,6 +93,10 @@ func closeTurnSteps(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) 
 
 func (s *Service) listTurnTraces(r *request) error {
 	ctx := r.Context()
+	channel := r.query("channel")
+	if channel != nil && !oneOf(*channel, "web", "qq") {
+		return invalid("Invalid trace channel")
+	}
 	account, conversation, status := r.query("accountId"), r.query("conversationId"), r.query("status")
 	if (account != nil && !validText(*account, 256)) || (conversation != nil && !uuidPattern.MatchString(*conversation)) ||
 		(status != nil && !oneOf(*status, "queued", "generating", "completed", "failed")) {
@@ -139,21 +143,31 @@ func (s *Service) listTurnTraces(r *request) error {
 		return invalid("Limit must be between 1 and 50")
 	}
 	items, err := transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) ([]object, error) {
-		items, err := queryRows(ctx, tx, `SELECT t.id,c.account_id,c.id,t.status,t.queued_at,u.id,a.id,
-            left(u.content,240),left(a.content,240)
-            FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
-            JOIN conversation_messages u ON u.id=t.user_message_id JOIN conversation_messages a ON a.id=t.assistant_message_id
-            WHERE ($1::text IS NULL OR c.account_id=$1) AND ($2::uuid IS NULL OR c.id=$2)
-              AND ($3::text IS NULL OR t.status=$3) AND ($4::timestamptz IS NULL OR t.queued_at>=$4)
-              AND ($5::timestamptz IS NULL OR t.queued_at<$5)
-              AND ($6::timestamptz IS NULL OR (t.queued_at,t.id)`+cursorOperator+`($6,$7::uuid))
-            ORDER BY t.queued_at `+sortOrder+`,t.id `+sortOrder+` LIMIT $8`, func(row rowScanner) (object, error) {
-			var id, account, conversation, status, userID, assistantID, query, answer string
+		items, err := queryRows(ctx, tx, `SELECT id,account_id,conversation_id,status,queued_at,user_id,assistant_id,query,answer,channel
+            FROM (
+              SELECT t.id,c.account_id,c.id AS conversation_id,t.status,t.queued_at,u.id AS user_id,a.id AS assistant_id,
+                     left(u.content,240) AS query,left(a.content,240) AS answer,'web' AS channel
+              FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
+              JOIN conversation_messages u ON u.id=t.user_message_id JOIN conversation_messages a ON a.id=t.assistant_message_id
+              WHERE $9::text IS DISTINCT FROM 'qq'
+              UNION ALL
+              SELECT j.id,i.owner_account_id,c.id,`+qqTraceStatusSQL+`,
+                     j.deadline - interval '59 minutes',NULL::uuid,NULL::uuid,'','', 'qq'
+              FROM im_jobs j JOIN im_chats c ON c.id=j.chat_id JOIN im_instances i ON i.id=c.instance_id
+              WHERE j.kind='chat' AND i.owner_account_id IS NOT NULL AND $9::text IS DISTINCT FROM 'web'
+            ) runs
+            WHERE ($1::text IS NULL OR account_id=$1) AND ($2::uuid IS NULL OR conversation_id=$2)
+              AND ($3::text IS NULL OR status=$3) AND ($4::timestamptz IS NULL OR queued_at>=$4)
+              AND ($5::timestamptz IS NULL OR queued_at<$5)
+              AND ($6::timestamptz IS NULL OR (queued_at,id)`+cursorOperator+`($6,$7::uuid))
+            ORDER BY queued_at `+sortOrder+`,id `+sortOrder+` LIMIT $8`, func(row rowScanner) (object, error) {
+			var id, account, conversation, status, query, answer, channel string
+			var userID, assistantID *string
 			var at time.Time
-			err := row.Scan(&id, &account, &conversation, &status, &at, &userID, &assistantID, &query, &answer)
+			err := row.Scan(&id, &account, &conversation, &status, &at, &userID, &assistantID, &query, &answer, &channel)
 			return object{"id": id, "accountId": account, "conversationId": conversation, "status": status, "queuedAt": at.UTC().Format(time.RFC3339Nano),
-				"userMessageId": userID, "assistantMessageId": assistantID, "query": query, "answer": answer}, err
-		}, account, conversation, status, from, to, before, beforeID, limit+1)
+				"userMessageId": userID, "assistantMessageId": assistantID, "query": query, "answer": answer, "channel": channel}, err
+		}, account, conversation, status, from, to, before, beforeID, limit+1, channel)
 		if err != nil {
 			return nil, err
 		}
@@ -185,14 +199,14 @@ func (s *Service) getTurnTrace(r *request) error {
             JOIN conversation_messages a ON a.id=t.assistant_message_id WHERE t.id=$1`, id).
 			Scan(&userID, &assistantID, &query, &answer, &status, &conversationID, &queuedAt, &failureCode, &promptVersion, &number, &steps)
 		if err == pgx.ErrNoRows {
-			return nil, conversationMissing
+			return s.getQQTurnTrace(ctx, tx, r, id)
 		}
 		if err != nil {
 			return nil, err
 		}
 		at := queuedAt.UTC().Format(time.RFC3339Nano)
 		return object{"id": id, "userMessageId": userID, "assistantMessageId": assistantID, "query": query, "answer": answer,
-				"status": status, "steps": steps, "conversationId": conversationID, "queuedAt": at, "number": number,
+				"status": status, "channel": "web", "steps": steps, "conversationId": conversationID, "queuedAt": at, "number": number,
 				"cursor": encodeCursor([]any{at, id}), "failureCode": failureCode, "promptVersion": promptVersion},
 			audit(ctx, tx, r.account.ID, r.id, "conversation_trace.read", id, "success", nil, nil)
 	})

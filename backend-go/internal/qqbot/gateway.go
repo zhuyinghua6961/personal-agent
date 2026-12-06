@@ -192,12 +192,18 @@ func textEvent(frame gatewayFrame) (im.Event, bool) {
 		return im.Event{}, false
 	}
 	var raw struct {
-		ID      string    `json:"id"`
-		Group   string    `json:"group_openid"`
-		Content string    `json:"content"`
-		Type    int       `json:"message_type"`
-		Time    time.Time `json:"timestamp"`
-		Author  struct {
+		ID          string    `json:"id"`
+		Group       string    `json:"group_openid"`
+		Content     string    `json:"content"`
+		Type        int       `json:"message_type"`
+		Time        time.Time `json:"timestamp"`
+		Attachments []struct {
+			URL  string `json:"url"`
+			Type string `json:"content_type"`
+			Name string `json:"filename"`
+			WAV  string `json:"voice_wav_url"`
+		} `json:"attachments"`
+		Author struct {
 			Direct string `json:"user_openid"`
 			Group  string `json:"member_openid"`
 			Role   string `json:"member_role"`
@@ -210,6 +216,25 @@ func textEvent(frame gatewayFrame) (im.Event, bool) {
 	}
 	event := im.Event{Kind: "direct", Peer: raw.Author.Direct, Sender: raw.Author.Direct,
 		ID: raw.ID, Text: raw.Content, At: raw.Time}
+	for _, attachment := range raw.Attachments {
+		switch attachment.Type {
+		case "image/jpeg", "image/png", "image/gif", "image/webp":
+			if address := mediaAddress(attachment.URL); address != "" {
+				event.Images = append(event.Images, address)
+			}
+		case "voice":
+			if address := mediaAddress(attachment.WAV); address != "" {
+				event.Attachments = append(event.Attachments, im.Attachment{URL: address, MIME: "voice"})
+			}
+		default:
+			if address := mediaAddress(attachment.URL); address != "" && len(attachment.Name) <= 255 && attachment.Name != "" {
+				event.Attachments = append(event.Attachments, im.Attachment{URL: address, Name: attachment.Name, MIME: attachment.Type})
+			}
+		}
+		if len(event.Images)+len(event.Attachments) == 3 {
+			break
+		}
+	}
 	if frame.Event == "GROUP_AT_MESSAGE_CREATE" {
 		event.Kind, event.Peer, event.Sender, event.Role = "group", raw.Group, raw.Author.Group, raw.Author.Role
 	}

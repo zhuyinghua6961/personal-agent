@@ -25,9 +25,13 @@ const (
 	replyWindow = 59 * time.Minute
 )
 
+type Attachment struct{ URL, Name, MIME string }
+
 type Event struct {
 	Kind, Peer, Sender, ID, Role, Text string
 	At                                 time.Time
+	Images                             []string
+	Attachments                        []Attachment
 }
 
 type Reply struct {
@@ -35,9 +39,18 @@ type Reply struct {
 }
 
 type Input struct {
-	Question string
-	History  []string
-	Memory   []string
+	Owner        string
+	Question     string
+	Text         string
+	ChatID       string
+	JobID        string
+	At           time.Time
+	Images       []string
+	Attachments  []Attachment
+	ToolsAllowed bool
+	Trace        func(Step)
+	History      []string
+	Memory       []string
 }
 
 type Settings struct {
@@ -112,14 +125,15 @@ func (s *Store) Ingest(ctx context.Context, event Event) error {
 	event.Text = strings.TrimSpace(event.Text)
 	if (event.Kind != "group" && event.Kind != "direct") ||
 		event.Peer == "" || event.Sender == "" || event.ID == "" ||
-		event.Text == "" || len(event.Text) > 6000 || !utf8.ValidString(event.Text) ||
+		(event.Text == "" && len(event.Images) == 0 && len(event.Attachments) == 0) || len(event.Text) > 6000 || !utf8.ValidString(event.Text) ||
 		event.At.After(now.Add(time.Minute)) || !event.At.After(now.Add(-replyWindow)) ||
 		!event.At.After(s.settings.AcceptAfter) {
 		return nil
 	}
 	command, arg, _ := strings.Cut(event.Text, " ")
 	webControl := command == "/网页授权" || command == "/网页同意" || command == "/网页撤销"
-	control := command == "/隐私" || command == "/同意" || command == "/撤销" || webControl
+	toolControl := command == "/工具授权" || command == "/工具同意" || command == "/工具撤销"
+	control := toolControl || command == "/隐私" || command == "/同意" || command == "/撤销" || webControl
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		if err := s.check(ctx, tx); err != nil {
 			return err
@@ -154,16 +168,18 @@ func (s *Store) Ingest(ctx context.Context, event Event) error {
 		var response string
 		if control {
 			kind, state = "control", "ready"
-			if webControl {
+			if toolControl {
+				response, err = s.toolConsent(ctx, tx, chatID, actor, event, consent, command, strings.TrimSpace(arg))
+			} else if webControl {
 				response, err = s.webConsent(ctx, tx, chatID, actor, event, consent, command, strings.TrimSpace(arg))
 			} else {
 				response, err = s.control(ctx, tx, chatID, actor, event, consent, command, strings.TrimSpace(arg))
 			}
-			event.Text = ""
+			event.Text, event.Images, event.Attachments = "", nil, nil
 		} else if isMemoryCommand(command) {
 			kind, state = "memory", "ready"
 			response, err = s.memoryCommand(ctx, tx, chatID, position, actor, event, command, strings.TrimSpace(arg))
-			event.Text = ""
+			event.Text, event.Images, event.Attachments = "", nil, nil
 		}
 		if err != nil || (state == "ready" && response == "") {
 			return err
@@ -207,15 +223,17 @@ func (s *Store) lockChat(ctx context.Context, tx pgx.Tx, event Event, create boo
 }
 
 type consentRecord struct {
-	granted bool
-	version string
-	at      time.Time
+	granted      bool
+	toolsGranted bool
+	toolsAt      *time.Time
+	version      string
+	at           time.Time
 }
 
 func readConsent(ctx context.Context, tx pgx.Tx, chatID string, actor []byte) (consentRecord, error) {
 	var result consentRecord
-	err := tx.QueryRow(ctx, `SELECT granted,notice_version,event_time FROM im_consents
-		WHERE chat_id=$1 AND sender_key=$2`, chatID, actor).Scan(&result.granted, &result.version, &result.at)
+	err := tx.QueryRow(ctx, `SELECT granted,notice_version,event_time,tools_granted,tools_event_time FROM im_consents
+		WHERE chat_id=$1 AND sender_key=$2`, chatID, actor).Scan(&result.granted, &result.version, &result.at, &result.toolsGranted, &result.toolsAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	}
@@ -224,7 +242,7 @@ func readConsent(ctx context.Context, tx pgx.Tx, chatID string, actor []byte) (c
 
 func (s *Store) control(ctx context.Context, tx pgx.Tx, chatID string, actor []byte, event Event, saved consentRecord, command, arg string) (string, error) {
 	if command == "/隐私" || (command == "/同意" && arg != s.settings.NoticeVersion) {
-		return s.settings.Notice + "\n同意请发送 /同意 " + s.settings.NoticeVersion + "。撤销请发送 /撤销。网页查看授权请发送 /网页授权。", nil
+		return s.settings.Notice + "\n同意请发送 /同意 " + s.settings.NoticeVersion + "。撤销请发送 /撤销。网页查看授权请发送 /网页授权。联网和图片处理请发送 /工具授权。", nil
 	}
 	granted := command == "/同意"
 	if granted && !event.At.After(saved.at) {
@@ -238,7 +256,10 @@ func (s *Store) control(ctx context.Context, tx pgx.Tx, chatID string, actor []b
 			granted=EXCLUDED.granted,event_time=EXCLUDED.event_time,
 			web_granted=EXCLUDED.granted AND im_consents.web_granted,
 			web_event_time=CASE WHEN EXCLUDED.granted THEN im_consents.web_event_time
-				ELSE GREATEST(im_consents.web_event_time,EXCLUDED.event_time) END`, chatID,
+				ELSE GREATEST(im_consents.web_event_time,EXCLUDED.event_time) END,
+			tools_granted=EXCLUDED.granted AND im_consents.tools_granted,
+			tools_event_time=CASE WHEN EXCLUDED.granted THEN im_consents.tools_event_time
+				ELSE GREATEST(im_consents.tools_event_time,EXCLUDED.event_time) END`, chatID,
 		actor, s.settings.NoticeVersion, granted, maxTime(event.At, saved.at))
 	if err != nil {
 		return "", err

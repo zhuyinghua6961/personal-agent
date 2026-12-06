@@ -79,7 +79,7 @@ async function getDetail(id: string) {
   const cached = props.cache.get(id);
   if (cached) return cached;
   const detail = await api<TurnDetail>(tracePath + '/' + encodeURIComponent(id), requestOptions);
-  if (!controller.signal.aborted && ['completed', 'failed'].includes(detail.status)) {
+  if (!controller.signal.aborted && detail.channel !== 'qq' && ['completed', 'failed'].includes(detail.status)) {
     if (props.cache.size >= 150) props.cache.delete(props.cache.keys().next().value!);
     props.cache.set(id, detail);
   }
@@ -106,6 +106,7 @@ async function loadEdge(direction: 'older' | 'newer', limit = 5) {
   if (!edge.cursor || edge.loading || !anchor) return;
   const boundary = direction === 'older' ? rounds.value[0] : rounds.value.at(-1)!;
   const params = new URLSearchParams({ conversationId: anchor.turn.conversationId, cursor: edge.cursor, limit: String(limit) });
+  if (anchor.turn.channel) params.set('channel', anchor.turn.channel);
   if (direction === 'newer') params.set('direction', 'newer');
   edge.loading = true;
   edge.error = '';

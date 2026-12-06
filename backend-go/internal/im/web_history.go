@@ -48,6 +48,14 @@ type WebHistory struct {
 
 // ReadWebHistory must run inside the transaction that verifies the binding owner.
 func (s *Store) ReadWebHistory(ctx context.Context, tx pgx.Tx, chatID string, before *int64) (WebHistory, error) {
+	return s.readWebMessages(ctx, tx, chatID, before, nil)
+}
+
+func (s *Store) ReadWebTurn(ctx context.Context, tx pgx.Tx, chatID, jobID string) (WebHistory, error) {
+	return s.readWebMessages(ctx, tx, chatID, nil, &jobID)
+}
+
+func (s *Store) readWebMessages(ctx context.Context, tx pgx.Tx, chatID string, before *int64, jobID *string) (WebHistory, error) {
 	result := WebHistory{Messages: []WebMessage{}}
 	err := tx.QueryRow(ctx, `SELECT kind FROM im_chats WHERE id=$1 AND instance_id=$2 FOR SHARE`,
 		chatID, s.settings.Instance).Scan(&result.Kind)
@@ -67,14 +75,14 @@ func (s *Store) ReadWebHistory(ctx context.Context, tx pgx.Tx, chatID string, be
 		       j.deadline - interval '59 minutes' AS shown_at
 		FROM im_jobs j JOIN im_events e ON e.chat_id=j.chat_id AND e.position=j.trigger_position
 		WHERE j.chat_id=$1 AND j.kind='chat' AND e.expires_at>clock_timestamp()
-			AND ($2::bigint IS NULL OR j.trigger_position<$2)
+			AND ($2::bigint IS NULL OR j.trigger_position<$2) AND ($4::uuid IS NULL OR j.id=$4)
 		UNION ALL
 		SELECT j.id,'response',j.response,j.visible_position,j.delivered_at
 		FROM im_jobs j JOIN im_events e ON e.chat_id=j.chat_id AND e.position=j.trigger_position
 		WHERE j.chat_id=$1 AND j.kind='chat' AND j.state='sent'
 			AND j.visible_position IS NOT NULL AND e.expires_at>clock_timestamp()
-			AND ($2::bigint IS NULL OR j.visible_position<$2)
-	) timeline ORDER BY position DESC LIMIT $3`, chatID, before, pageSize+1)
+			AND ($2::bigint IS NULL OR j.visible_position<$2) AND ($4::uuid IS NULL OR j.id=$4)
+	) timeline ORDER BY position DESC LIMIT $3`, chatID, before, pageSize+1, jobID)
 	if err != nil {
 		return result, err
 	}
@@ -99,7 +107,7 @@ func (s *Store) ReadWebHistory(ctx context.Context, tx pgx.Tx, chatID string, be
 			if err := s.open(scope, ciphertext, &event); err != nil {
 				return result, err
 			}
-			message.Text, message.At, message.Speaker = event.Text, &event.At, s.speaker(chatID, event)
+			message.Text, message.At, message.Speaker = eventDisplay(event), &event.At, s.speaker(chatID, event)
 		case "response":
 			if err := s.open(scope, ciphertext, &message.Text); err != nil {
 				return result, err
