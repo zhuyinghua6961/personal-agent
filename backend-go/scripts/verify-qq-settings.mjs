@@ -60,7 +60,32 @@ try {
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
   assert.equal(await menu.evaluate((element) => document.activeElement === element), true);
-  console.log('QQ settings browser flow passed');
+  const sessionsPath = path + '/sessions';
+  const listResponse = await api(context, target.origins.user, sessionsPath);
+  assert.deepEqual(await listResponse.json(), { sessions: [], next: null });
+  const sessionId = 'c47936da-93b7-4dca-9915-3fb32545a8ec';
+  await page.route('**' + sessionsPath, (route) => route.fulfill({
+    json: { sessions: [{ id: sessionId, kind: 'direct', updatedAt: null }], next: null },
+  }));
+  let viewAllowed = false;
+  await page.route('**' + sessionsPath + '/' + sessionId, (route) => route.fulfill({
+    json: { allowed: viewAllowed, older: null, messages: viewAllowed
+      ? [{ text: '来自 QQ 的消息', speaker: '用户', position: 1, at: null }] : [] },
+  }));
+  if (!await page.getByRole('button', { name: 'QQ 会话', exact: true }).isVisible()) {
+    await page.getByRole('button', { name: '会话列表', exact: true }).click();
+  }
+  await page.getByRole('button', { name: 'QQ 会话', exact: true }).click();
+  await page.getByRole('button', { name: 'QQ 单聊 c47936da' }).click();
+  await page.getByText(/请在 QQ 单聊中发送/).waitFor();
+  viewAllowed = true;
+  await page.getByRole('button', { name: '刷新', exact: true }).click();
+  await page.getByText('来自 QQ 的消息', { exact: true }).waitFor();
+  viewAllowed = false;
+  await page.getByRole('button', { name: '刷新', exact: true }).click();
+  await page.getByText(/请在 QQ 单聊中发送/).waitFor();
+  assert.equal(await page.getByText('来自 QQ 的消息', { exact: true }).count(), 0);
+  console.log('QQ settings and session history browser flow passed');
 } finally {
   await browser.close();
 }

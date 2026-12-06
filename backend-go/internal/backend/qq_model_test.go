@@ -9,15 +9,13 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
-	"testing"
 
 	"personal-agent/backend-go/internal/im"
 	"personal-agent/backend-go/internal/messaging"
-	"personal-agent/backend-go/migrations"
 )
 
 func TestQQGeneratorUsesTextOnlyRuntime(t *testing.T) {
@@ -75,14 +73,9 @@ func TestQQRabbitDispatch(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	db, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err := migrations.Apply(ctx, db); err != nil {
-		t.Fatal(err)
-	}
+	// Keep the test outbox separate from the application publisher, which
+	// may be running against another broker vhost on the same database.
+	db := integrationDB(t)
 	id := uuid.New()
 	store, err := im.NewStore(db, im.Settings{
 		Instance: id, Key: make([]byte, 32), AppID: "qq-test", RabbitURL: broker,
@@ -97,10 +90,6 @@ func TestQQRabbitDispatch(t *testing.T) {
 	}
 	defer release()
 	topic := messaging.QQTopic(id)
-	defer func() {
-		_, _ = db.Exec(context.Background(), "DELETE FROM message_outbox WHERE topic=$1", topic)
-		_, _ = db.Exec(context.Background(), "DELETE FROM im_instances WHERE id=$1", id)
-	}()
 	at := time.Now().Add(-time.Minute)
 	consent := im.Event{Kind: "direct", Peer: "peer", Sender: "peer", ID: "consent", Text: "/同意 v1", At: at}
 	question := im.Event{Kind: "direct", Peer: "peer", Sender: "peer", ID: "question", Text: "你好", At: at.Add(time.Second)}

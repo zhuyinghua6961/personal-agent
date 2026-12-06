@@ -14,6 +14,7 @@ import { ContextUsage, type ModelContext } from './ContextUsage';
 import { trackSessionActivity } from '../../session-activity';
 import { AccountForm, selfServiceEnabled } from './account';
 import { AccountMenu } from './Profile';
+import { QQSessions } from './QQSessions';
 import { ConversationSidebar } from './ConversationSidebar';
 import { readDocumentLocation } from './DocumentPreview';
 import { ConversationHistory } from './ConversationHistory';
@@ -155,7 +156,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const pendingSubmission = useRef<{ body: string; key: string } | null>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const [failure, setFailure] = useState('');
-  const [workspacePage, setWorkspacePage] = useState<'chat' | 'announcements' | 'tasks' | 'skills'>('chat');
+  const [workspacePage, setWorkspacePage] = useState<'chat' | 'announcements' | 'tasks' | 'skills' | 'qq'>('chat');
   const showChat = workspacePage === 'chat';
   const [creatingTask, setCreatingTask] = useState(false);
   const [scheduleNotice, setScheduleNotice] = useState('');
@@ -361,7 +362,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
         aria-controls="conversation-history" aria-expanded={historyOpen}
         onClick={() => { setHistoryOpen(!historyOpen); if (narrow) setDetailsOpen(false); }}><PanelLeft size={18} /></button>
       <h1 title={showChat ? detail?.conversation.title : undefined}>
-        {workspacePage === 'skills' ? '技能市场' : workspacePage === 'tasks' ? '定时任务' : workspacePage === 'announcements' ? '站内公告' : detail?.conversation.title ?? (selected ? '云端对话' : '新对话')}
+        {workspacePage === 'qq' ? 'QQ 会话' : workspacePage === 'skills' ? '技能市场' : workspacePage === 'tasks' ? '定时任务' : workspacePage === 'announcements' ? '站内公告' : detail?.conversation.title ?? (selected ? '云端对话' : '新对话')}
       </h1>
       <div className="tools">
         {showChat && detail?.conversation.archived && <span className="archived-status" role="status">
@@ -403,6 +404,12 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
             if (narrow) { setHistoryOpen(false); setDetailsOpen(false); }
             requestAnimationFrame(() => document.getElementById('workspace-main')?.focus());
           }}><Store size={17} aria-hidden="true" /> 技能市场</button>
+        <button type="button" className="history-schedules" aria-current={workspacePage === 'qq' ? 'page' : undefined}
+          onClick={() => {
+            setWorkspacePage('qq');
+            if (narrow) { setHistoryOpen(false); setDetailsOpen(false); }
+            requestAnimationFrame(() => document.getElementById('workspace-main')?.focus());
+          }}>QQ 会话</button>
         <button className="new-chat primary" disabled={sending} onClick={() => { setFailure(''); openConversation(''); }}><Plus size={17} /> 新建对话</button>
       </div>
       <ConversationHistory list={list} selected={selected} disabled={sending} api={api}
@@ -413,7 +420,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     {!narrow && sidebarVisible && <SidebarResize side="right" width={widths.right} maximum={widths.limit('right')} change={(width) => widths.set('right', width)} />}
     <main id="workspace-main" tabIndex={-1} className="main" inert={modalDrawer}>
       {(failure || error) && <p role="alert" className="error workspace-error"><CircleAlert size={17} /> {failure || error}</p>}
-      {workspacePage === 'skills' ? <SkillMarket api={api} onChange={refreshSkills} /> : workspacePage === 'tasks' ? <ScheduledTasks api={api} conversations={list} models={models} preferredModel={modelId} openConversation={openConversation} /> : workspacePage === 'announcements' ? <div className="announcement-area"><Announcements client={announcements} /></div> : <>
+      {workspacePage === 'qq' ? <QQSessions api={api} /> : workspacePage === 'skills' ? <SkillMarket api={api} onChange={refreshSkills} /> : workspacePage === 'tasks' ? <ScheduledTasks api={api} conversations={list} models={models} preferredModel={modelId} openConversation={openConversation} /> : workspacePage === 'announcements' ? <div className="announcement-area"><Announcements client={announcements} /></div> : <>
         {detail || !selected ? <>
           <ConversationMessages api={api} onSkillSaved={refreshSkills} selected={selected} messages={detail?.messages} highlighted={highlighted}
             canRetry={!!currentModel && !generating && !sending} retryTurn={retryTurn}

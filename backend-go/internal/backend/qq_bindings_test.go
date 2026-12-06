@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"personal-agent/backend-go/internal/im"
 )
 
@@ -192,6 +194,63 @@ func TestQQAccountBindings(t *testing.T) {
 	event(b, "question", "周报怎么写")
 	if !strings.Contains(<-modelCalls, "只属于 Alice") || strings.Contains(<-modelCalls, "只属于 Alice") {
 		t.Fatal("memory crossed robot bindings")
+	}
+
+	var directChat string
+	if err := db.QueryRow(ctx, "SELECT id FROM im_chats WHERE instance_id=$1 AND kind='direct'", first.ID).Scan(&directChat); err != nil {
+		t.Fatal(err)
+	}
+	readHistory := func(owner, id string) (im.WebHistory, error) {
+		return transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (im.WebHistory, error) {
+			return service.readOwnedQQHistory(ctx, tx, owner, id, nil)
+		})
+	}
+	if history, err := readHistory("alice", directChat); err != nil || history.Allowed || len(history.Messages) != 0 {
+		t.Fatalf("existing consent must not expose history: %+v %v", history, err)
+	}
+	event(a, "browser-consent", "/网页同意 v1")
+	history, err := readHistory("alice", directChat)
+	if err != nil || !history.Allowed || len(history.Messages) != 2 || history.Messages[0].Text != "收到" {
+		t.Fatalf("expected question and confirmed reply: %+v %v", history, err)
+	}
+	if _, err := readHistory("bob", directChat); err != pgx.ErrNoRows {
+		t.Fatalf("cross-account history should be hidden: %v", err)
+	}
+	event(a, "browser-revoke", "/网页撤销")
+	if history, err := readHistory("alice", directChat); err != nil || history.Allowed || len(history.Messages) != 0 {
+		t.Fatalf("revoked web permission leaked history: %+v %v", history, err)
+	}
+	groupEvent := func(sender, id, content string) string {
+		t.Helper()
+		a.inbound <- im.Event{Kind: "group", Peer: "group", Sender: sender, ID: id, Text: content, At: time.Now()}
+		select {
+		case reply := <-a.outbound:
+			if reply.EventID != id {
+				t.Fatal("unexpected group reply")
+			}
+			return reply.Text
+		case <-ctx.Done():
+			t.Fatal("missing QQ group reply")
+			return ""
+		}
+	}
+	for _, member := range []string{"g1", "g2"} {
+		notice := groupEvent(member, member+"-notice", "/隐私")
+		_, version, _ := strings.Cut(notice, "/同意 ")
+		version, _, _ = strings.Cut(version, "。")
+		groupEvent(member, member+"-consent", "/同意 "+version)
+	}
+	groupEvent("g1", "g1-web", "/网页同意 v1")
+	var groupChat string
+	if err := db.QueryRow(ctx, "SELECT id FROM im_chats WHERE instance_id=$1 AND kind='group'", first.ID).Scan(&groupChat); err != nil {
+		t.Fatal(err)
+	}
+	if history, err := readHistory("alice", groupChat); err != nil || history.Allowed {
+		t.Fatalf("partial group authorization unexpectedly opened history: %+v %v", history, err)
+	}
+	groupEvent("g2", "g2-web", "/网页同意 v1")
+	if history, err := readHistory("alice", groupChat); err != nil || !history.Allowed {
+		t.Fatalf("group authorization did not open history: %+v %v", history, err)
 	}
 
 	update := func(binding *qqBinding, enabled bool, secret string) object {

@@ -94,6 +94,8 @@ func (s *Service) qqRoutes(handle func(string, string, endpoint)) {
 	handle("GET", qqBindingPath, s.getQQBinding)
 	handle("PUT", qqBindingPath, s.saveQQBinding)
 	handle("DELETE", qqBindingPath, s.removeQQBinding)
+	handle("GET", qqBindingPath+"/sessions", s.listQQSessions)
+	handle("GET", qqBindingPath+"/sessions/{id}", s.readQQSession)
 }
 
 func (s *Service) getQQBinding(r *request) error {

@@ -500,3 +500,16 @@ button.web-source-trigger:hover:enabled { background: transparent; color: var(--
 .slide-preview img { margin-top: 8px; }
 
 .document-cell-type { display: block; color: var(--secondary); }
+
+.qq-sessions { width: min(100%, 760px); align-self: center; min-height: 0; overflow: auto; padding: 20px; }
+.qq-sessions-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 18px; }
+.qq-sessions-heading h2 { font-size: 1.1rem; margin: 0; }
+.qq-sessions-heading button:last-child { margin-inline-start: auto; }
+.qq-sessions button { min-height: 44px; }
+.qq-session-list, .qq-transcript { list-style: none; margin: 0 0 12px; padding: 0; }
+.qq-session-list button { display: flex; justify-content: flex-start; width: 100%; text-align: start; margin-bottom: 6px; }
+.qq-session-list small, .qq-transcript time { color: var(--muted); font-size: .85em; }
+.qq-session-list small { display: block; }
+.qq-transcript li { border-bottom: 1px solid var(--line); padding: 12px 0; }
+.qq-transcript li > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+.qq-transcript p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0 0; }
