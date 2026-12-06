@@ -291,7 +291,7 @@ func (s *Service) saveSkillDraft(r *request) error {
 	return r.json(200, object{"id": id})
 }
 
-var skillCallPrefix = regexp.MustCompile(`(?i)^(?:(?:请(?:你)?|帮我)\s*)?(?:调用|使用|运行)\s*|^(?:please\s+)?(?:call|run|use)\s+(?:the\s+)?`)
+var skillCallPrefix = regexp.MustCompile(`(?i)^(?:请(?:你)?\s*)?(?:帮我\s*)?(?:先\s*)?(?:调用|使用|运行|用)\s*|^(?:please\s+)?(?:call|run|use)\s+(?:the\s+)?`)
 var explicitSkillSuffix = regexp.MustCompile(`^(?:["“「『][^"”」』\n]+["”」』]\s*技能|[^，。！？,!?：:\n]{1,48}?技能)(?:$|[\s，。！？,!?：:]|做|来|帮|处理|生成|总结|整理|创建|分析|对比)`)
 var explicitEnglishSkillSuffix = regexp.MustCompile(`(?i)^.{1,48}?\s+skill(?:$|[\s,.!?:])`)
 var otherSkillTask = regexp.MustCompile(`^(?:做|来|帮|处理|生成|总结|整理|创建|分析|对比)`)

@@ -197,22 +197,24 @@ try {
   await search.press('Enter');
   await page.getByRole('button', { name: '移除技能 文档总结' }).click();
   assert.equal(await box(page).evaluate((node) => document.activeElement === node), true);
-  await box(page).fill('帮我把工作记录整理成周报 /创建');
+  const skillName = '周报整理 ' + marker;
+  const skillRequest = '帮我把工作记录整理成周报，技能名称：' + skillName;
+  await box(page).fill(skillRequest + ' /创建');
   await page.getByRole('option', { name: /创建技能/ }).waitFor();
   await box(page).press('Enter');
-  assert.equal((await box(page).inputValue()).trim(), '帮我把工作记录整理成周报');
+  assert.equal((await box(page).inputValue()).trim(), skillRequest);
   await page.getByRole('button', { name: '移除技能 创建技能' }).waitFor();
   await send(page).click();
   const draft = page.getByRole('region', { name: '技能草稿' });
-  await draft.getByText('周报整理').waitFor();
+  await draft.getByText(skillName, { exact: true }).waitFor();
   await draft.getByText('查看执行说明').click();
   await draft.getByText('先列成果，再列计划。').waitFor();
   const privateSkills = (await (await api(first, user, '/v1/skill-market')).json()).installed;
-  assert.ok(!privateSkills.some(({ name }) => name === '周报整理'), 'draft requires confirmation');
+  assert.ok(!privateSkills.some(({ name }) => name === skillName), 'draft requires confirmation');
   await draft.getByRole('button', { name: '保存技能' }).click();
   await draft.getByRole('status').getByText('已保存').waitFor();
 
-  await box(page).fill('调用周报整理技能做一份本周进展');
+  await box(page).fill('调用' + skillName + '技能做一份本周进展');
   await send(page).click();
   await page.getByText('成果与计划已整理').waitFor();
   const market = page.getByRole('button', { name: '技能市场' });
@@ -220,26 +222,26 @@ try {
   await page.getByRole('tab', { name: '发现' }).press('ArrowRight');
   const installed = page.getByRole('tab', { name: '已安装' });
   assert.equal(await installed.getAttribute('aria-selected'), 'true');
-  await page.getByRole('searchbox', { name: '搜索市场技能' }).fill('周报');
+  await page.getByRole('searchbox', { name: '搜索市场技能' }).fill(skillName);
   page.once('dialog', (dialog) => dialog.accept());
-  await page.getByRole('button', { name: '发布 周报整理' }).click();
+  await page.getByRole('button', { name: '发布 ' + skillName }).click();
   await page.getByText('我创建的 · 已发布').waitFor();
-  await page.getByRole('button', { name: '禁用 周报整理' }).click();
-  await page.getByRole('button', { name: '启用 周报整理' }).waitFor();
+  await page.getByRole('button', { name: '禁用 ' + skillName }).click();
+  await page.getByRole('button', { name: '启用 ' + skillName }).waitFor();
   const { installed: afterDisable, discover } = await (await api(first, user, '/v1/skill-market')).json();
-  const skill = afterDisable.find(({ name }) => name === '周报整理');
+  const skill = afterDisable.find(({ name }) => name === skillName);
   assert.equal(skill.state, 'disabled');
   assert.ok(discover.some(({ id }) => id === skill.id));
   assert.ok(!(await (await api(first, user, '/v1/skills')).json()).skills.some(({ id }) => id === skill.id));
   const disabled = await api(first, user, root, {
     method: 'POST', status: 422, headers: { 'Idempotency-Key': randomUUID() },
-    data: { content: '调用「周报整理」技能做本周周报', modelId: 'mock-a/chat' },
+    data: { content: '调用「' + skillName + '」技能做本周周报', modelId: 'mock-a/chat' },
   });
   assert.equal((await disabled.json()).error.code, 'SKILL_DISABLED');
-  await page.getByRole('button', { name: '启用 周报整理' }).click();
-  await page.getByRole('button', { name: '禁用 周报整理' }).waitFor();
+  await page.getByRole('button', { name: '启用 ' + skillName }).click();
+  await page.getByRole('button', { name: '禁用 ' + skillName }).waitFor();
   page.once('dialog', (dialog) => dialog.accept());
-  await page.getByRole('button', { name: '删除 周报整理' }).click();
+  await page.getByRole('button', { name: '删除 ' + skillName }).click();
   await page.getByText('没有匹配的技能。').waitFor();
   const removed = await api(first, user, root, {
     method: 'POST', status: 422, headers: { 'Idempotency-Key': randomUUID() },

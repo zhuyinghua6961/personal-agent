@@ -110,6 +110,7 @@ func TestResolveNamedSkill(t *testing.T) {
 	}{
 		{"调用 周报整理 技能做本周总结", "custom", nil},
 		{"请使用「周报整理」帮我总结", "custom", nil},
+		{"请帮我用周报整理技能做本周总结", "custom", nil},
 		{"run the 周报整理 skill to summarize this week", "custom", nil},
 		{"帮我调用会议纪要技能整理录音", "", skillNotInstalled},
 		{"调用「未安装」技能做周报", "", skillNotInstalled},
