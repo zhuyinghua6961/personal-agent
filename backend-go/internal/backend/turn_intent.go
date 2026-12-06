@@ -278,7 +278,7 @@ func (e turnExecution) classifyTurn(ctx context.Context, question string, files 
 		return turnIntent{}, nil, false, err
 	}
 	prior := ""
-	if previous != nil {
+	if previous != nil && slices.ContainsFunc(skillCatalog, func(item skillCandidate) bool { return item.ID == *previous }) {
 		prior = *previous
 	}
 	intent, err := e.recognizeIntent(intentCtx, intentQuestion{

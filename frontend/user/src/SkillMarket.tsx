@@ -1,0 +1,119 @@
+import { useEffect, useRef, useState } from 'react';
+import { Search, Sparkles } from 'lucide-react';
+import type { Api, Skill } from './conversations';
+import './skills.css';
+
+type MarketSkill = Skill & {
+  state: 'enabled' | 'disabled' | 'removed';
+  source: 'builtin' | 'personal' | 'community';
+  published: boolean;
+};
+type Catalog = { discover: MarketSkill[]; installed: MarketSkill[] };
+type Change = 'install' | 'enable' | 'disable' | 'remove' | 'publish';
+const tabs = [{ id: 'discover', label: '发现' }, { id: 'installed', label: '已安装' }] as const;
+const sources = { builtin: '内置', personal: '我创建的', community: '社区' };
+const actions = { install: '安装', enable: '启用', disable: '禁用', remove: '删除', publish: '发布' };
+
+export function SkillMarket({ api, onChange }: { api: Api; onChange: () => Promise<void> }) {
+  const [tab, setTab] = useState<(typeof tabs)[number]['id']>('discover');
+  const [query, setQuery] = useState('');
+  const [catalog, setCatalog] = useState<Catalog>();
+  const [loading, setLoading] = useState(true);
+  const [reload, setReload] = useState(0);
+  const [pending, setPending] = useState('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const lastTab = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void api<Catalog>('/v1/skill-market', { signal: controller.signal }).then((data) => {
+      if (!controller.signal.aborted) setCatalog(data);
+    }).catch((failure) => {
+      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : '暂时无法加载技能。');
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [api, reload]);
+
+  const results = (catalog?.[tab] ?? []).filter(({ name, description }) =>
+    [name, description].some((value) => value.toLowerCase().includes(query.trim().toLowerCase())));
+
+  async function change(skill: MarketSkill, action: Change) {
+    if (action === 'remove' && !window.confirm('删除「' + skill.name + '」？此账号将无法继续调用该技能。')) return;
+    if (action === 'publish' && !window.confirm('发布「' + skill.name + '」？其他用户可以在技能市场安装并使用其中的执行说明。')) return;
+    setPending(skill.id);
+    setError('');
+    setNotice('');
+    try {
+      await api('/v1/skills/' + skill.id, action === 'remove' ? { method: 'DELETE' }
+        : { method: 'PATCH', body: JSON.stringify({ action }) });
+      setNotice(actions[action] + '「' + skill.name + '」成功。');
+      if (action === 'remove') lastTab.current?.focus();
+      setReload((current) => current + 1);
+      await onChange();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : '操作失败，请重试。');
+    } finally {
+      setPending('');
+    }
+  }
+
+  return <section className="skill-market" aria-label="技能市场">
+    <div className="skill-market-toolbar">
+      <div role="tablist" aria-label="技能" className="skill-market-tabs">
+        {tabs.map(({ id, label }) => <button type="button" key={id} id={'skill-tab-' + id}
+          ref={tab === id ? lastTab : undefined} role="tab" tabIndex={tab === id ? 0 : -1}
+          aria-selected={tab === id} aria-controls="skill-market-panel"
+          onClick={() => setTab(id)} onKeyDown={(event) => {
+            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+            event.preventDefault();
+            const next = event.key === 'Home' ? 'discover' : event.key === 'End' ? 'installed' : id === 'discover' ? 'installed' : 'discover';
+            setTab(next);
+            document.getElementById('skill-tab-' + next)?.focus();
+          }}>{label}</button>)}
+      </div>
+      <label className="skill-market-search">
+        <Search size={17} aria-hidden="true" />
+        <span className="visually-hidden">搜索市场技能</span>
+        <input type="search" placeholder="搜索技能" value={query} onChange={(event) => setQuery(event.target.value)} />
+      </label>
+    </div>
+    <div id="skill-market-panel" className="skill-market-panel" role="tabpanel" aria-labelledby={'skill-tab-' + tab} tabIndex={0}>
+      {loading && <p className="muted" role="status">正在加载技能…</p>}
+      {error && <div className="skill-market-feedback"><p role="alert" className="error">{error}</p>
+        {!catalog && <button type="button" onClick={() => {
+          setLoading(true);
+          setError('');
+          setReload((current) => current + 1);
+        }}>重试</button>}</div>}
+      {notice && <p role="status" className="skill-notice">{notice}</p>}
+      {catalog && !results.length && <p className="skill-empty">{query ? '没有匹配的技能。' : tab === 'installed' ? '暂无已安装技能。' : '暂无可发现的技能。'}</p>}
+      {!!results.length && <ul className="skill-market-list">
+        {results.map((skill) => <li key={skill.id} className="skill-market-row">
+          <span className="skill-market-icon"><Sparkles size={19} aria-hidden="true" /></span>
+          <div className="skill-market-info">
+            <h2>{skill.name}</h2>
+            <p>{skill.description}</p>
+            <span className="skill-market-source">{sources[skill.source]}{skill.published && skill.source === 'personal' && ' · 已发布'}</span>
+          </div>
+          <div className="skill-market-actions">
+            {tab === 'discover' ? skill.state === 'removed'
+              ? <button className="primary" type="button" disabled={!!pending} onClick={() => void change(skill, 'install')}>安装</button>
+              : <span className="muted">{skill.state === 'disabled' ? '已禁用' : '已安装'}</span>
+              : <>
+                <span className="skill-market-state" data-enabled={skill.state === 'enabled'}>{skill.state === 'enabled' ? '已启用' : '已禁用'}</span>
+                <button type="button" disabled={!!pending} aria-label={(skill.state === 'enabled' ? '禁用 ' : '启用 ') + skill.name}
+                  onClick={() => void change(skill, skill.state === 'enabled' ? 'disable' : 'enable')}>{skill.state === 'enabled' ? '禁用' : '启用'}</button>
+                {skill.source === 'personal' && !skill.published && <button type="button" disabled={!!pending}
+                  aria-label={'发布 ' + skill.name} onClick={() => void change(skill, 'publish')}>发布</button>}
+                <button className="skill-delete" type="button" disabled={!!pending}
+                  aria-label={'删除 ' + skill.name} onClick={() => void change(skill, 'remove')}>删除</button>
+              </>}
+          </div>
+        </li>)}
+      </ul>}
+    </div>
+  </section>;
+}

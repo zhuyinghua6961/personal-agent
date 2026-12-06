@@ -40,7 +40,8 @@ try {
   const prior = await (await api(first, user, root)).json();
   const picker = page.getByLabel('选择附件');
   const openPicker = page.waitForEvent('filechooser');
-  await page.getByRole('button', { name: '添加附件' }).click();
+  await page.getByRole('button', { name: '添加内容' }).click();
+  await page.getByRole('button', { name: '添加文件' }).click();
   await (await openPicker).setFiles([]);
   await picker.setInputFiles({ ...file, name: '取消.txt' });
   await page.getByText('待发送', { exact: true }).waitFor();
@@ -95,6 +96,7 @@ try {
   await page.getByRole('heading', { name: manual }).waitFor();
   assert.equal(keys.length, 2);
   assert.equal(keys[0], keys[1]);
+  await page.unroute(user + root);
   await page.locator('.assistant').getByText('Mock A / mock-chat-v1', { exact: false }).waitFor();
   await page.locator('.turn-overview[data-status="completed"]').waitFor();
   assert.match(await page.locator('.assistant').first().innerText(), /附件回归代号/);
@@ -187,7 +189,69 @@ try {
   await page.getByRole('button', { name: '对话侧栏', exact: true }).click();
   await page.getByRole('button', { name: '收起对话侧栏' }).click();
   await send(page).click({ trial: true });
-  console.log('Passed title race, summary suggestion, offline and web streams with saved citations, attachment cancellation/retry, and desktop/mobile sidebars');
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await page.getByRole('button', { name: '添加内容' }).click();
+  await page.getByRole('button', { name: '添加技能' }).click();
+  const search = page.getByRole('combobox', { name: '搜索技能' });
+  await search.fill('文档');
+  await search.press('Enter');
+  await page.getByRole('button', { name: '移除技能 文档总结' }).click();
+  assert.equal(await box(page).evaluate((node) => document.activeElement === node), true);
+  await box(page).fill('帮我把工作记录整理成周报 /创建');
+  await page.getByRole('option', { name: /创建技能/ }).waitFor();
+  await box(page).press('Enter');
+  assert.equal((await box(page).inputValue()).trim(), '帮我把工作记录整理成周报');
+  await page.getByRole('button', { name: '移除技能 创建技能' }).waitFor();
+  await send(page).click();
+  const draft = page.getByRole('region', { name: '技能草稿' });
+  await draft.getByText('周报整理').waitFor();
+  await draft.getByText('查看执行说明').click();
+  await draft.getByText('先列成果，再列计划。').waitFor();
+  const privateSkills = (await (await api(first, user, '/v1/skill-market')).json()).installed;
+  assert.ok(!privateSkills.some(({ name }) => name === '周报整理'), 'draft requires confirmation');
+  await draft.getByRole('button', { name: '保存技能' }).click();
+  await draft.getByRole('status').getByText('已保存').waitFor();
+
+  await box(page).fill('调用周报整理技能做一份本周进展');
+  await send(page).click();
+  await page.getByText('成果与计划已整理').waitFor();
+  const market = page.getByRole('button', { name: '技能市场' });
+  await market.click();
+  await page.getByRole('tab', { name: '发现' }).press('ArrowRight');
+  const installed = page.getByRole('tab', { name: '已安装' });
+  assert.equal(await installed.getAttribute('aria-selected'), 'true');
+  await page.getByRole('searchbox', { name: '搜索市场技能' }).fill('周报');
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: '发布 周报整理' }).click();
+  await page.getByText('我创建的 · 已发布').waitFor();
+  await page.getByRole('button', { name: '禁用 周报整理' }).click();
+  await page.getByRole('button', { name: '启用 周报整理' }).waitFor();
+  const { installed: afterDisable, discover } = await (await api(first, user, '/v1/skill-market')).json();
+  const skill = afterDisable.find(({ name }) => name === '周报整理');
+  assert.equal(skill.state, 'disabled');
+  assert.ok(discover.some(({ id }) => id === skill.id));
+  assert.ok(!(await (await api(first, user, '/v1/skills')).json()).skills.some(({ id }) => id === skill.id));
+  const disabled = await api(first, user, root, {
+    method: 'POST', status: 422, headers: { 'Idempotency-Key': randomUUID() },
+    data: { content: '调用「周报整理」技能做本周周报', modelId: 'mock-a/chat' },
+  });
+  assert.equal((await disabled.json()).error.code, 'SKILL_DISABLED');
+  await page.getByRole('button', { name: '启用 周报整理' }).click();
+  await page.getByRole('button', { name: '禁用 周报整理' }).waitFor();
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: '删除 周报整理' }).click();
+  await page.getByText('没有匹配的技能。').waitFor();
+  const removed = await api(first, user, root, {
+    method: 'POST', status: 422, headers: { 'Idempotency-Key': randomUUID() },
+    data: { content: '整理本周进展', modelId: 'mock-a/chat', skillId: skill.id },
+  });
+  assert.equal((await removed.json()).error.code, 'SKILL_NOT_INSTALLED');
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+  await page.getByRole('tab', { name: '发现' }).click();
+  await page.getByRole('button', { name: '安装', exact: true }).click();
+  await page.getByRole('tabpanel').getByText('已安装', { exact: true }).waitFor();
+  console.log('Passed workspace regression, skill picker, conversational creation and invocation, marketplace, and disabled/deleted dispatch');
 } finally {
   await browser.close();
 }

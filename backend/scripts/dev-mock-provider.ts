@@ -222,6 +222,15 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   if (intent) {
     return c.json({ ...base, choices: [{ index: 0, message: { role: 'assistant', content: intentResponse() }, finish_reason: 'stop' }] });
   }
+  if (request.stream && typeof system === 'string' && system.includes('你负责和用户一起编写一个可重复使用的对话技能')) {
+    parts.splice(0, parts.length, JSON.stringify({
+      name: '周报整理', description: '从输入中提取成果和计划', inputHint: '提供本周的工作记录', instructions: '先列成果，再列计划。',
+    }));
+  }
+  if (request.stream && typeof system === 'string' && system.includes('The current user opted into a custom skill.')) {
+    const task = JSON.parse(latest);
+    parts.splice(0, parts.length, task.skillInstructions === '先列成果，再列计划。' ? '成果与计划已整理' : '缺少技能执行说明');
+  }
   if (request.stream && latest.startsWith('snapshot ')) {
     parts.splice(0, parts.length, snapshotAnswer(latest, request.messages));
   }

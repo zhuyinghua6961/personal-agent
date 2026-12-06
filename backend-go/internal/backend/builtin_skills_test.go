@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"personal-agent/backend-go/internal/prompts"
+	"personal-agent/backend-go/internal/skills"
 )
 
 func TestBuiltinSkillTurns(t *testing.T) {
@@ -291,4 +292,12 @@ func TestSkillOutboundTopicUsesOnlyCurrentQuestion(t *testing.T) {
 	if got := publicSkillTopic("password: private", ""); got != "" {
 		t.Fatal("secret-like input reached search")
 	}
+}
+
+func snapshotSkillCatalog() []pinnedSkill {
+	var result []pinnedSkill
+	for _, definition := range skills.List() {
+		result = append(result, pinnedSkill{definition, definition.Prompt})
+	}
+	return result
 }

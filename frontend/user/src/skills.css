@@ -1,0 +1,101 @@
+.composer { position: relative; }
+.composer-popover {
+  position: absolute;
+  z-index: 3;
+  inset-block-end: calc(100% + 8px);
+  inset-inline-start: 0;
+  width: min(100%, 24rem);
+  display: grid;
+  gap: 4px;
+  padding: 6px;
+  background: var(--paper);
+  border: 1px solid var(--control-border);
+  border-radius: 13px;
+}
+.composer-add-options { width: min(100%, 12rem); }
+.composer-add-options button, .composer-skill-options button {
+  display: flex;
+  justify-content: flex-start;
+  text-align: start;
+  gap: 10px;
+  padding: 7px 10px;
+  min-height: 44px;
+  width: 100%;
+  background: var(--paper);
+  border-color: transparent;
+}
+.composer-add-options button:hover:enabled, .composer-skill-options button[aria-selected="true"], .composer-skill-options button:hover {
+  color: var(--accent-hover);
+  background: var(--accent-soft);
+}
+.composer-popover button svg { flex: none; }
+.composer-skill-picker input { width: 100%; }
+.composer-skill-options { max-height: min(15rem, 34dvh); overflow: auto; }
+.composer-skill-options strong, .composer-skill-options small { display: block; overflow-wrap: anywhere; }
+.composer-skill-options small, .composer-skill-picker p { color: var(--muted); }
+.composer-skill-picker p { margin: 0; padding: 5px 10px; font-size: 13px; }
+.composer-skill-selection { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding-inline: 12px; color: var(--muted); font-size: 12px; }
+.composer-skill-selection .icon-button { flex: none; min-height: 32px; min-width: 32px; }
+.skill-pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 7px; border-radius: 7px; background: var(--accent-soft); color: var(--accent-hover); overflow-wrap: anywhere; }
+.skill-pill svg { flex: none; }
+.skill-market {
+  width: min(100%, 54rem);
+  margin-inline: auto;
+  padding: 1.5rem clamp(1rem, 4vw, 2.5rem);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.skill-market-toolbar, .skill-market-tabs, .skill-market-search, .skill-market-actions, .skill-market-feedback {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.skill-market-toolbar { justify-content: space-between; flex-wrap: wrap; gap: 12px; padding-block-end: 13px; border-block-end: 1px solid var(--line); }
+.skill-market-tabs button { border-color: transparent; background: transparent; }
+.skill-market-tabs button[aria-selected="true"] { color: var(--accent-hover); background: var(--accent-soft); font-weight: 700; }
+.skill-market-search { color: var(--muted); max-width: 100%; }
+.skill-market-search input { width: min(13rem, 100%); min-width: 0; }
+.skill-market-list { margin: 0; padding: 0; list-style: none; }
+.skill-market-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 12px;
+  border-block-end: 1px solid var(--line);
+  padding-block: 16px;
+}
+.skill-market-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 7px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.skill-market-info h2 { margin: 0; font-size: 16px; }
+.skill-market-info p { margin: 3px 0; color: var(--ink); }
+.skill-market-source, .skill-market-state, .skill-market-actions > .muted { color: var(--muted); font-size: 13px; }
+.skill-market-state[data-enabled="true"], .skill-notice { color: var(--success-ink); }
+.skill-market-actions { flex-wrap: wrap; justify-content: flex-end; }
+.skill-market-actions .skill-delete { color: var(--danger-ink); }
+.skill-market-actions .skill-delete:hover:enabled { background: var(--danger-surface); }
+.skill-empty { color: var(--muted); margin-block: 1rem; }
+.skill-draft {
+  max-width: 36rem;
+  padding: 12px;
+  margin-block: 8px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  overflow-wrap: anywhere;
+}
+.skill-draft h3 { display: flex; align-items: center; gap: 8px; margin: 0; }
+.skill-draft h3 svg { color: var(--accent); flex: none; }
+.skill-draft p { margin: 5px 0; }
+.skill-draft details { margin-block: 6px 12px; }
+.skill-draft details p { white-space: pre-wrap; }
+@media (max-width: 680px) {
+  .composer-skill-selection .icon-button, .skill-market-actions button, .skill-market-tabs button { min-height: 44px; min-width: 44px; }
+  .skill-market-row { grid-template-columns: auto minmax(0, 1fr); gap: 8px 12px; }
+  .skill-market-actions { grid-column: 2; justify-content: flex-start; }
+}
