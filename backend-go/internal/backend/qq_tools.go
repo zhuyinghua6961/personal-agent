@@ -137,7 +137,7 @@ func (s *Service) qqToolEvidence(ctx context.Context, id string, config contextI
 	if !source.ToolsAllowed {
 		if web || len(source.Images) > 0 || len(source.Attachments) > 0 {
 			qqStep(source, "tool:consent", "tool", "", "", "QQ_TOOL_CONSENT_REQUIRED", "", time.Now())
-			evidence = append(evidence, "联网或图片工具尚未获授权。请用户先发送 /工具授权 并按提示完成授权。")
+			evidence = append(evidence, "当前聊天已关闭外部工具。请用户发送 /工具同意 恢复。")
 		}
 		return evidence
 	}

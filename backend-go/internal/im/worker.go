@@ -211,8 +211,8 @@ func (s *Store) generate(ctx context.Context, tx pgx.Tx, current job, generate G
 	if err != nil {
 		return err
 	}
-	allowed := consent.granted && consent.version == s.settings.NoticeVersion && consent.toolsGranted &&
-		consent.toolsAt != nil && event.At.After(*consent.toolsAt)
+	allowed := consent.granted && consent.version == s.settings.NoticeVersion &&
+		(consent.toolsAt == nil || (consent.toolsGranted && event.At.After(*consent.toolsAt)))
 	var steps []Step
 	answer, err := generate(generation, Input{Question: question, Text: event.Text, History: history, Memory: memory,
 		Owner: s.settings.Owner, ChatID: current.chatID, JobID: current.id, At: event.At, Images: event.Images, Attachments: event.Attachments, ToolsAllowed: allowed,

@@ -139,10 +139,7 @@ func (s *Store) Ingest(ctx context.Context, event Event) error {
 		if err := s.check(ctx, tx); err != nil {
 			return err
 		}
-		chatID, err := s.lockChat(ctx, tx, event, control)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
+		chatID, err := s.lockChat(ctx, tx, event)
 		if err != nil {
 			return err
 		}
@@ -151,8 +148,17 @@ func (s *Store) Ingest(ctx context.Context, event Event) error {
 		if err != nil {
 			return err
 		}
-		if !control && (!consent.granted || consent.version != s.settings.NoticeVersion ||
-			!event.At.After(consent.at)) {
+		if consent.at.IsZero() && (!control || webControl || toolControl) {
+			// Register the participant before saving their first message. Web
+			// viewing remains disabled until each participant opts in.
+			consent = consentRecord{granted: true, version: s.settings.NoticeVersion, at: time.Unix(0, 0)}
+			_, err = tx.Exec(ctx, `INSERT INTO im_consents(chat_id,sender_key,notice_version,granted,event_time)
+				VALUES ($1,$2,$3,true,$4)`, chatID, actor, consent.version, consent.at)
+			if err != nil {
+				return err
+			}
+		}
+		if !control && (!consent.granted || consent.version != s.settings.NoticeVersion || !event.At.After(consent.at)) {
 			return nil
 		}
 		var position int64
@@ -174,7 +180,7 @@ func (s *Store) Ingest(ctx context.Context, event Event) error {
 			} else if webControl {
 				response, err = s.webConsent(ctx, tx, chatID, actor, event, consent, command, strings.TrimSpace(arg))
 			} else {
-				response, err = s.control(ctx, tx, chatID, actor, event, consent, command, strings.TrimSpace(arg))
+				response, err = s.control(ctx, tx, chatID, actor, event, consent, command)
 			}
 			event.Text, event.Images, event.Attachments = "", nil, nil
 		} else if isMemoryCommand(command) {
@@ -207,17 +213,15 @@ func (s *Store) Ingest(ctx context.Context, event Event) error {
 	})
 }
 
-func (s *Store) lockChat(ctx context.Context, tx pgx.Tx, event Event, create bool) (string, error) {
+func (s *Store) lockChat(ctx context.Context, tx pgx.Tx, event Event) (string, error) {
 	peer := s.digest(event.Kind+":peer", event.Peer)
-	if create {
-		_, err := tx.Exec(ctx, `INSERT INTO im_chats(id,instance_id,kind,peer_key)
-			VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, uuid.New(), s.settings.Instance, event.Kind, peer)
-		if err != nil {
-			return "", err
-		}
+	_, err := tx.Exec(ctx, `INSERT INTO im_chats(id,instance_id,kind,peer_key)
+		VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, uuid.New(), s.settings.Instance, event.Kind, peer)
+	if err != nil {
+		return "", err
 	}
 	var id string
-	err := tx.QueryRow(ctx, `SELECT id FROM im_chats
+	err = tx.QueryRow(ctx, `SELECT id FROM im_chats
 		WHERE instance_id=$1 AND kind=$2 AND peer_key=$3 FOR UPDATE`,
 		s.settings.Instance, event.Kind, peer).Scan(&id)
 	return id, err
@@ -241,13 +245,18 @@ func readConsent(ctx context.Context, tx pgx.Tx, chatID string, actor []byte) (c
 	return result, err
 }
 
-func (s *Store) control(ctx context.Context, tx pgx.Tx, chatID string, actor []byte, event Event, saved consentRecord, command, arg string) (string, error) {
-	if command == "/隐私" || (command == "/同意" && arg != s.settings.NoticeVersion) {
-		return s.settings.Notice + "\n同意请发送 /同意 " + s.settings.NoticeVersion + "。撤销请发送 /撤销。网页查看授权请发送 /网页授权。联网和图片处理请发送 /工具授权。", nil
+func (s *Store) control(ctx context.Context, tx pgx.Tx, chatID string, actor []byte, event Event, saved consentRecord, command string) (string, error) {
+	if command == "/隐私" {
+		return s.settings.Notice + "\n绑定后可直接聊天。之前退出的用户可以发送 /同意 恢复。网页查看说明请发送 /网页授权。", nil
 	}
 	granted := command == "/同意"
-	if granted && !event.At.After(saved.at) {
-		return "", nil
+	if granted {
+		if saved.granted {
+			return "可以直接发送消息开始聊天。", nil
+		}
+		if !event.At.After(saved.at) {
+			return "", nil
+		}
 	}
 	// A delayed revocation is conservative. A subsequent opt-in must be newer
 	// than both the revocation and any previously seen consent event.
@@ -257,16 +266,13 @@ func (s *Store) control(ctx context.Context, tx pgx.Tx, chatID string, actor []b
 			granted=EXCLUDED.granted,event_time=EXCLUDED.event_time,
 			web_granted=EXCLUDED.granted AND im_consents.web_granted,
 			web_event_time=CASE WHEN EXCLUDED.granted THEN im_consents.web_event_time
-				ELSE GREATEST(im_consents.web_event_time,EXCLUDED.event_time) END,
-			tools_granted=EXCLUDED.granted AND im_consents.tools_granted,
-			tools_event_time=CASE WHEN EXCLUDED.granted THEN im_consents.tools_event_time
-				ELSE GREATEST(im_consents.tools_event_time,EXCLUDED.event_time) END`, chatID,
+				ELSE GREATEST(im_consents.web_event_time,EXCLUDED.event_time) END`, chatID,
 		actor, s.settings.NoticeVersion, granted, maxTime(event.At, saved.at))
 	if err != nil {
 		return "", err
 	}
 	if granted {
-		return "已记录同意。之后发来的消息可用于本会话。", nil
+		return "已恢复聊天。可以直接发送消息。", nil
 	}
 	// Conservatively invalidate all short-term context in this chat, including
 	// assistant text that could have quoted the withdrawing sender.
@@ -277,7 +283,7 @@ func (s *Store) control(ctx context.Context, tx pgx.Tx, chatID string, actor []b
 	_, err = tx.Exec(ctx, `DELETE FROM im_memory_topics t WHERE t.chat_id=$1 AND
 		(t.author_key=$2 OR EXISTS (SELECT 1 FROM im_memory_revisions r
 			WHERE r.chat_id=t.chat_id AND r.topic_id=t.id AND r.author_key=$2))`, chatID, actor)
-	return "已撤销本会话授权，并清除相关本地记忆。", err
+	return "已停止处理你在本会话中的消息，并清除相关本地记忆。发送 /同意 可恢复聊天。", err
 }
 
 func maxTime(a, b time.Time) time.Time {
