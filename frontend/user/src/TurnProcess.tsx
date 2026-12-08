@@ -111,7 +111,7 @@ export function TurnProcess({ message, openSource }: { message: Message; openSou
   const elapsed = Number.isFinite(start) && Number.isFinite(finish) ? duration(Math.round(Math.max(0, finish - start))) : '';
   const legacySources = !steps.some(({ kind }) => kind === 'web_evidence') ? web?.sources : undefined;
 
-  return <details className="turn-process" data-state={status}>
+  return <details className="turn-process" data-state={status} open={active}>
     <summary>
       <ListTree size={16} aria-hidden="true" /><span>{skill?.name ?? '执行过程'}</span>
       <span className="turn-overview message-status" data-status={status} role="status" aria-live="polite">{state}</span>

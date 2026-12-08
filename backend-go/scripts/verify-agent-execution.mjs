@@ -100,6 +100,8 @@ try {
     const file = await attach('扫描件验收.pdf', 'application/pdf', pdf);
     const turn = await ask('读取扫描件 ' + randomUUID(), { attachmentIds: [file], thinkingMode: 'enabled', thinkingEffort: 'max' });
     await page.goto(user + '/?conversation=' + turn.id + '&attachment=' + file);
+    const desktopProcess = page.locator('#message-' + turn.assistantMessageId + ' .turn-process');
+    await desktopProcess.locator('.turn-timeline').waitFor();
     await mobile.getByRole('button', { name: '会话列表' }).click();
     const conversation = (await detail(writer, turn.id)).conversation;
     await mobile.getByRole('button', { name: conversation.title, exact: true }).click();
@@ -109,6 +111,8 @@ try {
     await mobile.getByRole('button', { name: '会话列表' }).click();
     await mobile.getByRole('button', { name: conversation.title, exact: true }).click();
     const { answer, query } = await finish(turn);
+    await desktopProcess.and(page.locator('[data-state="completed"]')).waitFor();
+    assert.equal(await desktopProcess.evaluate((node) => node.open), false);
     assert.equal(query.attachments[0].name, '扫描件验收.pdf');
     assert.deepEqual(answer.steps.filter(({ kind }) => kind === 'intent').map(({ status }) => status), ['failed', 'completed']);
     const ocr = answer.steps.filter(({ kind }) => kind === 'ocr');
@@ -162,7 +166,10 @@ try {
       assert.ok(bounds.scrollWidth > bounds.clientWidth && bounds.right <= bounds.viewport, sel + ' ' + JSON.stringify(bounds));
     }
     assert.equal(await mobile.getByRole('link', { name: '扫描件验收.pdf' }).count(), 1);
-    const disclosure = answerNode.locator('.turn-process summary');
+    const mobileProcess = answerNode.locator('.turn-process[data-state="completed"]');
+    await mobileProcess.waitFor();
+    assert.equal(await mobileProcess.evaluate((node) => node.open), false);
+    const disclosure = mobileProcess.locator('summary');
     await disclosure.focus();
     await disclosure.press('Enter');
     assert.equal(await disclosure.evaluate((node) => node.parentElement.open), true);
