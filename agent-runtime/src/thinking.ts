@@ -59,10 +59,11 @@ function modelRule(provider: Provider, id: string): ReasoningCapabilities {
   return { efforts: [] };
 }
 
-export function identifyReasoning(provider: Provider, upstreamModel: string, metadata?: ReasoningCapabilities): ReasoningCapabilities {
+export function identifyReasoning(provider: Provider, upstreamModel: string, metadata?: ReasoningCapabilities,
+  reasoningEfforts?: ThinkingEffort[]): ReasoningCapabilities {
   const capabilities = metadata ?? modelRule(provider, upstreamModel);
   const format = dialect(provider);
-  const efforts = [...new Set(capabilities.efforts)].filter((effort) =>
+  const efforts = [...new Set(reasoningEfforts ?? capabilities.efforts)].filter((effort) =>
     format === 'deepseek' ? ['none', 'low', 'high', 'max'].includes(effort) : format !== 'qwen');
   return {
     efforts,
