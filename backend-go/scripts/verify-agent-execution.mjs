@@ -271,6 +271,12 @@ try {
     assert.equal(retryTrace.conversationId, original.id);
     assert.equal(retryTrace.number, 2);
     assert.equal(originalTrace.number, 1);
+    await admin.goto(user + '/admin/conversation-traces?turn=' + retried.turnId);
+    await admin.getByRole('combobox', { name: '事件类型' }).selectOption('user');
+    const downloadButton = admin.getByRole('button', { name: '下载本轮轨迹（第 1 轮）' });
+    const [download] = await Promise.all([admin.waitForEvent('download'), downloadButton.click()]);
+    assert.equal(download.suggestedFilename(), 'conversation-trace-' + original.turnId + '.json');
+    assert.deepEqual(JSON.parse(await readFile(await download.path(), 'utf8')), originalTrace);
     const tracePage = (cursor, direction = '') => traces + '?' + new URLSearchParams({
       conversationId: original.id, cursor, limit: '1', ...(direction ? { direction } : {}),
     });
