@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -181,6 +182,101 @@ func TestQQMemoryLifecycle(t *testing.T) {
 		if strings.Contains(input.Question, "should remain blocked") {
 			t.Fatal("replayed consent reactivated the chat")
 		}
+	}
+
+	for _, kind := range []string{"direct", "group"} {
+		t.Run("long reply "+kind, func(t *testing.T) {
+			peer := "long-" + kind
+			ingest(event(kind, peer, "long", "member", "/同意 v1"))
+			drain()
+
+			answer := strings.Repeat("中", 499) + "🌏" + strings.Repeat("长回复。\n", 80) + "保留末尾"
+			first := event(kind, peer, "long", "member", "请给详细回复")
+			ingest(first)
+			var messages []Reply
+			send := func(_ context.Context, reply Reply) error {
+				messages = append(messages, reply)
+				return nil
+			}
+			respond := func(context.Context, Input) (string, error) { return answer, nil }
+			if err := store.drain(ctx, respond, send); err != nil {
+				t.Fatal(err)
+			}
+			var received strings.Builder
+			for index, part := range messages {
+				if part.Sequence != index+1 || part.EventID != first.ID || part.Peer != peer || part.Kind != kind || len(part.Text) > 1500 || !utf8.ValidString(part.Text) {
+					t.Fatalf("invalid QQ segment: bytes=%d", len(part.Text))
+				}
+				received.WriteString(part.Text)
+			}
+			if len(messages) != 2 || received.String() != answer {
+				t.Fatalf("QQ delivered %d messages with %d of %d bytes, tail received=%t", len(messages), received.Len(), len(answer),
+					strings.HasSuffix(received.String(), "保留末尾"))
+			}
+
+			ingest(event(kind, peer, "long", "member", "继续"))
+			respond = func(_ context.Context, input Input) (string, error) {
+				if len(input.History) < 1 || input.History[0] != "助手已回复 "+answer {
+					t.Error("history did not include the entire delivered reply")
+				}
+				return "收到", nil
+			}
+			if err := store.drain(ctx, respond, send); err != nil {
+				t.Fatal(err)
+			}
+
+			overlong := strings.Repeat("🌏中", 1200)
+			const notice = "回复超出 QQ 单轮发送上限，请回复「继续」。"
+			messages = nil
+			ingest(event(kind, peer, "long", "member", "请给更长的回复"))
+			respond = func(context.Context, Input) (string, error) { return overlong, nil }
+			if err := store.drain(ctx, respond, send); err != nil {
+				t.Fatal(err)
+			}
+			maxParts := 4
+			if kind == "group" {
+				maxParts = 5
+			}
+			if len(messages) != maxParts || !strings.HasSuffix(messages[len(messages)-1].Text, notice) {
+				t.Fatalf("QQ reply quota not enforced, got %d parts", len(messages))
+			}
+			received.Reset()
+			for index, part := range messages {
+				if part.Sequence != index+1 || len(part.Text) > 1500 || !utf8.ValidString(part.Text) {
+					t.Fatalf("invalid QQ part %d, bytes=%d", index+1, len(part.Text))
+				}
+				received.WriteString(part.Text)
+			}
+
+			ingest(event(kind, peer, "long", "member", "继续"))
+			respond = func(_ context.Context, input Input) (string, error) {
+				if len(input.History) < 1 || input.History[0] != "助手已回复 "+received.String() {
+					t.Error("history did not match the delivered portion")
+				}
+				return "部分发送验证 " + answer, nil
+			}
+			var attempted int
+			rejectSecond := func(_ context.Context, part Reply) error {
+				attempted++
+				if part.Sequence == 2 {
+					return ErrSendRejected
+				}
+				return nil
+			}
+			if err := store.drain(ctx, respond, rejectSecond); err != nil || attempted != 2 {
+				t.Fatalf("partial reply attempted %d parts, err=%v", attempted, err)
+			}
+			ingest(event(kind, peer, "long", "member", "再次继续"))
+			respond = func(_ context.Context, input Input) (string, error) {
+				if strings.Contains(strings.Join(input.History, "\n"), "助手已回复 部分发送验证") {
+					t.Error("a reply with an unconfirmed part entered history")
+				}
+				return "收到", nil
+			}
+			if err := store.drain(ctx, respond, send); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 
 	queuedBeforeRestore := event("group", "G", "A", "member", "old restored job")

@@ -227,7 +227,7 @@ func (s *Store) generate(ctx context.Context, tx pgx.Tx, current job, generate G
 	if err != nil || strings.TrimSpace(answer) == "" {
 		answer = "这次暂时无法生成回复，请稍后再试。"
 	}
-	answer = limitReply(answer)
+	answer = strings.TrimSpace(answer)
 	data, err := s.seal(current.chatID+":"+current.id+":response", answer)
 	if err != nil {
 		return err
@@ -268,17 +268,34 @@ func (s *Store) deliver(ctx context.Context, current job, send Send) error {
 		if err := s.open(id+":"+current.id+":response", current.response, &answer); err != nil {
 			return err
 		}
-		outbound, cancel := context.WithDeadline(ctx, earlierTime(time.Now().Add(10*time.Second), current.deadline))
-		defer cancel()
-		err = send(outbound, Reply{Kind: event.Kind, Peer: event.Peer, EventID: event.ID, Text: answer})
-		if errors.Is(err, ErrSendRejected) {
-			return setJobState(ctx, tx, current.id, "failed")
+		parts := []string{answer}
+		response := current.response
+		timeout := 10 * time.Second
+		if current.kind == "chat" {
+			parts = splitQQReply(answer, event.Kind)
+			if len(parts) > 1 {
+				timeout = 25 * time.Second
+			}
+			if sentText := strings.Join(parts, ""); sentText != answer {
+				response, err = s.seal(id+":"+current.id+":response", sentText)
+				if err != nil {
+					return err
+				}
+			}
 		}
-		if err != nil {
-			return setJobState(ctx, tx, current.id, "unknown")
+		outbound, cancel := context.WithDeadline(ctx, earlierTime(time.Now().Add(timeout), current.deadline))
+		defer cancel()
+		for index, part := range parts {
+			err = send(outbound, Reply{Kind: event.Kind, Peer: event.Peer, EventID: event.ID, Text: part, Sequence: index + 1})
+			if errors.Is(err, ErrSendRejected) {
+				return setJobState(ctx, tx, current.id, "failed")
+			}
+			if err != nil {
+				return setJobState(ctx, tx, current.id, "unknown")
+			}
 		}
 		_, err = tx.Exec(ctx, `UPDATE im_jobs SET state='sent',sending_since=NULL,delivered_at=clock_timestamp(),
-			visible_position=CASE WHEN kind='chat' THEN nextval('im_visible_position') END WHERE id=$1`, current.id)
+			response=$2,visible_position=CASE WHEN kind='chat' THEN nextval('im_visible_position') END WHERE id=$1`, current.id, response)
 		return err
 	})
 }
@@ -354,15 +371,39 @@ func earlierTime(a, b time.Time) time.Time {
 	return b
 }
 
+const qqReplyPartBytes = 1500
+
+func splitQQReply(value, kind string) []string {
+	// QQ allows four passive replies per direct message and five per group message.
+	maxParts := 4
+	if kind == "group" {
+		maxParts = 5
+	}
+	var parts []string
+	for len(value) > qqReplyPartBytes {
+		if len(parts) == maxParts-1 {
+			const notice = "\n\n回复超出 QQ 单轮发送上限，请回复「继续」。"
+			end := utf8Boundary(value, qqReplyPartBytes-len(notice))
+			return append(parts, value[:end]+notice)
+		}
+		end := utf8Boundary(value, qqReplyPartBytes)
+		parts = append(parts, value[:end])
+		value = value[end:]
+	}
+	return append(parts, value)
+}
+
 func limitReply(value string) string {
-	const maxBytes = 1500
 	value = strings.TrimSpace(value)
-	if len(value) <= maxBytes {
+	if len(value) <= qqReplyPartBytes {
 		return value
 	}
-	end := maxBytes - len("…")
+	return value[:utf8Boundary(value, qqReplyPartBytes-len("…"))] + "…"
+}
+
+func utf8Boundary(value string, end int) int {
 	for !utf8.RuneStart(value[end]) {
 		end--
 	}
-	return value[:end] + "…"
+	return end
 }
