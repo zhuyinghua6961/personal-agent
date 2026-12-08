@@ -134,7 +134,7 @@ func (c *Client) Send(ctx context.Context, reply im.Reply) error {
 		Type      int    `json:"msg_type"`
 		MessageID string `json:"msg_id"`
 		Sequence  int    `json:"msg_seq"`
-	}{reply.Text, 0, reply.EventID, 1}
+	}{reply.Text, 0, reply.EventID, max(1, reply.Sequence)}
 	var result struct {
 		ID string `json:"id"`
 	}

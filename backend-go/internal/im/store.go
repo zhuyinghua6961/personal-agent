@@ -36,6 +36,7 @@ type Event struct {
 
 type Reply struct {
 	Kind, Peer, EventID, Text string
+	Sequence                  int
 }
 
 type Input struct {
