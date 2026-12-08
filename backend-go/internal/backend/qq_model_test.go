@@ -91,16 +91,15 @@ func TestQQRabbitDispatch(t *testing.T) {
 	defer release()
 	topic := messaging.QQTopic(id)
 	at := time.Now().Add(-time.Minute)
-	consent := im.Event{Kind: "direct", Peer: "peer", Sender: "peer", ID: "consent", Text: "/同意 v1", At: at}
 	question := im.Event{Kind: "direct", Peer: "peer", Sender: "peer", ID: "question", Text: "你好", At: at.Add(time.Second)}
-	for _, event := range []im.Event{consent, question, question} {
+	for _, event := range []im.Event{question, question} {
 		if err := store.Ingest(ctx, event); err != nil {
 			t.Fatal(err)
 		}
 	}
 	var outboxCount int
-	if err := db.QueryRow(ctx, "SELECT count(*) FROM message_outbox WHERE topic=$1", topic).Scan(&outboxCount); err != nil || outboxCount != 2 {
-		t.Fatalf("expected two distinct outbox messages, got %d (%v)", outboxCount, err)
+	if err := db.QueryRow(ctx, "SELECT count(*) FROM message_outbox WHERE topic=$1", topic).Scan(&outboxCount); err != nil || outboxCount != 1 {
+		t.Fatalf("expected one outbox message for the duplicate event, got %d (%v)", outboxCount, err)
 	}
 	// Simulate a missing publication record on startup. The worker must
 	// reconstruct the wakeups while retaining database trigger order.
@@ -122,7 +121,7 @@ func TestQQRabbitDispatch(t *testing.T) {
 	go func() {
 		defer workers.Done()
 		store.Run(running, func(_ context.Context, input im.Input) (string, error) {
-			if !strings.Contains(input.Question, "你好") {
+			if !strings.Contains(input.Question, "你好") || !input.ToolsAllowed {
 				t.Error("unexpected model request")
 			}
 			return "你好，收到。", nil
@@ -131,15 +130,13 @@ func TestQQRabbitDispatch(t *testing.T) {
 			return nil
 		})
 	}()
-	for _, want := range []string{"consent", "question"} {
-		select {
-		case got := <-replies:
-			if got.EventID != want {
-				t.Fatalf("reply trigger %s, want %s", got.EventID, want)
-			}
-		case <-ctx.Done():
-			t.Fatal("QQ work was not dispatched")
+	select {
+	case got := <-replies:
+		if got.EventID != question.ID {
+			t.Fatalf("reply trigger %s, want %s", got.EventID, question.ID)
 		}
+	case <-ctx.Done():
+		t.Fatal("QQ work was not dispatched")
 	}
 	for {
 		var sent int
@@ -148,7 +145,7 @@ func TestQQRabbitDispatch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if sent == 2 {
+		if sent == 1 {
 			break
 		}
 		if !pause(ctx, 20*time.Millisecond) {

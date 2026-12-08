@@ -8,12 +8,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const webHistoryNotice = "QQ 会话网页查看授权 v1。授权后，绑定此 QQ 机器人的 personal-agent 账号可以在网页查看本聊天仍保留的消息和回复（最多保留 7 天）。群聊需要所有已授权机器人处理消息的成员同意网页查看。发送 /网页同意 v1 同意，发送 /网页撤销 可取消网页查看。群内请先 @ 机器人。"
+const webHistoryNotice = "QQ 会话网页查看授权 v1。授权后，绑定此 QQ 机器人的 personal-agent 账号可以在网页查看本聊天仍保留的消息和回复（最多保留 7 天）。群聊需要参与机器人会话的成员同意网页查看。发送 /网页同意 v1 同意，发送 /网页撤销 可取消网页查看。群内请先 @ 机器人。"
 
 func (s *Store) webConsent(ctx context.Context, tx pgx.Tx, chatID string, actor []byte, event Event,
 	saved consentRecord, command, arg string) (string, error) {
 	if !saved.granted || saved.version != s.settings.NoticeVersion {
-		return "请先发送 /隐私 并完成本聊天的机器人授权。", nil
+		return "你已停止此聊天。发送 /同意 可恢复。", nil
 	}
 	if command == "/网页授权" || (command == "/网页同意" && arg != "v1") {
 		return webHistoryNotice, nil

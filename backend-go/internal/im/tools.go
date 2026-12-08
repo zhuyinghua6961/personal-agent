@@ -20,14 +20,14 @@ type Step struct {
 	DurationMs int64     `json:"durationMs"`
 }
 
-const toolsNotice = "QQ 工具授权 v1。授权后，你发送的当前问题可用于意图识别。触发搜索、网页读取或附件 OCR 或语音转写时，会把当前查询、网址、图片或语音发送给相应工具服务商处理。仅使用当前消息作为工具输入。发送 /工具同意 v1 同意，发送 /工具撤销 撤销。"
+const toolsNotice = "QQ 聊天默认可使用工具。触发网页搜索、读取、OCR 或语音转写时，工具服务商会处理当前消息中的查询、网址、图片或语音。发送 /工具撤销 可关闭工具，发送 /工具同意 可恢复。"
 
 func (s *Store) toolConsent(ctx context.Context, tx pgx.Tx, chatID string, actor []byte, event Event,
 	saved consentRecord, command, arg string) (string, error) {
 	if !saved.granted || saved.version != s.settings.NoticeVersion {
-		return "请先发送 /隐私 并完成本聊天的机器人授权。", nil
+		return "你已停止此聊天。发送 /同意 可恢复。", nil
 	}
-	if command == "/工具授权" || (command == "/工具同意" && arg != "v1") {
+	if command == "/工具授权" || (command == "/工具同意" && arg != "" && arg != "v1") {
 		return toolsNotice, nil
 	}
 	if command == "/工具撤销" {
