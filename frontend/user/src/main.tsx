@@ -2,7 +2,7 @@ import type { Skill } from './conversations';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Archive, CalendarClock, Check, CircleAlert, Megaphone, PanelLeft, PanelRight, Plus, RefreshCw, Store, X } from 'lucide-react';
-import { ApiError, requireOk, useConversations, type Api, type Request } from './conversations';
+import { ApiError, requireOk, useConversations, exportLabels, type Api, type ExportFormat, type ExportRequest, type Request } from './conversations';
 import { createAnnouncementsClient, type Announcement } from './features/announcements/index.mts';
 import { Login } from './Login';
 import { Brand } from './Brand';
@@ -133,7 +133,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [models, setModels] = useState<Model[]>([]);
   const [defaultModel, setDefaultModel] = useState('');
   const [conversationModels, setConversationModels] = useState<Record<string, string>>({});
-  const { list, scheduledTasksEnabled, detail, detailError, connection, error } = useConversations(api, request, selected);
+  const [exportFormat, setExportFormat] = useState<ExportFormat | ''>('');
+  const { list, scheduledTasksEnabled, exportFormats, detail, detailError, connection, error } = useConversations(api, request, selected);
   const previousModel = [...(detail?.messages ?? [])].reverse().find(({ role, modelId, scheduledRunId }) => !scheduledRunId && role === 'assistant' && !!modelId)?.modelId;
   const modelId = (selected && (conversationModels[selected] || previousModel)) || defaultModel;
   const currentModel = models.find(({ id }) => id === modelId);
@@ -218,6 +219,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       pendingSubmission.current = null;
       if (!id) setNewDraft((draft) => draft + 1);
       setPrompt('');
+      setExportFormat('');
       drafts.clear(true);
     }
     setSkillId('');
@@ -292,7 +294,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   async function submit(event: FormEvent) {
     event.preventDefault();
     if ((selected && !detail) || !canSend || inFlight.current) return;
-    await enqueue(prompt.trim(), drafts.files.flatMap(({ remote }) => remote ? [remote] : []));
+    await enqueue(prompt.trim(), drafts.files.flatMap(({ remote }) => remote ? [remote] : []), undefined, exportFormat ? { format: exportFormat } : undefined);
   }
 
   async function retryTurn(turnId: string) {
@@ -313,8 +315,13 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     }
   }
 
-  async function enqueue(content: string, attachmentIds: string[], retryOf?: string) {
-    const body = JSON.stringify({ content, modelId, skillId: retryOf ? undefined : skillId || undefined,
+  async function exportReply(sourceMessageId: string, format: ExportFormat) {
+    if (!selected || !currentModel || generating || sending || inFlight.current) return;
+    await enqueue(`将这条回复导出为 ${exportLabels[format]}`, [], undefined, { format, sourceMessageId });
+  }
+
+  async function enqueue(content: string, attachmentIds: string[], retryOf?: string, exportRequest?: ExportRequest) {
+    const body = JSON.stringify({ content, modelId, skillId: retryOf || exportRequest?.sourceMessageId ? undefined : skillId || undefined, export: exportRequest,
       thinkingMode: mode !== 'default' ? mode : undefined, thinkingEffort: effort || undefined, attachmentIds, retryOf, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
     const prior = pendingSubmission.current;
     const key = prior?.body === body ? prior.key : crypto.randomUUID();
@@ -329,7 +336,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       });
       if (!selected && result.id) select(result.id);
       pendingSubmission.current = null;
-      if (!retryOf) {
+      if (!retryOf && !exportRequest?.sourceMessageId) {
+        setExportFormat('');
         setPrompt('');
         setSkillId('');
         drafts.clear(false);
@@ -424,6 +432,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
         {detail || !selected ? <>
           <ConversationMessages api={api} onSkillSaved={refreshSkills} selected={selected} messages={detail?.messages} highlighted={highlighted}
             canRetry={!!currentModel && !generating && !sending} retryTurn={retryTurn}
+            exportFormats={detail?.scheduledExecution || detail?.conversation.archived ? [] : exportFormats} exportReply={exportReply}
             scrollRegion={messageList} following={following} />
           {scheduleNotice && <p role="status" className="schedule-notice">{scheduleNotice}</p>}
           {creatingTask && detail && !detail.conversation.archived ? <ScheduledTasks key={selected} api={api} conversations={list} models={models}
@@ -450,6 +459,11 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
                 {!modelId && !models.length && <option value="">暂无可用模型</option>}
                 {models.map(({ id, name, providerName }) => <option key={id} value={id}>{name} · {providerName}</option>)}
               </select>
+              {!!exportFormats.length && <select aria-label="输出文件格式" value={exportFormat} disabled={sending}
+                onChange={(event) => setExportFormat(event.target.value as ExportFormat | '')}>
+                <option value="">输出格式</option>
+                {exportFormats.map((format) => <option key={format} value={format}>{exportLabels[format]}</option>)}
+              </select>}
               {!!thinking?.modes?.length && <select aria-label="本轮思考" value={mode} disabled={sending} onChange={(event) => {
                 setThinkingMode(event.target.value);
                 setThinkingEffort('');
