@@ -75,6 +75,7 @@ func withRequest(req *http.Request, r *request) *http.Request {
 }
 
 type Service struct {
+	sharing       conversationShareConfig
 	qqMediaReader func(context.Context, string, int) ([]byte, string, error)
 	db            *pgxpool.Pool
 	auth          *authenticator
@@ -171,6 +172,11 @@ func NewService(db *pgxpool.Pool) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	sharing, err := loadConversationShareConfig(auth.origin)
+	if err != nil {
+		auth.redis.Close()
+		return nil, err
+	}
 	store := prompts.Store{Redis: auth.redis}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -178,7 +184,7 @@ func NewService(db *pgxpool.Pool) (*Service, error) {
 		auth.redis.Close()
 		return nil, fmt.Errorf("initialize prompts: %w", err)
 	}
-	return &Service{db: db, auth: auth, runtime: runtime, models: models, self: self, storage: storage, prompts: store, qq: qq}, nil
+	return &Service{db: db, auth: auth, runtime: runtime, models: models, self: self, storage: storage, prompts: store, qq: qq, sharing: sharing}, nil
 }
 
 func (s *Service) Close() { _ = s.auth.redis.Close() }

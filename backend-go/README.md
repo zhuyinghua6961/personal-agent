@@ -25,6 +25,10 @@ npm run local:stop
 
 本地登录用户名为 `owner`、`operator`、`user`，初始密码均为 `Personal-agent-local-42!`。页面显示六位登录数字验证码，刷新会使上一题失效。验证码 2 分钟内有效，最多 3 次错误。邮箱验证码分别用于注册、忘记密码和改密。浏览器使用本地自签证书。数据与运行日志位于 `backend-go/.local/go/`。
 
+### 本地会话分享
+
+为本地 Go 栈设置 `CONVERSATION_SHARE_KEY`。所有者在「会话分享」里填写用户站点的 HTTPS 源并启用。使用已有的 MinIO 配置测试附件下载。在 `auth-test` 环境可运行 `node backend-go/scripts/verify-conversation-sharing.mjs` 验证端到端流程。
+
 ### 本地资料与附件
 
 安装 MinIO 与 `mc` 后，通过 `LOCAL_MINIO_BIN`、`LOCAL_MC_BIN` 传入二进制绝对路径。也可用以下命令编译与 Docker 部署相同的版本。

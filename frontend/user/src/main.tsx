@@ -18,6 +18,7 @@ import { QQSessions } from './QQSessions';
 import { ConversationSidebar } from './ConversationSidebar';
 import { readDocumentLocation } from './DocumentPreview';
 import { ConversationHistory } from './ConversationHistory';
+import { ConversationShareControls } from './ConversationShare';
 import { SidebarResize, useSidebarWidths } from './SidebarResize';
 import { keepDrawerFocus } from './drawerFocus';
 import { useDraftAttachments } from './useDraftAttachments';
@@ -365,6 +366,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
         {workspacePage === 'qq' ? 'QQ 会话' : workspacePage === 'skills' ? '技能市场' : workspacePage === 'tasks' ? '定时任务' : workspacePage === 'announcements' ? '站内公告' : detail?.conversation.title ?? (selected ? '云端对话' : '新对话')}
       </h1>
       <div className="tools">
+        {showChat && detail && <ConversationShareControls key={detail.conversation.id}
+          api={api} conversation={detail.conversation} messages={detail.messages} />}
         {showChat && detail?.conversation.archived && <span className="archived-status" role="status">
           <Archive size={14} /> 已归档
         </span>}

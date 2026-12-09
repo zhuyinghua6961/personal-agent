@@ -38,6 +38,7 @@ func run() error {
 	done := make(chan error, 1)
 	go service.MaintainAccountSelfService(ctx)
 	go service.MaintainObjectStorage(ctx)
+	go service.MaintainConversationShares(ctx)
 	go service.MaintainAttachmentDocuments(ctx)
 	go service.MaintainScheduledTasks(ctx)
 	qqDone := make(chan struct{})

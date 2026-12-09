@@ -35,16 +35,23 @@ server {
     location = /internal/v1/builtin-tools/credential { return 204; }
     location = /internal/v1/model-calls { return 204; }
     location = /v1/speech/transcriptions { return 204; }
+    location = /v1/public/conversation-share { return 204; }
+    location = /v1/public/conversation-share/files/1 { return 204; }
+    location = /v1/me { return 204; }
     location / { return 404; }
 }
 NGINX
 
+mkdir -p "$fixture/user"
+printf '%s\n' '<!doctype html><title>Share fixture</title>' > "$fixture/user/share.html"
+
 docker network create "$network" >/dev/null
 docker run -d --name "$container" --network "$network" --network-alias runtime --network-alias api \
-    -e PUBLIC_USER_HOST=localhost -e 'NGINX_ENVSUBST_FILTER=^PUBLIC_USER_HOST$' \
+    -e PUBLIC_USER_HOST=localhost -e PUBLIC_SHARE_HOST=share.test -e 'NGINX_ENVSUBST_FILTER=^PUBLIC_(USER|SHARE)_HOST$' \
     -v "$deploy_dir/nginx/personal-agent.conf.template:/etc/nginx/templates/default.conf.template:ro" \
     -v "$deploy_dir/nginx:/etc/nginx/snippets:ro" \
     -v "$fixture:/etc/nginx/tls:ro" \
+    -v "$fixture/user:/usr/share/nginx/user:ro" \
     -v "$fixture/runtime.conf:/etc/nginx/conf.d/runtime.conf:ro" \
     -p 127.0.0.1::8443 -p 127.0.0.1::443 nginx:1.28-alpine >/dev/null
 
@@ -118,3 +125,21 @@ truncate -s 1048576 "$fixture/intent.bin"
 truncate -s 1048577 "$fixture/intent.bin"
 [ "$(post_status --data-binary "@$fixture/intent.bin" "https://$internal$route")" = 413 ]
 printf '%s\n' 'PASS intent accepts bounded multi-file metadata internally'
+
+share_status() {
+    curl --noproxy '*' -ksS --max-time 3 -H "Host: $1" -o /dev/null -w '%{http_code}' "https://$public$2"
+}
+for host in localhost share.test; do
+    [ "$(share_status "$host" /s)" = 200 ]
+    [ "$(share_status "$host" /share.html)" = 404 ]
+    [ "$(share_status "$host" /v1/public/conversation-share)" = 204 ]
+    [ "$(share_status "$host" /v1/public/conversation-share/files/1)" = 204 ]
+    headers=$(curl --noproxy '*' -ksS --max-time 3 -H "Host: $host" -D - -o /dev/null "https://$public/s")
+    printf '%s\n' "$headers" | awk 'tolower($0) ~ /^cache-control: no-store/ { found=1 } END { exit !found }'
+    printf '%s\n' "$headers" | awk 'tolower($0) ~ /^content-security-policy:.*frame-ancestors/ { found=1 } END { exit !found }'
+done
+[ "$(share_status localhost /v1/me)" = 204 ]
+[ "$(share_status share.test /v1/me)" = 404 ]
+[ "$(share_status share.test /v1/admin/conversation-share-settings)" = 404 ]
+[ "$(share_status share.test /v1/public/conversation-share/not-a-route)" = 404 ]
+printf '%s\n' 'PASS the public share host serves the isolated share page and API'
