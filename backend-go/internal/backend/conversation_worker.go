@@ -382,7 +382,7 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 				if file != nil {
 					return
 				}
-				if len(files) > 0 {
+				if t.hasAttachments {
 					select {
 					case stream <- result{err: exportSourceUnavailable}:
 					case <-ctx.Done():
@@ -439,7 +439,13 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 					}
 					return recordStep(ctx, db, t, executionStep{"reasoning", "reasoning", provider, t.modelID}, "running", summary, "")
 				}, func(frame object) error {
-					return saveProviderUsage(ctx, db, t, frame)
+					if err := saveProviderUsage(ctx, db, t, frame); err != nil {
+						return err
+					}
+					if t.exportPlan != nil && frame["truncated"] == true {
+						return exportTooLarge
+					}
+					return nil
 				})
 				if err == nil && input.exportWorkbook {
 					t.exportPlan.workbook = workbookReply.String()

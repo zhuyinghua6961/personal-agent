@@ -331,8 +331,17 @@ func recheckExport(ctx context.Context, tx pgx.Tx, t *turn) error {
 		return skillEvidenceChanged
 	}
 	body, _, err := exportBody(ctx, tx, t)
-	if err == nil && sha256.Sum256([]byte(body)) != t.stagedExport.ContentHash {
+	if err != nil {
+		return err
+	}
+	if sha256.Sum256([]byte(body)) != t.stagedExport.ContentHash {
 		return skillEvidenceChanged
+	}
+	var reserved bool
+	err = tx.QueryRow(ctx, "SELECT cleanup_after>clock_timestamp() FROM stored_objects WHERE id=$1 AND cleanup_after IS NOT NULL FOR UPDATE",
+		t.stagedExport.File.ID).Scan(&reserved)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !reserved {
+		return exportFailed
 	}
 	return err
 }
@@ -345,7 +354,7 @@ func finishExport(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError, pa
 		t.exportResult = &exportResult{t.exportPlan.Format, "failed", failure}
 	} else if t.stagedExport != nil {
 		file := t.stagedExport.File
-		tag, err := tx.Exec(ctx, "UPDATE stored_objects SET cleanup_after=NULL WHERE id=$1 AND cleanup_after>clock_timestamp()", file.ID)
+		tag, err := tx.Exec(ctx, "UPDATE stored_objects SET cleanup_after=NULL WHERE id=$1 AND cleanup_after IS NOT NULL", file.ID)
 		if err != nil {
 			return err
 		}
@@ -392,7 +401,7 @@ func (export intentExport) valid(question intentQuestion) bool {
 	if export.Table != nil && (export.Format != "xlsx" || export.Target != "current" || !export.Table.valid() || export.Table.Attachment > len(question.Attachments)) {
 		return false
 	}
-	return export.Target == "current" || export.Target == "latest" && question.HasExportSource && export.Format != "xlsx"
+	return export.Target == "current" || export.Target == "latest" && export.Format != "xlsx"
 }
 
 func availableExportFormats() []string {

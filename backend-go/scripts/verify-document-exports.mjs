@@ -58,6 +58,24 @@ try {
     });
     await verifyArtifact((await response.json()).assistantMessageId, format);
   }
+  if (exportFormats.includes('xlsx')) {
+    const csv = '订单号,金额\n' + Array.from({ length: 36 }, (_, i) => String(i + 1).padStart(4, '0') + ',42\n').join('');
+    const source = await context.request.post(user + '/v1/attachments/drafts', {
+      headers: { Origin: user, 'Idempotency-Key': randomUUID() },
+      multipart: { file: { name: '订单.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) } },
+    });
+    assert.equal(source.status(), 201, await source.text());
+    const { id: sourceId } = await source.json();
+    const headers = { 'Idempotency-Key': randomUUID() };
+    const data = { modelId: 'mock-a/chat', content: '把订单 CSV 的前 35 行导出为 Excel', attachmentIds: [sourceId],
+      export: { format: 'xlsx', table: { attachment: 1, firstRow: 1, lastRow: 35, firstColumn: 1, lastColumn: 2 } } };
+    const request = await (await api(context, user, base + '/turns', { method: 'POST', status: 202, headers, data })).json();
+    await verifyArtifact(request.assistantMessageId, 'xlsx');
+    const replay = await (await api(context, user, base + '/turns', { method: 'POST', status: 202, headers, data })).json();
+    assert.deepEqual(replay, request);
+    await api(context, user, base + '/turns', { method: 'POST', status: 409, headers,
+      data: { ...data, export: { ...data.export, table: { ...data.export.table, lastRow: 36 } } } });
+  }
   await api(context, user, base + '/turns', {
     method: 'POST', status: 422, headers: { 'Idempotency-Key': randomUUID() },
     data: { modelId: 'mock-a/chat', content: 'cross-conversation or missing source', export: { format: 'markdown', sourceMessageId: randomUUID() } },
