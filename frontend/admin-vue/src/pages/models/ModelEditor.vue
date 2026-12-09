@@ -10,6 +10,11 @@ const props = defineProps<{ provider: Provider; model: Model; purpose: Purpose }
 const emit = defineEmits<{ close: []; save: [providerId: string, model: Model] }>();
 const responses = props.provider.protocol === 'openai-responses';
 const model = reactive<Model>({ ...props.model });
+const manualEfforts = ref([...(props.model.reasoningEfforts ?? [])]);
+const deepSeek = !responses && (props.provider.webTools === 'deepseek' ||
+  new URL(props.provider.baseUrl).hostname === 'api.deepseek.com');
+const qwen = !responses && /^dashscope(?:-intl|-us)?\.aliyuncs\.com$/.test(new URL(props.provider.baseUrl).hostname);
+const efforts = deepSeek ? ['none', 'low', 'high', 'max'] : ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const error = ref('');
 const formId = useId();
 function save() {
@@ -23,7 +28,8 @@ function save() {
   emit('save', props.provider.id, { ...model, name: model.name.trim(), upstreamModel,
     contextWindow: typeof contextWindow === 'number' ? contextWindow : undefined,
     outputReserve: typeof outputReserve === 'number' ? outputReserve : undefined,
-    minimumInputTokens: typeof minimumInputTokens === 'number' ? minimumInputTokens : undefined });
+    minimumInputTokens: typeof minimumInputTokens === 'number' ? minimumInputTokens : undefined,
+    reasoningEfforts: manualEfforts.value.length ? efforts.filter(effort => manualEfforts.value.includes(effort)) : undefined });
 }
 </script>
 
@@ -37,7 +43,8 @@ function save() {
       <label>上游模型<input v-model="model.upstreamModel" required maxlength="200" /></label>
       <template v-if="purpose.connected">
         <label>上下文窗口（token）<input v-model="model.contextWindow" type="number" min="512" max="10000000" placeholder="自动" /></label>
-        <label>预留输出（token）<input v-model="model.outputReserve" type="number" :min="responses ? 16 : 1" max="100000" placeholder="自动" /></label>
+        <label>预留输出（token）<input v-model="model.outputReserve" type="number" :min="responses ? 16 : 1" max="100000"
+          :placeholder="model.defaultOutputReserve ? `自动，上限 ${model.defaultOutputReserve.toLocaleString('zh-CN')}` : '自动'" /></label>
         <div class="stack-field">
           <label :for="formId + '-tokenizer'">计数方式</label>
           <select :id="formId + '-tokenizer'" v-model="model.tokenizer">
@@ -58,8 +65,17 @@ function save() {
           </select>
         </div>
         <label v-if="model.upstreamModel === props.model.upstreamModel && model.reasoning?.efforts.length">
-          推理强度<input :value="model.reasoning.efforts.join('、')" readonly />
+          自动识别的推理强度<input :value="model.reasoning.efforts.join('、')" readonly />
         </label>
+        <fieldset v-if="!qwen" class="reasoning-efforts" :aria-describedby="formId + '-efforts-help'">
+          <legend>手动设置推理强度</legend>
+          <p :id="formId + '-efforts-help'" class="muted">勾选供应商支持的档位。全部留空时自动识别。</p>
+          <div class="reasoning-options">
+            <label v-for="effort in efforts" :key="effort" class="checkbox-row">
+              <input v-model="manualEfforts" type="checkbox" :value="effort" />{{ effort }}
+            </label>
+          </div>
+        </fieldset>
       </template>
       <label v-if="purpose.key === 'visionPriority'">图片理解优先级<input v-model="model.visionPriority" type="number" required min="1" max="1000" /></label>
       <label v-if="purpose.key === 'ocrPriority'">OCR 优先级<input v-model="model.ocrPriority" type="number" required min="1" max="1000" /></label>
@@ -73,3 +89,9 @@ function save() {
     </template>
   </Modal>
 </template>
+
+<style scoped>
+.reasoning-efforts { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.reasoning-efforts p { margin: 0.35rem 0 0.5rem; }
+.reasoning-options { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; }
+</style>

@@ -10,6 +10,7 @@ export interface Model extends MinimumInput {
   enabled: boolean;
   contextWindow?: number;
   outputReserve?: number;
+  defaultOutputReserve?: number;
   tokenizer?: 'o200k_base' | 'cl100k_base' | 'utf8';
   webTools?: boolean;
   webThinking?: boolean;
@@ -21,6 +22,7 @@ export interface Model extends MinimumInput {
   rerank?: boolean;
   asr?: boolean;
   reasoning?: { efforts: string[] };
+  reasoningEfforts?: string[];
 }
 export interface Provider extends MinimumInput {
   id: string;
