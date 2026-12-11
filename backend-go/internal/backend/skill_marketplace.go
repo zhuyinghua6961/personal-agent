@@ -82,6 +82,9 @@ func builtinMarketSkill(definition skills.Definition) marketSkill {
 func accountSkillCatalog(ctx context.Context, db database, accountID string, discover bool) ([]marketSkill, error) {
 	catalog := make([]marketSkill, 0)
 	for _, definition := range skills.List() {
+		if definition.ID == skills.GenerateID && !exportsEnabled() {
+			continue
+		}
 		catalog = append(catalog, builtinMarketSkill(definition))
 	}
 	states, err := queryRows(ctx, db, "SELECT skill_id,state FROM account_skill_states WHERE account_id=$1",

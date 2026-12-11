@@ -1,11 +1,11 @@
 import { useState, type RefObject } from 'react';
-import { Paperclip, Sparkles } from 'lucide-react';
-import type { Api, Message, SkillDraft, WebSource } from './conversations';
+import { Download, Paperclip, Sparkles } from 'lucide-react';
+import { exportLabels, type Api, type ExportFormat, type Message, type SkillDraft, type WebSource } from './conversations';
 import { WebSnapshotPreview } from './WebSnapshotPreview';
 import { AnswerMarkdown } from './AnswerMarkdown';
 import { TurnProcess } from './TurnProcess';
 
-export function ConversationMessages({ api, selected, messages, highlighted, canRetry, retryTurn, scrollRegion: messageList, following, onSkillSaved }: {
+export function ConversationMessages({ api, selected, messages, highlighted, canRetry, retryTurn, scrollRegion: messageList, following, onSkillSaved, exportFormats, exportReply }: {
   api: Api;
   selected: string;
   messages?: Message[];
@@ -15,6 +15,8 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
   scrollRegion: RefObject<HTMLDivElement | null>;
   following: RefObject<boolean>;
   onSkillSaved: () => Promise<void>;
+  exportFormats: ExportFormat[];
+  exportReply: (id: string, format: ExportFormat) => Promise<void>;
 }) {
   const [preview, setPreview] = useState<{ selected: string; conversation: string; turn: string; source: WebSource; trigger: HTMLButtonElement }>();
   return (
@@ -46,6 +48,24 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
               citationUrls={message.skill?.citationUrls} /> : <p>{content}</p>)}
             {role === 'assistant' && message.skill?.draft && <SkillDraftCard api={api} turnId={message.turnId}
               draft={message.skill.draft} alreadySaved={message.skill.draftSaved === true} onSaved={onSkillSaved} />}
+            {!!message.artifacts?.length && <ul className="message-attachments" aria-label="生成的文件">
+              {message.artifacts.map((file) => <li key={file.id}>
+                <a href={`/v1/conversations/${selected}/files/${file.id}`} download={file.name}>
+                  <Download size={15} aria-hidden="true" />{file.name} <small>{Math.max(1, Math.ceil(file.size / 1024))} KB</small>
+                </a>
+              </li>)}
+            </ul>}
+            {role === 'assistant' && status === 'completed' && message.export?.status === 'failed' &&
+              <p className="message-status" data-status="failed">{message.export.error?.message}</p>}
+            {role === 'assistant' && status === 'completed' && content && !message.scheduledRunId && !message.skill?.draft &&
+              exportFormats.some((format) => format !== 'xlsx') && <div className="answer-export">
+                {message.export?.status === 'failed' && message.export.format !== 'xlsx' && exportFormats.includes(message.export.format)
+                  ? <button type="button" disabled={!canRetry} onClick={() => void exportReply(id, message.export!.format)}>重试导出</button>
+                  : <select aria-label="导出此回复" disabled={!canRetry} value="" onChange={(event) => void exportReply(id, event.target.value as ExportFormat)}>
+                    <option value="" disabled>导出此回复</option>
+                    {exportFormats.filter((format) => format !== 'xlsx').map((format) => <option key={format} value={format}>{exportLabels[format]}</option>)}
+                  </select>}
+              </div>}
             {error && <p className="message-status" data-status="failed">{error.message}</p>}
             {status === 'failed' && !message.scheduledRunId && <button type="button" disabled={!canRetry}
               title="使用输入框当前选定的模型和设置" onClick={() => void retryTurn(message.turnId)}>重试本轮</button>}

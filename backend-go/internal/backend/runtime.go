@@ -86,6 +86,7 @@ type contextInput struct {
 }
 
 type chatInput struct {
+	exportWorkbook bool
 	webSubmissions []webSubmission
 	turnMessages   []message
 	skillCoverage  object

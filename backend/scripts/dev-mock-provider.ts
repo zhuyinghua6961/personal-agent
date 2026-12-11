@@ -128,6 +128,11 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   })();
   const intentResponse = () => {
     const { question, hasAttachments, webAllowed, linkCandidates } = intent;
+    const exportFormat = /^export-fixture (markdown|docx|pdf|xlsx)\b/.exec(question)?.[1];
+    if (exportFormat && intent.exportFormats?.includes(exportFormat)) {
+      return JSON.stringify({ web: 'none', attachment: hasAttachments, clarify: false, links: [], topic: '',
+        export: { format: exportFormat, target: 'current' } });
+    }
     const snapshot = snapshotIntent(question, linkCandidates);
     if (snapshot) return JSON.stringify({ attachment: false, clarify: false, links: [], topic: '', ...snapshot });
     const read = webAllowed && linkCandidates.length > 0 && /读取|请读|fetch/.test(question);
@@ -234,6 +239,14 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   }
   if (request.stream && latest.startsWith('snapshot ')) {
     parts.splice(0, parts.length, snapshotAnswer(latest, request.messages));
+  }
+  if (request.stream && typeof system === 'string' && system.includes('The user requested a downloadable file.')) {
+    if (system.includes('Emit only JSON:')) {
+      parts.splice(0, parts.length, JSON.stringify({ sheets: [{ name: '销售', headers: ['商品', '销量', '编号'],
+        rows: [[{ text: '茶叶' }, { number: 42 }, { text: '=1+1' }]] }] }));
+    } else {
+      parts.splice(0, parts.length, '# 中文经营简报\n\n| 商品 | 销量 |\n| --- | ---: |\n| 茶叶 | 42 |');
+    }
   }
   if (request.stream && latest.startsWith('workspace-title ')) {
     const hasDocument = request.messages.some((message: { role: string; content: string }) =>

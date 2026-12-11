@@ -513,3 +513,6 @@ button.web-source-trigger:hover:enabled { background: transparent; color: var(--
 .qq-transcript li { border-bottom: 1px solid var(--line); padding: 12px 0; }
 .qq-transcript li > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
 .qq-transcript p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0 0; }
+
+.answer-export { margin-block-start: 8px; }
+.answer-export select, .answer-export button { min-height: 34px; font-size: 13px; }
