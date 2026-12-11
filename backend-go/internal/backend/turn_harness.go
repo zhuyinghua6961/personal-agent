@@ -106,10 +106,16 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	if err != nil {
 		return err
 	}
-	if e.turn.dispatchKind == "interactive" && !input.createSkill && (intent.Questions != nil || answers != nil) {
-		reason := clarification(intent, links, unsupported)
+	if e.turn.dispatchKind == "interactive" && !input.createSkill {
 		if answers != nil && oneOf(intent.Web, "", "unknown") {
 			intent.Questions = answers.Pending
+		}
+		reason := ""
+		if intent.Questions != nil || answers != nil {
+			reason = clarification(intent, links, unsupported)
+		}
+		if e.turn.exportPlan == nil && clarifyExportFormat(&intent, definition.ID, answers) {
+			reason = exportFormatQuestionID
 		}
 		next := nextClarification(e.turn.TurnID, prior, answers, intent, reason, files)
 		if next != nil {

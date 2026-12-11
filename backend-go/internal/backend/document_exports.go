@@ -554,6 +554,47 @@ func availableExportFormats() []string {
 	return formats
 }
 
+const exportFormatQuestionID = "export_format"
+
+func clarifyExportFormat(intent *turnIntent, requestedSkill string, answers *clarificationContext) bool {
+	formats := availableExportFormats()
+	if len(formats) == 0 {
+		return false
+	}
+	if intent.Export == nil && requestedSkill == skills.GenerateID {
+		intent.Export = &intentExport{Format: "unspecified", Target: "current"}
+	}
+	if intent.Export == nil || intent.Export.Format != "unspecified" {
+		return false
+	}
+
+	labels := map[string]string{"markdown": "Markdown", "docx": "Word", "pdf": "PDF", "xlsx": "Excel"}
+	question := clarificationQuestion{ID: exportFormatQuestionID, Prompt: "你希望生成哪种文件格式？", Required: true}
+	for _, format := range formats {
+		if format != "xlsx" || intent.Export.Target != "latest" {
+			question.Options = append(question.Options, clarificationOption{ID: format, Label: labels[format]})
+		}
+	}
+	if answers != nil {
+		for _, answer := range answers.Resolved {
+			if answer.QuestionID != exportFormatQuestionID || answer.Skipped {
+				continue
+			}
+			for _, option := range question.Options {
+				if option.Label == answer.Selection {
+					intent.Export.Format = option.ID
+					return false
+				}
+			}
+		}
+	}
+	questions := slices.DeleteFunc(slices.Clone(intent.Questions), func(q clarificationQuestion) bool {
+		return q.ID == exportFormatQuestionID
+	})
+	intent.Questions = append([]clarificationQuestion{question}, questions[:min(len(questions), maxClarificationQuestions-1)]...)
+	return true
+}
+
 func latestExportSource(ctx context.Context, db database, conversationID string, before int64) (string, error) {
 	var id string
 	err := db.QueryRow(ctx, `SELECT a.id FROM conversation_messages a JOIN conversation_turns t ON t.assistant_message_id=a.id
