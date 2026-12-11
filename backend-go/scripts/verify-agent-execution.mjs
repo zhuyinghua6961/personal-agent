@@ -203,19 +203,27 @@ try {
     }
 
     await admin.goto(user + '/admin/model-cache');
-    await admin.getByRole('heading', { name: '每日缓存命中率' }).waitFor();
+    await admin.getByRole('heading', { name: '模型监测', exact: true }).waitFor();
+    await admin.getByRole('heading', { name: '请求概览' }).waitFor();
+    await admin.getByRole('heading', { name: '按模型统计' }).waitFor();
+    await admin.getByRole('button', { name: '缓存命中率', exact: true }).click();
+    await admin.getByRole('region', { name: '每日缓存命中率' }).waitFor();
     await admin.getByLabel('供应商', { exact: true }).selectOption('mock-a');
     await admin.getByLabel('模型', { exact: true }).selectOption('deepseek-v4-pro');
     await admin.getByLabel('调用用途').selectOption('answer');
     await admin.getByRole('button', { name: '查询' }).click();
+    const modelRows = admin.getByRole('region', { name: '按供应商和模型统计' }).getByRole('row');
+    await modelRows.nth(1).waitFor();
+    assert.match(await modelRows.nth(1).innerText(), /deepseek-v4-pro\s+mock-a/);
+    assert.equal(await modelRows.count(), 2);
     await admin.getByRole('cell', { name: '320', exact: true }).first().waitFor();
     const reviewDir = process.env.EXECUTION_REVIEW_DIR;
     if (reviewDir) {
       await mkdir(reviewDir, { recursive: true });
-      await admin.screenshot({ path: join(reviewDir, 'cache-desktop.png') });
+      await admin.screenshot({ path: join(reviewDir, 'model-monitoring-desktop.png') });
       await admin.setViewportSize({ width: 375, height: 820 });
       assert.equal(await admin.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-      await admin.screenshot({ path: join(reviewDir, 'cache-mobile.png'), fullPage: true });
+      await admin.screenshot({ path: join(reviewDir, 'model-monitoring-mobile.png'), fullPage: true });
       await admin.setViewportSize({ width: 1310, height: 850 });
     }
     await admin.goto(user + '/admin/conversation-traces');
