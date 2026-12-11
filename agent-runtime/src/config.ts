@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { parse } from 'yaml';
 import { z } from 'zod';
 import { modelIdSegment } from './contracts.js';
-import { identifyReasoning, reasoningCapabilities, type ReasoningCapabilities } from './thinking.js';
+import { identifyReasoning, reasoningCapabilities, thinkingEffort, type ReasoningCapabilities } from './thinking.js';
 import type { OutboundPolicy } from './outbound.js';
 import { minimumInputFields, modelBudget, modelBudgetFields } from './model-budget.js';
 
@@ -24,6 +24,7 @@ export const providerModelSchema = z.strictObject({
   asr: z.boolean().optional(),
   thinking: z.unknown().optional(), // Published versions may still have the old model-level settings.
   reasoning: reasoningCapabilities.optional(),
+  reasoningEfforts: z.array(thinkingEffort).min(1).max(thinkingEffort.options.length).optional(),
   ...modelBudgetFields,
 });
 export const responsesMinimumOutput = 16;
@@ -98,7 +99,7 @@ export function compileModelCatalog(input: unknown, policy: OutboundPolicy): Mod
       if (model.enabled) {
         const responses = provider.protocol === 'openai-responses';
         const webTools = model.webTools === true && provider.webTools === (responses ? 'openai' : 'deepseek');
-        const reasoning = identifyReasoning(provider, model.upstreamModel, model.reasoning);
+        const reasoning = identifyReasoning(provider, model.upstreamModel, model.reasoning, model.reasoningEfforts);
         const { efforts, modes } = reasoning;
         const budget = modelBudget(model, provider);
         const { contextWindow, outputReserve, tokenizer } = budget;

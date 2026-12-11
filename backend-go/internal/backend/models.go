@@ -465,6 +465,7 @@ func (m *modelConfig) saveDraft(r *request) error {
 				}
 			}
 		}
+		applyDefaultOutputReserves(providers, old)
 		m.identifyReasoning(ctx, providers, old)
 		return replaceDraft(ctx, tx, providers)
 	})
@@ -472,6 +473,31 @@ func (m *modelConfig) saveDraft(r *request) error {
 		return err
 	}
 	return r.json(200, object{"revision": revision, "providers": publicProviders(providers)})
+}
+
+func applyDefaultOutputReserves(providers, previous []provider) {
+	const defaultOutputReserve = 100_000
+	for i := range providers {
+		p := &providers[i]
+		oldModels := make(map[string]*int)
+		for _, old := range previous {
+			if old.ID == p.ID {
+				for _, model := range old.Models {
+					oldModels[model.ID] = model.DefaultOutputReserve
+				}
+				break
+			}
+		}
+		for j := range p.Models {
+			model := &p.Models[j]
+			if reserve, exists := oldModels[model.ID]; exists {
+				model.DefaultOutputReserve = reserve
+			} else {
+				reserve := defaultOutputReserve
+				model.DefaultOutputReserve = &reserve
+			}
+		}
+	}
 }
 
 func (m *modelConfig) credential(r *request) error {

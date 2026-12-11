@@ -64,23 +64,33 @@ try {
   await addModels();
   await manualModel('mock-chat-v2');
   await manualModel('mock-family/chat-v3');
+  await manualModel('mock-manual');
   await dialog.getByRole('button', { name: '取消', exact: true }).click();
+  await admin.getByRole('button', { name: '编辑 ' + id('mock-manual'), exact: true }).click();
+  await dialog.getByLabel('上下文窗口（token）').fill('1000000');
+  assert.equal(await dialog.getByLabel('预留输出（token）').getAttribute('placeholder'), '自动，上限 100,000');
+  await dialog.getByRole('group', { name: '手动设置推理强度' }).getByRole('checkbox', { name: 'high', exact: true }).check();
+  await dialog.getByRole('button', { name: '应用到草稿' }).click();
   const saved = responseFor('/draft', 'PUT');
   await admin.getByRole('button', { name: '保存草稿', exact: true }).click();
   const draftResponse = await saved;
   assert.equal(draftResponse.status(), 200, await draftResponse.text());
   const draft = await draftResponse.json();
   const addedModels = draft.providers.find(p => p.id === providerId).models;
-  assert.deepEqual(addedModels.map(model => model.reasoning.efforts), [['low', 'medium'], ['medium', 'high'], []]);
+  assert.deepEqual(addedModels.map(model => model.reasoning.efforts), [['low', 'medium'], ['medium', 'high'], [], []]);
+  assert.ok(addedModels.every(model => model.defaultOutputReserve === 100_000));
+  assert.deepEqual(addedModels[3].reasoningEfforts, ['high']);
 
   await admin.getByRole('button', { name: '编辑 ' + id('mock-chat-v2'), exact: true }).click();
-  const readOnly = dialog.getByLabel('推理强度', { exact: true });
+  const readOnly = dialog.getByLabel('自动识别的推理强度', { exact: true });
   assert.equal(await readOnly.inputValue(), 'medium、high');
   assert.equal(await readOnly.getAttribute('readonly'), '');
   assert.equal(await dialog.getByText('供应商参数协议', { exact: true }).count(), 0);
   await dialog.getByRole('button', { name: '取消', exact: true }).click();
 
   assert.equal((await testModel(draft.revision, id('mock-chat-v2'), 'high')).ok, true);
+  assert.equal((await testModel(draft.revision, id('mock-manual'), 'high')).ok, true);
+  assert.equal((await testModel(draft.revision, id('mock-manual'), 'low', 422)).error.code, 'THINKING_UNAVAILABLE');
   assert.equal((await testModel(draft.revision, id('mock-chat-v2'), 'low', 422)).error.code, 'THINKING_UNAVAILABLE');
 
   await admin.getByRole('button', { name: '发布配置', exact: true }).click();
@@ -121,6 +131,12 @@ try {
   await strength.selectOption('high');
   const secondModelMessage = 'adaptive second model ' + providerId;
   await send(secondModelMessage);
+
+  await models.selectOption(id('mock-manual'));
+  assert.deepEqual(await opts(strength), ['', 'high']);
+  await strength.selectOption('high');
+  const manualModelMessage = 'adaptive manual ' + providerId;
+  await send(manualModelMessage);
 
   const unknown = addedModels[2].id;
   await models.selectOption(id(unknown));
@@ -173,6 +189,7 @@ try {
   const request = (content) => calls.find(call => call.stream && call.content === content);
   assert.deepEqual(request(message), { model: 'mock-chat-v1', content: message, stream: true, effort: 'low' });
   assert.deepEqual(request(secondModelMessage), { model: 'mock-chat-v2', content: secondModelMessage, stream: true, effort: 'high' });
+  assert.deepEqual(request(manualModelMessage), { model: 'mock-manual', content: manualModelMessage, stream: true, effort: 'high' });
   for (const content of [defaultMessage, legacyMessage]) {
     assert.deepEqual(request(content), { model: 'mock-family/chat-v3', content, stream: true });
   }

@@ -82,6 +82,9 @@ func builtinMarketSkill(definition skills.Definition) marketSkill {
 func accountSkillCatalog(ctx context.Context, db database, accountID string, discover bool) ([]marketSkill, error) {
 	catalog := make([]marketSkill, 0)
 	for _, definition := range skills.List() {
+		if definition.ID == skills.GenerateID && !exportsEnabled() {
+			continue
+		}
 		catalog = append(catalog, builtinMarketSkill(definition))
 	}
 	states, err := queryRows(ctx, db, "SELECT skill_id,state FROM account_skill_states WHERE account_id=$1",
@@ -292,11 +295,66 @@ func (s *Service) saveSkillDraft(r *request) error {
 }
 
 var skillCallPrefix = regexp.MustCompile(`(?i)^(?:请(?:你)?\s*)?(?:帮我\s*)?(?:先\s*)?(?:调用|使用|运行|用)\s*|^(?:please\s+)?(?:call|run|use)\s+(?:the\s+)?`)
+
+func slashSkillArgs(content string) (string, bool) {
+	suffix, found := strings.CutPrefix(trim(content), "/skills")
+	first, _ := utf8.DecodeRuneInString(suffix)
+	return trim(suffix), found && (suffix == "" || strings.ContainsRune(jsWhitespace, first))
+}
+
+func skillCommandNames(name, id string) []string {
+	names := []string{name, id}
+	if id == skills.GenerateID {
+		names = append(names, "生成文件")
+	}
+	return names
+}
+
+func skillCommandRequest(content, name, id string) string {
+	args, found := slashSkillArgs(content)
+	if !found {
+		return trim(content)
+	}
+	for _, alias := range skillCommandNames(name, id) {
+		if suffix, ok := cutSkillName(args, alias); ok {
+			return trim(suffix)
+		}
+	}
+	return trim(content)
+}
+
+func cutSkillName(args, name string) (string, bool) {
+	if len(args) < len(name) || !strings.EqualFold(args[:len(name)], name) {
+		return "", false
+	}
+	suffix := args[len(name):]
+	first, _ := utf8.DecodeRuneInString(suffix)
+	return suffix, suffix == "" || strings.ContainsRune(jsWhitespace, first)
+}
+
 var explicitSkillSuffix = regexp.MustCompile(`^(?:["“「『][^"”」』\n]+["”」』]\s*技能|[^，。！？,!?：:\n]{1,48}?技能)(?:$|[\s，。！？,!?：:]|做|来|帮|处理|生成|总结|整理|创建|分析|对比)`)
 var explicitEnglishSkillSuffix = regexp.MustCompile(`(?i)^.{1,48}?\s+skill(?:$|[\s,.!?:])`)
 var otherSkillTask = regexp.MustCompile(`^(?:做|来|帮|处理|生成|总结|整理|创建|分析|对比)`)
 
 func resolveNamedSkill(content string, catalog []marketSkill) (string, error) {
+	if args, found := slashSkillArgs(content); found {
+		var matches []marketSkill
+		longest := 0
+		for _, item := range catalog {
+			for _, name := range skillCommandNames(item.Name, item.ID) {
+				if _, ok := cutSkillName(args, name); !ok || len(name) < longest {
+					continue
+				}
+				if len(name) > longest {
+					longest, matches = len(name), nil
+				}
+				if !slices.ContainsFunc(matches, func(match marketSkill) bool { return match.ID == item.ID }) {
+					matches = append(matches, item)
+				}
+			}
+		}
+		return availableNamedSkill(matches)
+	}
 	content = strings.TrimSpace(content)
 	prefix := skillCallPrefix.FindStringIndex(content)
 	if prefix == nil {
@@ -307,8 +365,12 @@ func resolveNamedSkill(content string, catalog []marketSkill) (string, error) {
 	var matches []marketSkill
 	longest := 0
 	for _, item := range catalog {
-		name := strings.ToLower(item.Name)
-		for _, alias := range []string{"「" + name + "」", "『" + name + "』", "“" + name + "”", "\"" + name + "\"", name, item.ID} {
+		var aliases []string
+		for _, name := range skillCommandNames(item.Name, item.ID) {
+			name = strings.ToLower(name)
+			aliases = append(aliases, "「"+name+"」", "『"+name+"』", "“"+name+"”", "\""+name+"\"", name)
+		}
+		for _, alias := range aliases {
 			suffix, matched := strings.CutPrefix(target, alias)
 			if !matched || len(alias) < longest {
 				continue
@@ -332,6 +394,10 @@ func resolveNamedSkill(content string, catalog []marketSkill) (string, error) {
 		}
 		return "", nil
 	}
+	return availableNamedSkill(matches)
+}
+
+func availableNamedSkill(matches []marketSkill) (string, error) {
 	active := slices.DeleteFunc(slices.Clone(matches), func(item marketSkill) bool { return item.State != skillEnabled })
 	switch {
 	case len(active) == 1:
@@ -364,6 +430,12 @@ func queuedSkillCatalog(ctx context.Context, db database, accountID string, subm
 		if item.ID == requested {
 			if err := skillStateError(item.State); err != nil {
 				return nil, "", err
+			}
+			if _, found := slashSkillArgs(submission.content); found {
+				task := skillCommandRequest(submission.content, item.Name, item.ID)
+				if task == "" || task == trim(submission.content) {
+					return nil, "", problem(422, "SKILL_TASK_REQUIRED", "请选择技能并填写要交给它的任务。")
+				}
 			}
 			if item.Source != "builtin" {
 				err := db.QueryRow(ctx, "SELECT instructions FROM marketplace_skills WHERE id=$1", item.ID).Scan(&item.Prompt)

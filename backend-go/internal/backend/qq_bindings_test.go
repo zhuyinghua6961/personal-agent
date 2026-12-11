@@ -181,14 +181,6 @@ func TestQQAccountBindings(t *testing.T) {
 			return ""
 		}
 	}
-	for _, connection := range []*qqTestConnection{a, b} {
-		notice := event(connection, "notice", "/隐私")
-		_, version, _ := strings.Cut(notice, "/同意 ")
-		version, _, _ = strings.Cut(version, "。")
-		if !strings.Contains(event(connection, "consent", "/同意 "+version), "已记录同意") {
-			t.Fatal("expected opt-in")
-		}
-	}
 	event(a, "save", "/记住 周报 | 只属于 Alice 的条目")
 	event(a, "question", "周报怎么写")
 	event(b, "question", "周报怎么写")
@@ -206,7 +198,7 @@ func TestQQAccountBindings(t *testing.T) {
 		})
 	}
 	if history, err := readHistory("alice", directChat); err != nil || history.Allowed || len(history.Messages) != 0 {
-		t.Fatalf("existing consent must not expose history: %+v %v", history, err)
+		t.Fatalf("direct chat must not expose history without web permission: %+v %v", history, err)
 	}
 	event(a, "browser-consent", "/网页同意 v1")
 	history, err := readHistory("alice", directChat)
@@ -235,10 +227,10 @@ func TestQQAccountBindings(t *testing.T) {
 		}
 	}
 	for _, member := range []string{"g1", "g2"} {
-		notice := groupEvent(member, member+"-notice", "/隐私")
-		_, version, _ := strings.Cut(notice, "/同意 ")
-		version, _, _ = strings.Cut(version, "。")
-		groupEvent(member, member+"-consent", "/同意 "+version)
+		if reply := groupEvent(member, member+"-first", "你好"); reply != "收到" {
+			t.Fatalf("first group message received %q", reply)
+		}
+		<-modelCalls
 	}
 	groupEvent("g1", "g1-web", "/网页同意 v1")
 	var groupChat string
@@ -251,6 +243,14 @@ func TestQQAccountBindings(t *testing.T) {
 	groupEvent("g2", "g2-web", "/网页同意 v1")
 	if history, err := readHistory("alice", groupChat); err != nil || !history.Allowed {
 		t.Fatalf("group authorization did not open history: %+v %v", history, err)
+	}
+
+	if reply := groupEvent("g3", "g3-first", "新成员的第一条消息"); reply != "收到" {
+		t.Fatalf("new group member received %q", reply)
+	}
+	<-modelCalls
+	if history, err := readHistory("alice", groupChat); err != nil || history.Allowed || len(history.Messages) != 0 {
+		t.Fatalf("new group member must opt in before web history is visible: %+v %v", history, err)
 	}
 
 	update := func(binding *qqBinding, enabled bool, secret string) object {

@@ -195,8 +195,9 @@ export function ConversationSidebar({ selected, api, messages, error, close, loc
     </div>
     <div id="sidebar-files" className="sidebar-content" role="tabpanel" aria-labelledby="sidebar-tab-files" hidden={tab !== 'files'}>
       {selected ? <ConversationFiles key={selected} conversationId={selected} api={api} active={!hidden && tab === 'files'}
-        messageRevision={messages?.flatMap(({ attachments, steps }) => [
+        messageRevision={messages?.flatMap(({ attachments, artifacts, steps }) => [
           ...(attachments?.map(({ id }) => id) ?? []),
+          ...(artifacts?.map(({ id }) => id) ?? []),
           ...(steps?.filter(({ kind, status, errorCode }) => kind === 'ocr' &&
             (status === 'completed' || errorCode === 'OCR_OUTPUT_TRUNCATED')).map(({ id }) => id) ?? []),
         ]).join(',')} locate={locate}

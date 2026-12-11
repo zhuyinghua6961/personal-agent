@@ -10,14 +10,16 @@ import { localConfig } from './local-config.mjs';
 const target = localConfig('auth-test');
 const { user, mock } = target.origins;
 const browser = await chromium.launch({ executablePath: process.env.LOCAL_BROWSER_EXECUTABLE || undefined });
-const session = (width = 1310) => browser.newContext({ viewport: { width, height: 850 }, ignoreHTTPSErrors: true });
+const session = (width = 1310, hasTouch = false) => browser.newContext({
+  viewport: { width, height: 850 }, hasTouch, ignoreHTTPSErrors: true,
+});
 const root = '/v1/admin/model-config';
 const traces = '/v1/admin/conversation-traces';
 const conversations = '/v1/conversations';
 
 try {
   clearLoginLimits(target);
-  const owner = await session(), operator = await session(), writer = await session(), phone = await session(375);
+  const owner = await session(), operator = await session(), writer = await session(), phone = await session(375, true);
   const page = await writer.newPage(), mobile = await phone.newPage(), admin = await owner.newPage();
   await login(admin, target, 'owner', { entry: '/conversation-traces', destination: '/conversation-traces' });
   await login(await operator.newPage(), target, 'operator', { entry: '/models', destination: '/models' });
@@ -181,48 +183,99 @@ try {
     const phoneSnapshot = await detail(phone, turn.id);
     assert.deepEqual(phoneSnapshot.messages, desktopSnapshot.messages);
     for (const [surface, view] of [['mobile', mobile], ['desktop', page]]) {
-      const usage = view.locator('.context-usage summary');
+      const usage = view.getByRole('button', { name: '上下文用量' });
       const chooser = view.getByRole('combobox', { name: '模型' });
       await chooser.selectOption('mock-a/execution');
-      assert.match(await usage.innerText(), /实际输入 412 \/ 6,144/);
-      await usage.focus();
-      await usage.press('Space');
-      const panel = view.locator('.context-panel');
-      await panel.getByText('有效输入上限').waitFor();
+      const panel = view.getByRole('region', { name: '上下文窗口' });
+      const draft = view.locator('#conversation-message');
+      await panel.waitFor({ state: 'hidden' });
+      if (surface === 'desktop') {
+        const composer = view.locator('.composer');
+        const originalHeight = (await composer.boundingBox()).height;
+        await usage.hover();
+        await panel.waitFor();
+        assert.equal((await composer.boundingBox()).height, originalHeight);
+        await panel.hover();
+        await panel.waitFor();
+        await view.mouse.move(1, 1);
+        await panel.waitFor({ state: 'hidden' });
+        await view.getByRole('button', { name: '语音输入' }).focus();
+        await view.keyboard.press('Tab');
+        await panel.waitFor();
+        await view.keyboard.press('Tab');
+        assert.equal(await panel.evaluate((node) => document.activeElement === node), true);
+        await view.keyboard.press('Escape');
+        await panel.waitFor({ state: 'hidden' });
+        assert.equal(await usage.evaluate((node) => document.activeElement === node), true);
+        await usage.press('Enter');
+      } else {
+        await usage.tap();
+        await panel.waitFor();
+        await view.touchscreen.tap(2, 2);
+        await panel.waitFor({ state: 'hidden' });
+        await usage.tap();
+      }
+      const fullWindow = answer.contextBudget.contextWindow;
+      const used = 412 + 34;
+      await panel.getByText('446 / ' + fullWindow.toLocaleString('zh-CN') + ' tokens', { exact: true }).waitFor();
+      const usedPercent = '已用 ' + (used / fullWindow).toLocaleString('zh-CN', { style: 'percent', maximumFractionDigits: 2 });
+      await panel.getByText(usedPercent, { exact: true }).waitFor();
+      assert.equal(await usage.getAttribute('aria-expanded'), 'true');
+      assert.equal(await usage.locator('.context-progress').count(), 1);
+      assert.match(await panel.innerText(), /实际输入\s+412/);
+      assert.match(await panel.innerText(), /实际输出\s+34/);
+      assert.match(await panel.innerText(), /有效输入上限\s+6,144/);
       assert.match(await panel.innerText(), /附件/);
       assert.match(await panel.innerText(), /320 Token（77.67%）/);
-      const draft = view.locator('#conversation-message');
       await draft.fill('Draft in English 加上一段中文');
-      assert.match(await usage.innerText(), /预计输入 [0-9]/);
+      await usage.click();
+      await panel.getByText('预计输入（含草稿）', { exact: true }).waitFor();
+      await panel.getByText(usedPercent, { exact: true }).waitFor();
       await chooser.selectOption('mock-a/execution-fail');
-      assert.match(await usage.innerText(), /预计输入 [0-9]+ \/ 3,584/);
+      await usage.click();
+      await panel.getByText('暂无实际用量', { exact: true }).waitFor();
+      assert.equal(await usage.locator('.context-progress').count(), 0);
+      assert.match(await panel.innerText(), /草稿文本（估算）\s+\d+/);
+      assert.match(await panel.innerText(), /有效输入上限\s+3,584/);
+      const bounds = await panel.boundingBox();
+      const viewport = view.viewportSize();
+      assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= viewport.width);
       assert.equal(await view.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       const folder = process.env.EXECUTION_REVIEW_DIR;
       if (folder) {
         await chooser.selectOption('mock-a/execution');
         await draft.fill('');
-        await usage.press('Enter');
         if (!await view.locator('.turn-process').evaluate((node) => node.open))
           await view.locator('.turn-process summary').click();
+        await usage.click();
+        await panel.waitFor();
         await mkdir(folder, { recursive: true });
         await view.screenshot({ path: join(folder, surface + '.png') });
       }
     }
 
     await admin.goto(user + '/admin/model-cache');
-    await admin.getByRole('heading', { name: '每日缓存命中率' }).waitFor();
+    await admin.getByRole('heading', { name: '模型监测', exact: true }).waitFor();
+    await admin.getByRole('heading', { name: '请求概览' }).waitFor();
+    await admin.getByRole('heading', { name: '按模型统计' }).waitFor();
+    await admin.getByRole('button', { name: '缓存命中率', exact: true }).click();
+    await admin.getByRole('region', { name: '每日缓存命中率' }).waitFor();
     await admin.getByLabel('供应商', { exact: true }).selectOption('mock-a');
     await admin.getByLabel('模型', { exact: true }).selectOption('deepseek-v4-pro');
     await admin.getByLabel('调用用途').selectOption('answer');
     await admin.getByRole('button', { name: '查询' }).click();
+    const modelRows = admin.getByRole('region', { name: '按供应商和模型统计' }).getByRole('row');
+    await modelRows.nth(1).waitFor();
+    assert.match(await modelRows.nth(1).innerText(), /deepseek-v4-pro\s+mock-a/);
+    assert.equal(await modelRows.count(), 2);
     await admin.getByRole('cell', { name: '320', exact: true }).first().waitFor();
     const reviewDir = process.env.EXECUTION_REVIEW_DIR;
     if (reviewDir) {
       await mkdir(reviewDir, { recursive: true });
-      await admin.screenshot({ path: join(reviewDir, 'cache-desktop.png') });
+      await admin.screenshot({ path: join(reviewDir, 'model-monitoring-desktop.png') });
       await admin.setViewportSize({ width: 375, height: 820 });
       assert.equal(await admin.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-      await admin.screenshot({ path: join(reviewDir, 'cache-mobile.png'), fullPage: true });
+      await admin.screenshot({ path: join(reviewDir, 'model-monitoring-mobile.png'), fullPage: true });
       await admin.setViewportSize({ width: 1310, height: 850 });
     }
     await admin.goto(user + '/admin/conversation-traces');
@@ -278,6 +331,12 @@ try {
     assert.equal(retryTrace.conversationId, original.id);
     assert.equal(retryTrace.number, 2);
     assert.equal(originalTrace.number, 1);
+    await admin.goto(user + '/admin/conversation-traces?turn=' + retried.turnId);
+    await admin.getByRole('combobox', { name: '事件类型' }).selectOption('user');
+    const downloadButton = admin.getByRole('button', { name: '下载本轮轨迹（第 1 轮）' });
+    const [download] = await Promise.all([admin.waitForEvent('download'), downloadButton.click()]);
+    assert.equal(download.suggestedFilename(), 'conversation-trace-' + original.turnId + '.json');
+    assert.deepEqual(JSON.parse(await readFile(await download.path(), 'utf8')), originalTrace);
     const tracePage = (cursor, direction = '') => traces + '?' + new URLSearchParams({
       conversationId: original.id, cursor, limit: '1', ...(direction ? { direction } : {}),
     });

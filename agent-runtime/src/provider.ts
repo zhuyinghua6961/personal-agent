@@ -219,7 +219,7 @@ export async function openModelStream(options: ModelStreamOptions) {
             if (measurement) measurement.usage = usage;
             if (value.type === 'finish' && value.finishReason.unified === 'error') throw new Error('Provider stream failed.');
             await end({ status: 'done', usage });
-            controller.enqueue(event('done', { usage }));
+            controller.enqueue(event('done', { usage, ...(value.type === 'finish' && value.finishReason.unified === 'length' && { truncated: true }) }));
             controller.close();
             return;
           }

@@ -47,8 +47,14 @@ func markSubmitted(ctx context.Context, db *pgxpool.Pool, t *turn, input chatInp
 		if err != nil || result.RowsAffected() == 0 {
 			return false, err
 		}
-		if err := exposeTurnBudget(ctx, tx, t); err != nil || submissions == nil {
+		if err := exposeTurnBudget(ctx, tx, t); err != nil {
 			return false, err
+		}
+		if submissions == nil {
+			if exportsEnabled() && t.dispatchKind == "interactive" {
+				return false, recordAnswerSources(ctx, tx, t)
+			}
+			return false, nil
 		}
 		references := make([]object, 0, len(submissions))
 		for _, submission := range submissions {
@@ -62,6 +68,11 @@ func markSubmitted(ctx context.Context, db *pgxpool.Pool, t *turn, input chatInp
 			reference := submission.source.reference()
 			reference["excerpted"] = len(submission.ranges) != 1 || submission.ranges[0] != (snapshotPassage{0, len(submission.source.Text)})
 			references = append(references, reference)
+		}
+		if exportsEnabled() && t.dispatchKind == "interactive" {
+			if err := recordAnswerSources(ctx, tx, t); err != nil {
+				return false, err
+			}
 		}
 		step := executionStep{key: "web-evidence", kind: "web_evidence"}
 		if err := writeStep(ctx, tx, t, step, "completed", "", "", object{"usedCount": len(references), "sources": references}); err != nil {

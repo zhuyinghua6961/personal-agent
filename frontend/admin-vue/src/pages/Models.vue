@@ -232,7 +232,8 @@ function stageSelection(selections: CatalogModel[], keepOpen = false) {
     let id = base;
     for (let suffix = 2; models.some((model) => model.id === id); suffix++) id = base + '-' + suffix;
     models.push(addPurpose({ id, name: selection.name, upstreamModel: selection.upstreamModel,
-      enabled: true, ...(purpose.key !== 'chatEnabled' && { chatEnabled: false }) }, purpose, nextPriority));
+      enabled: true, defaultOutputReserve: 100_000,
+      ...(purpose.key !== 'chatEnabled' && { chatEnabled: false }) }, purpose, nextPriority));
   }
   for (const entry of providers.value) {
     const models = changes.get(entry.id);

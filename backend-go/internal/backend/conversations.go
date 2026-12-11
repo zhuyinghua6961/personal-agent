@@ -55,6 +55,12 @@ type turn struct {
 	thinkingMode, thinkingEffort                  string
 	retryOf                                       *string
 	dispatchKind                                  string
+	requestedExport, exportPlan                   *documentExport
+	stagedExport                                  *exportArtifact
+	exportRevision                                *int64
+	exportCanKeepAnswer                           bool
+	exportFromAnswer                              bool
+	exportResult                                  *exportResult
 }
 
 func (t turn) attachmentAllowance() time.Duration {
@@ -148,7 +154,7 @@ func (s *Service) listConversations(r *request) error {
 			return nil, err
 		}
 		latest, _, err := eventCursor(ctx, tx, r.account.ID)
-		return object{"conversations": items, "lastEventId": strconv.FormatInt(latest, 10), "scheduledTasksEnabled": os.Getenv("SCHEDULED_TASKS_ENABLED") == "true"}, err
+		return object{"conversations": items, "exportFormats": availableExportFormats(), "lastEventId": strconv.FormatInt(latest, 10), "scheduledTasksEnabled": os.Getenv("SCHEDULED_TASKS_ENABLED") == "true"}, err
 	})
 	if err != nil {
 		return err
@@ -249,13 +255,15 @@ func (s *Service) conversationDetail(r *request) error {
             CASE WHEN m.role='assistant' THEN `+publicContextBudgetSQL+` END,
             CASE WHEN m.role='assistant' AND t.skill ? 'draft' THEN
               t.skill || jsonb_build_object('draftSaved',EXISTS(SELECT 1 FROM marketplace_skills s WHERE s.id=t.id))
-              WHEN m.role='assistant' THEN t.skill END,m.scheduled_run_id,m.source_conversation
+              WHEN m.role='assistant' THEN t.skill END,m.scheduled_run_id,m.source_conversation,
+            CASE WHEN m.role='assistant' AND m.source_conversation IS NULL THEN t.export_result END,
+            CASE WHEN m.role='assistant' AND m.source_conversation IS NULL THEN `+publicArtifactsSQL+` END
 			FROM (
-    SELECT m.id,m.turn_id,m.role,m.content,m.web,m.position,r.id AS scheduled_run_id,NULL::uuid AS source_conversation
+    SELECT m.id,m.turn_id,m.role,m.content,m.web,m.position,m.conversation_id,r.id AS scheduled_run_id,NULL::uuid AS source_conversation
      FROM conversation_messages m LEFT JOIN scheduled_task_runs r ON r.turn_id=m.turn_id
         AND m.role='assistant' AND r.snapshot->>'destinationConversationId' IS NULL
      WHERE m.conversation_id=$1
-    UNION ALL SELECT a.id,a.turn_id,a.role,a.content,a.web,d.position,d.run_id,a.conversation_id
+    UNION ALL SELECT a.id,a.turn_id,a.role,a.content,a.web,d.position,d.destination_id,d.run_id,a.conversation_id
      FROM task_run_deliveries d JOIN scheduled_task_runs r ON r.id=d.run_id
      JOIN conversation_turns original ON original.id=r.turn_id
      JOIN conversation_messages a ON a.id=original.assistant_message_id
@@ -264,8 +272,8 @@ func (s *Service) conversationDetail(r *request) error {
 			var id, turnID, role, content, model, status string
 			var code, failure, retryOf, scheduledRun, sourceConversation *string
 			var queuedAt time.Time
-			var web, attachments, steps, budget, skill json.RawMessage
-			err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure, &web, &retryOf, &queuedAt, &attachments, &steps, &budget, &skill, &scheduledRun, &sourceConversation)
+			var web, attachments, steps, budget, skill, artifacts, exportResult json.RawMessage
+			err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure, &web, &retryOf, &queuedAt, &attachments, &steps, &budget, &skill, &scheduledRun, &sourceConversation, &exportResult, &artifacts)
 			out := object{"id": id, "turnId": turnID, "role": role, "content": content}
 			if role == "user" && len(attachments) > 0 {
 				out["attachments"] = attachments
@@ -278,6 +286,12 @@ func (s *Service) conversationDetail(r *request) error {
 			}
 			if role == "assistant" {
 				out["modelId"], out["status"], out["steps"], out["queuedAt"] = model, status, steps, isoTime(queuedAt)
+				if len(exportResult) > 0 {
+					out["export"] = exportResult
+				}
+				if len(artifacts) > 0 {
+					out["artifacts"] = artifacts
+				}
 				if len(skill) > 0 {
 					out["skill"] = skill
 				}
@@ -313,12 +327,13 @@ func checkSubmission(ctx context.Context, db database, id string, submission tur
 	var savedModel, savedContent, mode, effort string
 	var retryOf, timeZone, requestedSkill string
 	var attachments []string
-	err := db.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.model_id,m.content,t.attachment_ids::text[],t.thinking_mode,t.thinking_effort,COALESCE(t.retry_of::text,''),t.time_zone,t.requested_skill_id
+	var requestedExport *documentExport
+	err := db.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.model_id,m.content,t.attachment_ids::text[],t.thinking_mode,t.thinking_effort,COALESCE(t.retry_of::text,''),t.time_zone,t.requested_skill_id,t.requested_export
 		FROM conversation_turns t JOIN conversation_messages m ON m.id=t.user_message_id
 		WHERE t.conversation_id=$1 AND t.idempotency_key=$2`, id, submission.key).
-		Scan(&ids.TurnID, &ids.UserID, &ids.AssistantID, &savedModel, &savedContent, &attachments, &mode, &effort, &retryOf, &timeZone, &requestedSkill)
+		Scan(&ids.TurnID, &ids.UserID, &ids.AssistantID, &savedModel, &savedContent, &attachments, &mode, &effort, &retryOf, &timeZone, &requestedSkill, &requestedExport)
 	if err == nil {
-		if savedModel != submission.model || savedContent != submission.content || mode != submission.thinkingMode || effort != submission.thinkingEffort || retryOf != submission.retryOf || timeZone != submission.timeZone || requestedSkill != submission.skillID || !slices.Equal(attachments, submission.attachments) {
+		if savedModel != submission.model || savedContent != submission.content || mode != submission.thinkingMode || effort != submission.thinkingEffort || retryOf != submission.retryOf || timeZone != submission.timeZone || requestedSkill != submission.skillID || !sameExport(requestedExport, submission.export) || !slices.Equal(attachments, submission.attachments) {
 			return nil, problem(409, "IDEMPOTENCY_CONFLICT", "Idempotency key was used with different input")
 		}
 		return &ids, nil
@@ -381,6 +396,7 @@ type turnSubmission struct {
 	thinkingMode, thinkingEffort string
 	retryOf, timeZone, skillID   string
 	dispatchKind, scheduledRunID string
+	export                       *documentExport
 }
 
 func readTurnSubmission(r *request) (turnSubmission, error) {
@@ -391,11 +407,18 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 	}
 	model, content := textValue(input["modelId"]), textValue(input["content"])
 	key := r.Request.Header.Get("Idempotency-Key")
-	if key == "" || textLength(key) > 200 || strings.ContainsRune(key, 0) || !allowedFields(input, "content", "modelId", "webEnabled", "attachmentIds", "thinkingMode", "thinkingEffort", "retryOf", "timeZone", "skillId") ||
+	if key == "" || textLength(key) > 200 || strings.ContainsRune(key, 0) || !allowedFields(input, "content", "modelId", "webEnabled", "attachmentIds", "thinkingMode", "thinkingEffort", "retryOf", "timeZone", "skillId", "export") ||
 		!modelIDPattern.MatchString(model) || !validText(content, runtimeBodyLimit) || !wellFormedField(r.rawBody, "content") {
 		return submission, conversationInvalid
 	}
 	submission = turnSubmission{key: key, model: model, content: content, attachments: []string{}, thinkingMode: "default"}
+	if raw, exists := input["export"]; exists {
+		plan, err := parseDocumentExport(raw)
+		if err != nil {
+			return submission, err
+		}
+		submission.export = plan
+	}
 	if raw, exists := input["skillId"]; exists {
 		var ok bool
 		submission.skillID, ok = raw.(string)
@@ -487,7 +510,7 @@ func (s *Service) createConversation(r *request) error {
 	if err != nil {
 		return err
 	}
-	if submission.retryOf != "" {
+	if submission.retryOf != "" || submission.export != nil && submission.export.SourceMessageID != "" {
 		return conversationInvalid
 	}
 	ctx, accountID := r.Context(), r.account.ID
@@ -653,11 +676,38 @@ func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, 
 			return turnIDs{}, err
 		}
 	}
+	plan := submission.export
+	if submission.retryOf != "" {
+		if plan != nil {
+			return turnIDs{}, conversationInvalid
+		}
+		if err := tx.QueryRow(ctx, "SELECT export_plan FROM conversation_turns WHERE id=$1 AND conversation_id=$2", submission.retryOf, id).Scan(&plan); err != nil {
+			return turnIDs{}, err
+		}
+	}
+	if plan != nil {
+		if !exportAvailable(plan.Format) {
+			return turnIDs{}, exportUnavailable
+		}
+		if plan.Table != nil && plan.TableFileID == "" {
+			if plan.Table.Attachment > len(submission.attachments) {
+				return turnIDs{}, exportSourceUnavailable
+			}
+			resolved := *plan
+			resolved.TableFileID = submission.attachments[plan.Table.Attachment-1]
+			plan = &resolved
+		}
+		if plan.SourceMessageID != "" {
+			if _, err := readExportSource(ctx, tx, id, accountID, plan.SourceMessageID, ""); err != nil {
+				return turnIDs{}, err
+			}
+		}
+	}
 	ids := turnIDs{uuid.NewString(), uuid.NewString(), uuid.NewString()}
 	if _, err := tx.Exec(ctx, `INSERT INTO conversation_turns
-		(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,prompt_version,status,attachment_ids,thinking_mode,thinking_effort,retry_of,profile_preferences,time_zone,dispatch_kind,requested_skill_id,skill_catalog,named_skill_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued',COALESCE($10::text[]::uuid[],'{}'),$11,$12,NULLIF($13,'')::uuid,$14,$15,$16,$17,$18,$19)`, ids.TurnID, id, submission.key, ids.UserID, ids.AssistantID,
-		submission.model, config.modelVersion, requestID, config.promptVersion, submission.attachments, submission.thinkingMode, submission.thinkingEffort, submission.retryOf, personalization, submission.timeZone, kind, submission.skillID, catalog, namedSkill); err != nil {
+		(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,prompt_version,status,attachment_ids,thinking_mode,thinking_effort,retry_of,profile_preferences,time_zone,dispatch_kind,requested_skill_id,skill_catalog,named_skill_id,requested_export,export_plan)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued',COALESCE($10::text[]::uuid[],'{}'),$11,$12,NULLIF($13,'')::uuid,$14,$15,$16,$17,$18,$19,$20,$21)`, ids.TurnID, id, submission.key, ids.UserID, ids.AssistantID,
+		submission.model, config.modelVersion, requestID, config.promptVersion, submission.attachments, submission.thinkingMode, submission.thinkingEffort, submission.retryOf, personalization, submission.timeZone, kind, submission.skillID, catalog, namedSkill, submission.export, plan); err != nil {
 		return turnIDs{}, err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO conversation_messages (id,conversation_id,turn_id,role,content)

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
-import { ArrowDown, ArrowLeft, ArrowUp, Bot, ChevronRight, MessageSquare, Search, Wrench } from 'lucide-vue-next';
+import { ArrowDown, ArrowLeft, ArrowUp, Bot, ChevronRight, Download, MessageSquare, Search, Wrench } from 'lucide-vue-next';
 import { errorMessage, type Page } from '../../api';
 import { api } from '../../session';
 import Feedback from '../../components/Feedback.vue';
@@ -202,6 +202,18 @@ function toggleEvent(event: TraceEvent, round: Round) {
   void router.replace({ query: { ...route.query, event: expanded.value === event.id ? undefined : event.id } });
 }
 
+function downloadTrace(detail: TurnDetail) {
+  const file = new Blob([JSON.stringify(detail, null, 2) + '\n'], { type: 'application/json' });
+  const url = URL.createObjectURL(file);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `conversation-trace-${detail.id}.json`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function summary(event: TraceEvent) {
   const text = event.text?.trimStart().slice(0, 240).trimEnd();
   if (text && event.type === 'answer') return text.replace(/^#{1,6} +/, '').replace(/\s+/g, ' ');
@@ -273,6 +285,10 @@ function summary(event: TraceEvent) {
               <span v-else>{{ missing }}</span>
               <span class="badge state-dot" :class="statusTone(group.detail?.status ?? group.turn.status)">{{ statusLabel(group.detail?.status ?? group.turn.status) }}</span>
               <span v-if="group.detail && !group.detail.steps.length" class="legacy-note">无执行步骤</span>
+              <button v-if="group.detail" class="compact round-download" type="button"
+                :aria-label="`下载本轮轨迹（第 ${group.number} 轮）`" @click="downloadTrace(group.detail)">
+                <Download :size="14" aria-hidden="true" />下载本轮轨迹
+              </button>
             </header>
             <div v-if="group.error" class="round-error">
               <Feedback :error="group.error" />
@@ -346,7 +362,7 @@ function summary(event: TraceEvent) {
 .event-group.current .event-group-heading { background: var(--accent-soft); }
 .event-group.current h3 { color: var(--accent-hover); }
 .event-group:not(:first-child) .event-group-heading { border-block-start: 1px solid var(--divider); }
-.legacy-note { margin-inline-start: auto; }
+.round-download { margin-inline-start: auto; align-self: center; }
 .event-rows { list-style: none; margin: 0; padding: 0; }
 .event-rows > li { border-block-end: 1px solid var(--divider); content-visibility: auto; contain-intrinsic-block-size: auto 39px; }
 .event-row {

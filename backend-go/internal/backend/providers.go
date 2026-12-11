@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,23 +30,25 @@ var (
 )
 
 type providerModel struct {
-	ID             string                 `json:"id"`
-	Name           string                 `json:"name"`
-	UpstreamModel  string                 `json:"upstreamModel"`
-	Enabled        bool                   `json:"enabled"`
-	ContextWindow  *int                   `json:"contextWindow,omitempty"`
-	OutputReserve  *int                   `json:"outputReserve,omitempty"`
-	Tokenizer      string                 `json:"tokenizer,omitempty"`
-	WebTools       *bool                  `json:"webTools,omitempty"`
-	WebThinking    *bool                  `json:"webThinking,omitempty"`
-	ChatEnabled    *bool                  `json:"chatEnabled,omitempty"`
-	VisionPriority *int                   `json:"visionPriority,omitempty"`
-	OCRPriority    *int                   `json:"ocrPriority,omitempty"`
-	IntentPriority *int                   `json:"intentPriority,omitempty"`
-	Embedding      *bool                  `json:"embedding,omitempty"`
-	Rerank         *bool                  `json:"rerank,omitempty"`
-	ASR            *bool                  `json:"asr,omitempty"`
-	Reasoning      *reasoningCapabilities `json:"reasoning,omitempty"`
+	ID                   string                 `json:"id"`
+	Name                 string                 `json:"name"`
+	UpstreamModel        string                 `json:"upstreamModel"`
+	Enabled              bool                   `json:"enabled"`
+	ContextWindow        *int                   `json:"contextWindow,omitempty"`
+	OutputReserve        *int                   `json:"outputReserve,omitempty"`
+	DefaultOutputReserve *int                   `json:"defaultOutputReserve,omitempty"`
+	Tokenizer            string                 `json:"tokenizer,omitempty"`
+	WebTools             *bool                  `json:"webTools,omitempty"`
+	WebThinking          *bool                  `json:"webThinking,omitempty"`
+	ChatEnabled          *bool                  `json:"chatEnabled,omitempty"`
+	VisionPriority       *int                   `json:"visionPriority,omitempty"`
+	OCRPriority          *int                   `json:"ocrPriority,omitempty"`
+	IntentPriority       *int                   `json:"intentPriority,omitempty"`
+	Embedding            *bool                  `json:"embedding,omitempty"`
+	Rerank               *bool                  `json:"rerank,omitempty"`
+	ASR                  *bool                  `json:"asr,omitempty"`
+	Reasoning            *reasoningCapabilities `json:"reasoning,omitempty"`
+	ReasoningEfforts     []string               `json:"reasoningEfforts,omitempty"`
 	inputMinimum
 }
 
@@ -257,16 +260,18 @@ func parseProviderModels(value any) ([]providerModel, error) {
 		body, ok := item.(map[string]any)
 		id, name, upstream := textValue(body["id"]), modelText(body["name"], 200), modelText(body["upstreamModel"], 200)
 		enabled, hasEnabled := body["enabled"].(bool)
-		if !ok || !allowedFields(body, "id", "name", "upstreamModel", "enabled", "contextWindow", "outputReserve", "tokenizer", "minimumInputTokens", "minimumInputScope", "webTools", "webThinking", "chatEnabled", "ocrPriority", "intentPriority", "visionPriority", "embedding", "rerank", "asr", "thinking", "reasoning") ||
+		if !ok || !allowedFields(body, "id", "name", "upstreamModel", "enabled", "contextWindow", "outputReserve", "defaultOutputReserve", "tokenizer", "minimumInputTokens", "minimumInputScope", "webTools", "webThinking", "chatEnabled", "ocrPriority", "intentPriority", "visionPriority", "embedding", "rerank", "asr", "thinking", "reasoning", "reasoningEfforts") ||
 			!hasEnabled || !stableIDPattern.MatchString(id) || seen[id] || name == "" || upstream == "" {
 			return nil, modelInvalid
 		}
 		seen[id] = true
 		window, windowOK := optionalBudgetInt(body, "contextWindow", 512, 10_000_000)
 		reserve, reserveOK := optionalBudgetInt(body, "outputReserve", 1, 100_000)
+		defaultReserve, defaultReserveOK := optionalBudgetInt(body, "defaultOutputReserve", 1, 100_000)
+		efforts, effortsOK := parseReasoningEfforts(body)
 		tokenizer, tokenOK := optionalBudgetChoice(body, "tokenizer", "o200k_base", "cl100k_base", "utf8")
 		minimum, err := parseInputMinimum(body)
-		if err != nil || !windowOK || !reserveOK || !tokenOK {
+		if err != nil || !windowOK || !reserveOK || !defaultReserveOK || !tokenOK || !effortsOK {
 			return nil, modelInvalid
 		}
 		flags := make(map[string]*bool)
@@ -286,10 +291,31 @@ func parseProviderModels(value any) ([]providerModel, error) {
 			return nil, modelInvalid
 		}
 		out = append(out, providerModel{ID: id, Name: name, UpstreamModel: upstream, Enabled: enabled,
-			ContextWindow: window, OutputReserve: reserve, Tokenizer: tokenizer, WebTools: flags["webTools"], WebThinking: flags["webThinking"], ChatEnabled: flags["chatEnabled"],
+			ContextWindow: window, OutputReserve: reserve, DefaultOutputReserve: defaultReserve, ReasoningEfforts: efforts,
+			Tokenizer: tokenizer, WebTools: flags["webTools"], WebThinking: flags["webThinking"], ChatEnabled: flags["chatEnabled"],
 			OCRPriority: ocr, IntentPriority: intent, VisionPriority: vision, Embedding: flags["embedding"], Rerank: flags["rerank"], ASR: flags["asr"], inputMinimum: minimum})
 	}
 	return out, nil
+}
+
+func parseReasoningEfforts(body object) ([]string, bool) {
+	value, found := body["reasoningEfforts"]
+	if !found {
+		return nil, true
+	}
+	raw, ok := value.([]any)
+	if !ok || len(raw) == 0 || len(raw) > 7 {
+		return nil, false
+	}
+	efforts := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		effort, ok := entry.(string)
+		if !ok || !validThinkingEffort(effort) || slices.Contains(efforts, effort) {
+			return nil, false
+		}
+		efforts = append(efforts, effort)
+	}
+	return efforts, true
 }
 
 func optionalBudgetInt(body object, key string, lower, upper int) (*int, bool) {

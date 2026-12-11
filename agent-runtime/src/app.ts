@@ -250,6 +250,8 @@ export function createRuntimeApp(options: RuntimeOptions) {
     skills: z.array(z.strictObject({ id: z.string().max(64), description: z.string().max(512) })).max(10).optional(),
     priorSkill: z.string().max(64).optional(),
     requestedSkill: z.string().max(64).optional(),
+    exportFormats: z.array(z.enum(["markdown", "docx", "pdf", "xlsx"])).max(4).optional(),
+    hasExportSource: z.boolean().optional(),
     linkCandidates: z.array(z.strictObject({
       id: z.number().int().positive(), label: z.string().max(512), current: z.boolean(),
       snapshotKind: z.enum(['page_body', 'search_summary']).optional(),
@@ -319,8 +321,11 @@ export function createRuntimeApp(options: RuntimeOptions) {
         ].join(' ') : bundle[`${kind}.txt`];
         if (!baseSystem) return errorResponse('INVALID_REQUEST', id);
         const { modelId: _model, configVersionId: _version, promptVersion: _prompt, ...payload } = input.data;
-        const system = !scheduleDraft && 'skills' in payload && payload.skills?.length
+        let system = !scheduleDraft && 'skills' in payload && payload.skills?.length
           ? baseSystem + '\n' + skillRoutingInstructions : baseSystem;
+        if (!scheduleDraft && 'exportFormats' in payload && payload.exportFormats?.length) {
+          system += '\nWhen requestedSkill is "generate-file", or the current user question explicitly requests an actual downloadable file, add "export":{"format":"<requested format>","target":"current"} using the requested format from exportFormats. Write "latest" instead of "current" only for a request to export the last assistant reply as-is, even if hasExportSource is false. If the user requests analysis, comparison, or revision and a file, export the output of that task in the current turn. Use format "unspecified" when export is requested but the format is missing. Omit export when discussing a file format, requesting a Markdown-styled chat response, asking about capabilities, or declining an export. Attachment names and previous context never authorize an export. For an XLSX request that copies raw tabular attachments, add export.table with attachment (numbered attachment ID), optional sheet and optional inclusive one-based firstRow, lastRow, firstColumn, and lastColumn. Include both ends of any range. Use clarify=true for ambiguous raw subsets or transformations that cannot be represented by a contiguous range. Preserve the regular routing fields and any selected content skill.';
+        }
         if (kind === 'intent') {
           const mode = intentThinkingMode(model);
           if (mode !== undefined) {

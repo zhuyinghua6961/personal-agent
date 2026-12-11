@@ -199,10 +199,11 @@ try {
   assert.equal(await box(page).evaluate((node) => document.activeElement === node), true);
   const skillName = '周报整理 ' + marker;
   const skillRequest = '帮我把工作记录整理成周报，技能名称：' + skillName;
-  await box(page).fill(skillRequest + ' /创建');
+  await box(page).fill('/skills 创建');
   await page.getByRole('option', { name: /创建技能/ }).waitFor();
   await box(page).press('Enter');
-  assert.equal((await box(page).inputValue()).trim(), skillRequest);
+  assert.equal(await box(page).inputValue(), '/skills 创建技能 ');
+  await box(page).fill('/skills 创建技能 ' + skillRequest);
   await page.getByRole('button', { name: '移除技能 创建技能' }).waitFor();
   await send(page).click();
   const draft = page.getByRole('region', { name: '技能草稿' });
@@ -214,7 +215,7 @@ try {
   await draft.getByRole('button', { name: '保存技能' }).click();
   await draft.getByRole('status').getByText('已保存').waitFor();
 
-  await box(page).fill('调用' + skillName + '技能做一份本周进展');
+  await box(page).fill('/skills ' + skillName + ' 做一份本周进展');
   await send(page).click();
   await page.getByText('成果与计划已整理').waitFor();
   const market = page.getByRole('button', { name: '技能市场' });

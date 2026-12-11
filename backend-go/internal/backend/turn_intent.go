@@ -39,20 +39,23 @@ type intentLink struct {
 }
 
 type intentQuestion struct {
-	Question       string             `json:"question"`
-	HasAttachments bool               `json:"hasAttachments"`
-	WebAllowed     bool               `json:"webAllowed"`
-	Links          []intentLink       `json:"linkCandidates"`
-	Date           string             `json:"date"`
-	ReferenceTime  string             `json:"referenceTime,omitempty"`
-	TimeZone       string             `json:"timeZone,omitempty"`
-	Attachments    []intentAttachment `json:"attachments,omitempty"`
-	Skills         []skillCandidate   `json:"skills,omitempty"`
-	PriorSkill     string             `json:"priorSkill,omitempty"`
-	RequestedSkill string             `json:"requestedSkill,omitempty"`
+	ExportFormats   []string           `json:"exportFormats,omitempty"`
+	HasExportSource bool               `json:"hasExportSource,omitempty"`
+	Question        string             `json:"question"`
+	HasAttachments  bool               `json:"hasAttachments"`
+	WebAllowed      bool               `json:"webAllowed"`
+	Links           []intentLink       `json:"linkCandidates"`
+	Date            string             `json:"date"`
+	ReferenceTime   string             `json:"referenceTime,omitempty"`
+	TimeZone        string             `json:"timeZone,omitempty"`
+	Attachments     []intentAttachment `json:"attachments,omitempty"`
+	Skills          []skillCandidate   `json:"skills,omitempty"`
+	PriorSkill      string             `json:"priorSkill,omitempty"`
+	RequestedSkill  string             `json:"requestedSkill,omitempty"`
 }
 
 type turnIntent struct {
+	Export        *intentExport   `json:"export,omitempty"`
 	Skill         *skillSelection `json:"skill,omitempty"`
 	Web           string          `json:"web"`
 	Attachment    bool            `json:"attachment"`
@@ -129,7 +132,7 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 		return i, invalidIntent
 	}
 	fields := map[string]any{"web": &i.Web, "attachment": &i.Attachment, "clarify": &i.Clarify, "links": &i.Links, "topic": &i.Topic}
-	optional := map[string]any{"evidenceQuery": &i.EvidenceQuery, "tools": &i.Tools, "vision": &i.Vision, "skill": &i.Skill}
+	optional := map[string]any{"evidenceQuery": &i.EvidenceQuery, "tools": &i.Tools, "vision": &i.Vision, "skill": &i.Skill, "export": &i.Export}
 	for decoder.More() {
 		key, err := decoder.Token()
 		if err != nil {
@@ -149,6 +152,9 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 	}
 	if len(fields) != 0 || !json.Valid([]byte(raw)) || !oneOf(i.Web, "none", "search", "read", "search_then_read", "search_then_read_multiple", "read_then_search", "reuse_snapshot", "supplement_snapshot", "refresh_snapshot") ||
 		(i.Attachment && !question.HasAttachments) || len(i.Links) > maxFetches {
+		return i, invalidIntent
+	}
+	if i.Export != nil && (len(question.ExportFormats) == 0 || !i.Export.valid(question)) {
 		return i, invalidIntent
 	}
 	if i.Skill != nil && !validSkillSelection(i.Skill, question) {
@@ -281,7 +287,20 @@ func (e turnExecution) classifyTurn(ctx context.Context, question string, files 
 	if previous != nil && slices.ContainsFunc(skillCatalog, func(item skillCandidate) bool { return item.ID == *previous }) {
 		prior = *previous
 	}
+	var formats []string
+	if e.turn.dispatchKind == "interactive" && (e.turn.exportPlan == nil || e.turn.exportPlan.Format == "xlsx" && e.turn.exportPlan.Table == nil) {
+		formats = availableExportFormats()
+	}
+	hasSource := false
+	if len(formats) > 0 {
+		_, lookupErr := latestExportSource(ctx, e.db, e.turn.conversationID, position)
+		if lookupErr != nil && !errors.Is(lookupErr, pgx.ErrNoRows) {
+			return turnIntent{}, nil, false, lookupErr
+		}
+		hasSource = lookupErr == nil
+	}
 	intent, err := e.recognizeIntent(intentCtx, intentQuestion{
+		ExportFormats: formats, HasExportSource: hasSource,
 		Question: question, HasAttachments: len(files) > 0, WebAllowed: !noWeb.MatchString(quotedText.ReplaceAllString(question, "")),
 		Skills: skillCatalog, RequestedSkill: e.turn.requestedSkill, PriorSkill: prior,
 		Links: links, Date: now.Format(time.DateOnly), ReferenceTime: now.Format(time.RFC3339), TimeZone: loc.String(), Attachments: attachments,

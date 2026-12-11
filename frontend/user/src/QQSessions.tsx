@@ -79,7 +79,7 @@ export function QQSessions({ api }: { api: Api }) {
             <p>{message.text}</p>
           </li>)}
         </ol>}
-      </> : <p>{selected.kind === 'group' ? '群内已授权机器人处理消息的成员需同意网页查看。请在原群 @ 机器人并发送 /网页授权。' : '请在 QQ 单聊中发送 /网页授权，按提示同意后刷新。'}</p>
+      </> : <p>{selected.kind === 'group' ? '参与机器人会话的群成员需同意网页查看。请在原群 @ 机器人并发送 /网页授权。' : '请在 QQ 单聊中发送 /网页授权，按提示同意后刷新。'}</p>
     ) : list && <>
       {list.sessions.length === 0 ? <p>暂无 QQ 会话。绑定机器人并在 QQ 中完成会话授权后，即可在这里查看。</p> :
         <ul className="qq-session-list">{list.sessions.map((session) => <li key={session.id}>
