@@ -229,12 +229,12 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
             <button ref={mic} type="button" className="icon-button composer-mic" aria-label="语音输入"
               title="语音输入" aria-disabled={busy || sending} data-active={busy}
               onClick={() => { if (!busy && !sending) void voice.start(); }}><Mic size={18} aria-hidden="true" /></button>
+            {usage}
             {onStop ? <button type="button" className="primary send" disabled={stopping} aria-label="停止生成" onClick={onStop}>
               <Square size={16} aria-hidden="true" /><span>{stopping ? '正在停止…' : '停止'}</span>
             </button> : <button className="primary send" disabled={!canSend || busy} aria-label="发送"><Send size={16} aria-hidden="true" /><span>{sending ? '正在发送…' : '发送'}</span></button>}
           </div>
         </div>
-        <div className="composer-usage">{usage}</div>
       </form>
     </div>
   );
