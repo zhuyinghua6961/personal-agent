@@ -1,11 +1,11 @@
-import { useState, type RefObject } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { Download, Paperclip, Sparkles } from 'lucide-react';
 import { exportLabels, type Api, type ExportFormat, type Message, type SkillDraft, type WebSource } from './conversations';
 import { WebSnapshotPreview } from './WebSnapshotPreview';
 import { AnswerMarkdown } from './AnswerMarkdown';
 import { TurnProcess } from './TurnProcess';
 
-export function ConversationMessages({ api, selected, messages, highlighted, canRetry, retryTurn, scrollRegion: messageList, following, onSkillSaved, exportFormats, exportReply }: {
+export function ConversationMessages({ api, selected, messages, highlighted, canRetry, retryTurn, scrollRegion: messageList, following, onSkillSaved, exportFormats, exportReply, unreadMessageId, canRead }: {
   api: Api;
   selected: string;
   messages?: Message[];
@@ -17,8 +17,46 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
   onSkillSaved: () => Promise<void>;
   exportFormats: ExportFormat[];
   exportReply: (id: string, format: ExportFormat) => Promise<void>;
+  unreadMessageId?: string;
+  canRead: boolean;
 }) {
   const [preview, setPreview] = useState<{ selected: string; conversation: string; turn: string; source: WebSource; trigger: HTMLButtonElement }>();
+  const resultEnd = useRef<HTMLDivElement>(null);
+  const renderedResult = messages?.find(({ id, status }) => id === unreadMessageId && (status === 'completed' || status === 'failed'))?.id;
+
+  useEffect(() => {
+    const marker = resultEnd.current;
+    const root = messageList.current;
+    if (!canRead || !renderedResult || !marker || !root || preview?.selected === selected) return;
+    const controller = new AbortController();
+    let inView = false;
+    let requested = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+
+    function markRead() {
+      if (requested || !inView || document.visibilityState !== 'visible') return;
+      requested = true;
+      void api(`/v1/conversations/${selected}/results/${renderedResult}/read`, { method: 'POST', signal: controller.signal })
+        .catch(() => {
+          if (controller.signal.aborted) return;
+          retry = setTimeout(() => { requested = false; markRead(); }, 2000);
+        });
+    }
+
+    const observer = new IntersectionObserver(([entry]) => {
+      inView = entry.intersectionRatio > 0;
+      markRead();
+    }, { root });
+    observer.observe(marker);
+    document.addEventListener('visibilitychange', markRead);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', markRead);
+      controller.abort();
+      clearTimeout(retry);
+    };
+  }, [api, canRead, messageList, preview?.selected, renderedResult, selected]);
+
   return (
     <div className="message-scroll" ref={messageList} onScroll={(event) => {
       const region = event.currentTarget;
@@ -69,6 +107,7 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
             {error && <p className="message-status" data-status="failed">{error.message}</p>}
             {status === 'failed' && !message.scheduledRunId && <button type="button" disabled={!canRetry}
               title="使用输入框当前选定的模型和设置" onClick={() => void retryTurn(message.turnId)}>重试本轮</button>}
+            {id === renderedResult && <div ref={resultEnd} className="message-result-end" aria-hidden="true" />}
         </article>; })}
       </div>
       {preview?.selected === selected && <WebSnapshotPreview api={api} {...preview} onClose={() => setPreview(undefined)} />}

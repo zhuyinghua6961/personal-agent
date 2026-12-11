@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -94,9 +95,11 @@ func ownedConversation(ctx context.Context, db database, accountID, id string, l
 	return c, err
 }
 
-func touchConversation(ctx context.Context, db database, id string) (string, error) {
+func touchConversation(ctx context.Context, db database, id, resultMessageID string) (string, error) {
 	var at time.Time
-	err := db.QueryRow(ctx, "UPDATE conversations SET updated_at=clock_timestamp() WHERE id=$1 RETURNING updated_at", id).Scan(&at)
+	err := db.QueryRow(ctx, `UPDATE conversations SET updated_at=clock_timestamp(),
+		unread_result_message_id=COALESCE(NULLIF($2,'')::uuid,unread_result_message_id)
+		WHERE id=$1 RETURNING updated_at`, id, resultMessageID).Scan(&at)
 	return isoTime(at), err
 }
 
@@ -142,14 +145,38 @@ func (s *Service) conversationRoutes(handle func(string, string, endpoint)) {
 	handle("PATCH", "/v1/conversations/{id}", s.updateConversation)
 	handle("POST", "/v1/conversations/{id}/turns", s.enqueueTurn)
 	handle("POST", "/v1/conversations/{id}/turns/{turnID}/cancel", s.cancelTurn)
+	handle("POST", "/v1/conversations/{id}/results/{messageID}/read", s.readConversationResult)
 	handle("GET", "/v1/events", s.events)
 }
 
 func (s *Service) listConversations(r *request) error {
 	ctx := r.Context()
 	out, err := transaction(ctx, s.db, snapshot, func(tx pgx.Tx) (object, error) {
-		items, err := queryRows(ctx, tx, "SELECT "+conversationColumns+" FROM conversations WHERE account_id=$1 AND NOT scheduled_execution ORDER BY updated_at DESC,id",
-			scanConversation, r.account.ID)
+		type result struct {
+			MessageID string `json:"messageId"`
+			Status    string `json:"status"`
+		}
+		type summary struct {
+			conversation
+			ActiveStatus *string `json:"activeStatus,omitempty"`
+			UnreadResult *result `json:"unreadResult,omitempty"`
+		}
+		items, err := queryRows(ctx, tx, `SELECT c.id,c.title,c.updated_at,c.pinned,c.archived,active.status,
+			c.unread_result_message_id,result.status
+			FROM conversations c
+			LEFT JOIN conversation_turns active ON active.conversation_id=c.id AND active.status IN ('queued','generating')
+			LEFT JOIN conversation_turns result ON result.assistant_message_id=c.unread_result_message_id
+			WHERE c.account_id=$1 AND NOT c.scheduled_execution ORDER BY c.updated_at DESC,c.id`, func(row rowScanner) (summary, error) {
+			var c summary
+			var at time.Time
+			var messageID, status *string
+			err := row.Scan(&c.ID, &c.Title, &at, &c.Pinned, &c.Archived, &c.ActiveStatus, &messageID, &status)
+			c.UpdatedAt = isoTime(at)
+			if messageID != nil && status != nil {
+				c.UnreadResult = &result{MessageID: *messageID, Status: *status}
+			}
+			return c, err
+		}, r.account.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -160,6 +187,29 @@ func (s *Service) listConversations(r *request) error {
 		return err
 	}
 	return r.json(200, out)
+}
+
+func (s *Service) readConversationResult(r *request) error {
+	ctx, id, messageID := r.Context(), r.param("id"), r.param("messageID")
+	if !uuidPattern.MatchString(id) || !uuidPattern.MatchString(messageID) {
+		return conversationMissing
+	}
+	if err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE conversations SET unread_result_message_id=NULL
+			WHERE id=$1 AND account_id=$2 AND unread_result_message_id=$3`, id, r.account.ID, messageID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			_, err = ownedConversation(ctx, tx, r.account.ID, id, false)
+			return err
+		}
+		return appendEvent(ctx, tx, r.account.ID, "conversation.result_read", object{"conversationId": id, "messageId": messageID})
+	}); err != nil {
+		return err
+	}
+	r.WriteHeader(http.StatusNoContent)
+	return nil
 }
 
 func (s *Service) updateConversation(r *request) error {
@@ -719,7 +769,7 @@ func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, 
 			return turnIDs{}, err
 		}
 	}
-	at, err := touchConversation(ctx, tx, id)
+	at, err := touchConversation(ctx, tx, id, "")
 	if err != nil {
 		return turnIDs{}, err
 	}
