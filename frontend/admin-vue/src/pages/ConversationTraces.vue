@@ -6,6 +6,7 @@ import { dateLabel } from '../api';
 import { usePage } from '../paging';
 import Feedback from '../components/Feedback.vue';
 import ListState from '../components/ListState.vue';
+import FilterToolbar from '../components/FilterToolbar.vue';
 import PageHeading from '../components/PageHeading.vue';
 import Pager from '../components/Pager.vue';
 import RecordTable from '../components/RecordTable.vue';
@@ -58,22 +59,24 @@ watch(activeTurn, async (id, previousId) => {
   <section :class="{ 'trace-workspace-page': activeTurn }">
     <div v-show="!activeTurn" ref="queryView">
       <PageHeading title="对话轨迹" />
-      <form class="filters audit-filters surface" autocomplete="off" @submit.prevent="filter">
-        <label>渠道<select v-model="form.channel" name="channel">
-          <option value="">全部渠道</option><option value="web">网页</option><option value="qq">QQ</option>
-        </select></label>
-        <label>用户 ID<input v-model="form.accountId" name="accountId" maxlength="256" spellcheck="false" /></label>
-        <label>对话 ID<input v-model="form.conversationId" name="conversationId" maxlength="36" spellcheck="false" /></label>
-        <label>状态<select v-model="form.status" name="status">
-          <option value="">全部状态</option>
-          <option v-for="state in ['queued', 'generating', 'completed', 'failed']" :key="state" :value="state">{{ statusLabel(state) }}</option>
-        </select></label>
-        <label>开始时间<input v-model="form.from" name="from" type="datetime-local" /></label>
-        <label>结束时间<input ref="endDate" v-model="form.to" name="to" type="datetime-local"
-          :aria-invalid="Boolean(filterError)" :aria-describedby="filterError ? 'trace-filter-error' : undefined" /></label>
-        <button class="primary" type="submit" :disabled="loading"><Search :size="16" aria-hidden="true" />{{ loading ? '查询中…' : '查询' }}</button>
-      </form>
-      <Feedback id="trace-filter-error" :error="filterError" />
+      <FilterToolbar collapsible>
+        <form class="filters audit-filters surface" autocomplete="off" @submit.prevent="filter">
+          <label>渠道<select v-model="form.channel" name="channel">
+            <option value="">全部渠道</option><option value="web">网页</option><option value="qq">QQ</option>
+          </select></label>
+          <label>用户 ID<input v-model="form.accountId" name="accountId" maxlength="256" spellcheck="false" /></label>
+          <label>对话 ID<input v-model="form.conversationId" name="conversationId" maxlength="36" spellcheck="false" /></label>
+          <label>状态<select v-model="form.status" name="status">
+            <option value="">全部状态</option>
+            <option v-for="state in ['queued', 'generating', 'completed', 'failed']" :key="state" :value="state">{{ statusLabel(state) }}</option>
+          </select></label>
+          <label>开始时间<input v-model="form.from" name="from" type="datetime-local" /></label>
+          <label>结束时间<input ref="endDate" v-model="form.to" name="to" type="datetime-local"
+            :aria-invalid="Boolean(filterError)" :aria-describedby="filterError ? 'trace-filter-error' : undefined" /></label>
+          <button class="primary" type="submit" :disabled="loading"><Search :size="16" aria-hidden="true" />{{ loading ? '查询中…' : '查询' }}</button>
+          <Feedback id="trace-filter-error" :error="filterError" />
+        </form>
+      </FilterToolbar>
       <RecordTable label="对话轨迹列表" :loading="loading" sticky-actions>
         <table class="audit-table trace-query-table">
           <thead><tr><th scope="col">时间</th><th scope="col">渠道</th><th scope="col">用户</th><th scope="col">对话</th><th scope="col">问题</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>

@@ -4,6 +4,7 @@ import { exportLabels, type Api, type ExportFormat, type Message, type SkillDraf
 import { WebSnapshotPreview } from './WebSnapshotPreview';
 import { AnswerMarkdown } from './AnswerMarkdown';
 import { TurnProcess } from './TurnProcess';
+import { FileTypeIcon, filePresentation, fileSizeLabel } from './FileTypeIcon';
 
 export function ConversationMessages({ api, selected, messages, highlighted, canRetry, retryTurn, scrollRegion: messageList, following, onSkillSaved, exportFormats, exportReply, unreadMessageId, canRead }: {
   api: Api;
@@ -86,12 +87,20 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
               citationUrls={message.skill?.citationUrls} /> : <p>{content}</p>)}
             {role === 'assistant' && message.skill?.draft && <SkillDraftCard api={api} turnId={message.turnId}
               draft={message.skill.draft} alreadySaved={message.skill.draftSaved === true} onSaved={onSkillSaved} />}
-            {!!message.artifacts?.length && <ul className="message-attachments" aria-label="生成的文件">
-              {message.artifacts.map((file) => <li key={file.id}>
-                <a href={`/v1/conversations/${selected}/files/${file.id}`} download={file.name}>
-                  <Download size={15} aria-hidden="true" />{file.name} <small>{Math.max(1, Math.ceil(file.size / 1024))} KB</small>
-                </a>
-              </li>)}
+            {!!message.artifacts?.length && <ul className="message-attachments message-artifacts" aria-label="生成的文件">
+              {message.artifacts.map((file) => {
+                const type = filePresentation(file.name, file.format);
+                return <li key={file.id}>
+                  <a href={`/v1/conversations/${selected}/files/${file.id}`} download={file.name} aria-label={`下载 ${file.name}`}>
+                    <FileTypeIcon type={type} />
+                    <span className="artifact-details">
+                      <strong>{file.name}</strong>
+                      <small><span>{type.label}</span><span>{fileSizeLabel(file.size)}</span></small>
+                    </span>
+                    <Download className="artifact-download" size={17} aria-hidden="true" />
+                  </a>
+                </li>;
+              })}
             </ul>}
             {role === 'assistant' && status === 'completed' && message.export?.status === 'failed' &&
               <p className="message-status" data-status="failed">{message.export.error?.message}</p>}

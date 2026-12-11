@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref } from 'vue';
 import { Search } from 'lucide-vue-next';
 import { adminRequest, dateLabel, errorMessage } from '../api';
 import ListState from '../components/ListState.vue';
+import FilterToolbar from '../components/FilterToolbar.vue';
 import PageHeading from '../components/PageHeading.vue';
 import Pager from '../components/Pager.vue';
 import RecordTable from '../components/RecordTable.vue';
@@ -129,29 +130,31 @@ onBeforeUnmount(() => active?.abort());
 <template>
   <section>
     <PageHeading title="模型监测" />
-    <form class="filters surface monitoring-filters" @submit.prevent="filter">
-      <label>开始日期<input v-model="form.from" type="date" :max="form.to" required /></label>
-      <label>结束日期<input v-model="form.to" type="date" :min="form.from" required /></label>
-      <label><span id="monitor-provider-label">供应商</span><select aria-labelledby="monitor-provider-label" v-model="form.provider" @change="form.model = ''">
-        <option value="">全部供应商</option>
-        <option v-if="form.provider && !providers.includes(form.provider)" :value="form.provider">{{ form.provider }}</option>
-        <option v-for="provider in providers" :key="provider">{{ provider }}</option>
-      </select></label>
-      <label><span id="monitor-model-label">模型</span><select aria-labelledby="monitor-model-label" v-model="form.model">
-        <option value="">全部模型</option>
-        <option v-if="form.model && !models.includes(form.model)" :value="form.model">{{ form.model }}</option>
-        <option v-for="model in models" :key="model">{{ model }}</option>
-      </select></label>
-      <label><span id="monitor-purpose-label">调用用途</span><select aria-labelledby="monitor-purpose-label" v-model="form.purpose">
-        <option value="">全部用途</option>
-        <option v-for="(label, value) in purposes" :key="value" :value="value">{{ label }}</option>
-      </select></label>
-      <label>结果<select v-model="form.status"><option value="">全部结果</option><option v-for="(label, value) in statuses" :key="value" :value="value">{{ label }}</option></select></label>
-      <label>渠道<select v-model="form.channel"><option value="">全部渠道</option><option value="web">网页</option><option value="qq">QQ</option><option value="unknown">历史未标记</option></select></label>
-      <label>用户 ID<input v-model.trim="form.accountId" maxlength="256" /></label>
-      <label>会话 ID<input v-model.trim="form.conversationId" maxlength="36" /></label>
-      <button class="primary" type="submit" :disabled="loading"><Search :size="16" aria-hidden="true" />查询</button>
-    </form>
+    <FilterToolbar collapsible>
+      <form class="filters surface monitoring-filters" autocomplete="off" @submit.prevent="filter">
+        <label>开始日期<input v-model="form.from" name="from" type="date" :max="form.to" required /></label>
+        <label>结束日期<input v-model="form.to" name="to" type="date" :min="form.from" required /></label>
+        <label><span id="monitor-provider-label">供应商</span><select aria-labelledby="monitor-provider-label" v-model="form.provider" name="provider" @change="form.model = ''">
+          <option value="">全部供应商</option>
+          <option v-if="form.provider && !providers.includes(form.provider)" :value="form.provider">{{ form.provider }}</option>
+          <option v-for="provider in providers" :key="provider">{{ provider }}</option>
+        </select></label>
+        <label><span id="monitor-model-label">模型</span><select aria-labelledby="monitor-model-label" v-model="form.model" name="model">
+          <option value="">全部模型</option>
+          <option v-if="form.model && !models.includes(form.model)" :value="form.model">{{ form.model }}</option>
+          <option v-for="model in models" :key="model">{{ model }}</option>
+        </select></label>
+        <label><span id="monitor-purpose-label">调用用途</span><select aria-labelledby="monitor-purpose-label" v-model="form.purpose" name="purpose">
+          <option value="">全部用途</option>
+          <option v-for="(label, value) in purposes" :key="value" :value="value">{{ label }}</option>
+        </select></label>
+        <label>结果<select v-model="form.status" name="status"><option value="">全部结果</option><option v-for="(label, value) in statuses" :key="value" :value="value">{{ label }}</option></select></label>
+        <label>渠道<select v-model="form.channel" name="channel"><option value="">全部渠道</option><option value="web">网页</option><option value="qq">QQ</option><option value="unknown">历史未标记</option></select></label>
+        <label>用户 ID<input v-model.trim="form.accountId" name="accountId" spellcheck="false" maxlength="256" /></label>
+        <label>会话 ID<input v-model.trim="form.conversationId" name="conversationId" spellcheck="false" maxlength="36" /></label>
+        <button class="primary" type="submit" :disabled="loading"><Search :size="16" aria-hidden="true" />查询</button>
+      </form>
+    </FilterToolbar>
     <template v-if="report">
       <section class="surface monitoring-overview" aria-labelledby="monitor-overview-title">
         <h2 id="monitor-overview-title">请求概览</h2>
@@ -246,9 +249,8 @@ onBeforeUnmount(() => active?.abort());
 </template>
 
 <style scoped>
-.monitoring-filters { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 12px; }
-.monitoring-filters :is(input, select) { min-width: 0; }
-.monitoring-filters button { justify-self: start; }
+.monitoring-filters { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 13px 14px; }
+.monitoring-filters button { justify-self: end; }
 .monitoring-overview, .monitoring-trend { padding: 16px; margin-top: 16px; }
 .monitoring-overview, .monitoring-chart, .monitoring-records { font-variant-numeric: tabular-nums; }
 .monitoring-overview h2, .monitoring-trend h2, .monitoring-section { font-size: 1rem; margin: 0; }
@@ -287,7 +289,7 @@ h2.monitoring-section { margin-bottom: 8px; }
   .monitoring-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 600px) {
-  .monitoring-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .monitoring-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 10px; }
   .monitoring-overview, .monitoring-trend { padding: 12px; }
 }
 </style>

@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Copy, Link2, X } from 'lucide-react';
 import { ApiError, type Api, type Message, type Summary } from './conversations';
-import { SharedConversation, shareFileSize, type SharedContent } from './SharedConversation';
+import { SharedConversation, type SharedContent } from './SharedConversation';
+import { fileSizeLabel } from './FileTypeIcon';
 import './conversation-share.css';
 
 type ShareCapabilities = { enabled: boolean; maxMessages: number; maxFiles: number };
@@ -306,7 +307,7 @@ function ConversationShareDialog({ api, conversation, messages, initial, capabil
                 const source = messages.find(({ id }) => id === file.messageId);
                 return <li key={file.id}><label><input type="checkbox" checked={selectedFiles.has(file.id)}
                   onChange={(event) => toggle([file.id], event.target.checked, setSelectedFiles)} />
-                <span>{file.name}<small>{file.generated ? '生成' : '上传'} · {shareFileSize(file.size)}
+                <span>{file.name}<small>{file.generated ? '生成' : '上传'} · {fileSizeLabel(file.size)}
                   {source?.content && ' · ' + source.content.trim().slice(0, 60)}</small></span></label></li>;
               })}</ul>
             </>}

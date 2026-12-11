@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import RecordTable from '../components/RecordTable.vue';
+import FilterToolbar from '../components/FilterToolbar.vue';
 import PageHeading from '../components/PageHeading.vue';
 import { computed, ref } from 'vue';
 import { Ellipsis, Search } from 'lucide-vue-next';
@@ -30,20 +31,22 @@ function filter() {
 <template>
   <section>
     <PageHeading title="账号管理" />
-    <form class="filters account-filters" @submit.prevent="filter">
-      <label class="search-field"><Search :size="18" />
-        <input v-model="q" type="search" aria-label="搜索邮箱或账号 ID" placeholder="搜索邮箱或账号 ID" maxlength="256" @search="filter">
-      </label>
-      <select v-model="role" aria-label="角色" @change="filter">
-        <option value="">全部角色</option>
-        <option v-for="(label, value) in roleLabels" :key="value" :value="value">{{ label }}</option>
-      </select>
-      <select v-model="status" aria-label="状态" @change="filter">
-        <option value="">全部状态</option>
-        <option v-for="(label, value) in statusLabels" :key="value" :value="value">{{ label }}</option>
-      </select>
-      <button class="primary" type="submit">查询</button>
-    </form>
+    <FilterToolbar>
+      <form class="filters account-filters" autocomplete="off" @submit.prevent="filter">
+        <label class="search-field"><Search :size="18" aria-hidden="true" />
+          <input v-model="q" name="q" type="search" spellcheck="false" aria-label="搜索邮箱或账号 ID" placeholder="搜索邮箱或账号 ID" maxlength="256" @search="filter">
+        </label>
+        <select v-model="role" name="role" aria-label="角色" @change="filter">
+          <option value="">全部角色</option>
+          <option v-for="(label, value) in roleLabels" :key="value" :value="value">{{ label }}</option>
+        </select>
+        <select v-model="status" name="status" aria-label="状态" @change="filter">
+          <option value="">全部状态</option>
+          <option v-for="(label, value) in statusLabels" :key="value" :value="value">{{ label }}</option>
+        </select>
+        <button class="primary" type="submit">查询</button>
+      </form>
+    </FilterToolbar>
 
     <RecordTable label="账号列表" :loading="loading" sticky-actions>
         <table class="account-table">
