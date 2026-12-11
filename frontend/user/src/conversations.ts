@@ -13,7 +13,9 @@ export async function requireOk(response: Response) {
 
 export type Request = (path: string, options?: RequestInit) => Promise<Response>;
 export type Api = <T>(path: string, options?: RequestInit) => Promise<T>;
-export type Summary = { id: string; title: string; updatedAt: string; pinned: boolean; archived: boolean };
+type UnreadResult = { messageId: string; status: 'completed' | 'failed' };
+export type Summary = { id: string; title: string; updatedAt: string; pinned: boolean; archived: boolean;
+  activeStatus?: 'queued' | 'generating'; unreadResult?: UnreadResult };
 type Status = 'queued' | 'generating' | 'completed' | 'failed';
 type TurnError = { code: string; message: string };
 export type WebSource = { url: string; title: string; hasText?: boolean; kind?: 'page_body' | 'search_summary'; clipped?: boolean;
@@ -47,7 +49,8 @@ type List = { conversations: Summary[]; lastEventId: string; scheduledTasksEnabl
 type TurnEvent = { conversationId: string; turnId: string; assistantMessageId: string };
 type Event =
   | { type: 'conversation.created'; data: { conversation: Summary } }
-  | { type: 'conversation.task_result_added'; data: { conversationId: string; updatedAt: string } }
+  | { type: 'conversation.task_result_added'; data: { conversationId: string; updatedAt: string; assistantMessageId?: string } }
+  | { type: 'conversation.result_read'; data: { conversationId: string; messageId: string } }
   | { type: 'conversation.updated'; data: { conversation: Summary } }
   | { type: 'turn.queued'; data: TurnEvent & { userMessageId: string; content: string; modelId: string; updatedAt: string; attachments?: Attachment[]; scheduledRunId?: string } }
   | { type: 'message.attachment_removed'; data: { conversationId: string; attachmentId: string } }
@@ -58,7 +61,7 @@ type Event =
   | { type: 'message.delta'; data: TurnEvent & { text: string } }
   | { type: 'message.web'; data: TurnEvent & { web: WebActivity } }
   | { type: 'turn.completed'; data: TurnEvent & { updatedAt: string; content?: string; skill?: SkillRun; artifacts?: Artifact[]; export?: ExportResult; steps?: TurnStep[] } }
-  | { type: 'turn.failed'; data: TurnEvent & { updatedAt: string; content?: string; skill?: SkillRun; export?: ExportResult; steps?: TurnStep[]; error?: TurnError } };
+  | { type: 'turn.failed'; data: TurnEvent & { updatedAt: string; content?: string; skill?: SkillRun; export?: ExportResult; steps?: TurnStep[]; error?: TurnError; resultUnread?: boolean } };
 
 function sortHistory(list: Summary[]) {
   return list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
@@ -67,13 +70,30 @@ function sortHistory(list: Summary[]) {
 function updateList(list: Summary[], event: Event) {
   if ('conversation' in event.data) {
     const { conversation } = event.data;
-    return sortHistory([conversation, ...list.filter(({ id }) => id !== conversation.id)]);
+    const previous = list.find(({ id }) => id === conversation.id);
+    return sortHistory([{ ...previous, ...conversation }, ...list.filter(({ id }) => id !== conversation.id)]);
   }
-  if ('updatedAt' in event.data) {
-    const { conversationId, updatedAt } = event.data;
-    return sortHistory(list.map((item) => item.id === conversationId ? { ...item, updatedAt } : item));
-  }
-  return list;
+  if (event.type !== 'turn.started' && event.type !== 'conversation.result_read' && !('updatedAt' in event.data)) return list;
+  const { conversationId } = event.data;
+  const next = list.map((item): Summary => {
+    if (item.id !== conversationId) return item;
+    switch (event.type) {
+      case 'turn.queued': return { ...item, activeStatus: 'queued', updatedAt: event.data.updatedAt };
+      case 'turn.started': return { ...item, activeStatus: 'generating' };
+      case 'turn.completed': return { ...item, activeStatus: undefined, updatedAt: event.data.updatedAt,
+        unreadResult: { messageId: event.data.assistantMessageId, status: 'completed' } };
+      case 'turn.failed': {
+        const resultUnread = event.data.resultUnread ?? (event.data.error?.code !== 'TURN_CANCELLED');
+        return { ...item, activeStatus: undefined, updatedAt: event.data.updatedAt,
+          unreadResult: resultUnread ? { messageId: event.data.assistantMessageId, status: 'failed' } : item.unreadResult };
+      }
+      case 'conversation.task_result_added': return { ...item, updatedAt: event.data.updatedAt, unreadResult: event.data.assistantMessageId
+        ? { messageId: event.data.assistantMessageId, status: 'completed' } : item.unreadResult };
+      case 'conversation.result_read': return item.unreadResult?.messageId === event.data.messageId ? { ...item, unreadResult: undefined } : item;
+      default: return item;
+    }
+  });
+  return 'updatedAt' in event.data ? sortHistory(next) : next;
 }
 
 function updateDetail(detail: Detail | null, id: string, event: Event): Detail | null {
@@ -90,7 +110,7 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
       artifacts: message.artifacts?.filter(({ id }) => id !== event.data.attachmentId),
     })) };
   }
-  if (event.type === 'conversation.task_result_added') return detail;
+  if (event.type === 'conversation.task_result_added' || event.type === 'conversation.result_read') return detail;
   if (event.type === 'turn.queued') {
     const { userMessageId, assistantMessageId, turnId, content, modelId, scheduledRunId } = event.data;
     return { ...detail, lastEventId: id, conversation: { ...detail.conversation, updatedAt: event.data.updatedAt }, messages: [...detail.messages,
@@ -118,7 +138,7 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
   }) };
 }
 
-const knownEvents = new Set(['conversation.created', 'conversation.updated', 'conversation.task_result_added', 'turn.queued', 'turn.started', 'turn.step', 'turn.skill', 'turn.context', 'message.delta', 'message.web', 'message.attachment_removed', 'turn.completed', 'turn.failed']);
+const knownEvents = new Set(['conversation.created', 'conversation.updated', 'conversation.task_result_added', 'conversation.result_read', 'turn.queued', 'turn.started', 'turn.step', 'turn.skill', 'turn.context', 'message.delta', 'message.web', 'message.attachment_removed', 'turn.completed', 'turn.failed']);
 
 export function useConversations(api: Api, request: Request, selected: string) {
   const [exportFormats, setExportFormats] = useState<ExportFormat[]>([]);

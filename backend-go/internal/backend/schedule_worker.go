@@ -304,10 +304,11 @@ func cancelQueuedTaskTurn(ctx context.Context, tx pgx.Tx, task scheduledTask, ru
 				return err
 			}
 			payload := t.event()
-			if payload["updatedAt"], err = touchConversation(ctx, tx, t.conversationID); err != nil {
+			if payload["updatedAt"], err = touchConversation(ctx, tx, t.conversationID, ""); err != nil {
 				return err
 			}
 			payload["error"] = failure
+			payload["resultUnread"] = false
 			if err := appendEvent(ctx, tx, t.accountID, "turn.failed", payload); err != nil {
 				return err
 			}
