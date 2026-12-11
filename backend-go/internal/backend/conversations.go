@@ -59,6 +59,7 @@ type turn struct {
 	stagedExport                                  *exportArtifact
 	exportRevision                                *int64
 	exportCanKeepAnswer                           bool
+	exportFromAnswer                              bool
 	exportResult                                  *exportResult
 }
 

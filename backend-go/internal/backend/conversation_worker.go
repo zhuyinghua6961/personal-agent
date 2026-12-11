@@ -362,7 +362,7 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 			return
 		}
 		if err == nil && ctx.Err() == nil {
-			if t.exportPlan != nil && t.exportPlan.Format == "xlsx" {
+			if t.exportPlan != nil && t.exportPlan.Format == "xlsx" && !t.exportFromAnswer {
 				files, lookupErr := turnAttachments(ctx, db, t)
 				if lookupErr != nil {
 					select {

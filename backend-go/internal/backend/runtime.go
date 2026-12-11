@@ -86,12 +86,13 @@ type contextInput struct {
 }
 
 type chatInput struct {
-	exportWorkbook bool
-	webSubmissions []webSubmission
-	turnMessages   []message
-	skillCoverage  object
-	skillLocalOnly bool
-	ConversationID string `json:"conversationId,omitempty"`
+	exportWorkbook  bool
+	webSubmissions  []webSubmission
+	turnMessages    []message
+	skillCoverage   object
+	skillLocalOnly  bool
+	skillNeedsInput bool
+	ConversationID  string `json:"conversationId,omitempty"`
 	contextInput
 	Preferences       *chatPreferences `json:"preferences,omitempty"`
 	Messages          []message        `json:"messages"`

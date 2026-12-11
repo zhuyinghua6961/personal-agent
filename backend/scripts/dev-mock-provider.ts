@@ -242,12 +242,15 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   }
   if (request.stream && typeof system === 'string' && system.includes('The user requested a downloadable file.')) {
     if (system.includes('Emit only JSON:')) {
-      parts.splice(0, parts.length, JSON.stringify({ sheets: [{ name: '销售', headers: ['商品', '销量', '编号'],
+      parts.splice(0, parts.length, JSON.stringify({ title: '中文经营简报', sheets: [{ name: '销售', headers: ['商品', '销量', '编号'],
         rows: [[{ text: '茶叶' }, { number: 42 }, { text: '=1+1' }]] }] }));
     } else {
       const preface = system.includes('The application will render your response and attach the downloadable file') &&
         system.includes('Start directly with the document content') ? '' : '我不能直接生成可下载的文件。\n\n';
       parts.splice(0, parts.length, preface + '# 中文经营简报\n\n| 商品 | 销量 |\n| --- | ---: |\n| 茶叶 | 42 |');
+      if (latest.includes('export-invalid-content')) {
+        parts.push('\n\n<span>保留这段已完成的正文</span>');
+      }
     }
   }
   if (request.stream && latest.startsWith('workspace-title ')) {

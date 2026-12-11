@@ -57,15 +57,15 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
             </ul>}
             {role === 'assistant' && status === 'completed' && message.export?.status === 'failed' &&
               <p className="message-status" data-status="failed">{message.export.error?.message}</p>}
-            {role === 'assistant' && status === 'completed' && content && !message.scheduledRunId && !message.skill?.draft &&
-              exportFormats.some((format) => format !== 'xlsx') && <div className="answer-export">
-                {message.export?.status === 'failed' && message.export.format !== 'xlsx' && exportFormats.includes(message.export.format)
-                  ? <button type="button" disabled={!canRetry} onClick={() => void exportReply(id, message.export!.format)}>重试导出</button>
-                  : <select aria-label="导出此回复" disabled={!canRetry} value="" onChange={(event) => void exportReply(id, event.target.value as ExportFormat)}>
+            {role === 'assistant' && status === 'completed' && content && !message.scheduledRunId &&
+              (message.export?.status === 'failed' && exportFormats.includes(message.export.format)
+                ? <div className="answer-export"><button type="button" disabled={!canRetry} onClick={() => void exportReply(id, message.export!.format)}>重试导出</button></div>
+                : content !== '文件已生成。' && !message.skill?.draft && message.skill?.status !== 'needs_input' && exportFormats.some((format) => format !== 'xlsx') && <div className="answer-export">
+                    <select aria-label="导出此回复" disabled={!canRetry} value="" onChange={(event) => void exportReply(id, event.target.value as ExportFormat)}>
                     <option value="" disabled>导出此回复</option>
                     {exportFormats.filter((format) => format !== 'xlsx').map((format) => <option key={format} value={format}>{exportLabels[format]}</option>)}
-                  </select>}
-              </div>}
+                    </select>
+                  </div>)}
             {error && <p className="message-status" data-status="failed">{error.message}</p>}
             {status === 'failed' && !message.scheduledRunId && <button type="button" disabled={!canRetry}
               title="使用输入框当前选定的模型和设置" onClick={() => void retryTurn(message.turnId)}>重试本轮</button>}

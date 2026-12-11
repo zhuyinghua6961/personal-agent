@@ -373,7 +373,7 @@ func skillCitationURLs(messages []message, web []webSubmission) []string {
 
 func (h *turnHarness) trySkill(ctx context.Context, storage *objectStorage, budget modelBudget, input *chatInput,
 	question message, files []turnAttachment, links []intentLink, intent turnIntent, background []message) (bool, error) {
-	if intent.Skill != nil && intent.Skill.ID == skills.GenerateID && h.turn.exportPlan == nil {
+	if h.turn.requestedSkill == "" && intent.Skill != nil && intent.Skill.ID == skills.GenerateID && h.turn.exportPlan == nil {
 		return false, exportFormatRequired
 	}
 	if h.turn.requestedSkill == skills.GenerateID && h.turn.exportPlan == nil {
@@ -449,6 +449,7 @@ func (h *turnHarness) trySkill(ctx context.Context, storage *objectStorage, budg
 		instructions += "\nTreat these as task parameters: " + string(data)
 	}
 	if definition.ID != skills.GenerateID && (sources == 0 || definition.ID == "material-comparison" && sources < 2) {
+		input.skillNeedsInput = true
 		metadata["status"] = "needs_input"
 		instructions += "\nAsk for the missing materials or scope when evidence is insufficient. For comparison, require at least two sources."
 	} else if len(h.reasons) > 0 {
