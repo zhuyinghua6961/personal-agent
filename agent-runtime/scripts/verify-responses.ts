@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { getRequestListener } from '@hono/node-server';
 import { createRuntimeApp, type RuntimeLog } from '../src/app.js';
 import { compileModelCatalog } from '../src/config.js';
+import { modelBudget } from '../src/model-budget.js';
 import { thinkingParameters } from '../src/thinking.js';
 import { createOutboundPolicy } from '../src/outbound.js';
 
@@ -68,6 +69,8 @@ const config = {
     id: 'responses', name: 'Responses', protocol: 'openai-responses', apiKey: key, webTools: 'openai', baseUrl: origin + '/regional/api/v1/',
     models: [
       { id: 'plain', enabled: true, upstreamModel: 'plain-model', name: 'Plain', ocrPriority: 1, intentPriority: 1 },
+      { id: 'manual', enabled: true, upstreamModel: 'deepseek-v4.1-flash', name: 'Manual',
+        reasoningEfforts: ['low', 'high'], defaultOutputReserve: 100_000, contextWindow: 1_000_000 },
       { id: 'reasoning', enabled: true, upstreamModel: 'reasoning-model', name: 'Reasoning', webTools: true, intentPriority: 2,
         thinking: { protocol: 'deepseek', modes: ['enabled'], efforts: ['max'], defaultEffort: 'max' },
         reasoning: { efforts: ['low', 'none'], summary: true } },
@@ -89,6 +92,12 @@ const declared = { ...lucoo, models: [{ ...lucoo.models[0], reasoning: { efforts
 assert.deepEqual(compileModelCatalog({ providers: [declared] }, outbound).get('lucoo/chat')?.summary.thinking?.efforts, ['high']);
 
 const yamlCatalog = compileModelCatalog({ providers: [...config.providers, lucoo] }, outbound);
+const budget = { upstreamModel: 'unknown', defaultOutputReserve: 100_000 };
+assert.equal(modelBudget(budget, otherProvider).outputReserve, 2048);
+assert.equal(modelBudget({ ...budget, upstreamModel: 'gpt-4o' }, otherProvider).outputReserve, 16_384);
+assert.equal(modelBudget({ ...budget, contextWindow: 1_000_000, outputReserve: 4096 }, otherProvider).outputReserve, 4096);
+assert.equal(lucooModel?.budget.outputReserve, 2048);
+assert.deepEqual(yamlCatalog.get('responses/manual')?.summary.thinking?.efforts, ['low', 'high']);
 const serviceToken = 'runtime-verification';
 const promptVersion = 'a'.repeat(64);
 const releaseReport = Promise.withResolvers<void>();
@@ -198,6 +207,11 @@ try {
   assert.equal(search.status, 200);
   assert.match(await search.text(), /event: done/);
   assert.deepEqual(calls.at(-1)?.body.tools, [{ type: 'web_search' }]);
+  const manual = await post('/llm/stream', { ...session, modelId: 'responses/manual', messages, thinkingEffort: 'high' });
+  assert.equal(manual.status, 200);
+  assert.match(await manual.text(), /event: done/);
+  assert.deepEqual(calls.at(-1)?.body.reasoning, { effort: 'high' });
+  assert.equal(calls.at(-1)?.body.max_output_tokens, 100_000);
 
   for (const [trigger, code] of [
     ['failed', 'UPSTREAM_ERROR'], ['incomplete', 'UPSTREAM_ERROR'],

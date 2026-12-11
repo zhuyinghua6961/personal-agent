@@ -142,6 +142,8 @@ services:
     environment:
       <<: [*database-env, *runtime-client-env, *minio-app-env]
       NODE_ENV: production
+      DOCUMENT_EXPORTS_ENABLED: ${DOCUMENT_EXPORTS_ENABLED:-false}
+      DOCUMENT_RENDER_SOCKET: ${DOCUMENT_RENDER_SOCKET:-/run/document-renderer/render.sock}
       RABBITMQ_URL: ${RABBITMQ_URL:-}
       SCHEDULED_TASKS_ENABLED: ${SCHEDULED_TASKS_ENABLED:-false}
       CONVERSATION_DISPATCH_MODE: ${CONVERSATION_DISPATCH_MODE:-postgres}
@@ -200,17 +202,43 @@ services:
     environment:
       <<: [*database-env, *runtime-client-env, *minio-app-env]
       NODE_ENV: production
+      DOCUMENT_EXPORTS_ENABLED: ${DOCUMENT_EXPORTS_ENABLED:-false}
+      DOCUMENT_RENDER_SOCKET: ${DOCUMENT_RENDER_SOCKET:-/run/document-renderer/render.sock}
       RABBITMQ_URL: ${RABBITMQ_URL:-}
       SCHEDULED_TASKS_ENABLED: ${SCHEDULED_TASKS_ENABLED:-false}
       CONVERSATION_DISPATCH_MODE: ${CONVERSATION_DISPATCH_MODE:-postgres}
     volumes:
       - *internal-ca
+      - document-renderer-socket:/run/document-renderer:ro
     networks: [app, data, objects, queue]
     depends_on:
       api:
         condition: service_healthy
       runtime:
         condition: service_healthy
+
+  document-renderer:
+    profiles: [document-exports]
+    image: personal-agent-document-renderer:local
+    build:
+      context: ../..
+      dockerfile: deploy/docker/backend.Dockerfile
+      target: document-renderer
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 64
+    environment:
+      DOCUMENT_RENDER_SOCKET: ${DOCUMENT_RENDER_SOCKET:-/run/document-renderer/render.sock}
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=96m,mode=1777
+    volumes:
+      - document-renderer-socket:/run/document-renderer
 
   runtime:
     build:
@@ -294,3 +322,4 @@ volumes:
   redis-data: {}
   minio-data: {}
   rabbitmq-data: {}
+  document-renderer-socket: {}

@@ -1,0 +1,605 @@
+package backend
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/minio/minio-go/v7"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
+	"personal-agent/backend-go/internal/skills"
+)
+
+const exportAllowance = 75 * time.Second
+const maxExportBytes = 10 << 20
+const maxWorkbookPayload = 2 << 20
+
+var (
+	exportUnavailable       = problem(422, "EXPORT_FORMAT_UNAVAILABLE", "当前无法生成这种文件格式。")
+	exportSourceUnavailable = problem(422, "EXPORT_SOURCE_UNAVAILABLE", "无法验证原回复及其来源。请根据当前可用资料重新生成。")
+	exportTooLarge          = problem(422, "EXPORT_TOO_LARGE", "导出内容超出上限，请缩小范围后重试。")
+	exportFailed            = problem(502, "EXPORT_FAILED", "未能生成文件，请重试。")
+	exportFormatRequired    = problem(422, "EXPORT_FORMAT_REQUIRED", "请选择 Markdown、Word、PDF 或 Excel 文件格式。")
+)
+
+type documentExport struct {
+	Format          string            `json:"format"`
+	SourceMessageID string            `json:"sourceMessageId,omitempty"`
+	Table           *exportTableRange `json:"table,omitempty"`
+	TableFileID     string            `json:"tableFileId,omitempty"`
+	workbook        string
+}
+
+type exportTableRange struct {
+	Attachment  int    `json:"attachment"`
+	Sheet       string `json:"sheet,omitempty"`
+	FirstRow    int    `json:"firstRow,omitempty"`
+	LastRow     int    `json:"lastRow,omitempty"`
+	FirstColumn int    `json:"firstColumn,omitempty"`
+	LastColumn  int    `json:"lastColumn,omitempty"`
+}
+
+func (r exportTableRange) valid() bool {
+	return r.Attachment > 0 && r.Attachment <= 8 && len(r.Sheet) <= 128 &&
+		((r.FirstRow == 0 && r.LastRow == 0) || (r.FirstRow > 0 && r.LastRow >= r.FirstRow && r.LastRow <= 1048576)) &&
+		((r.FirstColumn == 0 && r.LastColumn == 0) || (r.FirstColumn > 0 && r.LastColumn >= r.FirstColumn && r.LastColumn <= 16384))
+}
+
+type exportResult struct {
+	Format string    `json:"format"`
+	Status string    `json:"status"`
+	Error  *apiError `json:"error,omitempty"`
+}
+
+type exportArtifact struct {
+	File        storedFile
+	ContentHash [32]byte
+	Revision    int64
+}
+
+var exportTypes = map[string]struct{ extension, mime string }{
+	"markdown": {"md", "text/markdown; charset=utf-8"},
+	"docx":     {"docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
+	"pdf":      {"pdf", "application/pdf"},
+	"xlsx":     {"xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
+}
+
+const publicArtifactsSQL = `(SELECT jsonb_agg(jsonb_build_object('id',o.id,'name',o.filename,'format',t.export_result->>'format',
+	'contentType',o.content_type,'size',o.size_bytes)) FROM conversation_files f JOIN stored_objects o ON o.id=f.object_id
+	WHERE f.conversation_id=m.conversation_id AND f.message_id=m.id AND f.generated)`
+
+func exportsEnabled() bool { return os.Getenv("DOCUMENT_EXPORTS_ENABLED") == "true" }
+
+func exportAvailable(format string) bool {
+	_, known := exportTypes[format]
+	return known && exportsEnabled() && (!oneOf(format, "docx", "pdf") || os.Getenv("DOCUMENT_RENDER_SOCKET") != "")
+}
+
+func parseDocumentExport(raw any) (*documentExport, error) {
+	fields, ok := raw.(map[string]any)
+	if !ok || !allowedFields(fields, "format", "sourceMessageId", "table") {
+		return nil, conversationInvalid
+	}
+	format := textValue(fields["format"])
+	if _, known := exportTypes[format]; !known {
+		return nil, exportUnavailable
+	}
+	plan := &documentExport{Format: format}
+	if value, present := fields["sourceMessageId"]; present {
+		plan.SourceMessageID = strings.ToLower(textValue(value))
+		if !uuidPattern.MatchString(plan.SourceMessageID) {
+			return nil, conversationInvalid
+		}
+	}
+	if value, present := fields["table"]; present {
+		data, err := json.Marshal(value)
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.DisallowUnknownFields()
+		if format != "xlsx" || err != nil || decoder.Decode(&plan.Table) != nil || plan.Table == nil || !plan.Table.valid() {
+			return nil, conversationInvalid
+		}
+	}
+	return plan, nil
+}
+
+func sameExport(a, b *documentExport) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if a.Format != b.Format || a.SourceMessageID != b.SourceMessageID {
+		return false
+	}
+	if a.Table == nil || b.Table == nil {
+		return a.Table == b.Table
+	}
+	return *a.Table == *b.Table
+}
+
+// The historical context can include earlier assistant replies and compressed history.
+// Check the conservative set of prior dependencies, including attachment IDs kept after deletion.
+func exportEvidenceAvailable(ctx context.Context, db database, conversationID string, through int64) (bool, error) {
+	var available bool
+	err := db.QueryRow(ctx, `SELECT NOT EXISTS (
+		SELECT 1 FROM conversation_turns prior JOIN conversation_messages u ON u.id=prior.user_message_id
+		WHERE prior.conversation_id=$1 AND prior.status IN ('completed','generating') AND u.position<=$2
+		  AND (prior.skill_evidence_invalid OR EXISTS (
+		    SELECT 1 FROM unnest(prior.attachment_ids || prior.skill_attachment_ids) a(id)
+		    WHERE NOT EXISTS (SELECT 1 FROM conversation_files f WHERE f.conversation_id=$1 AND f.object_id=a.id AND NOT f.generated)
+		  ))
+	) AND NOT EXISTS (
+		SELECT 1 FROM task_run_deliveries d WHERE d.destination_id=$1 AND d.status='delivered' AND d.position<=$2
+	)`, conversationID, through).Scan(&available)
+	return available, err
+}
+
+// Record a conservative provenance manifest. Historical turns and summaries can
+// contribute evidence even when the current model request holds only excerpts.
+func recordAnswerSources(ctx context.Context, tx pgx.Tx, t *turn) error {
+	_, err := tx.Exec(ctx, `WITH prior AS (
+        SELECT p.id,p.attachment_ids,p.skill_attachment_ids,p.skill_evidence_invalid
+        FROM conversation_turns p JOIN conversation_messages u ON u.id=p.user_message_id
+        WHERE p.conversation_id=$2 AND (p.status='completed' OR p.id=$1)
+          AND u.position<=(SELECT position FROM conversation_messages WHERE id=$3)
+    )
+    UPDATE conversation_turns SET answer_sources=jsonb_build_object(
+        'attachments', ARRAY(SELECT DISTINCT a.id FROM prior p
+            CROSS JOIN LATERAL unnest(p.attachment_ids || p.skill_attachment_ids) a(id)),
+        'snapshots', ARRAY(SELECT DISTINCT w.snapshot_id FROM prior p
+            JOIN conversation_web_submissions w ON w.turn_id=p.id),
+        'unverifiable', EXISTS (SELECT 1 FROM prior WHERE skill_evidence_invalid) OR EXISTS (
+            SELECT 1 FROM task_run_deliveries d WHERE d.destination_id=$2 AND d.status='delivered'
+              AND d.position<=(SELECT position FROM conversation_messages WHERE id=$3))
+    ) WHERE id=$1`, t.TurnID, t.conversationID, t.UserID)
+	return err
+}
+
+func recordedExportEvidenceAvailable(ctx context.Context, db database, turnID, conversationID string, position int64) (bool, error) {
+	var available *bool
+	err := db.QueryRow(ctx, `SELECT CASE WHEN answer_sources IS NOT NULL THEN
+      NOT (answer_sources->>'unverifiable')::boolean AND NOT skill_evidence_invalid
+      AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(answer_sources->'attachments') a(id)
+        WHERE NOT EXISTS (SELECT 1 FROM conversation_files f WHERE f.conversation_id=$2 AND f.object_id=a.id::uuid AND NOT f.generated))
+      AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(answer_sources->'snapshots') a(id)
+        WHERE NOT EXISTS (SELECT 1 FROM conversation_web_snapshots s WHERE s.conversation_id=$2 AND s.id=a.id::uuid))
+      END FROM conversation_turns WHERE id=$1`, turnID, conversationID).Scan(&available)
+	if err != nil {
+		return false, err
+	}
+	if available != nil {
+		return *available, nil
+	}
+	return exportEvidenceAvailable(ctx, db, conversationID, position)
+}
+
+func readExportSource(ctx context.Context, db database, conversationID, accountID, sourceID, beforeID string) (string, error) {
+	var content, turnID string
+	var draft *skillDraft
+	var position int64
+	err := db.QueryRow(ctx, `SELECT m.content,m.position,t.id,t.skill->'draft'
+		FROM conversation_messages m JOIN conversation_turns t ON t.assistant_message_id=m.id AND t.id=m.turn_id AND t.conversation_id=m.conversation_id
+		JOIN conversations c ON c.id=m.conversation_id
+		WHERE m.id=$1 AND c.id=$2 AND c.account_id=$3 AND m.role='assistant' AND t.status='completed'
+        AND COALESCE(t.export_plan->>'sourceMessageId','')='' AND COALESCE(t.skill->>'status','')<>'needs_input'
+        AND (COALESCE(t.export_plan->>'format','')<>'xlsx' OR m.content<>'文件已生成。')
+		AND ($4='' OR m.position<(SELECT position FROM conversation_messages WHERE id=NULLIF($4,'')::uuid AND conversation_id=$2))`,
+		sourceID, conversationID, accountID, beforeID).Scan(&content, &position, &turnID, &draft)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && strings.TrimSpace(content) == "" {
+		return "", exportSourceUnavailable
+	}
+	if err != nil {
+		return "", err
+	}
+	available, err := recordedExportEvidenceAvailable(ctx, db, turnID, conversationID, position)
+	if err == nil && !available {
+		err = exportSourceUnavailable
+	}
+	if draft != nil {
+		content = exportSkillDraft(draft)
+	}
+	return content, err
+}
+
+func exportSkillDraft(draft *skillDraft) string {
+	row := func(s string) string {
+		return strings.ReplaceAll(strings.Join(strings.Fields(s), " "), "|", "\\|")
+	}
+	return fmt.Sprintf("# %s\n\n| 项目 | 内容 |\n| --- | --- |\n| 用途 | %s |\n| 所需输入 | %s |\n| 执行说明 | %s |",
+		draft.Name, row(draft.Description), row(draft.InputHint), row(draft.Instructions))
+}
+
+func exportBody(ctx context.Context, db database, t *turn) (body, skillStatus string, err error) {
+	if t.exportPlan.SourceMessageID != "" {
+		body, err = readExportSource(ctx, db, t.conversationID, t.accountID, t.exportPlan.SourceMessageID, t.UserID)
+		return
+	}
+	var position int64
+	var skillID string
+	var citations []string
+	err = db.QueryRow(ctx, `SELECT a.content,u.position,COALESCE(t.skill->>'id',''),COALESCE(t.skill->>'status',''),
+		ARRAY(SELECT jsonb_array_elements_text(COALESCE(t.skill->'citationUrls','[]'::jsonb)))
+		FROM conversation_turns t JOIN conversation_messages a ON a.id=t.assistant_message_id
+		JOIN conversation_messages u ON u.id=t.user_message_id WHERE t.id=$1`, t.TurnID).Scan(&body, &position, &skillID, &skillStatus, &citations)
+	if err != nil || skillStatus == "needs_input" {
+		return
+	}
+	if skillID == skills.CreatorID {
+		if t.skillDraft == nil {
+			return "", "needs_input", nil
+		}
+		body = exportSkillDraft(t.skillDraft)
+	}
+	available, err := recordedExportEvidenceAvailable(ctx, db, t.TurnID, t.conversationID, position)
+	if err == nil && !available {
+		err = exportSourceUnavailable
+	}
+	if err == nil && knownSkill(skillID) && skillID != "create-skill" {
+		body, _ = verifySkillCitations(body, citations)
+	}
+	return
+}
+
+func configureExportAnswer(t *turn, input *chatInput) {
+	if t.exportPlan == nil || input.createSkill || input.skillNeedsInput {
+		return
+	}
+	input.SkillInstructions += "\nThe user requested a downloadable file. The application will render your response and attach the downloadable file in " +
+		strings.ToUpper(t.exportPlan.Format) + " format after you finish. Your response is the file content. Start directly with the document content. " +
+		"When the user has not provided a title and the format supports headings, start with a concise title that identifies the document. " +
+		"Omit comments about whether you can create files, manual export instructions, download links, and claims that the file is already available."
+	if t.exportPlan.Format == "xlsx" && t.exportFromAnswer {
+		input.SkillInstructions += "\nPresent the final results in Markdown tables with clear column names. Put relevant source links in the table cells. If information is missing, ask for it as usual."
+	} else if t.exportPlan.Format == "xlsx" {
+		input.exportWorkbook = true
+		input.SkillInstructions += ` Emit only JSON: {"title":"Descriptive workbook title","sheets":[{"name":"Sheet1","headers":["Name"],"rows":[[{"text":"Example"}]]}]}. Each cell is null or an object with exactly one key: text (string), number (JSON number), boolean (boolean), or date (YYYY-MM-DD). No formulas. No Markdown fences.`
+	}
+}
+
+func failExport(t *turn, cause error) *apiError {
+	var result *apiError
+	if !errors.As(cause, &result) {
+		result = exportFailed
+	}
+	t.exportResult = &exportResult{t.exportPlan.Format, "failed", result}
+	if !t.exportCanKeepAnswer || result == exportSourceUnavailable || result == skillEvidenceChanged {
+		return result
+	}
+	return nil
+}
+
+func prepareExport(ctx context.Context, db *pgxpool.Pool, storage *objectStorage, t *turn) *apiError {
+	if _, ok := exportTypes[t.exportPlan.Format]; !ok {
+		return failExport(t, exportUnavailable)
+	}
+	var revision int64
+	if err := db.QueryRow(ctx, "SELECT context_revision FROM conversations WHERE id=$1", t.conversationID).Scan(&revision); err != nil {
+		return failExport(t, err)
+	}
+	if t.exportRevision != nil && revision != *t.exportRevision {
+		return failExport(t, skillEvidenceChanged)
+	}
+	body, status, err := exportBody(ctx, db, t)
+	if err != nil {
+		return failExport(t, err)
+	}
+	if status == "needs_input" {
+		t.exportResult = &exportResult{Format: t.exportPlan.Format, Status: "needs_input"}
+		return nil
+	}
+	step := executionStep{key: "export:render", kind: "skill"}
+	if err := recordStep(ctx, db, t, step, "running", "", "", object{"skillStage": "生成文件"}); err != nil {
+		return failExport(t, err)
+	}
+	filename, err := exportFilename(ctx, db, t, body)
+	if err != nil {
+		return failExport(t, err)
+	}
+	data, err := renderExport(ctx, db, storage, t, body)
+	if err != nil {
+		failure := failExport(t, err)
+		_ = recordStep(ctx, db, t, step, "failed", "", t.exportResult.Error.Code, object{"skillStage": "生成文件"})
+		return failure
+	}
+	if err := recordStep(ctx, db, t, step, "completed", "", "", object{"skillStage": "文件已生成"}); err != nil {
+		return failExport(t, err)
+	}
+	fileType := exportTypes[t.exportPlan.Format]
+	id := uuid.NewString()
+	file := storedFile{ID: id, Name: filename, ContentType: fileType.mime, Size: int64(len(data)), key: "files/" + id}
+	if err := stageExport(ctx, db, storage, file, data); err != nil {
+		return failExport(t, err)
+	}
+	t.stagedExport = &exportArtifact{file, sha256.Sum256([]byte(body)), revision}
+	return nil
+}
+
+var requestedFilename = regexp.MustCompile(`(?i)(?:文件名(?:称)?(?:\s*(?:用|叫|为|是|设为)\s*|\s*[:：]\s*|\s+)|命名为\s*|(?:file\s*name|name the file)\s*(?:is\s+|as\s+|[:：=]\s*))\s*(?:[「『“"']([^」』”"'\r\n]+)[」』”"']|([^\s，。；、,;]+))`)
+
+func exportHeading(body string) string {
+	source := []byte(body)
+	root := reportMarkdown.Parser().Parse(text.NewReader(source))
+	best := 7
+	title := ""
+	for node := root.FirstChild(); node != nil; node = node.NextSibling() {
+		if h, ok := node.(*ast.Heading); ok && h.Level < best && len(h.Text(source)) > 0 {
+			best, title = h.Level, string(h.Text(source))
+		}
+	}
+	return title
+}
+
+func cleanExportName(value string) string {
+	value = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || strings.ContainsRune(`<>:"/\|?*`, r) {
+			return ' '
+		}
+		return r
+	}, value)
+	value = strings.Trim(strings.Join(strings.Fields(value), " "), " .")
+	for _, typ := range exportTypes {
+		if strings.HasSuffix(strings.ToLower(value), "."+typ.extension) {
+			value = value[:len(value)-len(typ.extension)-1]
+			break
+		}
+	}
+	var name strings.Builder
+	for _, r := range value {
+		if name.Len()+len(string(r)) > 180 {
+			break
+		}
+		name.WriteRune(r)
+	}
+	value = strings.Trim(name.String(), " .")
+	base, _, _ := strings.Cut(strings.ToUpper(value), ".")
+	if oneOf(base, "CON", "PRN", "AUX", "NUL") ||
+		len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) && base[3] >= '0' && base[3] <= '9' {
+		value = "_" + value
+	}
+	return value
+}
+
+func exportFilename(ctx context.Context, db database, t *turn, body string) (string, error) {
+	var currentRequest, request, skillID, skillName string
+	var retryingExport bool
+	err := db.QueryRow(ctx, `SELECT current_user_message.content,source_user_message.content,
+		COALESCE(source.skill->>'id',NULLIF(source.requested_skill_id,''),source.named_skill_id,''),
+		COALESCE(source.skill->>'name',''),COALESCE(source.export_result->>'status','')='failed'
+		FROM conversation_turns current_turn
+		JOIN conversation_turns source ON source.conversation_id=current_turn.conversation_id
+			AND (source.id=current_turn.id AND $3='' OR source.assistant_message_id=NULLIF($3,'')::uuid)
+		JOIN conversation_messages current_user_message ON current_user_message.id=current_turn.user_message_id
+		JOIN conversation_messages source_user_message ON source_user_message.id=source.user_message_id
+		WHERE current_turn.conversation_id=$1 AND current_turn.id=$2`,
+		t.conversationID, t.TurnID, t.exportPlan.SourceMessageID).Scan(&currentRequest, &request, &skillID, &skillName, &retryingExport)
+	if err != nil {
+		return "", err
+	}
+	request = skillCommandRequest(request, skillName, skillID)
+	title := exportHeading(body)
+	if t.exportPlan.Format == "xlsx" && !t.exportFromAnswer && t.exportPlan.SourceMessageID == "" {
+		files, err := turnAttachments(ctx, db, t)
+		if err != nil {
+			return "", err
+		}
+		file, err := exportTableAttachment(files, t.exportPlan)
+		if err != nil {
+			return "", err
+		}
+		if file != nil {
+			title = strings.TrimSuffix(file.name, path.Ext(file.name))
+		} else {
+			var spec struct{ Title string }
+			if json.Unmarshal([]byte(t.exportPlan.workbook), &spec) == nil {
+				title = spec.Title
+			}
+		}
+	}
+	if t.skillDraft != nil {
+		title = t.skillDraft.Name
+	}
+	override := exportNameFromRequest(request)
+	if t.exportPlan.SourceMessageID != "" {
+		if currentName := exportNameFromRequest(currentRequest); currentName != "" || !retryingExport {
+			override = currentName
+		}
+	}
+	topic, _, _ := strings.Cut(request, "\n")
+	for _, candidate := range []string{override, title, topic, "生成文档"} {
+		if name := cleanExportName(candidate); name != "" {
+			return name + "." + exportTypes[t.exportPlan.Format].extension, nil
+		}
+	}
+	return "", exportInvalidContent
+}
+
+func exportNameFromRequest(request string) string {
+	if match := requestedFilename.FindStringSubmatch(request); len(match) > 0 {
+		return match[1] + match[2]
+	}
+	return ""
+}
+
+func stageExport(ctx context.Context, db *pgxpool.Pool, storage *objectStorage, file storedFile, data []byte) error {
+	if storage == nil {
+		return storageUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+	if _, err := db.Exec(ctx, `INSERT INTO stored_objects (id,object_key,filename,content_type,size_bytes,cleanup_after)
+		VALUES ($1,$2,$3,$4,$5,clock_timestamp()+interval '5 minutes')`, file.ID, file.key, file.Name, file.ContentType, file.Size); err != nil {
+		return err
+	}
+	_, err := transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (bool, error) {
+		var id string
+		if err := tx.QueryRow(ctx, "SELECT id FROM stored_objects WHERE id=$1 FOR UPDATE", file.ID).Scan(&id); err != nil {
+			return false, err
+		}
+		info, err := storage.PutObject(ctx, storage.bucket, file.key, bytes.NewReader(data), file.Size, "", "", minio.PutObjectOptions{ContentType: file.ContentType, DisableMultipart: true})
+		if err != nil || info.Size != file.Size {
+			return false, storageUnavailable
+		}
+		return true, nil
+	})
+	return err
+}
+
+func recheckExport(ctx context.Context, tx pgx.Tx, t *turn) error {
+	var revision int64
+	var live bool
+	err := tx.QueryRow(ctx, `SELECT c.context_revision,t.lease_expires_at>clock_timestamp() FROM conversation_turns t
+		JOIN conversations c ON c.id=t.conversation_id WHERE t.id=$1 AND c.id=$2 AND c.account_id=$3`, t.TurnID, t.conversationID, t.accountID).Scan(&revision, &live)
+	if err != nil {
+		return err
+	}
+	if !live {
+		return generationInterrupted
+	}
+	if revision != t.stagedExport.Revision {
+		return skillEvidenceChanged
+	}
+	body, _, err := exportBody(ctx, tx, t)
+	if err != nil {
+		return err
+	}
+	if sha256.Sum256([]byte(body)) != t.stagedExport.ContentHash {
+		return skillEvidenceChanged
+	}
+	var reserved bool
+	err = tx.QueryRow(ctx, "SELECT cleanup_after>clock_timestamp() FROM stored_objects WHERE id=$1 AND cleanup_after IS NOT NULL FOR UPDATE",
+		t.stagedExport.File.ID).Scan(&reserved)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !reserved {
+		return exportFailed
+	}
+	return err
+}
+
+func finishExport(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError, payload object) error {
+	if t.exportPlan == nil {
+		return nil
+	}
+	if failure != nil {
+		t.exportResult = &exportResult{t.exportPlan.Format, "failed", failure}
+	} else if t.stagedExport != nil {
+		file := t.stagedExport.File
+		tag, err := tx.Exec(ctx, "UPDATE stored_objects SET cleanup_after=NULL WHERE id=$1 AND cleanup_after IS NOT NULL", file.ID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("staged export %s expired before publication", file.ID)
+		}
+		tag, err = tx.Exec(ctx, `INSERT INTO conversation_files(object_id,conversation_id,message_id,generated)
+			SELECT $1,m.conversation_id,m.id,true FROM conversation_messages m WHERE m.id=$2 AND m.conversation_id=$3 AND m.turn_id=$4 AND m.role='assistant'`,
+			file.ID, t.AssistantID, t.conversationID, t.TurnID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return errors.New("generated file has no matching assistant message")
+		}
+		if t.exportPlan.SourceMessageID != "" || t.exportPlan.Format == "xlsx" && !t.exportFromAnswer {
+			content := "文件已生成。"
+			if _, err := tx.Exec(ctx, "UPDATE conversation_messages SET content=$2 WHERE id=$1", t.AssistantID, content); err != nil {
+				return err
+			}
+			payload["content"] = content
+		}
+		t.exportResult = &exportResult{Format: t.exportPlan.Format, Status: "completed"}
+		payload["artifacts"] = []object{{"id": file.ID, "name": file.Name, "format": t.exportPlan.Format, "contentType": file.ContentType, "size": file.Size}}
+	}
+	if t.exportResult == nil {
+		return nil
+	}
+	payload["export"] = t.exportResult
+	_, err := tx.Exec(ctx, "UPDATE conversation_turns SET export_result=$2 WHERE id=$1", t.TurnID, t.exportResult)
+	return err
+}
+
+type intentExport struct {
+	Format string            `json:"format"`
+	Target string            `json:"target"`
+	Table  *exportTableRange `json:"table,omitempty"`
+}
+
+func (export intentExport) valid(question intentQuestion) bool {
+	if export.Format != "unspecified" && !slices.Contains(question.ExportFormats, export.Format) {
+		return false
+	}
+	if export.Table != nil && (export.Format != "xlsx" || export.Target != "current" || !export.Table.valid() || export.Table.Attachment > len(question.Attachments)) {
+		return false
+	}
+	return export.Target == "current" || export.Target == "latest" && export.Format != "xlsx"
+}
+
+func availableExportFormats() []string {
+	var formats []string
+	for _, format := range []string{"markdown", "docx", "pdf", "xlsx"} {
+		if exportAvailable(format) {
+			formats = append(formats, format)
+		}
+	}
+	return formats
+}
+
+func latestExportSource(ctx context.Context, db database, conversationID string, before int64) (string, error) {
+	var id string
+	err := db.QueryRow(ctx, `SELECT a.id FROM conversation_messages a JOIN conversation_turns t ON t.assistant_message_id=a.id
+		WHERE a.conversation_id=$1 AND a.position<$2 AND t.status='completed' AND a.content<>''
+          AND COALESCE(t.export_plan->>'sourceMessageId','')='' AND COALESCE(t.skill->>'status','')<>'needs_input'
+          AND (COALESCE(t.export_plan->>'format','')<>'xlsx' OR a.content<>'文件已生成。')
+		ORDER BY a.position DESC LIMIT 1`, conversationID, before).Scan(&id)
+	return id, err
+}
+
+func (h *turnHarness) pinExport(ctx context.Context, proposal *intentExport, before int64, files []turnAttachment) error {
+	if proposal == nil {
+		return nil
+	}
+	existing := h.turn.exportPlan
+	if existing != nil && (existing.Format != "xlsx" || existing.SourceMessageID != "" || existing.Table != nil || proposal.Format != "xlsx" || proposal.Table == nil) {
+		return nil
+	}
+	if proposal.Format == "unspecified" {
+		return exportFormatRequired
+	}
+	plan := &documentExport{Format: proposal.Format, Table: proposal.Table}
+	if plan.Table != nil {
+		file, err := exportTableAttachment(files, plan)
+		if err != nil {
+			return err
+		}
+		plan.TableFileID = file.id
+	}
+	if proposal.Target == "latest" {
+		var err error
+		plan.SourceMessageID, err = latestExportSource(ctx, h.db, h.turn.conversationID, before)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return exportSourceUnavailable
+		}
+		if err != nil {
+			return err
+		}
+	}
+	tag, err := h.db.Exec(ctx, `UPDATE conversation_turns SET export_plan=$2 WHERE id=$1 AND status='generating' AND (export_plan IS NULL OR (export_plan->>'format'='xlsx' AND NOT export_plan ? 'table'))`, h.turn.TurnID, plan)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return generationInterrupted
+	}
+	h.turn.exportPlan = plan
+	return nil
+}

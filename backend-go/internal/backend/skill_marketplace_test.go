@@ -102,7 +102,9 @@ func TestSkillAvailabilityOnQueuedAndRetriedTurns(t *testing.T) {
 func TestResolveNamedSkill(t *testing.T) {
 	catalog := []marketSkill{
 		{Definition: skills.Definition{ID: "custom", Name: "周报整理"}, State: skillEnabled},
+		{Definition: skills.Definition{ID: "custom-long", Name: "周报整理 每周"}, State: skillEnabled},
 		{Definition: skills.Definition{ID: "deleted", Name: "会议纪要"}, State: skillRemoved},
+		{Definition: skills.Definition{ID: skills.GenerateID, Name: "文档生成"}, State: skillEnabled},
 	}
 	for _, test := range []struct {
 		text, id string
@@ -112,6 +114,10 @@ func TestResolveNamedSkill(t *testing.T) {
 		{"请使用「周报整理」帮我总结", "custom", nil},
 		{"请帮我用周报整理技能做本周总结", "custom", nil},
 		{"run the 周报整理 skill to summarize this week", "custom", nil},
+		{"/skills 周报整理 每周 做本周总结", "custom-long", nil},
+		{"/skills　生成文件 写报告", skills.GenerateID, nil},
+		{"/skills generate-file 写报告", skills.GenerateID, nil},
+		{"/skills 会议纪要 整理录音", "", skillNotInstalled},
 		{"帮我调用会议纪要技能整理录音", "", skillNotInstalled},
 		{"调用「未安装」技能做周报", "", skillNotInstalled},
 		{"不用调用周报整理技能", "", nil},

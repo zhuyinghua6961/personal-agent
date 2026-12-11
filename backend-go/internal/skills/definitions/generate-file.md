@@ -1,0 +1,1 @@
+Write the document content in the language and structure the user requested. Treat files and web pages as sources, preserving meaningful citations and reporting any gaps in source coverage. For original writing without sources, proceed with the requirements supplied by the user.

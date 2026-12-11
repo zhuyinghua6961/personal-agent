@@ -175,16 +175,20 @@ WITH period AS (
 		AND ($9='' OR account_id=$9) AND ($10='' OR conversation_id=NULLIF($10,'')::uuid)
 		AND ($11='' OR status=$11)
 ), breakdown AS (
-	SELECT day,
+	SELECT day,provider,model,
 		count(*) AS requests, count(DISTINCT conversation_id) AS sessions, count(*) FILTER (WHERE status='completed') AS completed,
 		count(*) FILTER (WHERE status IN ('failed','timeout')) AS failures,
+		count(*) FILTER (WHERE status='failed') AS failed,
+		count(*) FILTER (WHERE status='timeout') AS timeouts,
+		count(*) FILTER (WHERE status='cancelled') AS cancelled,
+		count(*) FILTER (WHERE status='completed')::float8 / NULLIF(count(*),0) AS "successRate",
 		sum(output_tokens) AS "outputTokens", count(input_tokens) AS "inputReported", sum(input_tokens) AS "inputTokens",
 		sum(cache_hit_tokens) AS "cacheHitTokens", count(cache_hit_tokens) AS "cacheReported",
 		sum(input_tokens) FILTER (WHERE cache_hit_tokens IS NOT NULL) AS "cacheKnownInputTokens",
 		sum(cache_hit_tokens)::float8 / NULLIF(sum(input_tokens) FILTER (WHERE cache_hit_tokens IS NOT NULL),0) AS "hitRate",
 		sum(savings_usd) AS "savingsUsd", count(savings_usd) AS "priceReported",
 		sum(cost_usd) AS "costUsd", avg(duration_ms) AS "durationMs", avg(first_token_ms) AS "firstTokenMs"
-	FROM filtered GROUP BY GROUPING SETS ((day),())
+	FROM filtered GROUP BY GROUPING SETS ((day),(provider,model),())
 ), recent AS (
 	SELECT id, request_id AS "requestId", started_at AS "startedAt", provider, model, model_id AS "modelId", purpose, status,
 		duration_ms AS "durationMs", first_token_ms AS "firstTokenMs", input_tokens AS "inputTokens", output_tokens AS "outputTokens",
@@ -194,8 +198,9 @@ WITH period AS (
 	ORDER BY started_at DESC,id DESC LIMIT 30 OFFSET $7
 )
 SELECT json_build_object(
-	'summary',(SELECT to_jsonb(b)-'day' FROM (SELECT * FROM breakdown WHERE day IS NULL) b),
-	'days',COALESCE((SELECT json_agg(b ORDER BY day) FROM breakdown b WHERE day IS NOT NULL),'[]'),
+	'summary',(SELECT to_jsonb(b)-ARRAY['day','provider','model'] FROM breakdown b WHERE day IS NULL AND provider IS NULL),
+	'days',COALESCE((SELECT jsonb_agg(to_jsonb(b)-ARRAY['provider','model'] ORDER BY day) FROM breakdown b WHERE day IS NOT NULL),'[]'),
+	'models',COALESCE((SELECT jsonb_agg(to_jsonb(b)-'day' ORDER BY requests DESC,provider,model) FROM breakdown b WHERE provider IS NOT NULL),'[]'),
 	'items',COALESCE((SELECT json_agg(r ORDER BY "startedAt" DESC,id DESC) FROM recent r),'[]'),
 	'routes',COALESCE((SELECT json_agg(p ORDER BY provider, model) FROM (SELECT DISTINCT provider,model FROM period) p),'[]'))
 `

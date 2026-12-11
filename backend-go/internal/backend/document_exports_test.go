@@ -1,0 +1,144 @@
+package backend
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+
+	"github.com/xuri/excelize/v2"
+)
+
+func TestExportAnswerExplainsFileDelivery(t *testing.T) {
+	input := chatInput{SkillInstructions: "Preserve source citations."}
+	configureExportAnswer(&turn{exportPlan: &documentExport{Format: "pdf"}}, &input)
+	for _, want := range []string{
+		"Preserve source citations.",
+		"PDF",
+		"The application will render your response and attach the downloadable file",
+		"Start directly with the document content",
+	} {
+		if !strings.Contains(input.SkillInstructions, want) {
+			t.Errorf("missing %q in the instructions sent to the model", want)
+		}
+	}
+}
+
+func TestExportNamesUseDocumentTitleAndCleanExtensions(t *testing.T) {
+	request := "整理成 PDF，文件名用「产品 / 月报.docx」"
+	if got := cleanExportName(exportNameFromRequest(request)); got != "产品 月报" {
+		t.Fatalf("unexpected filename %q", got)
+	}
+	if got := exportNameFromRequest("请保存为 PDF"); got != "" {
+		t.Fatalf("format mistaken for filename: %q", got)
+	}
+	if got := exportHeading("## 开场\n\n# **修钟的人**\n\n## 第一章"); got != "修钟的人" {
+		t.Fatalf("unexpected title %q", got)
+	}
+}
+
+func TestExportSkillAnswerWorkbookKeepsTableAndSources(t *testing.T) {
+	const body = "# 调研简报\n\n| 产品 | 来源 |\n| --- | --- |\n| 0007 | [说明](https://example.org/source) |\n\n结论段。"
+	data, err := renderAnswerWorkbook(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	book, err := excelize.OpenReader(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer book.Close()
+	for _, cell := range []struct{ sheet, address, want string }{
+		{"表格 1", "A2", "0007"}, {"表格 1", "B2", "说明 (https://example.org/source)"}, {"报告原文", "A7", "结论段。"},
+	} {
+		value, err := book.GetCellValue(cell.sheet, cell.address)
+		if err != nil || value != cell.want {
+			t.Errorf("%s %s: got %q, %v, want %q", cell.sheet, cell.address, value, err, cell.want)
+		}
+	}
+}
+
+func TestGeneratedWorkbookRetainsValuesAndTypes(t *testing.T) {
+	book := excelize.NewFile()
+	defer book.Close()
+	const fixture = `{"sheets":[{"name":"销售","headers":["订单号","金额","日期","已完成"],"rows":[[{"text":"0007"},{"number":42},{"date":"2026-12-08"},{"boolean":true}],[{"text":"=1+1"},{"number":42},null,null]]}]}`
+	if err := writeWorkbookSpec(book, fixture); err != nil {
+		t.Fatal(err)
+	}
+	buffer, err := book.WriteToBuffer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := excelize.OpenReader(bytes.NewReader(buffer.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	for cell, want := range map[string]string{"A2": "0007", "A3": "=1+1", "B2": "42", "B3": "42", "C2": "2026-12-08", "D2": "TRUE", "C3": ""} {
+		value, err := reopened.GetCellValue("销售", cell)
+		if err != nil || value != want {
+			t.Fatalf("%s: got %q, %v, want %q", cell, value, err, want)
+		}
+	}
+	if formula, err := reopened.GetCellFormula("销售", "A3"); err != nil || formula != "" {
+		t.Fatalf("formula-like text changed type: %q %v", formula, err)
+	}
+	archive, err := zip.NewReader(bytes.NewReader(buffer.Bytes()), int64(buffer.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sheet, err := archive.Open("xl/worksheets/sheet1.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sheet.Close()
+	xml, err := io.ReadAll(sheet)
+	if err != nil || !bytes.Contains(xml, []byte(`<c r="B2"><v>42</v></c>`)) {
+		t.Fatalf("expected B2 to use the default numeric OOXML type: %s %v", xml, err)
+	}
+}
+
+func TestExportCSVPreservesSelectedRows(t *testing.T) {
+	var source strings.Builder
+	source.WriteString("order,amount,note\n")
+	for i := 1; i <= 34; i++ {
+		fmt.Fprintf(&source, "%04d,42,\n", i)
+	}
+	book := excelize.NewFile()
+	defer book.Close()
+	rangeSelection := exportTableRange{FirstRow: 2, LastRow: 35, FirstColumn: 1, LastColumn: 3}
+	if err := copyExportCSV(context.Background(), book, strings.NewReader(source.String()), rangeSelection); err != nil {
+		t.Fatal(err)
+	}
+	for row := 1; row <= 34; row++ {
+		for col, want := range []string{fmt.Sprintf("%04d", row), "42", ""} {
+			cell, _ := excelize.CoordinatesToCellName(col+1, row)
+			got, err := book.GetCellValue("Sheet1", cell)
+			if err != nil || got != want {
+				t.Fatalf("%s: got %q %v, want %q", cell, got, err, want)
+			}
+		}
+	}
+	rangeSelection.LastRow++
+	if err := copyExportCSV(context.Background(), book, strings.NewReader(source.String()), rangeSelection); err == nil {
+		t.Fatal("accepted an incomplete range")
+	}
+}
+
+func TestReportRejectsUnsupportedContent(t *testing.T) {
+	for _, input := range []string{
+		"<picture><img src=\"file.png\"></picture>", "![image](https://example.com/image.png)", "[example](file:///etc/hosts)",
+	} {
+		if _, err := reportHTML(input); !errors.Is(err, exportInvalidContent) {
+			t.Fatalf("got %v", err)
+		}
+	}
+	output, err := reportHTML("# 中文报告\n\n| 名称 | 数值 |\n|---|---|\n| 样例 | 42 |\n\n[原文](/?conversation=1&attachment=2)")
+	if err != nil || !strings.Contains(string(output), "<table>") || !strings.Contains(string(output), "原文") {
+		t.Fatalf("%s %v", output, err)
+	}
+}

@@ -2,7 +2,8 @@ import type { Skill } from './conversations';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Archive, CalendarClock, Check, CircleAlert, Megaphone, PanelLeft, PanelRight, Plus, RefreshCw, Store, X } from 'lucide-react';
-import { ApiError, requireOk, useConversations, type Api, type Request } from './conversations';
+import { ApiError, requireOk, useConversations, exportLabels, type Api, type ExportFormat, type ExportRequest, type Request } from './conversations';
+import { readSkillCommand } from './skillCommand';
 import { createAnnouncementsClient, type Announcement } from './features/announcements/index.mts';
 import { Login } from './Login';
 import { Brand } from './Brand';
@@ -133,7 +134,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [models, setModels] = useState<Model[]>([]);
   const [defaultModel, setDefaultModel] = useState('');
   const [conversationModels, setConversationModels] = useState<Record<string, string>>({});
-  const { list, scheduledTasksEnabled, detail, detailError, connection, error } = useConversations(api, request, selected);
+  const [exportFormat, setExportFormat] = useState<ExportFormat | ''>('');
+  const { list, scheduledTasksEnabled, exportFormats, detail, detailError, connection, error } = useConversations(api, request, selected);
   const previousModel = [...(detail?.messages ?? [])].reverse().find(({ role, modelId, scheduledRunId }) => !scheduledRunId && role === 'assistant' && !!modelId)?.modelId;
   const modelId = (selected && (conversationModels[selected] || previousModel)) || defaultModel;
   const currentModel = models.find(({ id }) => id === modelId);
@@ -148,7 +150,6 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const widths = useSidebarWidths();
   const [prompt, setPrompt] = useState('');
   const [skills, setSkills] = useState<Skill[]>([]);
-  const [skillId, setSkillId] = useState('');
   const [newDraft, setNewDraft] = useState(0);
   const [sending, setSending] = useState(false);
   const [stoppingTurn, setStoppingTurn] = useState('');
@@ -218,9 +219,9 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       pendingSubmission.current = null;
       if (!id) setNewDraft((draft) => draft + 1);
       setPrompt('');
+      setExportFormat('');
       drafts.clear(true);
     }
-    setSkillId('');
     select(id);
     setJumpTarget(messageId ?? '');
     setHighlighted('');
@@ -292,7 +293,22 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   async function submit(event: FormEvent) {
     event.preventDefault();
     if ((selected && !detail) || !canSend || inFlight.current) return;
-    await enqueue(prompt.trim(), drafts.files.flatMap(({ remote }) => remote ? [remote] : []));
+    const command = readSkillCommand(prompt, skills);
+    if (command && (!command.skill || !command.request)) {
+      setFailure(command.ambiguous ? '找到多个同名技能，请从技能列表选择。'
+        : command.skill ? '请输入要交给该技能的任务。' : '请从技能列表选择当前可用的技能。');
+      return;
+    }
+    const request = command?.request ?? prompt;
+    const formatMentioned = /Markdown|\.md\b|Word|DOCX|PDF|Excel|XLSX/iu.test(request);
+    const fileRequested = /(?:生成|导出|交付|整理成)\s*(?:为|成)?\s*(?:一[份个])?\s*(?:可下载的?)?\s*(?:文件|文档)|可下载的?(?:文档|附件)/u.test(request) &&
+      !/(?:不要|不用|无需|不需要)\s*(?:生成|导出|交付)/u.test(request);
+    if (!exportFormat && !formatMentioned && (command?.skill?.id === 'generate-file' || fileRequested)) {
+      setFailure(exportFormats.length ? '请选择输出文件格式。' : '当前暂无可用的输出文件格式。');
+      return;
+    }
+    await enqueue(prompt.trim(), drafts.files.flatMap(({ remote }) => remote ? [remote] : []), undefined,
+      exportFormat ? { format: exportFormat } : undefined, command?.skill?.id);
   }
 
   async function retryTurn(turnId: string) {
@@ -313,8 +329,13 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     }
   }
 
-  async function enqueue(content: string, attachmentIds: string[], retryOf?: string) {
-    const body = JSON.stringify({ content, modelId, skillId: retryOf ? undefined : skillId || undefined,
+  async function exportReply(sourceMessageId: string, format: ExportFormat) {
+    if (!selected || !currentModel || generating || sending || inFlight.current) return;
+    await enqueue(`将这条回复导出为 ${exportLabels[format]}`, [], undefined, { format, sourceMessageId });
+  }
+
+  async function enqueue(content: string, attachmentIds: string[], retryOf?: string, exportRequest?: ExportRequest, skillId?: string) {
+    const body = JSON.stringify({ content, modelId, skillId, export: exportRequest,
       thinkingMode: mode !== 'default' ? mode : undefined, thinkingEffort: effort || undefined, attachmentIds, retryOf, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
     const prior = pendingSubmission.current;
     const key = prior?.body === body ? prior.key : crypto.randomUUID();
@@ -329,9 +350,9 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       });
       if (!selected && result.id) select(result.id);
       pendingSubmission.current = null;
-      if (!retryOf) {
+      if (!retryOf && !exportRequest?.sourceMessageId) {
+        setExportFormat('');
         setPrompt('');
-        setSkillId('');
         drafts.clear(false);
       }
     } catch (error) {
@@ -424,6 +445,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
         {detail || !selected ? <>
           <ConversationMessages api={api} onSkillSaved={refreshSkills} selected={selected} messages={detail?.messages} highlighted={highlighted}
             canRetry={!!currentModel && !generating && !sending} retryTurn={retryTurn}
+            exportFormats={detail?.scheduledExecution || detail?.conversation.archived ? [] : exportFormats} exportReply={exportReply}
             scrollRegion={messageList} following={following} />
           {scheduleNotice && <p role="status" className="schedule-notice">{scheduleNotice}</p>}
           {creatingTask && detail && !detail.conversation.archived ? <ScheduledTasks key={selected} api={api} conversations={list} models={models}
@@ -434,7 +456,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
                 requestAnimationFrame(() => scheduleTrigger.current?.focus());
               } }} /> : !detail?.scheduledExecution && <Composer key={selected || `new-${newDraft}`} composer={composer} prompt={prompt} onPromptChange={setPrompt}
             api={api} onTranscript={(text) => setPrompt((draft) => draft + (draft && !/\s$/u.test(draft) ? '\n' : '') + text)}
-            sending={sending} canSend={canSend} skills={skills} skillId={skillId} onSkillChange={setSkillId}
+            sending={sending} canSend={canSend} skills={skills}
             onStop={activeTurn && !activeTurn.scheduledRunId ? () => void stopTurn(activeTurn.turnId) : undefined} stopping={!!activeTurn && stoppingTurn === activeTurn.turnId}
             usage={<ContextUsage key={modelId} model={currentModel} messages={detail?.messages} prompt={prompt} hasAttachments={drafts.files.length > 0} />}
             onSubmit={(event) => void submit(event)} drafts={drafts}>
@@ -450,6 +472,11 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
                 {!modelId && !models.length && <option value="">暂无可用模型</option>}
                 {models.map(({ id, name, providerName }) => <option key={id} value={id}>{name} · {providerName}</option>)}
               </select>
+              {!!exportFormats.length && <select aria-label="输出文件格式" value={exportFormat} disabled={sending}
+                onChange={(event) => setExportFormat(event.target.value as ExportFormat | '')}>
+                <option value="">输出格式</option>
+                {exportFormats.map((format) => <option key={format} value={format}>{exportLabels[format]}</option>)}
+              </select>}
               {!!thinking?.modes?.length && <select aria-label="本轮思考" value={mode} disabled={sending} onChange={(event) => {
                 setThinkingMode(event.target.value);
                 setThinkingEffort('');

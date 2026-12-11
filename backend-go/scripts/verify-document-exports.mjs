@@ -1,0 +1,183 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { chromium } from 'playwright';
+import { api, clearLoginLimits, login } from './app-login-fixture.mjs';
+import { localConfig } from './local-config.mjs';
+
+const target = localConfig('auth-test');
+const { user } = target.origins;
+const root = '/v1/conversations';
+const browser = await chromium.launch({ executablePath: process.env.LOCAL_BROWSER_EXECUTABLE || undefined });
+const device = () => browser.newContext({ ignoreHTTPSErrors: true });
+const expected = { markdown: /^# 中文经营简报/u, docx: /^PK\x03\x04/, pdf: /^%PDF-/, xlsx: /^PK\x03\x04/ };
+
+try {
+  clearLoginLimits(target);
+  const context = await device();
+  const outsider = await device();
+  const page = await context.newPage();
+  await login(page, target, 'user');
+  await login(await outsider.newPage(), target, 'operator', { entry: '/accounts', destination: '/accounts' });
+  const { exportFormats } = await (await api(context, user, root)).json();
+  assert.ok(exportFormats.includes('markdown'));
+  const composer = page.getByRole('textbox', { name: '消息' });
+  await composer.fill('export-fixture markdown ' + randomUUID());
+  const first = page.waitForResponse((res) => new URL(res.url()).pathname === root && res.request().method() === 'POST');
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  const { id, assistantMessageId, turnId } = await (await first).json();
+  const base = root + '/' + id;
+  const assistant = (messageId) => page.locator('#message-' + messageId);
+  const getDetail = async () => (await api(context, user, base)).json();
+  async function verifyArtifact(messageId, expectedFormat, expectedName) {
+    const card = assistant(messageId).getByRole('list', { name: '生成的文件' });
+    await card.waitFor({ timeout: 45000 });
+    const link = card.getByRole('link');
+    const href = await link.getAttribute('href');
+    assert.ok(href.startsWith(base + '/files/'));
+    const response = await api(context, user, href);
+    assert.match(response.headers()['content-disposition'], /^attachment/);
+    assert.match((await response.body()).toString(expectedFormat === 'markdown' ? 'utf8' : 'latin1'), expected[expectedFormat]);
+    const message = (await getDetail()).messages.find(({ id }) => id === messageId);
+    assert.equal(message.export.status, 'completed');
+    assert.doesNotMatch(message.content, /我不能直接生成可下载的文件/u);
+    assert.deepEqual(message.artifacts.map(({ format, id }) => [format, id]), [[expectedFormat, href.split('/').at(-1)]]);
+    const { files } = await (await api(context, user, base + '/files')).json();
+    assert.equal(files.find(({ id }) => href.endsWith('/' + id))?.messageId, messageId);
+    if (expectedName) {
+      assert.equal(await link.getAttribute('download'), expectedName);
+      assert.equal(message.artifacts[0].name, expectedName);
+      assert.equal(files.find(({ id }) => href.endsWith('/' + id))?.name, expectedName);
+      assert.ok(response.headers()['content-disposition'].includes(encodeURIComponent(expectedName)));
+    }
+    return href;
+  }
+  const firstHref = await verifyArtifact(assistantMessageId, 'markdown', '中文经营简报.md');
+  await api(outsider, user, firstHref, { status: 404 });
+  const reload = await context.newPage();
+  await reload.goto(user);
+  const title = (await getDetail()).conversation.title;
+  await reload.getByRole('navigation', { name: '云端对话' }).getByRole('button', { name: title, exact: true }).click();
+  await reload.locator('#message-' + assistantMessageId).getByRole('link', { name: /\.md/ }).waitFor();
+  for (const format of exportFormats.filter((format) => format !== 'markdown')) {
+    const response = await api(context, user, base + '/turns', {
+      method: 'POST', status: 202, headers: { 'Idempotency-Key': randomUUID() },
+      data: { modelId: 'mock-a/chat', content: 'export-fixture ' + format + ' ' + randomUUID(), export: { format } },
+    });
+    await verifyArtifact((await response.json()).assistantMessageId, format, '中文经营简报.' + format);
+  }
+  if (exportFormats.includes('xlsx')) {
+    const csv = '订单号,金额\n' + Array.from({ length: 36 }, (_, i) => String(i + 1).padStart(4, '0') + ',42\n').join('');
+    const source = await context.request.post(user + '/v1/attachments/drafts', {
+      headers: { Origin: user, 'Idempotency-Key': randomUUID() },
+      multipart: { file: { name: '订单.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) } },
+    });
+    assert.equal(source.status(), 201, await source.text());
+    const { id: sourceId } = await source.json();
+    const headers = { 'Idempotency-Key': randomUUID() };
+    const data = { modelId: 'mock-a/chat', content: '把订单 CSV 的前 35 行导出为 Excel', attachmentIds: [sourceId],
+      export: { format: 'xlsx', table: { attachment: 1, firstRow: 1, lastRow: 35, firstColumn: 1, lastColumn: 2 } } };
+    const request = await (await api(context, user, base + '/turns', { method: 'POST', status: 202, headers, data })).json();
+    await verifyArtifact(request.assistantMessageId, 'xlsx', '订单.xlsx');
+    const replay = await (await api(context, user, base + '/turns', { method: 'POST', status: 202, headers, data })).json();
+    assert.deepEqual(replay, request);
+    await api(context, user, base + '/turns', { method: 'POST', status: 409, headers,
+      data: { ...data, export: { ...data.export, table: { ...data.export.table, lastRow: 36 } } } });
+  }
+  await api(context, user, base + '/turns', {
+    method: 'POST', status: 422, headers: { 'Idempotency-Key': randomUUID() },
+    data: { modelId: 'mock-a/chat', content: 'cross-conversation or missing source', export: { format: 'markdown', sourceMessageId: randomUUID() } },
+  });
+  const exportPost = page.waitForResponse((res) => new URL(res.url()).pathname === base + '/turns' && res.request().method() === 'POST');
+  await assistant(assistantMessageId).getByRole('combobox', { name: '导出此回复' }).selectOption('markdown');
+  const historical = (await (await exportPost).json()).assistantMessageId;
+  const historicalHref = await verifyArtifact(historical, 'markdown', '中文经营简报.md');
+  const original = await api(context, user, firstHref);
+  const exported = await api(context, user, historicalHref);
+  assert.deepEqual(await original.body(), await exported.body());
+  await api(context, user, firstHref, { method: 'DELETE', status: 204 });
+  await assistant(assistantMessageId).getByRole('list', { name: '生成的文件' }).waitFor({ state: 'hidden' });
+  await api(context, user, firstHref, { status: 404 });
+  assert.ok(turnId);
+  await composer.fill('/skills 文档生成 写一份经营简报');
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  await page.getByRole('alert').getByText('请选择输出文件格式。').waitFor();
+  assert.equal(await composer.inputValue(), '/skills 文档生成 写一份经营简报');
+  await composer.fill('/skills 文档生成 export-fixture markdown 文件名用「经营小结」');
+  const commandPost = page.waitForResponse((res) => new URL(res.url()).pathname === base + '/turns' && res.request().method() === 'POST');
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  const commandResponse = await commandPost;
+  assert.equal(commandResponse.request().postDataJSON().skillId, 'generate-file');
+  const commandResult = await commandResponse.json();
+  await verifyArtifact(commandResult.assistantMessageId, 'markdown', '经营小结.md');
+  assert.equal((await getDetail()).messages.find(({ id }) => id === commandResult.userMessageId)?.content,
+    '/skills 文档生成 export-fixture markdown 文件名用「经营小结」');
+  async function uploadSource() {
+    const uploaded = await context.request.post(user + '/v1/attachments/drafts', {
+      headers: { Origin: user, 'Idempotency-Key': randomUUID() },
+      multipart: { file: { name: '导出来源.txt', mimeType: 'text/plain', buffer: Buffer.from('附件来源一。') } },
+    });
+    assert.equal(uploaded.status(), 201, await uploaded.text());
+    return (await uploaded.json()).id;
+  }
+  const combined = await (await api(context, user, base + '/turns', {
+    method: 'POST', status: 202, headers: { 'Idempotency-Key': randomUUID() },
+    data: { modelId: 'mock-a/chat', content: '/skills 文档总结 export-fixture markdown 文件名用「经营总结」', attachmentIds: [await uploadSource()] },
+  })).json();
+  await verifyArtifact(combined.assistantMessageId, 'markdown', '经营总结.md');
+  assert.equal((await getDetail()).messages.find(({ id }) => id === combined.assistantMessageId)?.skill?.id, 'document-summary');
+  const missing = await (await api(context, user, base + '/turns', {
+    method: 'POST', status: 202, headers: { 'Idempotency-Key': randomUUID() },
+    data: { modelId: 'mock-a/chat', content: '/skills 资料对比 export-fixture markdown', attachmentIds: [await uploadSource()] },
+  })).json();
+  await assistant(missing.assistantMessageId).locator('.turn-overview[data-status="completed"]').waitFor();
+  const clarification = (await getDetail()).messages.find(({ id }) => id === missing.assistantMessageId);
+  assert.equal(clarification.skill?.status, 'needs_input');
+  assert.equal(clarification.export?.status, 'needs_input');
+  assert.ok(!clarification.artifacts?.length);
+  const invalid = await (await api(context, user, base + '/turns', {
+    method: 'POST', status: 202, headers: { 'Idempotency-Key': randomUUID() },
+    data: { modelId: 'mock-a/chat', content: '/skills 文档总结 export-fixture markdown export-invalid-content', attachmentIds: [await uploadSource()] },
+  })).json();
+  await assistant(invalid.assistantMessageId).getByText('保留这段已完成的正文').waitFor();
+  const retryButton = assistant(invalid.assistantMessageId).getByRole('button', { name: '重试导出' });
+  const retryPost = page.waitForResponse((res) => new URL(res.url()).pathname === base + '/turns' && res.request().method() === 'POST');
+  await retryButton.click();
+  const retried = (await (await retryPost).json()).assistantMessageId;
+  await assistant(retried).locator('.turn-overview[data-status="failed"]').waitFor();
+  const retriedMessage = (await getDetail()).messages.find(({ id }) => id === retried);
+  assert.equal(retriedMessage.steps?.some(({ kind }) => kind === 'model') ?? false, false);
+  assert.equal(retriedMessage.error?.code, 'EXPORT_INVALID_CONTENT');
+  if (exportFormats.includes('xlsx')) {
+    const draft = await (await api(context, user, base + '/turns', {
+      method: 'POST', status: 202, headers: { 'Idempotency-Key': randomUUID() },
+      data: { modelId: 'mock-a/chat', content: '/skills 创建技能 技能名称：周报整理 ' + randomUUID().slice(0, 8) },
+    })).json();
+    await assistant(draft.assistantMessageId).getByRole('region', { name: '技能草稿' }).waitFor();
+    const { id: personalSkill } = await (await api(context, user, '/v1/skill-drafts/' + draft.turnId + '/save', {
+      method: 'POST', status: 200,
+    })).json();
+    const composed = await (await api(context, user, base + '/turns', {
+      method: 'POST', status: 202, headers: { 'Idempotency-Key': randomUUID() },
+      data: { modelId: 'mock-a/chat', content: '/skills ' + personalSkill + ' 整理这周的数据', export: { format: 'xlsx' } },
+    })).json();
+    await verifyArtifact(composed.assistantMessageId, 'xlsx', '中文经营简报.xlsx');
+    const answer = (await getDetail()).messages.find(({ id }) => id === composed.assistantMessageId);
+    assert.equal(answer.skill?.id, personalSkill);
+    assert.match(answer.content, /^# 中文经营简报/u);
+  }
+  const attachmentId = await uploadSource();
+  const ordinary = await api(context, user, base + '/turns', {
+    method: 'POST', status: 202, headers: { 'Idempotency-Key': randomUUID() },
+    data: { modelId: 'mock-a/chat', content: '读取这份附件并回答。', attachmentIds: [attachmentId] },
+  });
+  const ordinaryMessage = (await ordinary.json()).assistantMessageId;
+  await assistant(ordinaryMessage).locator('.turn-overview[data-status="completed"]').waitFor();
+  await api(context, user, base + '/files/' + attachmentId, { method: 'DELETE', status: 204 });
+  await api(context, user, base + '/turns', {
+    method: 'POST', status: 422, headers: { 'Idempotency-Key': randomUUID() },
+    data: { modelId: 'mock-a/chat', content: '导出已失去来源的回复', export: { format: 'markdown', sourceMessageId: ordinaryMessage } },
+  });
+  console.log('Document export creation, formats, message delivery, history, authenticated download, historical export and deletion passed.');
+} finally {
+  await browser.close();
+}
