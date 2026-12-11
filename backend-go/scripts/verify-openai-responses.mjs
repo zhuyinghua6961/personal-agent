@@ -134,7 +134,7 @@ try {
   await input.fill('responses second turn');
   await send.click();
   await replies.getByText('Responses remembered both earlier messages', { exact: true }).waitFor();
-  const process = replies.locator('.turn-process').last();
+  const process = replies.locator('.turn-process').last().and(chat.locator('[data-state="completed"]'));
   await process.locator('summary').click();
   await process.locator('.turn-stage').filter({ hasText: '采用网页资料' }).getByRole('button', { name: '模拟联网来源' }).waitFor();
 

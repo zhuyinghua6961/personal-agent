@@ -137,10 +137,10 @@ try {
     await send(page).click();
     await page.locator('.messages .user').getByText(question, { exact: true }).waitFor();
     await peer.locator('.messages .user').getByText(question, { exact: true }).waitFor();
-    const process = page.locator('.assistant .turn-process').last();
+    const process = page.locator('.assistant .turn-process').last().and(page.locator('[data-state="completed"]'));
     await process.locator('summary').click();
     await process.locator('.turn-stage').filter({ hasText: tool }).getByText('已完成', { exact: true }).waitFor();
-    const peerProcess = peer.locator('.assistant .turn-process').last();
+    const peerProcess = peer.locator('.assistant .turn-process').last().and(peer.locator('[data-state="completed"]'));
     await peerProcess.locator('summary').click();
     const citation = peerProcess.locator('.turn-stage').filter({ hasText: '采用网页资料' }).getByRole('button', { name: source, exact: true });
     await citation.click();
