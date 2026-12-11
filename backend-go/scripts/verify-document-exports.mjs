@@ -98,10 +98,38 @@ try {
   await assistant(assistantMessageId).getByRole('list', { name: '生成的文件' }).waitFor({ state: 'hidden' });
   await api(context, user, firstHref, { status: 404 });
   assert.ok(turnId);
-  await composer.fill('/skills 文档生成 写一份经营简报');
-  await page.getByRole('button', { name: '发送', exact: true }).click();
-  await page.getByRole('alert').getByText('请选择输出文件格式。').waitFor();
-  assert.equal(await composer.inputValue(), '/skills 文档生成 写一份经营简报');
+  assert.equal(await page.getByRole('combobox', { name: '输出文件格式', exact: true }).count(), 0);
+  const waitForTurn = () => page.waitForResponse((res) =>
+    new URL(res.url()).pathname === base + '/turns' && res.request().method() === 'POST');
+  async function send(text) {
+    await composer.fill(text);
+    const post = waitForTurn();
+    await page.getByRole('button', { name: '发送', exact: true }).click();
+    const response = await post;
+    assert.equal(response.status(), 202, await response.text());
+    return response;
+  }
+  const dialog = page.getByRole('dialog', { name: '补充信息' });
+  const formatQuestion = dialog.getByRole('group', { name: '你希望生成哪种文件格式？' });
+  const commandWithoutFormat = await send('/skills 文档生成 写一份经营简报');
+  assert.equal(commandWithoutFormat.request().postDataJSON().skillId, 'generate-file');
+  assert.equal(commandWithoutFormat.request().postDataJSON().export, undefined);
+  const pendingFormat = await commandWithoutFormat.json();
+  await formatQuestion.getByRole('radio', { name: 'Markdown', exact: true }).check();
+  assert.deepEqual((await getDetail()).messages.find(({ id }) => id === pendingFormat.assistantMessageId)
+    .clarification.questions[0].options.map(({ id }) => id), exportFormats);
+  const answerPost = waitForTurn();
+  await dialog.getByRole('button', { name: '提交回答' }).click();
+  const answerResponse = await answerPost;
+  assert.equal(answerResponse.request().postDataJSON().clarificationReply.turnId, pendingFormat.turnId);
+  await verifyArtifact((await answerResponse.json()).assistantMessageId, 'markdown', '中文经营简报.md');
+
+  const requestWithoutFormat = await (await send('请生成一份可下载的经营简报')).json();
+  await formatQuestion.waitFor();
+  await dialog.getByRole('button', { name: '在聊天中回答' }).click();
+  const textAnswer = await send('请用 Markdown');
+  assert.equal(textAnswer.request().postDataJSON().clarificationReply.turnId, requestWithoutFormat.turnId);
+  await verifyArtifact((await textAnswer.json()).assistantMessageId, 'markdown', '中文经营简报.md');
   await composer.fill('/skills 文档生成 export-fixture markdown 文件名用「经营小结」');
   const commandPost = page.waitForResponse((res) => new URL(res.url()).pathname === base + '/turns' && res.request().method() === 'POST');
   await page.getByRole('button', { name: '发送', exact: true }).click();

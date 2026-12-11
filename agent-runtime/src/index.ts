@@ -1,5 +1,5 @@
 import { serve } from '@hono/node-server';
-import { createRuntimeApp } from './app.js';
+import { createRuntimeApp, defaultUpstreamTimeoutMs } from './app.js';
 import { loadYamlCatalog } from './config.js';
 import { modelConfigRuntimeOptions } from './features/model-config/index.js';
 import { createOutboundPolicy } from './outbound.js';
@@ -28,7 +28,7 @@ async function main() {
     outbound,
     resolvePrompts: process.env.REDIS_URL ? redisPromptResolver(process.env.REDIS_URL) : undefined,
     yamlCatalog: path ? await loadYamlCatalog(path, outbound) : new Map(),
-    timeoutMs: integer(process.env.RUNTIME_UPSTREAM_TIMEOUT_MS, 120_000, 2_147_483_647),
+    timeoutMs: integer(process.env.RUNTIME_UPSTREAM_TIMEOUT_MS, defaultUpstreamTimeoutMs, 2_147_483_647),
     log: (entry) => console.info(JSON.stringify(entry)),
   });
   serve({

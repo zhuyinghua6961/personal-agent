@@ -47,7 +47,7 @@ func newRuntimeClient() (*runtimeClient, error) {
 	if !bearerToken.MatchString(token) {
 		return nil, fmt.Errorf("RUNTIME_SERVICE_TOKEN must be a non-empty Bearer token")
 	}
-	ms, err := strconv.ParseInt(envDefault("LLM_RUNTIME_TIMEOUT_MS", "130000"), 10, 32)
+	ms, err := strconv.ParseInt(envDefault("LLM_RUNTIME_TIMEOUT_MS", "310000"), 10, 32)
 	if err != nil || ms < 1 {
 		return nil, fmt.Errorf("invalid LLM_RUNTIME_TIMEOUT_MS")
 	}
