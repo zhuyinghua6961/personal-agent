@@ -231,7 +231,9 @@ func configureExportAnswer(t *turn, input *chatInput) {
 	if t.exportPlan == nil || input.createSkill {
 		return
 	}
-	input.SkillInstructions += "\nThe user requested a downloadable file. Do not claim a file is already generated or include a download link. Write the final document itself."
+	input.SkillInstructions += "\nThe user requested a downloadable file. The application will render your response and attach the downloadable file in " +
+		strings.ToUpper(t.exportPlan.Format) + " format after you finish. Your response is the file content. Start directly with the document content. " +
+		"Omit comments about whether you can create files, manual export instructions, download links, and claims that the file is already available."
 	if t.exportPlan.Format == "xlsx" {
 		input.exportWorkbook = true
 		input.SkillInstructions += ` Emit only JSON: {"sheets":[{"name":"Sheet1","headers":["Name"],"rows":[[{"text":"Example"}]]}]}. Each cell is null or an object with exactly one key: text (string), number (JSON number), boolean (boolean), or date (YYYY-MM-DD). No formulas. No Markdown fences.`

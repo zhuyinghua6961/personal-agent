@@ -245,7 +245,9 @@ app.post('/:provider/v1/chat/completions', async (c) => {
       parts.splice(0, parts.length, JSON.stringify({ sheets: [{ name: '销售', headers: ['商品', '销量', '编号'],
         rows: [[{ text: '茶叶' }, { number: 42 }, { text: '=1+1' }]] }] }));
     } else {
-      parts.splice(0, parts.length, '# 中文经营简报\n\n| 商品 | 销量 |\n| --- | ---: |\n| 茶叶 | 42 |');
+      const preface = system.includes('The application will render your response and attach the downloadable file') &&
+        system.includes('Start directly with the document content') ? '' : '我不能直接生成可下载的文件。\n\n';
+      parts.splice(0, parts.length, preface + '# 中文经营简报\n\n| 商品 | 销量 |\n| --- | ---: |\n| 茶叶 | 42 |');
     }
   }
   if (request.stream && latest.startsWith('workspace-title ')) {
