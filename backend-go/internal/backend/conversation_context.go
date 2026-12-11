@@ -393,6 +393,9 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	if err := execution.runHarness(ctx, storage, budget, &input, question, position, summaryBackground(summary)); err != nil {
 		return input, err
 	}
+	if t.clarification != nil {
+		return input, nil
+	}
 	configureExportAnswer(t, &input)
 	if input.SkillInstructions != "" {
 		budget.SystemPrompt += "\n\n" + input.SkillInstructions

@@ -43,7 +43,18 @@ export type ExportRequest = { format: ExportFormat; sourceMessageId?: string };
 type ExportResult = { format: ExportFormat; status: 'completed' | 'failed' | 'needs_input'; error?: TurnError };
 type Artifact = { id: string; name: string; format: ExportFormat; contentType: string; size: number };
 type Attachment = { id: string; name: string; previewable?: boolean };
-export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; artifacts?: Artifact[]; export?: ExportResult; steps?: readonly TurnStep[]; contextBudget?: ContextBudget; queuedAt?: string; skill?: SkillRun; scheduledRunId?: string; sourceConversationId?: string };
+export type ClarificationQuestion = {
+  id: string;
+  prompt: string;
+  required: boolean;
+  options?: { id: string; label: string }[];
+  recommended?: string;
+  recommendationReason?: string;
+};
+export type Clarification = { rootTurnId: string; round: number; questions: ClarificationQuestion[]; deferred?: boolean };
+export type ClarificationAnswer = { questionId: string; optionId?: string; text?: string; skipped?: boolean };
+export type ClarificationReply = { turnId: string; answers?: ClarificationAnswer[] };
+export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; artifacts?: Artifact[]; export?: ExportResult; steps?: readonly TurnStep[]; contextBudget?: ContextBudget; queuedAt?: string; skill?: SkillRun; scheduledRunId?: string; sourceConversationId?: string; clarification?: Clarification; clarificationReplyTo?: string };
 type Detail = { conversation: Summary; messages: Message[]; lastEventId: string; scheduledExecution?: boolean };
 type List = { conversations: Summary[]; lastEventId: string; scheduledTasksEnabled?: boolean; exportFormats?: ExportFormat[] };
 type TurnEvent = { conversationId: string; turnId: string; assistantMessageId: string };
@@ -52,7 +63,7 @@ type Event =
   | { type: 'conversation.task_result_added'; data: { conversationId: string; updatedAt: string; assistantMessageId?: string } }
   | { type: 'conversation.result_read'; data: { conversationId: string; messageId: string } }
   | { type: 'conversation.updated'; data: { conversation: Summary } }
-  | { type: 'turn.queued'; data: TurnEvent & { userMessageId: string; content: string; modelId: string; updatedAt: string; attachments?: Attachment[]; scheduledRunId?: string } }
+  | { type: 'turn.queued'; data: TurnEvent & { userMessageId: string; content: string; modelId: string; updatedAt: string; attachments?: Attachment[]; scheduledRunId?: string; clarificationReplyTo?: string } }
   | { type: 'message.attachment_removed'; data: { conversationId: string; attachmentId: string } }
   | { type: 'turn.started'; data: TurnEvent }
   | { type: 'turn.skill'; data: TurnEvent & { skill: SkillRun } }
@@ -60,7 +71,7 @@ type Event =
   | { type: 'turn.step'; data: TurnEvent & { step: TurnStep } }
   | { type: 'message.delta'; data: TurnEvent & { text: string } }
   | { type: 'message.web'; data: TurnEvent & { web: WebActivity } }
-  | { type: 'turn.completed'; data: TurnEvent & { updatedAt: string; content?: string; skill?: SkillRun; artifacts?: Artifact[]; export?: ExportResult; steps?: TurnStep[] } }
+  | { type: 'turn.completed'; data: TurnEvent & { clarification?: Clarification; updatedAt: string; content?: string; skill?: SkillRun; artifacts?: Artifact[]; export?: ExportResult; steps?: TurnStep[] } }
   | { type: 'turn.failed'; data: TurnEvent & { updatedAt: string; content?: string; skill?: SkillRun; export?: ExportResult; steps?: TurnStep[]; error?: TurnError; resultUnread?: boolean } };
 
 function sortHistory(list: Summary[]) {
@@ -114,7 +125,7 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
   if (event.type === 'turn.queued') {
     const { userMessageId, assistantMessageId, turnId, content, modelId, scheduledRunId } = event.data;
     return { ...detail, lastEventId: id, conversation: { ...detail.conversation, updatedAt: event.data.updatedAt }, messages: [...detail.messages,
-      { id: userMessageId, turnId, role: 'user', content, attachments: event.data.attachments },
+      { id: userMessageId, turnId, role: 'user', content, attachments: event.data.attachments, clarificationReplyTo: event.data.clarificationReplyTo },
       { id: assistantMessageId, turnId, role: 'assistant', content: '', modelId, status: 'queued', queuedAt: event.data.updatedAt, scheduledRunId }] };
   }
   const conversation = 'updatedAt' in data ? { ...detail.conversation, updatedAt: data.updatedAt } : detail.conversation;
@@ -132,6 +143,7 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
     if (event.type === 'message.web') return { ...message, web: event.data.web };
     const status = { 'turn.started': 'generating', 'turn.completed': 'completed', 'turn.failed': 'failed' } as const;
     return { ...message, status: status[event.type], content: 'content' in event.data ? event.data.content ?? message.content : message.content,
+      clarification: 'clarification' in event.data ? event.data.clarification : message.clarification,
       artifacts: 'artifacts' in event.data ? event.data.artifacts : message.artifacts,
       export: 'export' in event.data ? event.data.export : message.export,
       skill: 'skill' in event.data ? event.data.skill ?? message.skill : message.skill, steps: 'steps' in event.data ? event.data.steps : message.steps, error: event.type === 'turn.failed' ? event.data.error : undefined };

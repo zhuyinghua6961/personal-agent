@@ -102,7 +102,7 @@ export function TurnProcess({ message, openSource }: { message: Message; openSou
     return () => clearInterval(timer);
   }, [active]);
   const running = [...steps].reverse().find((step) => step.status === 'running');
-  const completedState = skill?.status === 'needs_input' ? '待补充资料' : skill?.status === 'partial' ? '部分完成' : '已完成';
+  const completedState = message.clarification ? '待补充信息' : skill?.status === 'needs_input' ? '待补充资料' : skill?.status === 'partial' ? '部分完成' : '已完成';
   const state = status === 'queued' ? '排队中…' : status === 'completed' ? completedState
     : error?.code === 'TURN_CANCELLED' ? '已取消' : status === 'failed' ? '生成失败'
     : message.content ? '正在回答' : running ? stepStyle(running)[1] : '准备回答…';

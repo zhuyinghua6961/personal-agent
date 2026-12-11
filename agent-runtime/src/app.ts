@@ -260,6 +260,19 @@ export function createRuntimeApp(options: RuntimeOptions) {
       snapshotDate: z.iso.datetime().optional(),
       lastUsedDate: z.iso.datetime().optional(),
     })).max(12),
+    clarification: z.strictObject({
+      resolved: z.array(z.object({
+        questionId: z.string().max(40), prompt: z.string().max(240),
+        selection: z.string().max(160).optional(), text: z.string().max(600).optional(),
+        skipped: z.boolean().optional(), required: z.boolean().optional(),
+      })).optional(),
+      notes: z.array(z.string().max(600)).optional(),
+      pending: z.array(z.strictObject({
+        id: z.string().max(40), prompt: z.string().max(240), required: z.boolean(),
+        options: z.array(z.strictObject({ id: z.string().max(40), label: z.string().max(160) })).max(5).optional(),
+        recommended: z.string().max(40).optional(), recommendationReason: z.string().max(160).optional(),
+      })).max(4).optional(),
+    }).optional(),
     date: z.iso.date(),
     referenceTime: z.string().max(40).optional(),
     scheduleDraft: z.literal(true).optional(),
