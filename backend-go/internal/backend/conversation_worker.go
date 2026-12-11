@@ -45,9 +45,9 @@ func selectTurn(ctx context.Context, tx pgx.Tx, filter string, args ...any) (*tu
 	var t turn
 	var promptVersion *string
 	err := tx.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.conversation_id,c.account_id,
-		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.queued_at,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences,cardinality(t.attachment_ids)>0,t.time_zone,t.dispatch_kind,COALESCE(NULLIF(t.requested_skill_id,''),t.named_skill_id,''),t.requested_export,t.export_plan FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
+		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.queued_at,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences,(cardinality(t.attachment_ids)>0 OR t.clarification_reply IS NOT NULL),t.time_zone,t.dispatch_kind,COALESCE(NULLIF(t.requested_skill_id,''),t.named_skill_id,''),t.requested_export,t.export_plan,t.clarification_reply FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
 		`+filter, args...).
-		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.queuedAt, &t.thinkingMode, &t.thinkingEffort, &t.retryOf, &t.preferences, &t.hasAttachments, &t.timeZone, &t.dispatchKind, &t.requestedSkill, &t.requestedExport, &t.exportPlan)
+		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.queuedAt, &t.thinkingMode, &t.thinkingEffort, &t.retryOf, &t.preferences, &t.hasAttachments, &t.timeZone, &t.dispatchKind, &t.requestedSkill, &t.requestedExport, &t.exportPlan, &t.clarificationReply)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -191,6 +191,19 @@ func finishLocked(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) er
 		return err
 	}
 	payload["steps"] = steps
+	if failure == nil && t.clarification != nil {
+		content := "请补充以下信息。"
+		if t.clarification.Deferred {
+			content = "这部分任务还需要你跳过的信息。准备好后可以继续补充。"
+		}
+		if _, err := tx.Exec(ctx, "UPDATE conversation_turns SET clarification=$2 WHERE id=$1", t.TurnID, t.clarification); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "UPDATE conversation_messages SET content=$2 WHERE id=$1", t.AssistantID, content); err != nil {
+			return err
+		}
+		payload["clarification"], payload["content"] = t.clarification.public(), content
+	}
 	if err := finishExport(ctx, tx, t, failure, payload); err != nil {
 		return err
 	}
@@ -358,7 +371,7 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 		if errors.Is(err, contextEvidenceChanged) && ctx.Err() == nil {
 			input, err = buildTurnContext(ctx, db, client, t, storage)
 		}
-		if err == nil && t.exportPlan != nil && t.exportPlan.SourceMessageID != "" {
+		if err == nil && (t.clarification != nil || t.exportPlan != nil && t.exportPlan.SourceMessageID != "") {
 			return
 		}
 		if err == nil && ctx.Err() == nil {
@@ -551,7 +564,7 @@ generating:
 	if ok, err := flush(); err != nil || !ok {
 		return err
 	}
-	if failure == nil && t.exportPlan != nil {
+	if failure == nil && t.clarification == nil && t.exportPlan != nil {
 		failure = prepareExport(ctx, db, storage, t)
 		checkInterruption()
 	}

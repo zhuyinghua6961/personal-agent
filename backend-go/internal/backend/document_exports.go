@@ -557,7 +557,7 @@ func availableExportFormats() []string {
 func latestExportSource(ctx context.Context, db database, conversationID string, before int64) (string, error) {
 	var id string
 	err := db.QueryRow(ctx, `SELECT a.id FROM conversation_messages a JOIN conversation_turns t ON t.assistant_message_id=a.id
-		WHERE a.conversation_id=$1 AND a.position<$2 AND t.status='completed' AND a.content<>''
+		WHERE a.conversation_id=$1 AND a.position<$2 AND t.status='completed' AND a.content<>'' AND t.clarification IS NULL
           AND COALESCE(t.export_plan->>'sourceMessageId','')='' AND COALESCE(t.skill->>'status','')<>'needs_input'
           AND (COALESCE(t.export_plan->>'format','')<>'xlsx' OR a.content<>'文件已生成。')
 		ORDER BY a.position DESC LIMIT 1`, conversationID, before).Scan(&id)

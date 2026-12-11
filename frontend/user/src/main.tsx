@@ -2,12 +2,13 @@ import type { Skill } from './conversations';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Archive, CalendarClock, Check, CircleAlert, Megaphone, PanelLeft, PanelRight, Plus, RefreshCw, Store, X } from 'lucide-react';
-import { ApiError, requireOk, useConversations, exportLabels, type Api, type ExportFormat, type ExportRequest, type Request } from './conversations';
+import { ApiError, requireOk, useConversations, exportLabels, type Api, type ExportFormat, type ExportRequest, type Request, type ClarificationReply } from './conversations';
 import { readSkillCommand } from './skillCommand';
 import { createAnnouncementsClient, type Announcement } from './features/announcements/index.mts';
 import { Login } from './Login';
 import { Brand } from './Brand';
 import { ConversationMessages } from './ConversationMessages';
+import { ClarificationPanel } from './ClarificationPanel';
 import { ScheduledTasks } from './ScheduledTasks';
 import { SkillMarket } from './SkillMarket';
 import { Composer } from './Composer';
@@ -150,6 +151,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const drafts = useDraftAttachments(api);
   const widths = useSidebarWidths();
   const [prompt, setPrompt] = useState('');
+  const [replyToClarification, setReplyToClarification] = useState('');
   const [skills, setSkills] = useState<Skill[]>([]);
   const [newDraft, setNewDraft] = useState(0);
   const [sending, setSending] = useState(false);
@@ -221,6 +223,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       if (!id) setNewDraft((draft) => draft + 1);
       setPrompt('');
       setExportFormat('');
+      setReplyToClarification('');
       drafts.clear(true);
     }
     select(id);
@@ -291,9 +294,21 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     return () => { controller.abort(); window.removeEventListener('focus', refresh); };
   }, [refreshSkills]);
 
+  const chatMessages = detail?.messages.filter((message) => !message.scheduledRunId) ?? [];
+  const statuses = new Map(chatMessages.flatMap((message) => message.role === 'assistant' ? [[message.turnId, message.status] as const] : []));
+  const answered = new Set(chatMessages.flatMap((message) => message.clarificationReplyTo && statuses.get(message.turnId) !== 'failed'
+    ? [message.clarificationReplyTo] : []));
+  const activeClarification = detail?.conversation.archived ? undefined : chatMessages.filter((message) =>
+    message.status === 'completed' && message.clarification && !answered.has(message.turnId)).at(-1);
+  const latestAssistant = chatMessages.filter((message) => message.role === 'assistant').at(-1);
   async function submit(event: FormEvent) {
     event.preventDefault();
     if ((selected && !detail) || !canSend || inFlight.current) return;
+    if (activeClarification && activeClarification.turnId === replyToClarification) {
+      await enqueue(prompt.trim(), drafts.files.flatMap(({ remote }) => remote ? [remote] : []),
+        undefined, undefined, undefined, { turnId: replyToClarification });
+      return;
+    }
     const command = readSkillCommand(prompt, skills);
     if (command && (!command.skill || !command.request)) {
       setFailure(command.ambiguous ? '找到多个同名技能，请从技能列表选择。'
@@ -315,7 +330,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   async function retryTurn(turnId: string) {
     if (!selected || !currentModel || generating || sending || inFlight.current) return;
     const query = detail?.messages.find((message) => message.turnId === turnId && message.role === 'user');
-    if (query) await enqueue(query.content, query.attachments?.map(({ id }) => id) ?? [], turnId);
+    if (query && !query.clarificationReplyTo) await enqueue(query.content, query.attachments?.map(({ id }) => id) ?? [], turnId);
   }
 
   async function stopTurn(turnId: string) {
@@ -335,8 +350,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     await enqueue(`将这条回复导出为 ${exportLabels[format]}`, [], undefined, { format, sourceMessageId });
   }
 
-  async function enqueue(content: string, attachmentIds: string[], retryOf?: string, exportRequest?: ExportRequest, skillId?: string) {
-    const body = JSON.stringify({ content, modelId, skillId, export: exportRequest,
+  async function enqueue(content: string, attachmentIds: string[], retryOf?: string, exportRequest?: ExportRequest, skillId?: string, clarificationReply?: ClarificationReply) {
+    const body = JSON.stringify({ content: content || undefined, modelId, skillId, export: exportRequest, clarificationReply,
       thinkingMode: mode !== 'default' ? mode : undefined, thinkingEffort: effort || undefined, attachmentIds, retryOf, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
     const prior = pendingSubmission.current;
     const key = prior?.body === body ? prior.key : crypto.randomUUID();
@@ -351,17 +366,20 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       });
       if (!selected && result.id) select(result.id);
       pendingSubmission.current = null;
-      if (!retryOf && !exportRequest?.sourceMessageId) {
+      if (!retryOf && !exportRequest?.sourceMessageId && !clarificationReply?.answers?.length) {
         setExportFormat('');
         setPrompt('');
         drafts.clear(false);
       }
+      setReplyToClarification('');
+      return;
     } catch (error) {
-      setFailure(error instanceof ApiError ? error.message : '发送未获确认，请重试。');
+      if (!clarificationReply?.answers?.length) setFailure(error instanceof ApiError ? error.message : '发送未获确认，请重试。');
       if (error instanceof ApiError) {
         if (error.code === 'MODEL_NOT_FOUND') await refreshModels().catch(() => undefined);
         if (['SKILL_NOT_INSTALLED', 'SKILL_DISABLED'].includes(error.code)) await refreshSkills().catch(() => undefined);
       }
+      return error instanceof ApiError ? error.message : '发送未获确认，请重试。';
     } finally {
       inFlight.current = false;
       setSending(false);
@@ -450,6 +468,17 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
             canRetry={!!currentModel && !generating && !sending} retryTurn={retryTurn}
             exportFormats={detail?.scheduledExecution || detail?.conversation.archived ? [] : exportFormats} exportReply={exportReply}
             scrollRegion={messageList} following={following} />
+          {activeClarification?.clarification && <ClarificationPanel
+            key={activeClarification.turnId} turnId={activeClarification.turnId} request={activeClarification.clarification}
+            autoOpen={activeClarification === latestAssistant && !creatingTask && !modalDrawer}
+            available={!!currentModel && !generating && !sending}
+            typing={replyToClarification === activeClarification.turnId}
+            onType={() => { setReplyToClarification(activeClarification.turnId); composer.current?.focus(); }}
+            stopTyping={() => setReplyToClarification('')}
+            onAnswer={(answers) => {
+              if (inFlight.current) return Promise.resolve('正在提交，请稍候。');
+              return enqueue('', [], undefined, undefined, undefined, { turnId: activeClarification.turnId, answers });
+            }} />}
           {scheduleNotice && <p role="status" className="schedule-notice">{scheduleNotice}</p>}
           {creatingTask && detail && !detail.conversation.archived ? <ScheduledTasks key={selected} api={api} conversations={list} models={models}
             preferredModel={modelId} openConversation={openConversation} inConversation={{ id: selected, title: detail.conversation.title, description: prompt,

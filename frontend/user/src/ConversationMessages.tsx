@@ -57,7 +57,7 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
             </ul>}
             {role === 'assistant' && status === 'completed' && message.export?.status === 'failed' &&
               <p className="message-status" data-status="failed">{message.export.error?.message}</p>}
-            {role === 'assistant' && status === 'completed' && content && !message.scheduledRunId &&
+            {role === 'assistant' && status === 'completed' && content && !message.clarification && !message.scheduledRunId &&
               (message.export?.status === 'failed' && exportFormats.includes(message.export.format)
                 ? <div className="answer-export"><button type="button" disabled={!canRetry} onClick={() => void exportReply(id, message.export!.format)}>重试导出</button></div>
                 : content !== '文件已生成。' && !message.skill?.draft && message.skill?.status !== 'needs_input' && exportFormats.some((format) => format !== 'xlsx') && <div className="answer-export">
@@ -67,7 +67,7 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
                     </select>
                   </div>)}
             {error && <p className="message-status" data-status="failed">{error.message}</p>}
-            {status === 'failed' && !message.scheduledRunId && <button type="button" disabled={!canRetry}
+            {status === 'failed' && !message.scheduledRunId && !messages.some((item) => item.turnId === message.turnId && item.clarificationReplyTo) && <button type="button" disabled={!canRetry}
               title="使用输入框当前选定的模型和设置" onClick={() => void retryTurn(message.turnId)}>重试本轮</button>}
         </article>; })}
       </div>

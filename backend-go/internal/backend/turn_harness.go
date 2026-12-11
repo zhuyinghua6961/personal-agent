@@ -59,6 +59,18 @@ func clarification(intent turnIntent, links []intentLink, unsupported bool) stri
 func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, budget modelBudget, input *chatInput,
 	question message, position int64, background []message) error {
 	h := turnHarness{turnExecution: e, calls: []harnessCall{}}
+	e.turn.clarification = nil
+	var prior turnClarification
+	var answers *clarificationContext
+	if e.turn.clarificationReply != nil {
+		request, response, original, err := e.resumeClarification(ctx, question.Content)
+		if err != nil {
+			return err
+		}
+		prior, answers = request, &response
+		question.Content = original
+		input.Messages[len(input.Messages)-1] = question
+	}
 	definition, _, activation, err := h.selectedSkill(ctx, nil)
 	if err != nil {
 		return err
@@ -80,7 +92,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 			return nil
 		}
 	}
-	files, err := turnAttachments(ctx, e.db, e.turn)
+	files, err := conversationAttachments(ctx, e.db, e.turn.conversationID, e.turn.TurnID, prior.AttachmentIDs)
 	if err != nil {
 		return err
 	}
@@ -90,9 +102,34 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 			return err
 		}
 	}
-	intent, links, unsupported, err := e.classifyTurn(ctx, question.Content, files, position)
+	intent, links, unsupported, err := e.classifyTurn(ctx, question.Content, files, position, answers)
 	if err != nil {
 		return err
+	}
+	if e.turn.dispatchKind == "interactive" && !input.createSkill && (intent.Questions != nil || answers != nil) {
+		reason := clarification(intent, links, unsupported)
+		if answers != nil && oneOf(intent.Web, "", "unknown") {
+			intent.Questions = answers.Pending
+		}
+		next := nextClarification(e.turn.TurnID, prior, answers, intent, reason, files)
+		if next != nil {
+			e.turn.clarification = next
+			stage := executionStep{key: "harness", kind: "harness"}
+			summary, _ := marshalJSON(object{"terminal": "clarify", "reason": reason, "questionCount": len(next.Questions)})
+			if err := recordStep(ctx, e.db, e.turn, stage, "running", "", ""); err != nil {
+				return err
+			}
+			return h.finish(ctx, stage, string(summary), false)
+		}
+	}
+	if answers != nil {
+		data, err := marshalJSON(answers)
+		if err != nil {
+			return err
+		}
+		input.Messages = append(input.Messages[:len(input.Messages)-1],
+			message{"user", "Use the following user-provided clarifications for the final request. A skipped optional item can use a reasonable stated assumption. If essential information is unavailable, explain the limitation and answer the parts that are possible. Clarifications: " + string(data)},
+			question)
 	}
 	if intent.Export != nil && definition.ID != "" && definition.ID != skills.GenerateID {
 		intent.Export.Target, intent.Export.Table = "current", nil
@@ -123,7 +160,11 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 		if e.turn.exportPlan != nil && definition.ID == "" && intent.Skill == nil {
 			intent.Skill = &skillSelection{ID: skills.GenerateID}
 		}
-		if handled, err := h.trySkill(ctx, storage, budget, input, question, files, links, intent, background); handled || err != nil {
+		skillQuestion := question
+		if !clarificationAllowsWeb(answers) {
+			skillQuestion.Content += "\n不要联网。"
+		}
+		if handled, err := h.trySkill(ctx, storage, budget, input, skillQuestion, files, links, intent, background); handled || err != nil {
 			return err
 		}
 	}
