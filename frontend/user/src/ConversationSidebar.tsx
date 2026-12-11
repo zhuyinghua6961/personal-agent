@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Download, FileImage, FileText, Files, List, LocateFixed, PanelRightClose, RefreshCw, Trash2 } from 'lucide-react';
+import { FileTypeIcon, filePresentation } from './FileTypeIcon';
 import { keepDrawerFocus } from './drawerFocus';
 import type { Api, Message } from './conversations';
 import { DocumentPreview, type AttachmentDocument, type DocumentLocation } from './DocumentPreview';
@@ -95,8 +96,9 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
 
   function list(items: ConversationFile[]) {
     return <ul className="attachment-list">
-      {items.map(({ id, name, contentType, size, document, messageId }) => <li key={id}>
+      {items.map(({ id, name, contentType, size, document, generated, messageId }) => <li key={id}>
         <div className="attachment-row">
+          {generated && <FileTypeIcon type={filePresentation(name, document?.kind)} />}
           <div className="attachment-info">
             <span title={name}>{name}</span>
             <small className="muted"><span>{fileSize(size)}</span>{document && <> · <span aria-live="polite">{documentStatus[document.status]}</span></>}</small>

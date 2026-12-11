@@ -117,11 +117,16 @@ input[type="checkbox"] { width: 17px; height: 17px; margin: 0; accent-color: var
 .work-actions:empty { display: none; }
 .work-actions:not(:empty) { border-block-start: 1px solid var(--divider); }
 .content {
+  --page-top-inset: 28px;
   grid-area: content; height: 100%; overflow: auto; overscroll-behavior: contain;
-  padding: 28px clamp(16px, 3vw, 42px) max(24px, env(safe-area-inset-bottom));
-  scroll-padding-block: 12px;
+  padding: var(--page-top-inset) clamp(16px, 3vw, 42px) max(24px, env(safe-area-inset-bottom));
+  scroll-padding-block: calc(var(--filter-toolbar-height, 0px) + 12px) 12px;
 }
 .content > section { max-width: 1440px; margin-inline: auto; }
+/* Keep WebKit's sticky offset independent of the page's top spacing. */
+.content:has(.filter-toolbar):not(:has(> .trace-workspace-page)) { padding-block-start: 0; }
+.content > section:has(.filter-toolbar):not(.trace-workspace-page) { padding-block-start: var(--page-top-inset); }
+.content:has(.filter-toolbar) > .feedback { margin-top: var(--page-top-inset); }
 .content:focus-visible { outline-offset: -3px; }
 .page-heading, .section-heading, .heading-actions, .control-row, .form-actions, .row-links {
   display: flex;
@@ -137,15 +142,39 @@ input[type="checkbox"] { width: 17px; height: 17px; margin: 0; accent-color: var
 .forbidden .feedback { margin: 0; }
 
 .surface { min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--panel-radius); }
-.filters { display: flex; align-items: end; flex-wrap: wrap; gap: 9px; margin-bottom: 15px; }
+.filter-toolbar {
+  position: sticky; inset-block-start: 0; z-index: 3;
+  margin-block: -8px 7px; padding-block: 8px; background: var(--canvas);
+}
+.filter-toggle { display: none; }
+.filters { --filter-control-height: 36px; display: flex; align-items: end; flex-wrap: wrap; gap: 9px; }
+.filters :is(input, select, button) { block-size: var(--filter-control-height); line-height: 1.25; }
+.filters .icon-button { inline-size: var(--filter-control-height); }
+.filters select {
+  appearance: none;
+  padding: 0 30px 0 10px;
+  background-color: var(--paper);
+  background-repeat: no-repeat;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: right 15px center, right 10px center;
+  background-size: 5px 5px;
+}
+@media (forced-colors: active) {
+  .filters select { appearance: auto; background-image: none; padding-inline-end: 10px; }
+}
+.filters input:is([type="date"], [type="datetime-local"]) { appearance: none; padding-block: 0; }
+.filters .feedback { flex-basis: 100%; margin: 0; }
+
 .filters select { min-width: 146px; }
 .filters label, .stack-form label { display: grid; gap: 6px; font-weight: 550; min-width: 0; }
 .filters label > input, .filters label > select, .stack-form label > input:not([type="checkbox"]),
 .stack-form label > textarea, .stack-form label > select { width: 100%; font-weight: 400; }
+.filters label > select { min-width: 0; }
 .filters .search-field { display: flex; align-items: center; position: relative; width: min(100%, 372px); }
 .search-field svg { position: absolute; left: 11px; color: var(--muted); pointer-events: none; }
 .search-field input:not([type="checkbox"]) { padding-left: 36px; }
-.audit-filters { gap: 10px; padding: 13px 14px; margin-bottom: 15px; }
+.audit-filters { gap: 10px; padding: 13px 14px; }
 .audit-filters label { flex: 1 1 117px; }
 .audit-filters label:has(input[type="datetime-local"]) { flex-basis: 180px; }
 
@@ -154,6 +183,7 @@ input[type="checkbox"] { width: 17px; height: 17px; margin: 0; accent-color: var
   border-radius: var(--panel-radius) var(--panel-radius) 0 0;
   scroll-padding-block: 38px 5px;
 }
+.content:has(.filter-toolbar) .table-scroll { overscroll-behavior-y: auto; }
 .table-scroll:focus-visible { outline-offset: -2px; }
 .sticky-actions { scroll-padding-inline-end: 110px; }
 .sticky-actions :is(th, td):last-child { position: sticky; inset-inline-end: 0; border-inline-start: 1px solid var(--divider); }
@@ -358,15 +388,14 @@ dialog .metadata { margin: 5px 0 12px; }
   }
   .navigation-sheet { display: flex; flex-direction: column; min-height: 0; flex: 1; padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom); }
   .navigation-sheet .panel-header { background: var(--rail); }
-  .content { padding-inline: 12px; padding-block-start: 16px; }
+  .content { --page-top-inset: 16px; padding-inline: 12px; }
   .page-heading { margin-bottom: 14px; }
-  .filters { gap: 7px; margin-bottom: 13px; }
+  .filters { gap: 7px; }
   .account-filters .search-field { width: 100%; }
   .account-filters select { flex: 1 1 0; min-width: 90px; }
-  .audit-filters label { flex-basis: 125px; }
-  .audit-filters label:has(input[type="datetime-local"]) { flex-basis: 140px; }
-  .audit-filters { padding: 10px; }
-  .audit-filters button { margin-inline-start: auto; }
+  .audit-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 10px; }
+  .audit-filters label:has(input[type="datetime-local"]), .audit-filters .feedback { grid-column: 1 / -1; }
+  .audit-filters button { grid-column: -2; justify-self: end; }
   .surface :is(th, td) { padding-inline: 9px; }
   .table-scroll { max-height: min(50dvh, 480px); }
   .row-action { width: 50px; }
@@ -381,6 +410,17 @@ dialog .metadata { margin: 5px 0 12px; }
   .heading-actions { gap: 6px; }
   .header-version { font-size: 12px; }
 }
+@media (max-width: 720px), (max-height: 600px) {
+  .filter-toggle { display: flex; width: 100%; }
+  .filter-toggle svg:last-child { margin-inline-start: auto; }
+  .filter-toggle[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+  .can-collapse:not(.filters-open) .filter-fields { display: none; }
+  .can-collapse .filter-fields {
+    max-height: min(52dvh, 430px); overflow: auto; overscroll-behavior: contain;
+    margin-block-start: 6px; scroll-padding-block: 5px;
+  }
+}
 @media (pointer: coarse) {
+  .filters { --filter-control-height: 40px; }
   input:not([type="checkbox"]), select, textarea { font-size: 16px; }
 }

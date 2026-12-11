@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import RecordTable from '../components/RecordTable.vue';
+import FilterToolbar from '../components/FilterToolbar.vue';
 import PageHeading from '../components/PageHeading.vue';
 import { ref, shallowRef } from 'vue';
 import { Search } from 'lucide-vue-next';
@@ -31,6 +32,7 @@ interface AuditEvent {
 
 const form = ref({ actorId: '', action: '', targetId: '', from: '', to: '' });
 const filterError = ref('');
+const endDate = ref<HTMLInputElement>();
 const selected = shallowRef<AuditEvent>();
 const { items, loading, error, number, hasPrevious, hasNext, previous, next, refresh, reset } =
   usePage<AuditEvent>('/v1/admin/audit-events');
@@ -53,6 +55,7 @@ function filter() {
   const to = params.get('to');
   if (from && to && from >= to) {
     filterError.value = '结束时间须晚于开始时间。';
+    endDate.value?.focus();
     return;
   }
   filterError.value = '';
@@ -79,17 +82,20 @@ function formatChange(key: string, value: unknown): string {
     <PageHeading title="操作日志" />
     <div class="split-page audit-layout" :class="{ 'with-side': selected }">
       <div class="split-main">
-        <form class="filters audit-filters surface" @submit.prevent="filter">
-          <label>操作者<input v-model="form.actorId" maxlength="1024" placeholder="操作者 ID" /></label>
-          <label>操作类型<select v-model="form.action"><option value="">全部操作</option>
-            <option v-for="(label, value) in actions" :key="value" :value="value">{{ label }}</option>
-          </select></label>
-          <label>目标<input v-model="form.targetId" maxlength="1024" placeholder="目标 ID" /></label>
-          <label>开始时间<input v-model="form.from" type="datetime-local" /></label>
-          <label>结束时间<input v-model="form.to" type="datetime-local" /></label>
-          <button class="primary" type="submit"><Search :size="16" />查询</button>
-        </form>
-        <Feedback :error="filterError" />
+        <FilterToolbar collapsible>
+          <form class="filters audit-filters surface" autocomplete="off" @submit.prevent="filter">
+            <label>操作者<input v-model="form.actorId" name="actorId" spellcheck="false" maxlength="1024" placeholder="操作者 ID" /></label>
+            <label>操作类型<select v-model="form.action" name="action"><option value="">全部操作</option>
+              <option v-for="(label, value) in actions" :key="value" :value="value">{{ label }}</option>
+            </select></label>
+            <label>目标<input v-model="form.targetId" name="targetId" spellcheck="false" maxlength="1024" placeholder="目标 ID" /></label>
+            <label>开始时间<input v-model="form.from" name="from" type="datetime-local" /></label>
+            <label>结束时间<input ref="endDate" v-model="form.to" name="to" type="datetime-local"
+              :aria-invalid="Boolean(filterError)" :aria-describedby="filterError ? 'audit-filter-error' : undefined" /></label>
+            <button class="primary" type="submit"><Search :size="16" aria-hidden="true" />查询</button>
+            <Feedback id="audit-filter-error" :error="filterError" />
+          </form>
+        </FilterToolbar>
         <RecordTable label="操作日志列表" :loading="loading" sticky-actions>
             <table class="audit-table">
               <thead><tr><th scope="col">时间</th><th scope="col">操作者</th><th scope="col">操作</th><th scope="col">目标</th><th scope="col">结果</th><th scope="col">详情</th></tr></thead>

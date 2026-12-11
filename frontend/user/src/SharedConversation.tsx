@@ -1,13 +1,8 @@
-import { Download, FileText } from 'lucide-react';
+import { Download } from 'lucide-react';
+import { FileTypeIcon, filePresentation, fileSizeLabel } from './FileTypeIcon';
 
 export type SharedFile = { index: number; name: string; size: number };
 export type SharedContent = { title: string; messages: { role: 'user' | 'assistant'; html: string }[]; files: SharedFile[] };
-
-export function shareFileSize(bytes: number) {
-  if (bytes < 1024) return bytes + ' B';
-  if (bytes < 1024 ** 2) return (bytes / 1024).toFixed(0) + ' KB';
-  return (bytes / 1024 ** 2).toFixed(1) + ' MB';
-}
 
 export function SharedConversation({ content, download, downloading, preview }: {
   content: SharedContent;
@@ -29,8 +24,8 @@ export function SharedConversation({ content, download, downloading, preview }: 
     {content.files.length > 0 && <section className="shared-files" aria-label="分享的文件">
       <h2>文件</h2>
       <ul>{content.files.map((file) => <li key={file.index}>
-        <FileText size={18} aria-hidden="true" />
-        <span>{file.name} <small>{shareFileSize(file.size)}</small></span>
+        <FileTypeIcon type={filePresentation(file.name)} />
+        <span>{file.name} <small>{fileSizeLabel(file.size)}</small></span>
         {download && <button type="button" disabled={downloading !== undefined} onClick={() => download(file)}
           aria-label={'下载 ' + file.name}><Download size={16} aria-hidden="true" />{downloading === file.index ? '正在下载…' : '下载'}</button>}
       </li>)}</ul>

@@ -1,7 +1,7 @@
 import type { Skill } from './conversations';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Archive, CalendarClock, Check, CircleAlert, Megaphone, PanelLeft, PanelRight, Plus, RefreshCw, Store, X } from 'lucide-react';
+import { Archive, CalendarClock, Check, CircleAlert, Megaphone, MessagesSquare, PanelLeft, PanelRight, Plus, RefreshCw, Store, X } from 'lucide-react';
 import { ApiError, requireOk, useConversations, exportLabels, type Api, type ExportFormat, type ExportRequest, type Request, type ClarificationReply } from './conversations';
 import { readSkillCommand } from './skillCommand';
 import { createAnnouncementsClient, type Announcement } from './features/announcements/index.mts';
@@ -440,8 +440,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
             setWorkspacePage('qq');
             if (narrow) { setHistoryOpen(false); setDetailsOpen(false); }
             requestAnimationFrame(() => document.getElementById('workspace-main')?.focus());
-          }}>QQ 会话</button>
-        <button className="new-chat primary" disabled={sending} onClick={() => { setFailure(''); openConversation(''); }}><Plus size={17} /> 新建对话</button>
+          }}><MessagesSquare size={17} aria-hidden="true" /> QQ 会话</button>
+        <button className="new-chat primary" disabled={sending} onClick={() => { setFailure(''); openConversation(''); }}><Plus size={17} aria-hidden="true" /> 新建对话</button>
       </div>
       <ConversationHistory list={list} selected={selected} disabled={sending} api={api}
         open={(id) => { setFailure(''); openConversation(id); }} />

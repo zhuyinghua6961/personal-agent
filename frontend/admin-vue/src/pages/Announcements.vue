@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import RecordTable from '../components/RecordTable.vue';
+import FilterToolbar from '../components/FilterToolbar.vue';
 import PageHeading from '../components/PageHeading.vue';
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { Plus, RefreshCw } from 'lucide-vue-next';
@@ -80,15 +81,17 @@ async function update(suffix: string, method: 'POST' | 'PATCH', input: object, m
   <section class="split-page" :class="{ 'with-side': selected }">
     <div class="split-main">
       <PageHeading title="站内公告">
-      <button class="primary" @click="edit()"><Plus :size="16" />新建公告</button>
-    </PageHeading>
-      <div class="filters">
-        <select v-model="status" aria-label="公告状态">
-          <option value="">全部状态</option>
-          <option v-for="(label, value) in labels" :key="value" :value="value">{{ label }}</option>
-        </select>
-        <button class="icon-button bordered" type="button" aria-label="刷新列表" title="刷新列表" :disabled="loading" @click="refresh"><RefreshCw :size="16" /></button>
-      </div>
+        <button class="primary" @click="edit()"><Plus :size="16" aria-hidden="true" />新建公告</button>
+      </PageHeading>
+      <FilterToolbar>
+        <div class="filters">
+          <select v-model="status" name="status" aria-label="公告状态">
+            <option value="">全部状态</option>
+            <option v-for="(label, value) in labels" :key="value" :value="value">{{ label }}</option>
+          </select>
+          <button class="icon-button bordered" type="button" aria-label="刷新列表" title="刷新列表" :disabled="loading" @click="refresh"><RefreshCw :size="16" aria-hidden="true" /></button>
+        </div>
+      </FilterToolbar>
       <Feedback v-if="!editor" :error="error" :notice="notice" />
       <RecordTable label="公告列表" :loading="loading" sticky-actions>
           <table class="announcement-table">

@@ -1,0 +1,14 @@
+.file-type-icon {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 34px;
+  block-size: 34px;
+  flex: none;
+  border-radius: var(--control-radius);
+  background: var(--rail);
+  color: var(--secondary);
+}
+.file-type-icon[data-tone="pdf"] { color: var(--danger-ink); background: var(--danger-surface); }
+.file-type-icon[data-tone="document"] { color: var(--accent-hover); background: var(--accent-soft); }
+.file-type-icon[data-tone="spreadsheet"] { color: var(--success-ink); background: var(--success-surface); }
+.file-type-icon[data-tone="presentation"] { color: #825008; background: #fff4df; }

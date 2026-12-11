@@ -225,6 +225,7 @@ button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accen
 .attachment-list, .question-list { margin: 0; padding: 0; list-style: none; }
 .attachment-list li, .question-list li { border-bottom: 1px solid var(--line); }
 .attachment-row { display: flex; gap: 4px; align-items: center; padding: 8px 0; }
+.attachment-row > .file-type-icon { margin-inline-end: 3px; }
 .attachment-info { display: grid; flex: 1; min-width: 0; }
 .attachment-info span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .attachment-actions { display: flex; align-items: center; }
@@ -402,7 +403,18 @@ details[open] > summary .disclosure-chevron { transform: rotate(180deg); }
 .answer-markdown th, .answer-markdown td { border: 1px solid var(--line); padding: .4em .7em; }
 .answer-markdown th { background: var(--accent-soft); }
 .message-attachments { display: flex; flex-wrap: wrap; gap: 5px; list-style: none; padding: 0; margin: 0 0 6px; }
-.message-attachments a { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); border-radius: 5px; padding: 3px 7px; color: var(--accent); overflow-wrap: anywhere; }
+.message-artifacts { gap: 8px; margin-block: 8px; }
+.message-artifacts li { flex: 0 1 320px; min-width: 0; max-width: 100%; }
+.message-artifacts a {
+  display: flex; align-items: center; gap: 9px; min-height: 50px; height: 100%;
+  border: 1px solid var(--line); border-radius: var(--control-radius); padding: 7px 10px;
+  background: var(--paper); color: var(--ink); line-height: 1.35; text-decoration: none;
+}
+.message-artifacts a:hover { border-color: var(--control-border); background: var(--canvas); }
+.artifact-details { display: grid; flex: 1; gap: 3px; min-width: 0; }
+.artifact-details strong { font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+.artifact-details small { display: flex; flex-wrap: wrap; gap: 0 8px; color: var(--muted); font-size: 12px; }
+.artifact-download { color: var(--accent); }
 .composer-actions { flex-wrap: wrap; }
 
 .composer-submit-actions { position: relative; display: flex; gap: 6px; align-items: center; margin-inline-start: auto; }
