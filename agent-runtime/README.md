@@ -25,7 +25,7 @@ RUNTIME_CONFIG_PATH=/path/to/providers.yaml RUNTIME_SERVICE_TOKEN="$RUNTIME_SERV
 
 For local Backend, set `LLM_RUNTIME_URL=http://127.0.0.1:3001` and the same service token. See the [Backend README](../backend/README.md) for its other settings. To build and run Runtime, use `npm --prefix agent-runtime run build` and `npm --prefix agent-runtime start`.
 
-Provider requests and connection tests use public HTTPS by default and filter DNS results as sockets connect. Set `RUNTIME_PRIVATE_PROVIDER_ORIGINS` to a comma-separated list of trusted private origins. Each entry matches the protocol, host and port exactly. Local development also supports explicitly listed HTTP origins. Provider redirects are rejected. `RUNTIME_UPSTREAM_TIMEOUT_MS` sets the Runtime request deadline, which defaults to 120 seconds. `LLM_RUNTIME_TIMEOUT_MS` sets the Backend wait for Runtime response headers and defaults to 130 seconds.
+Provider requests and connection tests use public HTTPS by default and filter DNS results as sockets connect. Set `RUNTIME_PRIVATE_PROVIDER_ORIGINS` to a comma-separated list of trusted private origins. Each entry matches the protocol, host and port exactly. Local development also supports explicitly listed HTTP origins. Provider redirects are rejected. `RUNTIME_UPSTREAM_TIMEOUT_MS` sets the Runtime request deadline, which defaults to 300 seconds. `LLM_RUNTIME_TIMEOUT_MS` sets the Backend timeout for Runtime calls and defaults to 310 seconds.
 
 ## Versioned configuration
 

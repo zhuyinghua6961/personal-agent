@@ -133,6 +133,11 @@ app.post('/:provider/v1/chat/completions', async (c) => {
       return JSON.stringify({ web: 'none', attachment: hasAttachments, clarify: false, links: [], topic: '',
         export: { format: exportFormat, target: 'current' } });
     }
+    if (intent.exportFormats?.length && question === '请生成一份可下载的经营简报') {
+      const format = intent.clarification?.notes?.some((note: string) => note === '请用 Markdown') ? 'markdown' : 'unspecified';
+      return JSON.stringify({ web: 'none', attachment: false, clarify: false, links: [], topic: '',
+        export: { format, target: 'current' } });
+    }
     const snapshot = snapshotIntent(question, linkCandidates);
     if (snapshot) return JSON.stringify({ attachment: false, clarify: false, links: [], topic: '', ...snapshot });
     const read = webAllowed && linkCandidates.length > 0 && /读取|请读|fetch/.test(question);

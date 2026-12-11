@@ -11,6 +11,7 @@ upstream agent_runtime {
 }
 
 ssl_protocols TLSv1.2 TLSv1.3;
+proxy_read_timeout 195s;
 limit_req_zone $binary_remote_addr zone=share_read:1m rate=60r/m;
 limit_req_zone $binary_remote_addr zone=share_download:1m rate=30r/m;
 
@@ -146,6 +147,7 @@ server {
     }
     location ~ ^/internal/v1/llm/(stream|summary|skill-analysis)$ {
         client_max_body_size 16m;
+        proxy_read_timeout 315s;
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://agent_runtime;
     }

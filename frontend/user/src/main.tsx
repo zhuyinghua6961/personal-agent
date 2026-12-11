@@ -136,7 +136,6 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [models, setModels] = useState<Model[]>([]);
   const [defaultModel, setDefaultModel] = useState('');
   const [conversationModels, setConversationModels] = useState<Record<string, string>>({});
-  const [exportFormat, setExportFormat] = useState<ExportFormat | ''>('');
   const { list, scheduledTasksEnabled, exportFormats, detail, detailError, connection, error } = useConversations(api, request, selected);
   const previousModel = [...(detail?.messages ?? [])].reverse().find(({ role, modelId, scheduledRunId }) => !scheduledRunId && role === 'assistant' && !!modelId)?.modelId;
   const modelId = (selected && (conversationModels[selected] || previousModel)) || defaultModel;
@@ -222,7 +221,6 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       pendingSubmission.current = null;
       if (!id) setNewDraft((draft) => draft + 1);
       setPrompt('');
-      setExportFormat('');
       setReplyToClarification('');
       drafts.clear(true);
     }
@@ -315,16 +313,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
         : command.skill ? '请输入要交给该技能的任务。' : '请从技能列表选择当前可用的技能。');
       return;
     }
-    const request = command?.request ?? prompt;
-    const formatMentioned = /Markdown|\.md\b|Word|DOCX|PDF|Excel|XLSX/iu.test(request);
-    const fileRequested = /(?:生成|导出|交付|整理成)\s*(?:为|成)?\s*(?:一[份个])?\s*(?:可下载的?)?\s*(?:文件|文档)|可下载的?(?:文档|附件)/u.test(request) &&
-      !/(?:不要|不用|无需|不需要)\s*(?:生成|导出|交付)/u.test(request);
-    if (!exportFormat && !formatMentioned && (command?.skill?.id === 'generate-file' || fileRequested)) {
-      setFailure(exportFormats.length ? '请选择输出文件格式。' : '当前暂无可用的输出文件格式。');
-      return;
-    }
-    await enqueue(prompt.trim(), drafts.files.flatMap(({ remote }) => remote ? [remote] : []), undefined,
-      exportFormat ? { format: exportFormat } : undefined, command?.skill?.id);
+    await enqueue(prompt.trim(), drafts.files.flatMap(({ remote }) => remote ? [remote] : []),
+      undefined, undefined, command?.skill?.id);
   }
 
   async function retryTurn(turnId: string) {
@@ -367,7 +357,6 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       if (!selected && result.id) select(result.id);
       pendingSubmission.current = null;
       if (!retryOf && !exportRequest?.sourceMessageId && !clarificationReply?.answers?.length) {
-        setExportFormat('');
         setPrompt('');
         drafts.clear(false);
       }
@@ -505,11 +494,6 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
                 {!modelId && !models.length && <option value="">暂无可用模型</option>}
                 {models.map(({ id, name, providerName }) => <option key={id} value={id}>{name} · {providerName}</option>)}
               </select>
-              {!!exportFormats.length && <select aria-label="输出文件格式" value={exportFormat} disabled={sending}
-                onChange={(event) => setExportFormat(event.target.value as ExportFormat | '')}>
-                <option value="">输出格式</option>
-                {exportFormats.map((format) => <option key={format} value={format}>{exportLabels[format]}</option>)}
-              </select>}
               {!!thinking?.modes?.length && <select aria-label="本轮思考" value={mode} disabled={sending} onChange={(event) => {
                 setThinkingMode(event.target.value);
                 setThinkingEffort('');
