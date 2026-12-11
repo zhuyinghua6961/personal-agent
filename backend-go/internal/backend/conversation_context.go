@@ -348,6 +348,21 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	if err != nil {
 		return input, err
 	}
+	if _, found := slashSkillArgs(question.Content); t.requestedSkill != "" && found {
+		catalog, err := (turnExecution{db, client, t}).skillCatalog(ctx)
+		if err != nil {
+			return input, err
+		}
+		for _, skill := range catalog {
+			if skill.ID == t.requestedSkill {
+				question.Content = skillCommandRequest(question.Content, skill.Name, skill.ID)
+				break
+			}
+		}
+		if question.Content == "" {
+			return input, conversationInvalid
+		}
+	}
 	input.Messages = []message{question}
 	summaryStatus := "unchanged"
 	compressionBefore, attachmentTokens, webTokens, historyTokens := 0, 0, 0, 0
@@ -378,6 +393,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	if err := execution.runHarness(ctx, storage, budget, &input, question, position, summaryBackground(summary)); err != nil {
 		return input, err
 	}
+	configureExportAnswer(t, &input)
 	if input.SkillInstructions != "" {
 		budget.SystemPrompt += "\n\n" + input.SkillInstructions
 		baseTokens = budget.inputTokens(nil)

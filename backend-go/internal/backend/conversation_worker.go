@@ -24,7 +24,11 @@ var turnCancelled = problem(409, "TURN_CANCELLED", "本轮已取消。")
 const harnessAllowance = 120 * time.Second
 
 func (t *turn) preparationAllowance() time.Duration {
-	return harnessAllowance + t.attachmentAllowance() + skillAllowance
+	allowance := harnessAllowance + t.attachmentAllowance() + skillAllowance
+	if t.dispatchKind == "interactive" && (exportsEnabled() || t.exportPlan != nil) {
+		allowance += exportAllowance
+	}
+	return allowance
 }
 
 var generationInterrupted = problem(500, "GENERATION_INTERRUPTED", "Generation was interrupted")
@@ -41,9 +45,9 @@ func selectTurn(ctx context.Context, tx pgx.Tx, filter string, args ...any) (*tu
 	var t turn
 	var promptVersion *string
 	err := tx.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.conversation_id,c.account_id,
-		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.queued_at,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences,cardinality(t.attachment_ids)>0,t.time_zone,t.dispatch_kind,COALESCE(NULLIF(t.requested_skill_id,''),t.named_skill_id,'') FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
+		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.queued_at,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences,cardinality(t.attachment_ids)>0,t.time_zone,t.dispatch_kind,COALESCE(NULLIF(t.requested_skill_id,''),t.named_skill_id,''),t.requested_export,t.export_plan FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
 		`+filter, args...).
-		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.queuedAt, &t.thinkingMode, &t.thinkingEffort, &t.retryOf, &t.preferences, &t.hasAttachments, &t.timeZone, &t.dispatchKind, &t.requestedSkill)
+		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.queuedAt, &t.thinkingMode, &t.thinkingEffort, &t.retryOf, &t.preferences, &t.hasAttachments, &t.timeZone, &t.dispatchKind, &t.requestedSkill, &t.requestedExport, &t.exportPlan)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -187,6 +191,9 @@ func finishLocked(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) er
 		return err
 	}
 	payload["steps"] = steps
+	if err := finishExport(ctx, tx, t, failure, payload); err != nil {
+		return err
+	}
 	if err := finishSkill(ctx, tx, t, failure, payload); err != nil {
 		return err
 	}
@@ -344,11 +351,45 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 	go func() {
 		defer close(ended)
 		defer close(stream)
+		if t.exportPlan != nil && t.exportPlan.SourceMessageID != "" {
+			return
+		}
 		input, err := buildTurnContext(ctx, db, client, t, storage)
 		if errors.Is(err, contextEvidenceChanged) && ctx.Err() == nil {
 			input, err = buildTurnContext(ctx, db, client, t, storage)
 		}
+		if err == nil && t.exportPlan != nil && t.exportPlan.SourceMessageID != "" {
+			return
+		}
 		if err == nil && ctx.Err() == nil {
+			if t.exportPlan != nil && t.exportPlan.Format == "xlsx" && !t.exportFromAnswer {
+				files, lookupErr := turnAttachments(ctx, db, t)
+				if lookupErr != nil {
+					select {
+					case stream <- result{err: lookupErr}:
+					case <-ctx.Done():
+					}
+					return
+				}
+				file, lookupErr := exportTableAttachment(files, t.exportPlan)
+				if lookupErr != nil {
+					select {
+					case stream <- result{err: lookupErr}:
+					case <-ctx.Done():
+					}
+					return
+				}
+				if file != nil {
+					return
+				}
+				if t.hasAttachments {
+					select {
+					case stream <- result{err: exportSourceUnavailable}:
+					case <-ctx.Done():
+					}
+					return
+				}
+			}
 			var body io.ReadCloser
 			provider, _, _ := strings.Cut(t.modelID, "/")
 			err = authorizeSkillDispatch(ctx, db, t)
@@ -366,7 +407,15 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 			}
 			if err == nil {
 				var draftReply strings.Builder
+				var workbookReply strings.Builder
 				err = readTurnStream(body, func(text string) error {
+					if input.exportWorkbook {
+						if workbookReply.Len()+len(text) > maxWorkbookPayload {
+							return exportTooLarge
+						}
+						workbookReply.WriteString(text)
+						return nil
+					}
 					if input.createSkill {
 						if draftReply.Len()+len(text) > 32768 {
 							return skillDraftInvalid
@@ -390,8 +439,17 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 					}
 					return recordStep(ctx, db, t, executionStep{"reasoning", "reasoning", provider, t.modelID}, "running", summary, "")
 				}, func(frame object) error {
-					return saveProviderUsage(ctx, db, t, frame)
+					if err := saveProviderUsage(ctx, db, t, frame); err != nil {
+						return err
+					}
+					if t.exportPlan != nil && frame["truncated"] == true {
+						return exportTooLarge
+					}
+					return nil
 				})
+				if err == nil && input.exportWorkbook {
+					t.exportPlan.workbook = workbookReply.String()
+				}
 				if err == nil && input.createSkill {
 					var draft *skillDraft
 					var reply string
@@ -479,19 +537,32 @@ generating:
 			}
 		}
 	}
-	if cause := context.Cause(ctx); cause == turnCancelled || cause == skillEvidenceChanged {
-		failure, _ = cause.(*apiError)
-	} else if shutdown.Err() != nil {
-		failure = generationInterrupted
-	} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		failure = upstreamTimeout
+	<-ended
+	checkInterruption := func() {
+		if cause := context.Cause(ctx); cause == turnCancelled || cause == skillEvidenceChanged {
+			failure, _ = cause.(*apiError)
+		} else if shutdown.Err() != nil {
+			failure = generationInterrupted
+		} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			failure = upstreamTimeout
+		}
 	}
+	checkInterruption()
 	if ok, err := flush(); err != nil || !ok {
 		return err
+	}
+	if failure == nil && t.exportPlan != nil {
+		failure = prepareExport(ctx, db, storage, t)
+		checkInterruption()
 	}
 	writeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
 	_, err := transaction(writeCtx, db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
+		if t.exportPlan != nil {
+			if err := lockContextEvidence(writeCtx, tx, t.conversationID); err != nil {
+				return struct{}{}, err
+			}
+		}
 		if err := checkSkillRevision(writeCtx, tx, t); errors.Is(err, contextEvidenceChanged) {
 			failure = skillEvidenceChanged
 		} else if err != nil {
@@ -504,6 +575,13 @@ generating:
 		}
 		ok, err := lockGenerating(writeCtx, tx, t)
 		if err == nil && ok {
+			if failure == nil && t.stagedExport != nil {
+				if checkErr := recheckExport(writeCtx, tx, t); checkErr != nil {
+					if !errors.As(checkErr, &failure) {
+						return struct{}{}, checkErr
+					}
+				}
+			}
 			err = finishLocked(writeCtx, tx, t, failure)
 		}
 		return struct{}{}, err

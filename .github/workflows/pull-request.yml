@@ -142,6 +142,14 @@ jobs:
           node backend-go/scripts/verify-qq-settings.mjs
           node backend-go/scripts/verify-adaptive-reasoning.mjs
 
+      - name: Verify downloadable Markdown and Excel from Web chat
+        env:
+          DOCUMENT_EXPORTS_ENABLED: 'true'
+        run: |
+          trap 'node backend-go/scripts/stack.mjs stop auth-test' EXIT
+          node backend-go/scripts/stack.mjs start auth-test
+          node backend-go/scripts/verify-document-exports.mjs
+
       - name: Show test service logs on failure
         if: failure()
         run: |

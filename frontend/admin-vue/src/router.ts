@@ -6,7 +6,7 @@ import ConversationTraces from './pages/ConversationTraces.vue';
 import Audit from './pages/Audit.vue';
 import Models from './pages/Models.vue';
 import BuiltinTools from './pages/BuiltinTools.vue';
-import ModelCache from './pages/ModelCache.vue';
+import ModelMonitoring from './pages/ModelMonitoring.vue';
 import ScheduledWork from './pages/ScheduledWork.vue';
 import MailSettings from './pages/MailSettings.vue';
 import ConversationShareSettings from './pages/ConversationShareSettings.vue';
@@ -14,7 +14,7 @@ export const pages = [
   { path: '/accounts', label: '账号', icon: UserRound, component: Accounts, ownerOnly: false },
   { path: '/models', label: '模型配置', icon: Layers3, component: Models, ownerOnly: false },
   { path: '/scheduled-work', label: '定时任务监控', icon: CalendarClock, component: ScheduledWork, ownerOnly: true },
-  { path: '/model-cache', label: '模型缓存', icon: Gauge, component: ModelCache, ownerOnly: true },
+  { path: '/model-cache', label: '模型监测', icon: Gauge, component: ModelMonitoring, ownerOnly: true },
   { path: '/builtin-tools', label: '内置能力', icon: Wrench, component: BuiltinTools, ownerOnly: false },
   { path: '/announcements', label: '站内公告', icon: Megaphone, component: Announcements, ownerOnly: false },
   { path: '/conversation-traces', label: '对话轨迹', icon: FileText, component: ConversationTraces, ownerOnly: true },

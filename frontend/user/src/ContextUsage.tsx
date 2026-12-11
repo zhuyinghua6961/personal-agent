@@ -1,4 +1,4 @@
-import { ChevronDown, Gauge } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { ContextBudget, Message } from './conversations';
 
 export type ModelContext = { id: string; contextWindow?: number; outputReserve?: number; tokenizer?: string };
@@ -27,6 +27,32 @@ function draftTokens(text: string, tokenizer?: string) {
 export function ContextUsage({ model, messages, prompt, hasAttachments }: {
   model?: ModelContext; messages?: readonly Message[]; prompt: string; hasAttachments: boolean;
 }) {
+  const [openBy, setOpenBy] = useState<'hover' | 'focus' | 'click'>();
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panelId = useId();
+  const open = openBy != null;
+
+  useEffect(() => {
+    if (!open) return;
+    function dismissOutside(event: PointerEvent) {
+      if (!root.current?.contains(event.target as Node)) setOpenBy(undefined);
+    }
+    function dismissOnEscape(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (root.current?.contains(document.activeElement)) trigger.current?.focus();
+      setOpenBy(undefined);
+    }
+    document.addEventListener('pointerdown', dismissOutside);
+    document.addEventListener('keydown', dismissOnEscape, true);
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside);
+      document.removeEventListener('keydown', dismissOnEscape, true);
+    };
+  }, [open]);
+
   const latest = messages?.at(-1)?.role === 'assistant' ? messages.at(-1) : undefined;
   const candidate = latest?.modelId === model?.id ? latest?.contextBudget : undefined;
   const snapshot = candidate?.contextWindow === model?.contextWindow && candidate?.outputReserve === model?.outputReserve &&
@@ -35,45 +61,73 @@ export function ContextUsage({ model, messages, prompt, hasAttachments }: {
   const reserve = model?.outputReserve;
   const limit = window != null && reserve != null ? window - reserve : undefined;
   const tokenizer = model?.tokenizer;
-  const estimate = limit != null && tokenizer ? draftTokens(prompt.trim(), tokenizer) + (prompt.trim() ? 4 : 0) : undefined;
+  const draft = prompt.trim();
+  const estimate = draft && limit != null && tokenizer ? draftTokens(draft, tokenizer) + 4 : undefined;
   const priorInput = snapshot?.inputTokensEstimate;
-  const responseTokens = latest?.status === 'completed' && latest.content ? draftTokens(latest.content, tokenizer) + 4 : 0;
-  const total = estimate == null ? undefined : prompt.trim() && priorInput != null ? priorInput + responseTokens + estimate : estimate;
-  const submitted = !prompt.trim() && snapshot?.submitted ? snapshot : undefined;
-  const actual = submitted?.inputTokensActual;
-  const displayed = submitted ? actual ?? submitted.inputTokensEstimate : total;
-  const amount = displayed != null && (displayed > 0 || submitted) ? quantity.format(displayed) : '—';
-  const label = actual != null ? '实际输入' : submitted ? '已提交估算' : '预计输入';
-  const draftOnly = !submitted && (priorInput == null || hasAttachments);
+  const responseTokens = estimate != null && latest?.status === 'completed' && latest.content
+    ? draftTokens(latest.content, tokenizer) + 4 : 0;
+  const draftInput = estimate == null ? undefined : priorInput == null ? estimate : priorInput + responseTokens + estimate;
+  const submitted = snapshot?.submitted ? snapshot : undefined;
+  const input = submitted?.inputTokensActual;
+  const output = submitted?.outputTokensActual;
+  const used = input != null && output != null ? input + output : undefined;
+  const fraction = used != null && window != null && window > 0 ? used / window : undefined;
 
-  return <details className="context-usage">
-    <summary aria-label="上下文用量">
-      <Gauge size={16} aria-hidden="true" />
-      <span className="context-amount" aria-live={submitted ? 'polite' : 'off'}>{label} {amount}{limit != null && ' / ' + quantity.format(limit)}</span>
-      <ChevronDown className="disclosure-chevron" size={14} aria-hidden="true" />
-    </summary>
-    <div className="context-panel">
-      {limit != null && window != null && reserve != null ? <>
+  return <div className="context-usage" ref={root}
+    onPointerEnter={(event) => {
+      if (event.pointerType === 'mouse') setOpenBy((current) => current ?? 'hover');
+    }}
+    onPointerLeave={(event) => {
+      if (event.pointerType === 'mouse') setOpenBy((current) => current === 'hover' ? undefined : current);
+    }}
+    onBlur={(event) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node)) setOpenBy(undefined);
+    }}>
+    <button ref={trigger} type="button" className="icon-button context-trigger" aria-label="上下文用量"
+      aria-expanded={open} aria-controls={panelId} aria-describedby={open ? panelId + '-status' : undefined}
+      onFocus={(event) => {
+        if (event.currentTarget.matches(':focus-visible')) setOpenBy('focus');
+      }}
+      onClick={() => setOpenBy((current) => current === 'click' ? undefined : 'click')}>
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle className="context-track" cx="8" cy="8" r="6" />
+        {fraction != null && fraction > 0 && <circle className="context-progress" cx="8" cy="8" r="6"
+          pathLength="100" strokeDasharray={Math.min(fraction, 1) * 100 + ' 100'} transform="rotate(-90 8 8)" />}
+      </svg>
+    </button>
+    <div className="context-flyout" hidden={!open}>
+      <section className="context-panel" id={panelId} aria-labelledby={panelId + '-title'} tabIndex={0}>
+        <header className="context-heading">
+          <h2 id={panelId + '-title'}>上下文窗口</h2>
+          <span id={panelId + '-status'}>{fraction != null ? '已用 ' + percent.format(fraction) : '暂无实际用量'}</span>
+        </header>
+        {window != null && <p className="context-total">{used == null ? '窗口容量 ' + quantity.format(window)
+          : quantity.format(used) + ' / ' + quantity.format(window)} tokens</p>}
+        {window == null && <p>所选模型未提供窗口容量。</p>}
         <dl>
-          <dt>模型窗口</dt><dd>{quantity.format(window)} token</dd>
-          <dt>预留输出</dt><dd>{quantity.format(reserve)} token</dd>
-          <dt>有效输入上限</dt><dd>{quantity.format(limit)} token</dd>
-          {candidate?.submitted && <><dt>最近一轮缓存命中</dt><dd>{cacheUsageLabel(candidate)}</dd></>}
-          {snapshot && <>
-            <dt className="context-breakdown">最近一轮输入明细（估算）</dt>
+          {input != null && <><dt>实际输入</dt><dd>{quantity.format(input)}</dd></>}
+          {input == null && submitted && <><dt>已提交输入（估算）</dt><dd>{quantity.format(submitted.inputTokensEstimate)}</dd></>}
+          {output != null && <><dt>实际输出</dt><dd>{quantity.format(output)}</dd></>}
+          {reserve != null && <><dt>预留输出</dt><dd>{quantity.format(reserve)}</dd></>}
+          {limit != null && <><dt>有效输入上限</dt><dd>{quantity.format(limit)}</dd></>}
+          {draftInput != null && <><dt>{priorInput == null ? '草稿文本（估算）' : '预计输入（含草稿）'}</dt><dd>{quantity.format(draftInput)}</dd></>}
+          {submitted && <><dt>缓存命中</dt><dd>{cacheUsageLabel(submitted)}</dd></>}
+        </dl>
+        {snapshot && (snapshot.historyTokens != null || snapshot.attachmentTokens != null ||
+          snapshot.webTokens != null || snapshot.compressionBeforeTokens != null) && <>
+          <h3 className="context-breakdown">最近一轮输入明细（估算）</h3>
+          <dl>
             {snapshot.historyTokens != null && <><dt>对话历史</dt><dd>{quantity.format(snapshot.historyTokens)}</dd></>}
             {snapshot.attachmentTokens != null && <><dt>附件</dt><dd>{quantity.format(snapshot.attachmentTokens)}</dd></>}
             {snapshot.webTokens != null && <><dt>网页资料</dt><dd>{quantity.format(snapshot.webTokens)}</dd></>}
             {snapshot.compressionBeforeTokens != null && <>
               <dt>压缩前后</dt><dd>{quantity.format(snapshot.compressionBeforeTokens)} → {quantity.format(snapshot.inputTokensEstimate)}</dd>
             </>}
-          </>}
-        </dl>
-        {actual != null && <p>供应商报告的输入用量。</p>}
-        {draftOnly && <p>{priorInput == null ? '草稿估算只计当前文本。' : '新附件的用量将在读取后计入。'}</p>}
-        {tokenizer === 'utf8' && <p>该路由使用按字节计算的保守估算。</p>}
-        {!draftOnly && !submitted && <p>草稿以最近一轮估算为基础，发送后以本轮资料及历史为准。</p>}
-      </> : <p>选择有预算数据的模型后查看用量。</p>}
+          </dl>
+        </>}
+        {hasAttachments && <p>新附件的用量将在读取后计入。</p>}
+        {tokenizer === 'utf8' && (draftInput != null || snapshot) && <p>输入估算按字节计算。</p>}
+      </section>
     </div>
-  </details>;
+  </div>;
 }
