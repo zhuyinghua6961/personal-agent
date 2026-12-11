@@ -28,6 +28,40 @@ func TestExportAnswerExplainsFileDelivery(t *testing.T) {
 	}
 }
 
+func TestExportNamesUseDocumentTitleAndCleanExtensions(t *testing.T) {
+	request := "整理成 PDF，文件名用「产品 / 月报.docx」"
+	if got := cleanExportName(exportNameFromRequest(request)); got != "产品 月报" {
+		t.Fatalf("unexpected filename %q", got)
+	}
+	if got := exportNameFromRequest("请保存为 PDF"); got != "" {
+		t.Fatalf("format mistaken for filename: %q", got)
+	}
+	if got := exportHeading("## 开场\n\n# **修钟的人**\n\n## 第一章"); got != "修钟的人" {
+		t.Fatalf("unexpected title %q", got)
+	}
+}
+
+func TestExportSkillAnswerWorkbookKeepsTableAndSources(t *testing.T) {
+	const body = "# 调研简报\n\n| 产品 | 来源 |\n| --- | --- |\n| 0007 | [说明](https://example.org/source) |\n\n结论段。"
+	data, err := renderAnswerWorkbook(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	book, err := excelize.OpenReader(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer book.Close()
+	for _, cell := range []struct{ sheet, address, want string }{
+		{"表格 1", "A2", "0007"}, {"表格 1", "B2", "说明 (https://example.org/source)"}, {"报告原文", "A7", "结论段。"},
+	} {
+		value, err := book.GetCellValue(cell.sheet, cell.address)
+		if err != nil || value != cell.want {
+			t.Errorf("%s %s: got %q, %v, want %q", cell.sheet, cell.address, value, err, cell.want)
+		}
+	}
+}
+
 func TestGeneratedWorkbookRetainsValuesAndTypes(t *testing.T) {
 	book := excelize.NewFile()
 	defer book.Close()

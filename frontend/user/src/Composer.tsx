@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type FormEventHandler, type ReactNode, type RefObject } from 'react';
 import { Mic, Paperclip, Plus, Send, Sparkles, Square, X } from 'lucide-react';
 import type { Api, Skill } from './conversations';
+import { readSkillCommand, skillCommand, skillNames } from './skillCommand';
 import { useSpeechInput } from './useSpeechInput';
 import type { useDraftAttachments } from './useDraftAttachments';
 import './skills.css';
 
-export function Composer({ composer, prompt, onPromptChange, sending, canSend, onSubmit, drafts, api, onTranscript, usage, skills, skillId, onSkillChange, onStop, stopping, children }: {
+export function Composer({ composer, prompt, onPromptChange, sending, canSend, onSubmit, drafts, api, onTranscript, usage, skills, onStop, stopping, children }: {
   composer: RefObject<HTMLTextAreaElement | null>;
   prompt: string;
   onPromptChange: (prompt: string) => void;
@@ -17,21 +18,19 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
   onTranscript: (text: string) => void;
   usage: ReactNode;
   skills: Skill[];
-  skillId: string;
-  onSkillChange: (id: string) => void;
   onStop?: () => void;
   stopping: boolean;
   children: ReactNode;
 }) {
   const [popup, setPopup] = useState<'add' | 'skills' | 'slash'>();
   const [query, setQuery] = useState('');
-  const [slash, setSlash] = useState<{ start: number; end: number }>();
   const [activeIndex, setActiveIndex] = useState(0);
   const form = useRef<HTMLFormElement>(null);
   const add = useRef<HTMLButtonElement>(null);
   const addChoices = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
-  const activeSkill = skills.find(({ id }) => id === skillId);
+  const command = readSkillCommand(prompt, skills);
+  const activeSkill = command?.skill;
   const picker = useRef<HTMLInputElement>(null);
   const mic = useRef<HTMLButtonElement>(null);
   const stop = useRef<HTMLButtonElement>(null);
@@ -64,8 +63,8 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
   }, [composer, phase]);
 
   const skillPopup = popup === 'slash' || popup === 'skills';
-  const matches = skills.filter(({ name, id, description }) =>
-    [name, id, description].some((text) => text.toLowerCase().includes(query.trim().toLowerCase())));
+  const matches = skills.filter((skill) =>
+    [...skillNames(skill), skill.description].some((text) => text.toLowerCase().includes(query.trim().toLowerCase())));
   const index = Math.min(activeIndex, matches.length - 1);
   const activeOption = index >= 0 ? `composer-skill-${index}` : undefined;
 
@@ -94,11 +93,12 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
   }, [skillPopup, activeOption]);
 
   function chooseSkill(skill: Skill) {
-    onSkillChange(skill.id);
-    if (popup === 'slash' && slash) {
-      onPromptChange(prompt.slice(0, slash.start) + prompt.slice(slash.end));
-      requestAnimationFrame(() => composer.current?.setSelectionRange(slash.start, slash.start));
-    }
+    const name = skills.some((other) => other.id !== skill.id &&
+      skillNames(other).some((alias) => alias.toLowerCase() === skill.name.toLowerCase())) ? skill.id : skill.name;
+    const prefix = `${skillCommand} ${name} `;
+    const request = command ? command.skill ? command.request : '' : prompt.trimStart();
+    onPromptChange(prefix + (/^\s*\/\S*$/u.test(request) ? '' : request));
+    requestAnimationFrame(() => composer.current?.setSelectionRange(prefix.length, prefix.length));
     setPopup(undefined);
     composer.current?.focus({ preventScroll: true });
   }
@@ -110,9 +110,9 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
       if (matches.length) setActiveIndex((index + (event.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length);
       return true;
     }
-    if (event.key === 'Enter' && !event.shiftKey && matches[index]) {
+    if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      chooseSkill(matches[index]);
+      if (matches[index]) chooseSkill(matches[index]);
       return true;
     }
     return false;
@@ -165,15 +165,15 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
             aria-controls={popup === 'slash' ? 'composer-skill-options' : undefined}
             aria-activedescendant={popup === 'slash' ? activeOption : undefined}
             onChange={(event) => {
-              const { value, selectionStart } = event.target;
+              const { value } = event.target;
               onPromptChange(value);
-              const match = /(?:^|\s)\/([^\s/]*)$/u.exec(value.slice(0, selectionStart));
-              if (match) {
-                setSlash({ start: selectionStart - match[1].length - 1, end: selectionStart });
-                openPopup('slash', match[1]);
+              const next = readSkillCommand(value, skills);
+              if (next && (!next.skill || !next.request)) {
+                openPopup('slash', next.request);
+              } else if (['/', '/s', '/sk', '/ski', '/skil', '/skill'].includes(value.trimStart())) {
+                openPopup('slash');
               } else if (popup === 'slash') setPopup(undefined);
             }}
-            onClick={() => { if (popup === 'slash') setPopup(undefined); }}
             onPaste={(event) => {
               const images = [...event.clipboardData.files].filter(({ type }) => /^image\/(png|jpeg|webp|gif)$/.test(type));
               if (!sending && drafts.files.length < 8 && images.length) {
@@ -202,7 +202,7 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
           <span className="skill-pill"><Sparkles size={14} aria-hidden="true" />{activeSkill.name}</span>
           <span>{activeSkill.inputHint}</span>
           <button type="button" className="icon-button" disabled={sending} aria-label={'移除技能 ' + activeSkill.name}
-            onClick={() => { onSkillChange(''); composer.current?.focus(); }}><X size={15} aria-hidden="true" /></button>
+            onClick={() => { onPromptChange(command.request); composer.current?.focus(); }}><X size={15} aria-hidden="true" /></button>
         </div>}
         <div className="composer-voice" data-phase={phase} data-error={!!error} data-visible={!!status}>
           <span className="composer-voice-status" role="status">{!error && status}</span>

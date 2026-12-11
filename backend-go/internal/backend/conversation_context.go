@@ -348,6 +348,21 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	if err != nil {
 		return input, err
 	}
+	if _, found := slashSkillArgs(question.Content); t.requestedSkill != "" && found {
+		catalog, err := (turnExecution{db, client, t}).skillCatalog(ctx)
+		if err != nil {
+			return input, err
+		}
+		for _, skill := range catalog {
+			if skill.ID == t.requestedSkill {
+				question.Content = skillCommandRequest(question.Content, skill.Name, skill.ID)
+				break
+			}
+		}
+		if question.Content == "" {
+			return input, conversationInvalid
+		}
+	}
 	input.Messages = []message{question}
 	summaryStatus := "unchanged"
 	compressionBefore, attachmentTokens, webTokens, historyTokens := 0, 0, 0, 0

@@ -8,14 +8,20 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/minio/minio-go/v7"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
+	"personal-agent/backend-go/internal/skills"
 )
 
 const exportAllowance = 75 * time.Second
@@ -95,7 +101,7 @@ func parseDocumentExport(raw any) (*documentExport, error) {
 	plan := &documentExport{Format: format}
 	if value, present := fields["sourceMessageId"]; present {
 		plan.SourceMessageID = strings.ToLower(textValue(value))
-		if !uuidPattern.MatchString(plan.SourceMessageID) || format == "xlsx" {
+		if !uuidPattern.MatchString(plan.SourceMessageID) {
 			return nil, conversationInvalid
 		}
 	}
@@ -181,14 +187,16 @@ func recordedExportEvidenceAvailable(ctx context.Context, db database, turnID, c
 
 func readExportSource(ctx context.Context, db database, conversationID, accountID, sourceID, beforeID string) (string, error) {
 	var content, turnID string
+	var draft *skillDraft
 	var position int64
-	err := db.QueryRow(ctx, `SELECT m.content,m.position,t.id
+	err := db.QueryRow(ctx, `SELECT m.content,m.position,t.id,t.skill->'draft'
 		FROM conversation_messages m JOIN conversation_turns t ON t.assistant_message_id=m.id AND t.id=m.turn_id AND t.conversation_id=m.conversation_id
 		JOIN conversations c ON c.id=m.conversation_id
 		WHERE m.id=$1 AND c.id=$2 AND c.account_id=$3 AND m.role='assistant' AND t.status='completed'
-        AND COALESCE(t.export_plan->>'sourceMessageId','')='' AND COALESCE(t.export_plan->>'format','')<>'xlsx'
+        AND COALESCE(t.export_plan->>'sourceMessageId','')='' AND COALESCE(t.skill->>'status','')<>'needs_input'
+        AND (COALESCE(t.export_plan->>'format','')<>'xlsx' OR m.content<>'文件已生成。')
 		AND ($4='' OR m.position<(SELECT position FROM conversation_messages WHERE id=NULLIF($4,'')::uuid AND conversation_id=$2))`,
-		sourceID, conversationID, accountID, beforeID).Scan(&content, &position, &turnID)
+		sourceID, conversationID, accountID, beforeID).Scan(&content, &position, &turnID, &draft)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && strings.TrimSpace(content) == "" {
 		return "", exportSourceUnavailable
 	}
@@ -199,7 +207,18 @@ func readExportSource(ctx context.Context, db database, conversationID, accountI
 	if err == nil && !available {
 		err = exportSourceUnavailable
 	}
+	if draft != nil {
+		content = exportSkillDraft(draft)
+	}
 	return content, err
+}
+
+func exportSkillDraft(draft *skillDraft) string {
+	row := func(s string) string {
+		return strings.ReplaceAll(strings.Join(strings.Fields(s), " "), "|", "\\|")
+	}
+	return fmt.Sprintf("# %s\n\n| 项目 | 内容 |\n| --- | --- |\n| 用途 | %s |\n| 所需输入 | %s |\n| 执行说明 | %s |",
+		draft.Name, row(draft.Description), row(draft.InputHint), row(draft.Instructions))
 }
 
 func exportBody(ctx context.Context, db database, t *turn) (body, skillStatus string, err error) {
@@ -217,6 +236,12 @@ func exportBody(ctx context.Context, db database, t *turn) (body, skillStatus st
 	if err != nil || skillStatus == "needs_input" {
 		return
 	}
+	if skillID == skills.CreatorID {
+		if t.skillDraft == nil {
+			return "", "needs_input", nil
+		}
+		body = exportSkillDraft(t.skillDraft)
+	}
 	available, err := recordedExportEvidenceAvailable(ctx, db, t.TurnID, t.conversationID, position)
 	if err == nil && !available {
 		err = exportSourceUnavailable
@@ -228,15 +253,18 @@ func exportBody(ctx context.Context, db database, t *turn) (body, skillStatus st
 }
 
 func configureExportAnswer(t *turn, input *chatInput) {
-	if t.exportPlan == nil || input.createSkill {
+	if t.exportPlan == nil || input.createSkill || input.skillNeedsInput {
 		return
 	}
 	input.SkillInstructions += "\nThe user requested a downloadable file. The application will render your response and attach the downloadable file in " +
 		strings.ToUpper(t.exportPlan.Format) + " format after you finish. Your response is the file content. Start directly with the document content. " +
+		"When the user has not provided a title and the format supports headings, start with a concise title that identifies the document. " +
 		"Omit comments about whether you can create files, manual export instructions, download links, and claims that the file is already available."
-	if t.exportPlan.Format == "xlsx" {
+	if t.exportPlan.Format == "xlsx" && t.exportFromAnswer {
+		input.SkillInstructions += "\nPresent the final results in Markdown tables with clear column names. Put relevant source links in the table cells. If information is missing, ask for it as usual."
+	} else if t.exportPlan.Format == "xlsx" {
 		input.exportWorkbook = true
-		input.SkillInstructions += ` Emit only JSON: {"sheets":[{"name":"Sheet1","headers":["Name"],"rows":[[{"text":"Example"}]]}]}. Each cell is null or an object with exactly one key: text (string), number (JSON number), boolean (boolean), or date (YYYY-MM-DD). No formulas. No Markdown fences.`
+		input.SkillInstructions += ` Emit only JSON: {"title":"Descriptive workbook title","sheets":[{"name":"Sheet1","headers":["Name"],"rows":[[{"text":"Example"}]]}]}. Each cell is null or an object with exactly one key: text (string), number (JSON number), boolean (boolean), or date (YYYY-MM-DD). No formulas. No Markdown fences.`
 	}
 }
 
@@ -275,6 +303,10 @@ func prepareExport(ctx context.Context, db *pgxpool.Pool, storage *objectStorage
 	if err := recordStep(ctx, db, t, step, "running", "", "", object{"skillStage": "生成文件"}); err != nil {
 		return failExport(t, err)
 	}
+	filename, err := exportFilename(ctx, db, t, body)
+	if err != nil {
+		return failExport(t, err)
+	}
 	data, err := renderExport(ctx, db, storage, t, body)
 	if err != nil {
 		failure := failExport(t, err)
@@ -286,12 +318,118 @@ func prepareExport(ctx context.Context, db *pgxpool.Pool, storage *objectStorage
 	}
 	fileType := exportTypes[t.exportPlan.Format]
 	id := uuid.NewString()
-	file := storedFile{ID: id, Name: "导出-" + id[:8] + "." + fileType.extension, ContentType: fileType.mime, Size: int64(len(data)), key: "files/" + id}
+	file := storedFile{ID: id, Name: filename, ContentType: fileType.mime, Size: int64(len(data)), key: "files/" + id}
 	if err := stageExport(ctx, db, storage, file, data); err != nil {
 		return failExport(t, err)
 	}
 	t.stagedExport = &exportArtifact{file, sha256.Sum256([]byte(body)), revision}
 	return nil
+}
+
+var requestedFilename = regexp.MustCompile(`(?i)(?:文件名(?:称)?(?:\s*(?:用|叫|为|是|设为)\s*|\s*[:：]\s*|\s+)|命名为\s*|(?:file\s*name|name the file)\s*(?:is\s+|as\s+|[:：=]\s*))\s*(?:[「『“"']([^」』”"'\r\n]+)[」』”"']|([^\s，。；、,;]+))`)
+
+func exportHeading(body string) string {
+	source := []byte(body)
+	root := reportMarkdown.Parser().Parse(text.NewReader(source))
+	best := 7
+	title := ""
+	for node := root.FirstChild(); node != nil; node = node.NextSibling() {
+		if h, ok := node.(*ast.Heading); ok && h.Level < best && len(h.Text(source)) > 0 {
+			best, title = h.Level, string(h.Text(source))
+		}
+	}
+	return title
+}
+
+func cleanExportName(value string) string {
+	value = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || strings.ContainsRune(`<>:"/\|?*`, r) {
+			return ' '
+		}
+		return r
+	}, value)
+	value = strings.Trim(strings.Join(strings.Fields(value), " "), " .")
+	for _, typ := range exportTypes {
+		if strings.HasSuffix(strings.ToLower(value), "."+typ.extension) {
+			value = value[:len(value)-len(typ.extension)-1]
+			break
+		}
+	}
+	var name strings.Builder
+	for _, r := range value {
+		if name.Len()+len(string(r)) > 180 {
+			break
+		}
+		name.WriteRune(r)
+	}
+	value = strings.Trim(name.String(), " .")
+	base, _, _ := strings.Cut(strings.ToUpper(value), ".")
+	if oneOf(base, "CON", "PRN", "AUX", "NUL") ||
+		len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) && base[3] >= '0' && base[3] <= '9' {
+		value = "_" + value
+	}
+	return value
+}
+
+func exportFilename(ctx context.Context, db database, t *turn, body string) (string, error) {
+	var currentRequest, request, skillID, skillName string
+	var retryingExport bool
+	err := db.QueryRow(ctx, `SELECT current_user_message.content,source_user_message.content,
+		COALESCE(source.skill->>'id',NULLIF(source.requested_skill_id,''),source.named_skill_id,''),
+		COALESCE(source.skill->>'name',''),COALESCE(source.export_result->>'status','')='failed'
+		FROM conversation_turns current_turn
+		JOIN conversation_turns source ON source.conversation_id=current_turn.conversation_id
+			AND (source.id=current_turn.id AND $3='' OR source.assistant_message_id=NULLIF($3,'')::uuid)
+		JOIN conversation_messages current_user_message ON current_user_message.id=current_turn.user_message_id
+		JOIN conversation_messages source_user_message ON source_user_message.id=source.user_message_id
+		WHERE current_turn.conversation_id=$1 AND current_turn.id=$2`,
+		t.conversationID, t.TurnID, t.exportPlan.SourceMessageID).Scan(&currentRequest, &request, &skillID, &skillName, &retryingExport)
+	if err != nil {
+		return "", err
+	}
+	request = skillCommandRequest(request, skillName, skillID)
+	title := exportHeading(body)
+	if t.exportPlan.Format == "xlsx" && !t.exportFromAnswer && t.exportPlan.SourceMessageID == "" {
+		files, err := turnAttachments(ctx, db, t)
+		if err != nil {
+			return "", err
+		}
+		file, err := exportTableAttachment(files, t.exportPlan)
+		if err != nil {
+			return "", err
+		}
+		if file != nil {
+			title = strings.TrimSuffix(file.name, path.Ext(file.name))
+		} else {
+			var spec struct{ Title string }
+			if json.Unmarshal([]byte(t.exportPlan.workbook), &spec) == nil {
+				title = spec.Title
+			}
+		}
+	}
+	if t.skillDraft != nil {
+		title = t.skillDraft.Name
+	}
+	override := exportNameFromRequest(request)
+	if t.exportPlan.SourceMessageID != "" {
+		if currentName := exportNameFromRequest(currentRequest); currentName != "" || !retryingExport {
+			override = currentName
+		}
+	}
+	topic, _, _ := strings.Cut(request, "\n")
+	for _, candidate := range []string{override, title, topic, "生成文档"} {
+		if name := cleanExportName(candidate); name != "" {
+			return name + "." + exportTypes[t.exportPlan.Format].extension, nil
+		}
+	}
+	return "", exportInvalidContent
+}
+
+func exportNameFromRequest(request string) string {
+	if match := requestedFilename.FindStringSubmatch(request); len(match) > 0 {
+		return match[1] + match[2]
+	}
+	return ""
 }
 
 func stageExport(ctx context.Context, db *pgxpool.Pool, storage *objectStorage, file storedFile, data []byte) error {
@@ -372,7 +510,7 @@ func finishExport(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError, pa
 		if tag.RowsAffected() != 1 {
 			return errors.New("generated file has no matching assistant message")
 		}
-		if t.exportPlan.SourceMessageID != "" || t.exportPlan.Format == "xlsx" {
+		if t.exportPlan.SourceMessageID != "" || t.exportPlan.Format == "xlsx" && !t.exportFromAnswer {
 			content := "文件已生成。"
 			if _, err := tx.Exec(ctx, "UPDATE conversation_messages SET content=$2 WHERE id=$1", t.AssistantID, content); err != nil {
 				return err
@@ -420,7 +558,8 @@ func latestExportSource(ctx context.Context, db database, conversationID string,
 	var id string
 	err := db.QueryRow(ctx, `SELECT a.id FROM conversation_messages a JOIN conversation_turns t ON t.assistant_message_id=a.id
 		WHERE a.conversation_id=$1 AND a.position<$2 AND t.status='completed' AND a.content<>''
-          AND COALESCE(t.export_plan->>'sourceMessageId','')='' AND COALESCE(t.export_plan->>'format','')<>'xlsx'
+          AND COALESCE(t.export_plan->>'sourceMessageId','')='' AND COALESCE(t.skill->>'status','')<>'needs_input'
+          AND (COALESCE(t.export_plan->>'format','')<>'xlsx' OR a.content<>'文件已生成。')
 		ORDER BY a.position DESC LIMIT 1`, conversationID, before).Scan(&id)
 	return id, err
 }

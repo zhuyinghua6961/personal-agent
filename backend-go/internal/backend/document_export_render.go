@@ -6,6 +6,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net"
@@ -22,6 +23,7 @@ import (
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
+	tableast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/text"
 )
 
@@ -81,6 +83,9 @@ func reportHTML(body string) ([]byte, error) {
 func renderExport(ctx context.Context, db database, storage *objectStorage, t *turn, body string) ([]byte, error) {
 	format := t.exportPlan.Format
 	if format == "xlsx" {
+		if t.exportFromAnswer || t.exportPlan.SourceMessageID != "" {
+			return renderAnswerWorkbook(body)
+		}
 		return renderWorkbook(ctx, db, storage, t)
 	}
 	html, err := reportHTML(body)
@@ -122,11 +127,71 @@ func renderExport(ctx context.Context, db database, storage *objectStorage, t *t
 }
 
 type workbookSpec struct {
+	Title  string
 	Sheets []struct {
 		Name    string
 		Headers []string
 		Rows    [][]json.RawMessage
 	}
+}
+
+func renderAnswerWorkbook(body string) ([]byte, error) {
+	if len(body) > maxReportBytes {
+		return nil, exportTooLarge
+	}
+	data := []byte(body)
+	root := reportMarkdown.Parser().Parse(text.NewReader(data))
+	book := excelize.NewFile()
+	defer book.Close()
+	count, cells := 0, 0
+	for node := root.FirstChild(); node != nil; node = node.NextSibling() {
+		if _, ok := node.(*tableast.Table); !ok {
+			continue
+		}
+		if count >= 7 {
+			return nil, exportTooLarge
+		}
+		sheet := fmt.Sprintf("表格 %d", count+1)
+		if err := initExportSheet(book, count, sheet); err != nil {
+			return nil, err
+		}
+		row := 1
+		for line := node.FirstChild(); line != nil; line = line.NextSibling() {
+			col := 1
+			for cell := line.FirstChild(); cell != nil; cell = cell.NextSibling() {
+				cells++
+				if cells > 50000 || col > 16384 {
+					return nil, exportTooLarge
+				}
+				value := string(cell.Text(data))
+				_ = ast.Walk(cell, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+					if link, ok := node.(*ast.Link); ok && entering && normalizeWebURL(string(link.Destination)) != "" {
+						value += " (" + string(link.Destination) + ")"
+					}
+					return ast.WalkContinue, nil
+				})
+				if err := writeSheetText(book, sheet, col, row, value); err != nil {
+					return nil, err
+				}
+				col++
+			}
+			row++
+		}
+		count++
+	}
+	const sourceSheet = "报告原文"
+	if err := initExportSheet(book, count, sourceSheet); err != nil {
+		return nil, err
+	}
+	for index, line := range strings.Split(body, "\n") {
+		if cells+index >= 50000 {
+			return nil, exportTooLarge
+		}
+		if err := writeSheetText(book, sourceSheet, 1, index+1, line); err != nil {
+			return nil, err
+		}
+	}
+	return workbookBytes(book)
 }
 
 func renderWorkbook(ctx context.Context, db database, storage *objectStorage, t *turn) ([]byte, error) {
@@ -150,6 +215,10 @@ func renderWorkbook(ctx context.Context, db database, storage *objectStorage, t 
 	if err != nil {
 		return nil, err
 	}
+	return workbookBytes(book)
+}
+
+func workbookBytes(book *excelize.File) ([]byte, error) {
 	buffer, err := book.WriteToBuffer()
 	if err != nil {
 		return nil, err
