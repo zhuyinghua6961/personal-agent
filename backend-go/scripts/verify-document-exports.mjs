@@ -39,6 +39,7 @@ try {
     assert.match((await response.body()).toString(expectedFormat === 'markdown' ? 'utf8' : 'latin1'), expected[expectedFormat]);
     const message = (await getDetail()).messages.find(({ id }) => id === messageId);
     assert.equal(message.export.status, 'completed');
+    assert.doesNotMatch(message.content, /我不能直接生成可下载的文件/u);
     assert.deepEqual(message.artifacts.map(({ format, id }) => [format, id]), [[expectedFormat, href.split('/').at(-1)]]);
     const { files } = await (await api(context, user, base + '/files')).json();
     assert.equal(files.find(({ id }) => href.endsWith('/' + id))?.messageId, messageId);

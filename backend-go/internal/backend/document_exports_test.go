@@ -13,6 +13,21 @@ import (
 	"github.com/xuri/excelize/v2"
 )
 
+func TestExportAnswerExplainsFileDelivery(t *testing.T) {
+	input := chatInput{SkillInstructions: "Preserve source citations."}
+	configureExportAnswer(&turn{exportPlan: &documentExport{Format: "pdf"}}, &input)
+	for _, want := range []string{
+		"Preserve source citations.",
+		"PDF",
+		"The application will render your response and attach the downloadable file",
+		"Start directly with the document content",
+	} {
+		if !strings.Contains(input.SkillInstructions, want) {
+			t.Errorf("missing %q in the instructions sent to the model", want)
+		}
+	}
+}
+
 func TestGeneratedWorkbookRetainsValuesAndTypes(t *testing.T) {
 	book := excelize.NewFile()
 	defer book.Close()
