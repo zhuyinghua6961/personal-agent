@@ -1,8 +1,9 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { Archive, ArchiveRestore, ChevronDown, ChevronRight, Ellipsis, MessageSquare, Pencil, Pin, PinOff } from 'lucide-react';
+import { Archive, ArchiveRestore, ChevronDown, ChevronRight, CircleAlert, CircleDashed, Ellipsis, LoaderCircle, MessageSquare, Pencil, Pin, PinOff } from 'lucide-react';
 import type { Api, Summary } from './conversations';
 
 type Changes = Partial<Pick<Summary, 'title' | 'pinned' | 'archived'>>;
+const activityLabels = { queued: '排队中', generating: '运行中', completed: '有新回复', failed: '执行失败' };
 
 export function ConversationHistory({ list, selected, disabled, api, open }: {
   list: Summary[]; selected: string; disabled: boolean; api: Api; open: (id: string) => void;
@@ -46,8 +47,10 @@ export function ConversationHistory({ list, selected, disabled, api, open }: {
     if (!busy) void update(renaming, { title: title.trim() });
   }
 
-  function rows(items: Summary[]) {
-    return items.map((item) => <div className="history-row" key={item.id} onBlur={(event) => {
+  function row(item: Summary) {
+    const status = item.activeStatus ?? item.unreadResult?.status;
+    const activity = status ? activityLabels[status] : undefined;
+    return <div className="history-row" key={item.id} onBlur={(event) => {
       if (!event.currentTarget.contains(event.relatedTarget)) setMenu((current) => current === item.id ? '' : current);
     }} onKeyDown={(event) => {
       if (event.key !== 'Escape' || menu !== item.id) return;
@@ -56,8 +59,14 @@ export function ConversationHistory({ list, selected, disabled, api, open }: {
       event.currentTarget.querySelector<HTMLButtonElement>('.history-actions-toggle')?.focus();
     }}>
       <button className="history-entry" aria-current={item.id === selected ? 'page' : undefined} type="button"
-        title={item.title} disabled={disabled} onClick={() => { setMenu(''); open(item.id); }}>
+        title={activity ? `${item.title} · ${activity}` : item.title} aria-description={activity}
+        disabled={disabled} onClick={() => { setMenu(''); open(item.id); }}>
         {item.pinned ? <Pin size={15} /> : <MessageSquare size={16} />}<span>{item.title}</span>
+        <span className="history-activity" data-status={status} aria-hidden="true">
+          {status === 'queued' && <CircleDashed size={14} />}
+          {status === 'generating' && <LoaderCircle size={14} />}
+          {status === 'failed' && <CircleAlert size={14} />}
+        </span>
       </button>
       <button className="icon-button history-actions-toggle" type="button" aria-label={`对话操作：${item.title}`} title="对话操作"
         aria-expanded={menu === item.id} aria-controls={'history-actions-' + item.id} onClick={() => {
@@ -92,18 +101,18 @@ export function ConversationHistory({ list, selected, disabled, api, open }: {
           {item.archived ? <ArchiveRestore size={15} /> : <Archive size={15} />} {item.archived ? '取消归档' : '归档'}
         </button>
       </div>}
-    </div>);
+    </div>;
   }
 
   return <div className="history-scroll">
     {error && !renaming && <p className="field-error" role="alert">{error}</p>}
     {pinned.length > 0 && <section className="history-group" aria-label="置顶">
       <h2 className="history-label">置顶</h2>
-      <nav aria-label="置顶对话">{rows(pinned)}</nav>
+      <nav aria-label="置顶对话">{pinned.map(row)}</nav>
     </section>}
     <section className="history-group">
       <h2 className="history-label">会话</h2>
-      <nav aria-label="云端对话">{rows(recent)}</nav>
+      <nav aria-label="云端对话">{recent.map(row)}</nav>
       {recent.length === 0 && <p className="history-empty muted">暂无最近会话</p>}
     </section>
     <button className="history-archive-toggle" type="button" aria-expanded={showArchive} aria-controls="archived-conversations"
@@ -111,7 +120,7 @@ export function ConversationHistory({ list, selected, disabled, api, open }: {
       {showArchive ? <ChevronDown size={15} /> : <ChevronRight size={15} />}<Archive size={15} /> 已归档
     </button>
     <nav id="archived-conversations" aria-label="已归档对话" hidden={!showArchive}>
-      {rows(archived)}
+      {archived.map(row)}
       {!archived.length && <p className="muted history-label">暂无已归档对话。</p>}
     </nav>
     <dialog ref={dialog} className="profile-dialog" aria-labelledby="rename-title"

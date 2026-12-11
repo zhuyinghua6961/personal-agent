@@ -173,7 +173,29 @@ try {
   await row(first, resumed).waitFor();
   assert.equal((await detail()).conversation.archived, false);
   assert.equal((await detail()).conversation.pinned, false);
-  console.log('Passed draft isolation, double submit, lost-response retry, ownership, persistent history, active archive, file retention, live SSE and reconnect replay.');
+
+  const background = '后台会话 ' + marker;
+  const created = await (await api(a, user, root, { method: 'POST', status: 202,
+    headers: { 'Idempotency-Key': randomUUID() }, data: { content: background, modelId: model } })).json();
+  const indicator = (page, status) => row(page, background).locator(`.history-activity[data-status="${status}"]`);
+  const activityPath = root + '/' + created.id;
+  const readPath = activityPath + '/results/' + created.assistantMessageId + '/read';
+  await indicator(second, 'generating').waitFor();
+  await indicator(second, 'completed').waitFor();
+  await first.reload();
+  await indicator(first, 'completed').waitFor();
+  await api(outsider, user, readPath, { method: 'POST', status: 404 });
+  await api(a, user, activityPath + '/results/' + committed.assistantMessageId + '/read', { method: 'POST', status: 204 });
+  const unread = (await snapshot(a)).conversations.find(({ id }) => id === created.id)?.unreadResult;
+  assert.deepEqual(unread, { messageId: created.assistantMessageId, status: 'completed' });
+
+  await first.bringToFront();
+  await row(first, background).click();
+  await first.getByRole('log').getByText(background, { exact: true }).waitFor();
+  await indicator(first, 'completed').waitFor({ state: 'hidden' });
+  await indicator(second, 'completed').waitFor({ state: 'hidden' });
+  assert.equal((await snapshot(b)).conversations.find(({ id }) => id === created.id)?.unreadResult, undefined);
+  console.log('Passed conversation history, reconnect replay, background progress, persistent unread results and cross-device read sync.');
 } finally {
   await browser.close();
 }

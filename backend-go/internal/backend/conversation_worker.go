@@ -180,7 +180,11 @@ func finishLocked(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) er
 	if err := finishScheduledTurn(ctx, tx, t, failure); err != nil {
 		return err
 	}
-	at, err := touchConversation(ctx, tx, t.conversationID)
+	resultMessageID := t.AssistantID
+	if failure != nil && failure.Code == turnCancelled.Code {
+		resultMessageID = ""
+	}
+	at, err := touchConversation(ctx, tx, t.conversationID, resultMessageID)
 	if err != nil {
 		return err
 	}
@@ -212,6 +216,7 @@ func finishLocked(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) er
 	}
 	if failure != nil {
 		payload["error"] = failure
+		payload["resultUnread"] = resultMessageID != ""
 	}
 	return appendEvent(ctx, tx, t.accountID, "turn."+status, payload)
 }

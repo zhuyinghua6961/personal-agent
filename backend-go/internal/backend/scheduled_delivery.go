@@ -10,10 +10,11 @@ import (
 
 func (s *Service) deliverTaskRun(ctx context.Context, id string) error {
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		var accountID, destination, status string
-		err := tx.QueryRow(ctx, `SELECT t.account_id,d.destination_id,d.status FROM task_run_deliveries d
+		var accountID, destination, status, messageID string
+		err := tx.QueryRow(ctx, `SELECT t.account_id,d.destination_id,d.status,turn.assistant_message_id FROM task_run_deliveries d
    JOIN scheduled_task_runs r ON r.id=d.run_id JOIN scheduled_tasks t ON t.id=r.task_id
-   WHERE d.run_id=$1 FOR UPDATE OF d`, id).Scan(&accountID, &destination, &status)
+   JOIN conversation_turns turn ON turn.id=r.turn_id
+   WHERE d.run_id=$1 FOR UPDATE OF d`, id).Scan(&accountID, &destination, &status, &messageID)
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && status != "pending" {
 			return nil
 		}
@@ -37,11 +38,11 @@ func (s *Service) deliverTaskRun(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
-		at, err := touchConversation(ctx, tx, destination)
+		at, err := touchConversation(ctx, tx, destination, messageID)
 		if err != nil {
 			return err
 		}
-		return appendEvent(ctx, tx, accountID, "conversation.task_result_added", object{"conversationId": destination, "runId": id, "updatedAt": at})
+		return appendEvent(ctx, tx, accountID, "conversation.task_result_added", object{"conversationId": destination, "runId": id, "assistantMessageId": messageID, "updatedAt": at})
 	})
 }
 
