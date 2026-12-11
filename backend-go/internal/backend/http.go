@@ -311,6 +311,7 @@ func (s *Service) Handler() http.Handler {
 	s.modelRoutes(handle)
 	s.llmRoutes(handle)
 	s.conversationRoutes(handle)
+	s.conversationShareRoutes(handle)
 	s.scheduledTaskRoutes(handle)
 	s.storageRoutes(handle)
 	s.qqRoutes(handle)
@@ -321,6 +322,13 @@ func (s *Service) Handler() http.Handler {
 		path := req.URL.EscapedPath()
 		if path == "/v1" || strings.HasPrefix(path, "/v1/") {
 			w.Header().Set("Cache-Control", "no-store")
+			if publicConversationShareRoute(req.Method, path) && req.URL.RawPath == "" {
+				w.Header().Set("Referrer-Policy", "no-referrer")
+				w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+				w.Header().Set("X-Content-Type-Options", "nosniff")
+				router.ServeHTTP(w, withRequest(req, r))
+				return
+			}
 			if err := s.auth.checkOrigin(req); err != nil {
 				r.fail(err)
 				return

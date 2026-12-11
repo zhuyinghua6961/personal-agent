@@ -247,6 +247,7 @@ func (s *Service) updateAccount(r *request) error {
 		}
 		updated, err := scanAccount(tx.QueryRow(ctx, `UPDATE accounts SET role = $2, status = $3,
 			session_epoch = session_epoch + 1,
+			share_generation = share_generation + CASE WHEN $3='suspended' AND status='active' THEN 1 ELSE 0 END,
 			revision = revision + 1, updated_at = now() WHERE id = $1 RETURNING `+accountColumns, id, role, status))
 		if err != nil {
 			return a, err

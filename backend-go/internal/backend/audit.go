@@ -17,6 +17,9 @@ var auditFields = map[string][]string{
 	"model_config.credential_update": {"providerId", "hasApiKey", "errorCode"},
 	"announcement.publish":           {"startsAt", "endsAt"},
 	"announcement.withdraw":          {},
+	"conversation.share.settings":    {"enabled", "baseUrl", "generation"},
+	"conversation.share.create":      {"conversationId", "messageCount", "fileCount"},
+	"conversation.share.revoke":      {"conversationId"},
 }
 
 var auditID = regexp.MustCompile(`^[A-Za-z0-9_.:/-]{1,256}$`)
