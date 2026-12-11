@@ -38,3 +38,6 @@
 !deploy/docker/nginx/
 !deploy/docker/nginx/*.template
 !deploy/docker/nginx/*.conf
+!deploy/docker/document-renderer/
+!deploy/docker/document-renderer/reference.docx
+!deploy/docker/document-renderer/extract-fonts.py

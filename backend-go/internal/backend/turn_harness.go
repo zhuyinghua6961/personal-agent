@@ -71,6 +71,9 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 			return err
 		}
 		if definition.ID == skills.CreatorID {
+			if e.turn.exportPlan != nil {
+				return problem(422, "EXPORT_SKILL_CONFLICT", "请先完成技能草稿，再单独生成文件。")
+			}
 			input.createSkill = true
 			input.SkillInstructions = definition.Instructions
 			return nil
@@ -91,12 +94,41 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	if err != nil {
 		return err
 	}
+	if err := h.pinExport(ctx, intent.Export, position, files); err != nil {
+		return err
+	}
+	if e.turn.exportPlan != nil && e.turn.exportPlan.SourceMessageID != "" {
+		return nil
+	}
+	if e.turn.exportPlan != nil {
+		revision, _ := ctx.Value(skillRevisionKey{}).(int64)
+		e.turn.exportRevision = &revision
+		configuredSkill := definition.ID
+		if configuredSkill == "" && intent.Skill != nil {
+			configuredSkill = intent.Skill.ID
+		}
+		e.turn.exportCanKeepAnswer = oneOf(configuredSkill, "document-summary", "material-comparison", "research-brief")
+		if e.turn.exportPlan.Format == "xlsx" {
+			if e.turn.exportCanKeepAnswer {
+				return problem(422, "EXPORT_SKILL_CONFLICT", "分析结果可导出为 Markdown、Word 或 PDF。请单独请求生成 Excel。")
+			}
+			if intent.Clarify {
+				return problem(422, "EXPORT_SELECT_TABLE", "请指定要导出的来源、工作表和行列范围。")
+			}
+		}
+	}
 	if !customSkill {
+		if e.turn.exportPlan != nil && definition.ID == "" && intent.Skill == nil {
+			intent.Skill = &skillSelection{ID: skills.GenerateID}
+		}
 		if handled, err := h.trySkill(ctx, storage, budget, input, question, files, links, intent, background); handled || err != nil {
 			return err
 		}
 	}
 	terminal, reason := "answer", ""
+	if e.turn.exportPlan != nil && len(files) > 0 {
+		intent.Attachment = true
+	}
 	if intent.Web == "" || intent.Web == "unknown" {
 		// When Intent is unavailable, preserve local document Q&A and ask for
 		// clarification on underspecified requests. Never infer web permissions.

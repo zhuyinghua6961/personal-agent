@@ -70,3 +70,9 @@ docker compose exec -T api prompts rollback <version>
 迁移并重建 Go API、Worker 和 Publisher。先排空正在生成的交互轮次，再切换 `CONVERSATION_DISPATCH_MODE=rabbitmq`。交互链路通过验证后，设置 `SCHEDULED_TASKS_ENABLED=true` 并重建 API、Worker。启动时使用 `docker compose --profile rabbitmq up -d --build`，也可以在环境中设置 `COMPOSE_PROFILES=rabbitmq`。现有 PostgreSQL 上尚未领取的交互轮次由恢复扫描补建 Outbox。消费者验证轮次类型和数据库状态，重复唤醒只会取得一份业务执行权。
 
 回滚可先关闭定时功能并停止 Publisher，等待运行中的 Worker 收尾，然后由包含 0210 迁移适配的兼容 Worker 以 `postgres` 模式领取交互轮次。保留数据库与 RabbitMQ 卷。恢复 RabbitMQ 后重新启用对应角色和定时功能，由业务状态及截止时间收敛待处理记录。
+
+### 聊天文件导出
+
+迁移数据库并部署 API、会话 Worker、Runtime 和 `document-renderer` 后，通过 `DOCUMENT_EXPORTS_ENABLED=true` 启用 Web 聊天文件导出，启动 Compose 时加上 `--profile document-exports`。渲染服务以非 root 身份运行，通过共享卷内的 Unix socket 接收 Word 和 PDF 渲染请求，使用镜像内的简体中文 A4 模板。Markdown 和 Excel 在会话 Worker 中生成。回滚时先关闭新导出入口，让在途轮次结束后再移除渲染服务。已生成的文件继续使用现有下载接口。
+
+排版镜像使用 Debian Bookworm 的 Pandoc 与 Writer。Pandoc 接收 Go 从已校验 Markdown 节点生成的静态 HTML。Bookworm 的 Pandoc 沙箱无法读取 DOCX writer 所需的包数据，因此文件与网络隔离由独立容器、只读根文件系统、固定转换参数及无网络运行提供。
