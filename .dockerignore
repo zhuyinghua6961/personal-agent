@@ -41,3 +41,10 @@
 !deploy/docker/document-renderer/
 !deploy/docker/document-renderer/reference.docx
 !deploy/docker/document-renderer/extract-fonts.py
+!table-worker/
+!table-worker/requirements.txt
+!table-worker/pytest.ini
+!table-worker/app/
+!table-worker/app/**
+!table-worker/tests/
+!table-worker/tests/**

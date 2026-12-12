@@ -243,8 +243,8 @@ func validateClarificationSubmission(ctx context.Context, tx pgx.Tx, conversatio
 		(SELECT count(*) FROM conversation_files WHERE conversation_id=$2 AND object_id=ANY($3::text[]::uuid[]))
 		FROM conversation_turns WHERE id=$1 AND conversation_id=$2`,
 		request.RootTurnID, conversationID, request.AttachmentIDs).Scan(&submission.resumeSkillID, &submission.resumeExport, &submission.resumeAttachmentIDs, &inherited)
-	if err == nil && inherited+len(submission.attachments) > 8 {
-		return problem(422, "TOO_MANY_ATTACHMENTS", "已有附件和新增附件合计最多 8 个。")
+	if err == nil && inherited+len(submission.attachments) > maxTurnAttachments {
+		return problem(422, "TOO_MANY_ATTACHMENTS", "已有附件和新增附件合计最多 24 个。")
 	}
 	return err
 }

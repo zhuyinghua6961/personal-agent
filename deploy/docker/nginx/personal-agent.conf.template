@@ -65,8 +65,9 @@ server {
         proxy_pass http://go_api;
     }
     location ~ ^/v1/(attachments/drafts|conversations/[^/]+/files)$ {
-        client_max_body_size 20496k;
+        client_max_body_size 52m;
         proxy_request_buffering off;
+        proxy_read_timeout 120s;
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://go_api;
     }

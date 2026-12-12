@@ -94,6 +94,93 @@
 .skill-draft p { margin: 5px 0; }
 .skill-draft details { margin-block: 6px 12px; }
 .skill-draft details p { white-space: pre-wrap; }
+.transform-draft {
+  max-width: min(100%, 54rem);
+  background: var(--paper);
+}
+.transform-draft-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block-end: 8px;
+  border-block-end: 1px solid var(--line);
+}
+.transform-draft-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+}
+.transform-draft-status[data-status="executed"] { color: var(--success-ink); }
+.transform-draft-status[data-status="superseded"] { color: var(--muted); background: transparent; border: 1px solid var(--line); }
+.transform-draft-status[data-status="failed"] { color: var(--danger-ink); background: var(--danger-surface); }
+.transform-draft-meta {
+  display: grid;
+  gap: 4px;
+  margin-block: 8px;
+  font-size: 13px;
+}
+.transform-draft-warnings {
+  margin: 8px 0;
+  padding: 8px 10px;
+  list-style: none;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--accent-soft);
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+.transform-draft-warnings li {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.transform-draft-warnings svg { flex: none; margin-top: 2px; color: var(--accent); }
+.transform-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  margin-top: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.transform-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  text-align: left;
+}
+.transform-table th, .transform-table td {
+  padding: 6px 9px;
+  border-block-end: 1px solid var(--line);
+  white-space: nowrap;
+}
+.transform-table tr:last-child td { border-block-end: none; }
+.transform-table th { font-weight: 600; color: var(--muted); }
+.transform-preflight {
+  margin-block: 8px;
+  font-size: 13px;
+}
+.transform-preflight ul { margin: 4px 0 0; padding-inline-start: 18px; }
+.transform-draft-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+.transform-draft-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 @media (max-width: 680px) {
   .composer-skill-selection .icon-button, .skill-market-actions button, .skill-market-tabs button { min-height: 44px; min-width: 44px; }
   .skill-market-row { grid-template-columns: auto minmax(0, 1fr); gap: 8px 12px; }

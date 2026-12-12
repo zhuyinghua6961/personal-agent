@@ -3,7 +3,7 @@ import { Mic, Paperclip, Plus, Send, Sparkles, Square, X } from 'lucide-react';
 import type { Api, Skill } from './conversations';
 import { readSkillCommand, skillCommand, skillNames } from './skillCommand';
 import { useSpeechInput } from './useSpeechInput';
-import type { useDraftAttachments } from './useDraftAttachments';
+import { MAX_DRAFT_ATTACHMENTS, type useDraftAttachments } from './useDraftAttachments';
 import './skills.css';
 
 export function Composer({ composer, prompt, onPromptChange, sending, canSend, onSubmit, drafts, api, onTranscript, usage, skills, onStop, stopping, children }: {
@@ -137,7 +137,7 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
         }
       }}>
         {popup === 'add' && !sending && <div ref={addChoices} id="composer-add-options" className="composer-popover composer-add-options" role="group" aria-label="添加内容">
-          <button type="button" disabled={drafts.files.length >= 8} onClick={() => {
+          <button type="button" disabled={drafts.files.length >= MAX_DRAFT_ATTACHMENTS} onClick={() => {
             add.current?.focus();
             setPopup(undefined);
             picker.current?.click();
@@ -176,7 +176,7 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
             }}
             onPaste={(event) => {
               const images = [...event.clipboardData.files].filter(({ type }) => /^image\/(png|jpeg|webp|gif)$/.test(type));
-              if (!sending && drafts.files.length < 8 && images.length) {
+              if (!sending && drafts.files.length < MAX_DRAFT_ATTACHMENTS && images.length) {
                 if (!event.clipboardData.getData('text/plain')) event.preventDefault();
                 drafts.add(images);
               }

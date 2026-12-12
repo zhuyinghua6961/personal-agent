@@ -280,7 +280,7 @@ func finishSkill(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError, pay
 	case status == "running":
 		status = "completed"
 	}
-	if failure == nil && status != "needs_input" && metadata.ID != skills.CreatorID && knownSkill(metadata.ID) {
+	if failure == nil && status != "needs_input" && metadata.ID != skills.CreatorID && metadata.ID != skills.TableTransformID && knownSkill(metadata.ID) {
 		var answer string
 		if err := tx.QueryRow(ctx, "SELECT content FROM conversation_messages WHERE id=$1", t.AssistantID).Scan(&answer); err != nil {
 			return err
@@ -382,6 +382,10 @@ func (h *turnHarness) trySkill(ctx context.Context, storage *objectStorage, budg
 	definition, selection, activation, err := h.selectedSkill(ctx, intent.Skill)
 	if err != nil || definition.ID == "" {
 		return false, err
+	}
+	if definition.ID == skills.TableTransformID {
+		return true, h.runTableTransformPlan(ctx, storage, budget, input, question, files, definition, activation,
+			h.answers, h.priorClarify, selection.Parameters.Continue || h.turn.requestedSkill == skills.TableTransformID)
 	}
 	if selection.Parameters.Continue && len(files) == 0 {
 		var previousIDs []string

@@ -83,6 +83,9 @@ func (s *Service) processAttachmentDocument(ctx context.Context) (bool, error) {
 }
 
 func (s *Service) parseAttachmentDocument(ctx context.Context, job documentJob) (parsedDocument, error) {
+	if !shouldParseDocumentSegments(job.name, job.contentType, job.size) {
+		return parsedDocument{}, parseTooLarge
+	}
 	kind := documentKind(job.name, job.contentType)
 	if kind == "" {
 		return parsedDocument{}, parseFailed

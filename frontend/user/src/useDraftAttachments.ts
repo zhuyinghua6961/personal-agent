@@ -3,6 +3,7 @@ import type { Api } from './conversations';
 
 type Draft = { key: string; file: File; remote?: string; error?: string };
 const path = '/v1/attachments/drafts';
+export const MAX_DRAFT_ATTACHMENTS = 24;
 
 export function useDraftAttachments(api: Api) {
   const [files, setFiles] = useState<Draft[]>([]);
@@ -23,7 +24,7 @@ export function useDraftAttachments(api: Api) {
     body.append('file', draft.file);
     try {
       const result = await api<{ id: string }>(path, { method: 'POST', body, headers: { 'Idempotency-Key': draft.key },
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(65_000)]) });
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]) });
       if (!controller.signal.aborted) update({ remote: result.id });
     } catch (failure) {
       if (!controller.signal.aborted) update({ error: failure instanceof Error ? failure.message : '上传失败' });
@@ -46,7 +47,7 @@ export function useDraftAttachments(api: Api) {
   return {
     files, upload, remove,
     add(selection: ArrayLike<File>) {
-      const added = Array.from(selection).slice(0, 8 - files.length).map((file) => ({ key: crypto.randomUUID(), file }));
+      const added = Array.from(selection).slice(0, MAX_DRAFT_ATTACHMENTS - files.length).map((file) => ({ key: crypto.randomUUID(), file }));
       setFiles([...files, ...added]);
       for (const draft of added) void upload(draft);
     },

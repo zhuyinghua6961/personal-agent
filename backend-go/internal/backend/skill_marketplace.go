@@ -85,6 +85,9 @@ func accountSkillCatalog(ctx context.Context, db database, accountID string, dis
 		if definition.ID == skills.GenerateID && !exportsEnabled() {
 			continue
 		}
+		if definition.ID == skills.TableTransformID && !tableTransformEnabled() {
+			continue
+		}
 		catalog = append(catalog, builtinMarketSkill(definition))
 	}
 	states, err := queryRows(ctx, db, "SELECT skill_id,state FROM account_skill_states WHERE account_id=$1",

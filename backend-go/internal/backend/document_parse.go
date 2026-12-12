@@ -16,10 +16,12 @@ import (
 )
 
 const (
-	maxDocumentTextBytes = 8 << 20
-	maxDocumentPages     = 2000
-	maxDocumentSegments  = 20000
-	segmentBytes         = 4096
+	maxDocumentTextBytes     = 8 << 20
+	maxInlineTableParseBytes = 10 << 20
+	maxInlineTableRows       = 5000
+	maxDocumentPages         = 2000
+	maxDocumentSegments      = 20000
+	segmentBytes             = 4096
 )
 
 func documentKind(name, contentType string) string {
@@ -29,7 +31,7 @@ func documentKind(name, contentType string) string {
 		return ""
 	case ext == ".pdf" || contentType == "application/pdf":
 		return "pdf"
-	case ext == ".docx" || ext == ".pptx" || ext == ".xlsx" || ext == ".csv":
+	case ext == ".docx" || ext == ".pptx" || ext == ".xlsx" || ext == ".xls" || ext == ".csv":
 		return ext[1:]
 	case ext == ".txt":
 		return "txt"
@@ -38,6 +40,23 @@ func documentKind(name, contentType string) string {
 	default:
 		return ""
 	}
+}
+
+func isTabularKind(kind string) bool {
+	return oneOf(kind, "xlsx", "xls", "csv")
+}
+
+// Large spreadsheets (>10 MiB) and legacy .xls workbooks bypass PG row-by-row segment parsing
+// and are inspected directly from MinIO by table-worker.
+func shouldParseDocumentSegments(name, contentType string, size int64) bool {
+	kind := documentKind(name, contentType)
+	if kind == "" || kind == "xls" {
+		return false
+	}
+	if oneOf(kind, "xlsx", "csv") && size > maxInlineTableParseBytes {
+		return false
+	}
+	return true
 }
 
 type documentSegment struct {

@@ -4,9 +4,10 @@ import { exportLabels, type Api, type ExportFormat, type Message, type SkillDraf
 import { WebSnapshotPreview } from './WebSnapshotPreview';
 import { AnswerMarkdown } from './AnswerMarkdown';
 import { TurnProcess } from './TurnProcess';
+import { TransformDraftCard } from './TransformDraftCard';
 import { FileTypeIcon, filePresentation, fileSizeLabel } from './FileTypeIcon';
 
-export function ConversationMessages({ api, selected, messages, highlighted, canRetry, retryTurn, scrollRegion: messageList, following, onSkillSaved, exportFormats, exportReply, unreadMessageId, canRead }: {
+export function ConversationMessages({ api, selected, messages, highlighted, canRetry, retryTurn, scrollRegion: messageList, following, onSkillSaved, exportFormats, exportReply, onConfirmTransform, unreadMessageId, canRead }: {
   api: Api;
   selected: string;
   messages?: Message[];
@@ -18,6 +19,7 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
   onSkillSaved: () => Promise<void>;
   exportFormats: ExportFormat[];
   exportReply: (id: string, format: ExportFormat) => Promise<void>;
+  onConfirmTransform: (draftId: string) => Promise<string | undefined>;
   unreadMessageId?: string;
   canRead: boolean;
 }) {
@@ -87,6 +89,8 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
               citationUrls={message.skill?.citationUrls} /> : <p>{content}</p>)}
             {role === 'assistant' && message.skill?.draft && <SkillDraftCard api={api} turnId={message.turnId}
               draft={message.skill.draft} alreadySaved={message.skill.draftSaved === true} onSaved={onSkillSaved} />}
+            {role === 'assistant' && message.skill?.transformDraft && <TransformDraftCard
+              draft={message.skill.transformDraft} canConfirm={canRetry} onConfirm={onConfirmTransform} />}
             {!!message.artifacts?.length && <ul className="message-attachments message-artifacts" aria-label="生成的文件">
               {message.artifacts.map((file) => {
                 const type = filePresentation(file.name, file.format);
@@ -107,7 +111,7 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
             {role === 'assistant' && status === 'completed' && content && !message.clarification && !message.scheduledRunId &&
               (message.export?.status === 'failed' && exportFormats.includes(message.export.format)
                 ? <div className="answer-export"><button type="button" disabled={!canRetry} onClick={() => void exportReply(id, message.export!.format)}>重试导出</button></div>
-                : content !== '文件已生成。' && !message.skill?.draft && message.skill?.status !== 'needs_input' && exportFormats.some((format) => format !== 'xlsx') && <div className="answer-export">
+                : content !== '文件已生成。' && !message.skill?.draft && !message.skill?.transformDraft && message.skill?.status !== 'needs_input' && exportFormats.some((format) => format !== 'xlsx') && <div className="answer-export">
                     <select aria-label="导出此回复" disabled={!canRetry} value="" onChange={(event) => void exportReply(id, event.target.value as ExportFormat)}>
                     <option value="" disabled>导出此回复</option>
                     {exportFormats.filter((format) => format !== 'xlsx').map((format) => <option key={format} value={format}>{exportLabels[format]}</option>)}

@@ -36,7 +36,52 @@ export type TurnStep = { id: string; stepKey?: string; kind: string; status: 'ru
   startedAt: string; finishedAt?: string | null; durationMs?: number | null };
 export type Skill = { id: string; version: string; name: string; description: string; inputHint: string };
 export type SkillDraft = Pick<Skill, 'name' | 'description' | 'inputHint'> & { instructions: string };
-export type SkillRun = Pick<Skill, "id" | "version" | "name"> & { status: string; activation: string; draft?: SkillDraft; draftSaved?: boolean; citationUrls?: string[]; coverage?: { sourcesRead?: number; sourcesPlanned?: number; segmentsRead?: number; segmentsPlanned?: number; webSourcesUsed?: number } };
+export type TransformDraftSource = {
+  alias: string;
+  fileName?: string;
+  sheet?: string;
+  validRows?: number;
+  excludedSummaryRows?: number[];
+  excludedHiddenRows?: number;
+};
+export type TransformDraftMapping = {
+  targetSheet: string;
+  targetCol: string;
+  targetHeader?: string;
+  source: string;
+  targetType: string;
+  scale?: number | null;
+  startRow?: number;
+  required?: boolean;
+};
+export type TransformDraftCheck = {
+  name?: string;
+  status?: string;
+  sourceSum?: string;
+  targetSum?: string;
+  delta?: string;
+  scaleFactor?: string;
+  kind?: 'rows' | 'sum' | 'source_summary';
+  expectedRows?: number | null;
+  actualRows?: number;
+};
+export type TransformPreview = { sheet?: string; columns?: string[]; rows?: string[][]; totalOutputRows?: number };
+export type TransformDraft = {
+  draftId: string;
+  status: 'pending' | 'executed' | 'superseded' | 'failed';
+  outputFilename: string;
+  summary?: string;
+  templateName?: string;
+  sources?: TransformDraftSource[];
+  mappings?: TransformDraftMapping[];
+  formulaColumns?: string[];
+  operations?: string[];
+  preview?: TransformPreview & { regions?: TransformPreview[] };
+  warnings?: { code?: string; message: string }[];
+  preflightChecks?: TransformDraftCheck[];
+};
+export type TransformConfirm = { draftId: string };
+export type SkillRun = Pick<Skill, "id" | "version" | "name"> & { status: string; activation: string; draft?: SkillDraft; draftSaved?: boolean; transformDraft?: TransformDraft; citationUrls?: string[]; coverage?: { sourcesRead?: number; sourcesPlanned?: number; segmentsRead?: number; segmentsPlanned?: number; webSourcesUsed?: number } };
 export type ExportFormat = 'markdown' | 'docx' | 'pdf' | 'xlsx';
 export const exportLabels: Record<ExportFormat, string> = { markdown: 'Markdown', docx: 'Word', pdf: 'PDF', xlsx: 'Excel' };
 export type ExportRequest = { format: ExportFormat; sourceMessageId?: string };
@@ -71,8 +116,8 @@ type Event =
   | { type: 'turn.step'; data: TurnEvent & { step: TurnStep } }
   | { type: 'message.delta'; data: TurnEvent & { text: string } }
   | { type: 'message.web'; data: TurnEvent & { web: WebActivity } }
-  | { type: 'turn.completed'; data: TurnEvent & { clarification?: Clarification; updatedAt: string; content?: string; skill?: SkillRun; artifacts?: Artifact[]; export?: ExportResult; steps?: TurnStep[] } }
-  | { type: 'turn.failed'; data: TurnEvent & { updatedAt: string; content?: string; skill?: SkillRun; export?: ExportResult; steps?: TurnStep[]; error?: TurnError; resultUnread?: boolean } };
+  | { type: 'turn.completed'; data: TurnEvent & { clarification?: Clarification; updatedAt: string; content?: string; skill?: SkillRun; artifacts?: Artifact[]; export?: ExportResult; steps?: TurnStep[]; executedDraftId?: string; supersededDraftId?: string } }
+  | { type: 'turn.failed'; data: TurnEvent & { updatedAt: string; content?: string; skill?: SkillRun; export?: ExportResult; steps?: TurnStep[]; error?: TurnError; resultUnread?: boolean; failedDraftId?: string } };
 
 function sortHistory(list: Summary[]) {
   return list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
@@ -129,8 +174,23 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
       { id: assistantMessageId, turnId, role: 'assistant', content: '', modelId, status: 'queued', queuedAt: event.data.updatedAt, scheduledRunId }] };
   }
   const conversation = 'updatedAt' in data ? { ...detail.conversation, updatedAt: data.updatedAt } : detail.conversation;
+  const executedDraftId = event.type === 'turn.completed' ? event.data.executedDraftId : undefined;
+  const supersededDraftId = event.type === 'turn.completed' ? event.data.supersededDraftId : undefined;
+  const failedDraftId = event.type === 'turn.failed' ? event.data.failedDraftId : undefined;
   return { ...detail, lastEventId: id, conversation, messages: detail.messages.map((message) => {
-    if (message.id !== event.data.assistantMessageId) return message;
+    if (message.id !== event.data.assistantMessageId) {
+      const td = message.skill?.transformDraft;
+      if (td && executedDraftId && td.draftId === executedDraftId) {
+        return { ...message, skill: { ...message.skill!, transformDraft: { ...td, status: 'executed' } } };
+      }
+      if (td && supersededDraftId && td.draftId === supersededDraftId) {
+        return { ...message, skill: { ...message.skill!, transformDraft: { ...td, status: 'superseded' } } };
+      }
+      if (td && failedDraftId === td.draftId) {
+        return { ...message, skill: { ...message.skill!, transformDraft: { ...td, status: 'failed' } } };
+      }
+      return message;
+    }
     if (event.type === 'message.delta') return { ...message, content: message.content + event.data.text };
     if (event.type === 'turn.skill') return { ...message, skill: event.data.skill };
     if (event.type === 'turn.context') return { ...message, contextBudget: event.data.contextBudget };

@@ -72,7 +72,7 @@ docker compose exec -T api prompts rollback <version>
 - 附件问答支持 PDF、TXT、Markdown、DOCX、PPTX、XLSX、CSV 和受支持的图片格式。LibreOffice Impress 和 Poppler 在需要图表或版面信息时渲染所选幻灯片。模型目录的「图片理解」用途在发布前要求通过样图验证。已有部署可通过 `docker compose exec -T api prompts publish /opt/prompts` 发布镜像中的 Intent 提示词。
 - 已部署的站点更新环境变量后，运行 `docker compose up -d --build`。Compose 在启动 API 前等待 `db-migrate` 和 `minio-init` 成功。迁移 `0100_attachment_documents.sql` 增加附件解析任务和文本段表，API 镜像包含 PDF 提取所需的 Poppler。
 - MinIO 镜像由 [固定版本的上游源码](minio.Dockerfile) 构建。初始化服务创建私有桶 `personal-agent`，为应用凭证授予该桶 `avatars/` 与 `files/` 下的对象读写和删除权限。MinIO API（9000）和控制台（9001）仅在内部 `objects` 网络中可达。对象保存在 `minio-data` 卷中，备份时同时保留 PostgreSQL 与该卷。
-- 浏览器通过同源 Go API 上传、预览和下载。头像支持 JPEG、PNG、GIF、WebP，最大 5 MiB，单个附件最大 20 MiB。
+- 浏览器通过同源 Go API 上传、预览和下载。头像支持 JPEG、PNG、GIF、WebP，最大 5 MiB，单个附件最大 50 MiB。
 - 删除附件或替换头像后，旧对象立即失去 API 访问权限。Go API 在后台处理 MinIO 对象清理，失败后自动重试。
 
 ## RabbitMQ 和定时任务
@@ -88,3 +88,11 @@ docker compose exec -T api prompts rollback <version>
 迁移数据库并部署 API、会话 Worker、Runtime 和 `document-renderer` 后，通过 `DOCUMENT_EXPORTS_ENABLED=true` 启用 Web 聊天文件导出，启动 Compose 时加上 `--profile document-exports`。渲染服务以非 root 身份运行，通过共享卷内的 Unix socket 接收 Word 和 PDF 渲染请求，使用镜像内的简体中文 A4 模板。Markdown 和 Excel 在会话 Worker 中生成。回滚时先关闭新导出入口，让在途轮次结束后再移除渲染服务。已生成的文件继续使用现有下载接口。
 
 排版镜像使用 Debian Bookworm 的 Pandoc 与 Writer。Pandoc 接收 Go 从已校验 Markdown 节点生成的静态 HTML。Bookworm 的 Pandoc 沙箱无法读取 DOCX writer 所需的包数据，因此文件与网络隔离由独立容器、只读根文件系统、固定转换参数及无网络运行提供。
+
+### 表格模板转换（`table-worker`）
+
+迁移数据库（`0340_table_transforms.sql`）并部署 API、会话 Worker、Runtime 和 `table-worker` 后，通过 `TABLE_TRANSFORM_ENABLED=true` 启用「表格模板转换」内置技能，启动 Compose 时加上 `--profile table-transform`（或在环境变量中将 `table-transform` 加入 `COMPOSE_PROFILES`）。
+
+`table-worker` 与 `document-renderer` 保持同等安全边界：非 root（UID 10001）、`network_mode: none`、只读根文件系统、`cap_drop: [ALL]`、独立的磁盘暂存卷和共享卷 Unix Socket（`/run/table-worker/worker.sock`）。镜像内置 Python 表格处理栈（`python-calamine`、`openpyxl`、`pandas`、`pandera`）及 `libreoffice-calc`，用于无头公式重算与零错误校验。回滚时关闭 `TABLE_TRANSFORM_ENABLED=false`，待在途轮次结束后移除 `table-worker` 服务，已生成的成品表继续走现有下载接口。
+
+每个会话轮次最多关联 24 个附件，单文件最大 50 MiB。沙箱用 `table-worker-scratch` 暂存上传、试算和成品，每个满载任务最多约需 2.4 GiB 的上传及输入副本空间，另需预留 Calc 和输出空间。线上应按并发数预留磁盘容量。超过 10 MiB 或超过 5,000 个可索引行的表格不写入逐行问答段落。

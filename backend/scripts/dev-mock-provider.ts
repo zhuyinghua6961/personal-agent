@@ -232,6 +232,29 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   if (intent) {
     return c.json({ ...base, choices: [{ index: 0, message: { role: 'assistant', content: intentResponse() }, finish_reason: 'stop' }] });
   }
+  if (!request.stream && typeof system === 'string' && system.includes('deterministic tabular data architect')) {
+    const input = JSON.parse(latest);
+    if (input.request?.startsWith('table-transform-fixture ')) {
+      const source = input.inspectedFiles.find((file: { kind: string }) => file.kind === 'csv');
+      const template = input.inspectedFiles.find((file: { kind: string }) => file.kind === 'xlsx');
+      const content = JSON.stringify({ summary: '按订单编号与金额填入模板', outputFilename: '订单结果.xlsx',
+        mappingSpec: {
+          sources: [{ alias: 'orders', kind: 'csv', file_id: source.fileId, string_columns: ['ID'] }],
+          target: { template_file_id: template.fileId, regions: [{
+            sheet: 'Orders', source_table: 'orders', start_row: 2, preserve_formula_columns: ['C'],
+            column_mappings: [
+              { target_col: 'A', from_col: 'ID', required: true },
+              { target_col: 'B', from_col: 'Amount', target_type: 'decimal', scale: 2, required: true },
+            ],
+          }] },
+          checks: { sum_reconciliations: [{
+            source: 'orders', source_col: 'Amount', target_sheet: 'Orders', target_col: 'B', target_total_cell: 'B3',
+          }] },
+        },
+      });
+      return c.json({ ...base, choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }] });
+    }
+  }
   if (request.stream && typeof system === 'string' && system.includes('你负责和用户一起编写一个可重复使用的对话技能')) {
     const skillName = /技能名称：(周报整理 [a-f0-9]{8})/.exec(latest)?.[1] ?? '周报整理';
     parts.splice(0, parts.length, JSON.stringify({
