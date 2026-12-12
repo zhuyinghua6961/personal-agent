@@ -154,7 +154,11 @@ func (h *turnHarness) callTableAnalysisLLM(ctx context.Context, config contextIn
 		summaryInput: summaryInput{config, string(data), maxOut},
 		Operation:    operation,
 	}
-	callCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	timeout := 90 * time.Second
+	if operation == "table_mapping" {
+		timeout = 180 * time.Second
+	}
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var resp struct{ Analysis string }
 	if err := h.client.postJSON(callCtx, "/internal/v1/llm/skill-analysis", h.turn.requestID, req, &resp); err != nil {
