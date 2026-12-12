@@ -26,9 +26,11 @@ type harnessCall struct {
 
 type turnHarness struct {
 	turnExecution
-	calls   []harnessCall
-	sources []webEvidence
-	reasons []string
+	calls        []harnessCall
+	sources      []webEvidence
+	reasons      []string
+	priorClarify turnClarification
+	answers      *clarificationContext
 }
 
 func clarification(intent turnIntent, links []intentLink, unsupported bool) string {
@@ -68,6 +70,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 			return err
 		}
 		prior, answers = request, &response
+		h.priorClarify, h.answers = prior, answers
 		question.Content = original
 		input.Messages[len(input.Messages)-1] = question
 	}
@@ -96,7 +99,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	if err != nil {
 		return err
 	}
-	if slices.ContainsFunc(files, func(f turnAttachment) bool { return oneOf(documentKind(f.name, f.mime), "xlsx", "csv", "pptx") }) {
+	if definition.ID != skills.TableTransformID && slices.ContainsFunc(files, func(f turnAttachment) bool { return oneOf(documentKind(f.name, f.mime), "xlsx", "csv", "pptx") }) {
 		files, err = h.prepareAttachments(ctx, files)
 		if err != nil {
 			return err
@@ -136,6 +139,9 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 		input.Messages = append(input.Messages[:len(input.Messages)-1],
 			message{"user", "Use the following user-provided clarifications for the final request. A skipped optional item can use a reasonable stated assumption. If essential information is unavailable, explain the limitation and answer the parts that are possible. Clarifications: " + string(data)},
 			question)
+	}
+	if definition.ID == skills.TableTransformID || (intent.Skill != nil && intent.Skill.ID == skills.TableTransformID) {
+		intent.Export = nil
 	}
 	if intent.Export != nil && definition.ID != "" && definition.ID != skills.GenerateID {
 		intent.Export.Target, intent.Export.Table = "current", nil

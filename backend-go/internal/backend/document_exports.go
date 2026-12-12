@@ -25,7 +25,7 @@ import (
 )
 
 const exportAllowance = 75 * time.Second
-const maxExportBytes = 10 << 20
+const maxExportBytes = 50 << 20
 const maxWorkbookPayload = 2 << 20
 
 var (
@@ -54,7 +54,7 @@ type exportTableRange struct {
 }
 
 func (r exportTableRange) valid() bool {
-	return r.Attachment > 0 && r.Attachment <= 8 && len(r.Sheet) <= 128 &&
+	return r.Attachment > 0 && r.Attachment <= maxTurnAttachments && len(r.Sheet) <= 128 &&
 		((r.FirstRow == 0 && r.LastRow == 0) || (r.FirstRow > 0 && r.LastRow >= r.FirstRow && r.LastRow <= 1048576)) &&
 		((r.FirstColumn == 0 && r.LastColumn == 0) || (r.FirstColumn > 0 && r.LastColumn >= r.FirstColumn && r.LastColumn <= 16384))
 }

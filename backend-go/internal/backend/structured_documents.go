@@ -777,6 +777,9 @@ func (d *parsedDocument) parseCSV(ctx context.Context, data []byte) error {
 }
 
 func (d *parsedDocument) addTableRow(loc documentLocation) error {
+	if len(d.segments) >= maxInlineTableRows {
+		return parseTooLarge
+	}
 	entries := make([]string, 0, len(loc.Cells))
 	for _, c := range loc.Cells {
 		name := c.Address

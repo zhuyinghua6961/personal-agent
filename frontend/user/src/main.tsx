@@ -2,7 +2,7 @@ import type { Skill } from './conversations';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Archive, CalendarClock, Check, CircleAlert, Megaphone, MessagesSquare, PanelLeft, PanelRight, Plus, RefreshCw, Store, X } from 'lucide-react';
-import { ApiError, requireOk, useConversations, exportLabels, type Api, type ExportFormat, type ExportRequest, type Request, type ClarificationReply } from './conversations';
+import { ApiError, requireOk, useConversations, exportLabels, type Api, type ExportFormat, type ExportRequest, type Request, type ClarificationReply, type TransformConfirm } from './conversations';
 import { readSkillCommand } from './skillCommand';
 import { createAnnouncementsClient, type Announcement } from './features/announcements/index.mts';
 import { Login } from './Login';
@@ -340,8 +340,13 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     await enqueue(`将这条回复导出为 ${exportLabels[format]}`, [], undefined, { format, sourceMessageId });
   }
 
-  async function enqueue(content: string, attachmentIds: string[], retryOf?: string, exportRequest?: ExportRequest, skillId?: string, clarificationReply?: ClarificationReply) {
-    const body = JSON.stringify({ content: content || undefined, modelId, skillId, export: exportRequest, clarificationReply,
+  async function confirmTransform(draftId: string) {
+    if (!selected || !currentModel || generating || sending || inFlight.current) return '当前有任务正在执行，请稍候。';
+    return enqueue('', [], undefined, undefined, undefined, undefined, { draftId });
+  }
+
+  async function enqueue(content: string, attachmentIds: string[], retryOf?: string, exportRequest?: ExportRequest, skillId?: string, clarificationReply?: ClarificationReply, transformConfirm?: TransformConfirm) {
+    const body = JSON.stringify({ content: content || undefined, modelId, skillId, export: exportRequest, clarificationReply, transformConfirm,
       thinkingMode: mode !== 'default' ? mode : undefined, thinkingEffort: effort || undefined, attachmentIds, retryOf, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
     const prior = pendingSubmission.current;
     const key = prior?.body === body ? prior.key : crypto.randomUUID();
@@ -356,14 +361,14 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       });
       if (!selected && result.id) select(result.id);
       pendingSubmission.current = null;
-      if (!retryOf && !exportRequest?.sourceMessageId && !clarificationReply?.answers?.length) {
+      if (!retryOf && !exportRequest?.sourceMessageId && !clarificationReply?.answers?.length && !transformConfirm) {
         setPrompt('');
         drafts.clear(false);
       }
       setReplyToClarification('');
       return;
     } catch (error) {
-      if (!clarificationReply?.answers?.length) setFailure(error instanceof ApiError ? error.message : '发送未获确认，请重试。');
+      if (!clarificationReply?.answers?.length && !transformConfirm) setFailure(error instanceof ApiError ? error.message : '发送未获确认，请重试。');
       if (error instanceof ApiError) {
         if (error.code === 'MODEL_NOT_FOUND') await refreshModels().catch(() => undefined);
         if (['SKILL_NOT_INSTALLED', 'SKILL_DISABLED'].includes(error.code)) await refreshSkills().catch(() => undefined);
@@ -457,6 +462,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
             unreadMessageId={list.find(({ id }) => id === selected)?.unreadResult?.messageId} canRead={!modalDrawer}
             canRetry={!!currentModel && !generating && !sending} retryTurn={retryTurn}
             exportFormats={detail?.scheduledExecution || detail?.conversation.archived ? [] : exportFormats} exportReply={exportReply}
+            onConfirmTransform={confirmTransform}
             scrollRegion={messageList} following={following} />
           {activeClarification?.clarification && <ClarificationPanel
             key={activeClarification.turnId} turnId={activeClarification.turnId} request={activeClarification.clarification}

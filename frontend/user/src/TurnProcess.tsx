@@ -62,7 +62,11 @@ function Step({ step, now, openSource }: { step: TurnStep; now: number; openSour
     : step.kind === 'web_fetch' && activity?.result === 'ok' ? '已读取正文'
     : activity?.usedCount != null ? number.format(activity.usedCount) + ' 条提交给回答模型' : '';
   const failure = errorCode?.startsWith('BUILTIN_') || errorCode === 'OCR_OUTPUT_TRUNCATED' ? builtinFailure(errorCode)
-    : errorCode === 'CONTEXT_SUMMARY_FALLBACK' ? '压缩未完成，继续使用可用的摘要和近期轮次' : '';
+    : errorCode === 'CONTEXT_SUMMARY_FALLBACK' ? '压缩未完成，继续使用可用的摘要和近期轮次'
+    : errorCode === 'TABLE_VERIFY_FAILED' ? '表格数据核验或公式校验未通过，已阻断输出'
+    : errorCode === 'TABLE_WORKER_UNAVAILABLE' ? '表格转换沙箱服务暂时不可用'
+    : errorCode === 'TABLE_DRY_RUN_FAILED' ? '映射试算未通过预校验，请调整规则后重试'
+    : errorCode === 'TABLE_MAPPING_INVALID' ? '未能生成有效字段映射方案' : '';
   return <li className="turn-stage" data-state={state}>
     <span className="turn-stage-icon"><Icon size={15} aria-hidden="true" /></span>
     <div className="turn-stage-content">

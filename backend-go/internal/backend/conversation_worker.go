@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"personal-agent/backend-go/internal/messaging"
 	"personal-agent/backend-go/internal/prompts"
+	"personal-agent/backend-go/internal/skills"
 )
 
 var turnCancelled = problem(409, "TURN_CANCELLED", "本轮已取消。")
@@ -27,6 +28,10 @@ func (t *turn) preparationAllowance() time.Duration {
 	allowance := harnessAllowance + t.attachmentAllowance() + skillAllowance
 	if t.dispatchKind == "interactive" && (exportsEnabled() || t.exportPlan != nil) {
 		allowance += exportAllowance
+	}
+	if t.transformConfirm != nil || (t.dispatchKind == "interactive" && tableTransformEnabled() &&
+		(t.requestedSkill == skills.TableTransformID || t.hasAttachments)) {
+		allowance += tableTransformAllowance()
 	}
 	return allowance
 }
@@ -45,9 +50,9 @@ func selectTurn(ctx context.Context, tx pgx.Tx, filter string, args ...any) (*tu
 	var t turn
 	var promptVersion *string
 	err := tx.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.conversation_id,c.account_id,
-		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.queued_at,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences,(cardinality(t.attachment_ids)>0 OR t.clarification_reply IS NOT NULL),t.time_zone,t.dispatch_kind,COALESCE(NULLIF(t.requested_skill_id,''),t.named_skill_id,''),t.requested_export,t.export_plan,t.clarification_reply FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
+		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.queued_at,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences,(cardinality(t.attachment_ids)>0 OR t.clarification_reply IS NOT NULL),t.time_zone,t.dispatch_kind,COALESCE(NULLIF(t.requested_skill_id,''),t.named_skill_id,''),t.requested_export,t.export_plan,t.clarification_reply,t.transform_confirm FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
 		`+filter, args...).
-		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.queuedAt, &t.thinkingMode, &t.thinkingEffort, &t.retryOf, &t.preferences, &t.hasAttachments, &t.timeZone, &t.dispatchKind, &t.requestedSkill, &t.requestedExport, &t.exportPlan, &t.clarificationReply)
+		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.queuedAt, &t.thinkingMode, &t.thinkingEffort, &t.retryOf, &t.preferences, &t.hasAttachments, &t.timeZone, &t.dispatchKind, &t.requestedSkill, &t.requestedExport, &t.exportPlan, &t.clarificationReply, &t.transformConfirm)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -207,6 +212,15 @@ func finishLocked(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) er
 			return err
 		}
 		payload["clarification"], payload["content"] = t.clarification.public(), content
+	}
+	if failure == nil && t.directReply != "" && t.clarification == nil {
+		if _, err := tx.Exec(ctx, "UPDATE conversation_messages SET content=$2 WHERE id=$1", t.AssistantID, t.directReply); err != nil {
+			return err
+		}
+		payload["content"] = t.directReply
+	}
+	if err := finishTableTransform(ctx, tx, t, failure, payload); err != nil {
+		return err
 	}
 	if err := finishExport(ctx, tx, t, failure, payload); err != nil {
 		return err
@@ -369,6 +383,15 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 	go func() {
 		defer close(ended)
 		defer close(stream)
+		if t.transformConfirm != nil {
+			if execErr := runTableTransformExecute(ctx, db, storage, t); execErr != nil {
+				select {
+				case stream <- result{err: execErr}:
+				case <-ctx.Done():
+				}
+			}
+			return
+		}
 		if t.exportPlan != nil && t.exportPlan.SourceMessageID != "" {
 			return
 		}
@@ -376,7 +399,7 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 		if errors.Is(err, contextEvidenceChanged) && ctx.Err() == nil {
 			input, err = buildTurnContext(ctx, db, client, t, storage)
 		}
-		if err == nil && (t.clarification != nil || t.exportPlan != nil && t.exportPlan.SourceMessageID != "") {
+		if err == nil && (t.clarification != nil || t.directReply != "" || t.exportPlan != nil && t.exportPlan.SourceMessageID != "") {
 			return
 		}
 		if err == nil && ctx.Err() == nil {
@@ -576,7 +599,7 @@ generating:
 	writeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
 	_, err := transaction(writeCtx, db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
-		if t.exportPlan != nil {
+		if t.exportPlan != nil || t.transformConfirm != nil || t.stagedTransformDraft != nil {
 			if err := lockContextEvidence(writeCtx, tx, t.conversationID); err != nil {
 				return struct{}{}, err
 			}
@@ -593,6 +616,15 @@ generating:
 		}
 		ok, err := lockGenerating(writeCtx, tx, t)
 		if err == nil && ok {
+			if failure == nil && (t.stagedTransform != nil || t.stagedTransformDraft != nil) {
+				var live bool
+				if err := tx.QueryRow(writeCtx, "SELECT lease_expires_at>clock_timestamp() FROM conversation_turns WHERE id=$1", t.TurnID).Scan(&live); err != nil {
+					return struct{}{}, err
+				}
+				if !live {
+					failure = generationInterrupted
+				}
+			}
 			if failure == nil && t.stagedExport != nil {
 				if checkErr := recheckExport(writeCtx, tx, t); checkErr != nil {
 					if !errors.As(checkErr, &failure) {

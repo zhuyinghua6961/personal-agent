@@ -1,3 +1,6 @@
 /.local-stack/
 /deploy/local/.env
 /node_modules/
+/table-worker/.venv/
+**/__pycache__/
+**/.pytest_cache/

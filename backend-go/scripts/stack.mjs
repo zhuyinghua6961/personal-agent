@@ -255,8 +255,18 @@ async function supervise() {
     const toolFixture = profile === 'auth-test' ? ['--import', new URL('./builtin-tools-fixture.mjs', import.meta.url).href] : [];
     service('TypeScript Runtime', node, ['--import', 'tsx', ...toolFixture, 'src/index.ts'], workspace('agent-runtime'));
     await health(origins.runtime + '/internal/v1/models', shutdown, runtimeToken);
-    if (target.go) service('Go API', bin('api'), [], goRoot);
-    else service('TS API', node, ['--import', 'tsx', 'src/server.ts'], workspace('backend'));
+    if (target.go) {
+      const twVenv = resolve(root, 'table-worker/.venv/bin/uvicorn');
+      if (process.env.LOCAL_TABLE_WORKER === '1' && existsSync(twVenv)) {
+        const twSocket = join(state, 'table-worker.sock');
+        Object.assign(env, {
+          TABLE_TRANSFORM_ENABLED: 'true',
+          TABLE_WORKER_SOCKET: twSocket,
+        });
+        service('Table worker', twVenv, ['app.server:app', '--uds', twSocket, '--workers', '1'], resolve(root, 'table-worker'));
+      }
+      service('Go API', bin('api'), [], goRoot);
+    } else service('TS API', node, ['--import', 'tsx', 'src/server.ts'], workspace('backend'));
     await health(origins.backend + '/healthz', shutdown);
     if (!target.go) await health(origins.backend + '/v1/models', shutdown, await accessToken(target, 'user', 'owner'));
     if (target.go && env.CONVERSATION_DISPATCH_MODE === 'rabbitmq') service('Go work publisher', bin('work-publisher'), [], goRoot);

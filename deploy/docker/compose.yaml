@@ -144,6 +144,9 @@ services:
       NODE_ENV: production
       DOCUMENT_EXPORTS_ENABLED: ${DOCUMENT_EXPORTS_ENABLED:-false}
       DOCUMENT_RENDER_SOCKET: ${DOCUMENT_RENDER_SOCKET:-/run/document-renderer/render.sock}
+      TABLE_TRANSFORM_ENABLED: ${TABLE_TRANSFORM_ENABLED:-false}
+      TABLE_WORKER_SOCKET: ${TABLE_WORKER_SOCKET:-/run/table-worker/worker.sock}
+      TABLE_TRANSFORM_ALLOWANCE_SECONDS: ${TABLE_TRANSFORM_ALLOWANCE_SECONDS:-360}
       RABBITMQ_URL: ${RABBITMQ_URL:-}
       SCHEDULED_TASKS_ENABLED: ${SCHEDULED_TASKS_ENABLED:-false}
       CONVERSATION_DISPATCH_MODE: ${CONVERSATION_DISPATCH_MODE:-postgres}
@@ -206,12 +209,16 @@ services:
       NODE_ENV: production
       DOCUMENT_EXPORTS_ENABLED: ${DOCUMENT_EXPORTS_ENABLED:-false}
       DOCUMENT_RENDER_SOCKET: ${DOCUMENT_RENDER_SOCKET:-/run/document-renderer/render.sock}
+      TABLE_TRANSFORM_ENABLED: ${TABLE_TRANSFORM_ENABLED:-false}
+      TABLE_WORKER_SOCKET: ${TABLE_WORKER_SOCKET:-/run/table-worker/worker.sock}
+      TABLE_TRANSFORM_ALLOWANCE_SECONDS: ${TABLE_TRANSFORM_ALLOWANCE_SECONDS:-360}
       RABBITMQ_URL: ${RABBITMQ_URL:-}
       SCHEDULED_TASKS_ENABLED: ${SCHEDULED_TASKS_ENABLED:-false}
       CONVERSATION_DISPATCH_MODE: ${CONVERSATION_DISPATCH_MODE:-postgres}
     volumes:
       - *internal-ca
       - document-renderer-socket:/run/document-renderer:ro
+      - table-worker-socket:/run/table-worker:ro
     networks: [app, data, objects, queue]
     depends_on:
       api:
@@ -241,6 +248,32 @@ services:
       - /tmp:rw,nosuid,nodev,noexec,size=96m,mode=1777
     volumes:
       - document-renderer-socket:/run/document-renderer
+
+  table-worker:
+    profiles: [table-transform]
+    image: personal-agent-table-worker:local
+    build:
+      context: ../..
+      dockerfile: deploy/docker/table-worker.Dockerfile
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 2g
+    cpus: 2.0
+    pids_limit: 128
+    environment:
+      TABLE_WORKER_SOCKET: ${TABLE_WORKER_SOCKET:-/run/table-worker/worker.sock}
+      TABLE_WORKER_CONCURRENCY: ${TABLE_WORKER_CONCURRENCY:-2}
+      TABLE_WORKER_TIMEOUT_SECONDS: ${TABLE_WORKER_TIMEOUT_SECONDS:-240}
+      TABLE_WORKER_MAX_FILE_BYTES: ${TABLE_WORKER_MAX_FILE_BYTES:-52428800}
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=96m,mode=1777
+    volumes:
+      - table-worker-socket:/run/table-worker
+      - table-worker-scratch:/var/lib/table-worker
 
   runtime:
     build:
@@ -326,3 +359,5 @@ volumes:
   minio-data: {}
   rabbitmq-data: {}
   document-renderer-socket: {}
+  table-worker-socket: {}
+  table-worker-scratch: {}

@@ -51,7 +51,7 @@ jobs:
       - name: Install test services and Chromium
         run: |
           sudo apt-get update
-          sudo apt-get install -y postgresql-16 redis-server redis-tools poppler-utils poppler-data libreoffice-impress fonts-noto-cjk
+          sudo apt-get install -y postgresql-16 redis-server redis-tools poppler-utils poppler-data libreoffice-impress libreoffice-calc fonts-noto-cjk python3-venv
           npx playwright install --with-deps chromium
 
           tools_dir="$RUNNER_TEMP/personal-agent-tools"
@@ -149,6 +149,24 @@ jobs:
           trap 'node backend-go/scripts/stack.mjs stop auth-test' EXIT
           node backend-go/scripts/stack.mjs start auth-test
           node backend-go/scripts/verify-document-exports.mjs
+
+      - name: Build and test the table worker
+        run: |
+          docker build -f deploy/docker/table-worker.Dockerfile -t personal-agent-table-worker:test .
+          docker run --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /var/lib/table-worker:rw,nosuid,nodev,noexec,size=256m,uid=10001,gid=10001,mode=0700 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=96m,mode=1777 \
+            --entrypoint /opt/table-worker/.venv/bin/python personal-agent-table-worker:test -m pytest -q -p no:cacheprovider
+
+      - name: Verify confirmed Excel template conversion from Web chat
+        env:
+          LOCAL_TABLE_WORKER: '1'
+        run: |
+          trap 'node backend-go/scripts/stack.mjs stop auth-test' EXIT
+          python3 -m venv table-worker/.venv
+          table-worker/.venv/bin/pip install -r table-worker/requirements.txt
+          node backend-go/scripts/stack.mjs start auth-test
+          node backend-go/scripts/verify-table-transform.mjs
 
       - name: Show test service logs on failure
         if: failure()

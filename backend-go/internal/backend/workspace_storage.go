@@ -158,14 +158,18 @@ func (s *Service) addFile(r *request) error {
 	if err != nil {
 		return err
 	}
-	file, data, err := readUpload(r, maxFileBytes, "files")
+	file, spool, err := readUploadSpool(r, maxFileBytes, "files")
 	if err != nil {
 		return err
 	}
-	if kind := documentKind(file.Name, file.ContentType); kind != "" {
-		file.Document = &attachmentDocument{Kind: kind, Status: "queued"}
+	defer spool.Close()
+	parseSegments := shouldParseDocumentSegments(file.Name, file.ContentType, file.Size)
+	if parseSegments {
+		if kind := documentKind(file.Name, file.ContentType); kind != "" {
+			file.Document = &attachmentDocument{Kind: kind, Status: "queued"}
+		}
 	}
-	err = s.saveObject(r.Context(), file, data, func(ctx context.Context, tx pgx.Tx) error {
+	err = s.saveSpooledObjectWithExpiry(r.Context(), file, spool, "", func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `INSERT INTO conversation_files (object_id,conversation_id)
 			SELECT $1,id FROM conversations WHERE id=$2 AND account_id=$3
 			`, file.ID, id, r.account.ID)
@@ -175,7 +179,7 @@ func (s *Service) addFile(r *request) error {
 		if tag.RowsAffected() == 0 {
 			return conversationMissing
 		}
-		if file.Document != nil {
+		if parseSegments {
 			return enqueueAttachmentDocument(ctx, tx, file.ID)
 		}
 		return nil

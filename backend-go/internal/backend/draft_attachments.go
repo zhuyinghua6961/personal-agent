@@ -2,9 +2,7 @@ package backend
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -19,11 +17,12 @@ func (s *Service) stageAttachment(r *request) error {
 	if !uuidPattern.MatchString(uploadID) {
 		return invalid("附件上传标识无效。")
 	}
-	file, data, err := readUpload(r, maxFileBytes, "files")
+	file, spool, err := readUploadSpool(r, maxFileBytes, "files")
 	if err != nil {
 		return err
 	}
-	hash := fmt.Sprintf("%x", sha256.Sum256(data))
+	defer spool.Close()
+	hash := spool.sha256
 	lookup := func() (storedFile, error) {
 		var saved storedFile
 		var checksum string
@@ -42,7 +41,7 @@ func (s *Service) stageAttachment(r *request) error {
 		}
 		return r.json(http.StatusCreated, saved)
 	}
-	err = s.saveObjectWithExpiry(ctx, file, data, "24 hours", func(ctx context.Context, tx pgx.Tx) error {
+	err = s.saveSpooledObjectWithExpiry(ctx, file, spool, "24 hours", func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO draft_attachments(object_id,account_id,upload_id,checksum)
 			VALUES($1,$2,$3,$4)`, file.ID, accountID, uploadID, hash)
 		return err
@@ -80,9 +79,10 @@ func linkDraftAttachments(ctx context.Context, tx pgx.Tx, accountID, conversatio
 	slices.Sort(ordered)
 	for _, id := range ordered {
 		var name, mime string
-		err := tx.QueryRow(ctx, `SELECT o.filename,o.content_type FROM stored_objects o
+		var size int64
+		err := tx.QueryRow(ctx, `SELECT o.filename,o.content_type,o.size_bytes FROM stored_objects o
 			JOIN draft_attachments d ON d.object_id=o.id WHERE o.id=$1 AND d.account_id=$2
-			AND o.cleanup_after>clock_timestamp() FOR UPDATE OF o`, id, accountID).Scan(&name, &mime)
+			AND o.cleanup_after>clock_timestamp() FOR UPDATE OF o`, id, accountID).Scan(&name, &mime, &size)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return problem(409, "ATTACHMENT_UNAVAILABLE", "附件无法关联，请重新上传。")
 		}
@@ -96,7 +96,7 @@ func linkDraftAttachments(ctx context.Context, tx pgx.Tx, accountID, conversatio
 		if _, err := tx.Exec(ctx, "UPDATE stored_objects SET cleanup_after=NULL WHERE id=$1", id); err != nil {
 			return err
 		}
-		if documentKind(name, strings.TrimSpace(mime)) != "" {
+		if shouldParseDocumentSegments(name, strings.TrimSpace(mime), size) {
 			if err := enqueueAttachmentDocument(ctx, tx, id); err != nil {
 				return err
 			}

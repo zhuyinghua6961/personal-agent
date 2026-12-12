@@ -3,6 +3,7 @@ package backend
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"image"
@@ -30,10 +31,12 @@ import (
 )
 
 const (
-	maxAvatarBytes = 5 << 20
-	maxFileBytes   = 20 << 20
-	multipartExtra = 16 << 10
-	maxUploads     = 4
+	maxAvatarBytes      = 5 << 20
+	maxFileBytes        = 50 << 20
+	spoolThresholdBytes = 4 << 20
+	maxTurnAttachments  = 24
+	multipartExtra      = 16 << 10
+	maxUploads          = 4
 )
 
 var (
@@ -158,6 +161,125 @@ func readMultipartFile(r *request, limit int64) (string, []byte, error) {
 	return name, data, nil
 }
 
+type spooledUpload struct {
+	mem    []byte
+	file   *os.File
+	size   int64
+	sha256 string
+}
+
+func (u *spooledUpload) Close() {
+	if u != nil && u.file != nil {
+		name := u.file.Name()
+		_ = u.file.Close()
+		_ = os.Remove(name)
+		u.file = nil
+	}
+}
+
+func (u *spooledUpload) Reader() (io.ReadSeeker, error) {
+	if u.file != nil {
+		if _, err := u.file.Seek(0, io.SeekStart); err != nil {
+			return nil, err
+		}
+		return u.file, nil
+	}
+	return bytes.NewReader(u.mem), nil
+}
+
+func readUploadSpool(r *request, limit int64, prefix string) (storedFile, *spooledUpload, error) {
+	if r.ContentLength > limit+multipartExtra {
+		return storedFile{}, nil, uploadTooLarge
+	}
+	controller := http.NewResponseController(r.ResponseWriter)
+	_ = controller.SetReadDeadline(time.Now().Add(2 * time.Minute))
+	defer controller.SetReadDeadline(time.Time{})
+	r.Body = http.MaxBytesReader(r.ResponseWriter, r.Body, limit+multipartExtra)
+	reader, err := r.MultipartReader()
+	if err != nil {
+		return storedFile{}, nil, uploadReadError(err)
+	}
+	part, err := reader.NextPart()
+	if err != nil {
+		return storedFile{}, nil, uploadReadError(err)
+	}
+	name := trim(path.Base(strings.ReplaceAll(part.FileName(), "\\", "/")))
+	if part.FormName() != "file" || name == "" || oneOf(name, ".", "..", "/") ||
+		len(name) > 255 || !utf8.ValidString(name) || strings.ContainsFunc(name, unicode.IsControl) {
+		return storedFile{}, nil, invalid("文件名无效。")
+	}
+
+	hasher := sha256.New()
+	var head bytes.Buffer
+	spool := &spooledUpload{}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			spool.Close()
+		}
+	}()
+
+	buf := make([]byte, 32<<10)
+	var memBuf bytes.Buffer
+	for {
+		n, readErr := part.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			spool.size += int64(n)
+			if spool.size > limit {
+				return storedFile{}, nil, uploadTooLarge
+			}
+			_, _ = hasher.Write(chunk)
+			if head.Len() < 512 {
+				take := min(512-head.Len(), len(chunk))
+				_, _ = head.Write(chunk[:take])
+			}
+			if spool.file == nil && int64(memBuf.Len()+n) > spoolThresholdBytes {
+				tmp, err := os.CreateTemp("", "agent-upload-*")
+				if err != nil {
+					return storedFile{}, nil, storageUnavailable
+				}
+				spool.file = tmp
+				if memBuf.Len() > 0 {
+					if _, err := spool.file.Write(memBuf.Bytes()); err != nil {
+						return storedFile{}, nil, storageUnavailable
+					}
+					memBuf.Reset()
+				}
+			}
+			if spool.file != nil {
+				if _, err := spool.file.Write(chunk); err != nil {
+					return storedFile{}, nil, storageUnavailable
+				}
+			} else {
+				_, _ = memBuf.Write(chunk)
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			return storedFile{}, nil, uploadReadError(readErr)
+		}
+	}
+	if _, err := reader.NextPart(); !errors.Is(err, io.EOF) || spool.size == 0 {
+		return storedFile{}, nil, uploadReadError(err)
+	}
+	if _, err := io.Copy(io.Discard, r.Body); err != nil {
+		return storedFile{}, nil, uploadReadError(err)
+	}
+	if spool.file == nil {
+		spool.mem = memBuf.Bytes()
+	}
+	spool.sha256 = fmt.Sprintf("%x", hasher.Sum(nil))
+	id := uuid.NewString()
+	cleanup = false
+	return storedFile{
+		ID: id, Name: name, ContentType: mediaType(http.DetectContentType(head.Bytes())),
+		Size: spool.size, key: prefix + "/" + id,
+	}, spool, nil
+}
+
 func rasterImage(contentType string) bool {
 	return oneOf(contentType, "image/jpeg", "image/png", "image/gif", "image/webp")
 }
@@ -203,6 +325,38 @@ func (s *Service) saveObjectWithExpiry(ctx context.Context, file storedFile, dat
 			return zero, err
 		}
 		_, err := tx.Exec(ctx, "UPDATE stored_objects SET cleanup_after=clock_timestamp()+NULLIF($2,'')::interval WHERE id=$1", file.ID, expiry)
+		return zero, err
+	})
+	return err
+}
+
+func (s *Service) saveSpooledObjectWithExpiry(ctx context.Context, file storedFile, spool *spooledUpload, expiry string, link func(context.Context, pgx.Tx) error) error {
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	if _, err := s.db.Exec(ctx, `INSERT INTO stored_objects
+		(id,object_key,filename,content_type,size_bytes,cleanup_after)
+		VALUES ($1,$2,$3,$4,$5,clock_timestamp()+interval '5 minutes')`,
+		file.ID, file.key, file.Name, file.ContentType, file.Size); err != nil {
+		return err
+	}
+	_, err := transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
+		var zero struct{}
+		if err := tx.QueryRow(ctx, "SELECT id FROM stored_objects WHERE id=$1 FOR UPDATE", file.ID).Scan(&file.ID); err != nil {
+			return zero, err
+		}
+		reader, err := spool.Reader()
+		if err != nil {
+			return zero, storageUnavailable
+		}
+		opts := minio.PutObjectOptions{ContentType: file.ContentType, DisableMultipart: file.Size <= 5<<20}
+		if _, err := s.storage.Client.PutObject(ctx, s.storage.bucket, file.key, reader, file.Size, opts); err != nil {
+			log.Printf("object upload failed: %T %s", err, minio.ToErrorResponse(err).Code)
+			return zero, storageUnavailable
+		}
+		if err := link(ctx, tx); err != nil {
+			return zero, err
+		}
+		_, err = tx.Exec(ctx, "UPDATE stored_objects SET cleanup_after=clock_timestamp()+NULLIF($2,'')::interval WHERE id=$1", file.ID, expiry)
 		return zero, err
 	})
 	return err

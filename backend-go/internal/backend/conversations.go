@@ -64,6 +64,11 @@ type turn struct {
 	exportResult                                  *exportResult
 	clarificationReply                            *clarificationReply
 	clarification                                 *turnClarification
+	transformConfirm                              *transformConfirm
+	stagedTransform                               *stagedTransformArtifact
+	stagedTransformDraft                          *stagedTransformDraft
+	failedTransformAudit                          object
+	directReply                                   string
 }
 
 func (t turn) attachmentAllowance() time.Duration {
@@ -307,6 +312,8 @@ func (s *Service) conversationDetail(r *request) error {
             CASE WHEN m.role='assistant' THEN `+publicContextBudgetSQL+` END,
             CASE WHEN m.role='assistant' AND t.skill ? 'draft' THEN
               t.skill || jsonb_build_object('draftSaved',EXISTS(SELECT 1 FROM marketplace_skills s WHERE s.id=t.id))
+              WHEN m.role='assistant' AND t.skill ? 'transformDraft' THEN
+              jsonb_set(t.skill, '{transformDraft,status}', COALESCE((SELECT to_jsonb(d.status) FROM table_transform_drafts d WHERE d.id=(t.skill->'transformDraft'->>'draftId')::uuid), t.skill->'transformDraft'->'status'))
               WHEN m.role='assistant' THEN t.skill END,m.scheduled_run_id,m.source_conversation,
             CASE WHEN m.role='assistant' AND m.source_conversation IS NULL THEN t.export_result END,
             CASE WHEN m.role='assistant' AND m.source_conversation IS NULL THEN `+publicArtifactsSQL+` END,
@@ -390,15 +397,16 @@ func checkSubmission(ctx context.Context, db database, id string, submission tur
 	var attachments []string
 	var requestedExport *documentExport
 	var reply *clarificationReply
-	err := db.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.model_id,m.content,t.attachment_ids::text[],t.thinking_mode,t.thinking_effort,COALESCE(t.retry_of::text,''),t.time_zone,t.requested_skill_id,t.requested_export,t.clarification_reply
+	var confirm *transformConfirm
+	err := db.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.model_id,m.content,t.attachment_ids::text[],t.thinking_mode,t.thinking_effort,COALESCE(t.retry_of::text,''),t.time_zone,t.requested_skill_id,t.requested_export,t.clarification_reply,t.transform_confirm
 		FROM conversation_turns t JOIN conversation_messages m ON m.id=t.user_message_id
 		WHERE t.conversation_id=$1 AND t.idempotency_key=$2`, id, submission.key).
-		Scan(&ids.TurnID, &ids.UserID, &ids.AssistantID, &savedModel, &savedContent, &attachments, &mode, &effort, &retryOf, &timeZone, &requestedSkill, &requestedExport, &reply)
+		Scan(&ids.TurnID, &ids.UserID, &ids.AssistantID, &savedModel, &savedContent, &attachments, &mode, &effort, &retryOf, &timeZone, &requestedSkill, &requestedExport, &reply, &confirm)
 	if err == nil {
-		if reply != nil && len(reply.Answers) > 0 {
+		if (reply != nil && len(reply.Answers) > 0) || (confirm != nil && retryOf == "") {
 			savedContent = ""
 		}
-		if savedModel != submission.model || savedContent != submission.content || !sameClarificationReply(reply, submission.clarificationReply) || mode != submission.thinkingMode || effort != submission.thinkingEffort || retryOf != submission.retryOf || timeZone != submission.timeZone || requestedSkill != submission.skillID || !sameExport(requestedExport, submission.export) || !slices.Equal(attachments, submission.attachments) {
+		if savedModel != submission.model || savedContent != submission.content || !sameClarificationReply(reply, submission.clarificationReply) || !sameTransformConfirm(confirm, submission.transformConfirm) || mode != submission.thinkingMode || effort != submission.thinkingEffort || retryOf != submission.retryOf || timeZone != submission.timeZone || requestedSkill != submission.skillID || !sameExport(requestedExport, submission.export) || !slices.Equal(attachments, submission.attachments) {
 			return nil, problem(409, "IDEMPOTENCY_CONFLICT", "Idempotency key was used with different input")
 		}
 		return &ids, nil
@@ -463,6 +471,7 @@ type turnSubmission struct {
 	dispatchKind, scheduledRunID string
 	export                       *documentExport
 	clarificationReply           *clarificationReply
+	transformConfirm             *transformConfirm
 	resumeSkillID                string
 	resumeExport                 *documentExport
 	resumeAttachmentIDs          []string
@@ -481,7 +490,7 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 			return submission, conversationInvalid
 		}
 	}
-	if key == "" || textLength(key) > 200 || strings.ContainsRune(key, 0) || !allowedFields(input, "content", "modelId", "webEnabled", "attachmentIds", "thinkingMode", "thinkingEffort", "retryOf", "timeZone", "skillId", "export", "clarificationReply") ||
+	if key == "" || textLength(key) > 200 || strings.ContainsRune(key, 0) || !allowedFields(input, "content", "modelId", "webEnabled", "attachmentIds", "thinkingMode", "thinkingEffort", "retryOf", "timeZone", "skillId", "export", "clarificationReply", "transformConfirm") ||
 		!modelIDPattern.MatchString(model) || (content != "" && !validText(content, runtimeBodyLimit)) {
 		return submission, conversationInvalid
 	}
@@ -531,7 +540,7 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 	}
 	if raw, exists := input["attachmentIds"]; exists {
 		items, ok := raw.([]any)
-		if !ok || len(items) > 8 {
+		if !ok || len(items) > maxTurnAttachments {
 			return submission, conversationInvalid
 		}
 		for _, item := range items {
@@ -542,7 +551,18 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 			submission.attachments = append(submission.attachments, id)
 		}
 	}
-	if raw, exists := input["clarificationReply"]; exists {
+	if raw, exists := input["transformConfirm"]; exists {
+		if submission.retryOf != "" || submission.skillID != "" || submission.export != nil || len(submission.attachments) > 0 {
+			return submission, invalidTransformConfirm
+		}
+		if _, hasClarify := input["clarificationReply"]; hasClarify {
+			return submission, invalidTransformConfirm
+		}
+		submission.transformConfirm, err = parseTransformConfirm(raw, content)
+		if err != nil {
+			return submission, err
+		}
+	} else if raw, exists := input["clarificationReply"]; exists {
 		if submission.retryOf != "" || submission.skillID != "" || submission.export != nil {
 			return submission, invalidClarification
 		}
@@ -595,7 +615,7 @@ func (s *Service) createConversation(r *request) error {
 	if err != nil {
 		return err
 	}
-	if submission.retryOf != "" || submission.clarificationReply != nil || submission.export != nil && submission.export.SourceMessageID != "" {
+	if submission.retryOf != "" || submission.clarificationReply != nil || submission.transformConfirm != nil || submission.export != nil && submission.export.SourceMessageID != "" {
 		return conversationInvalid
 	}
 	ctx, accountID := r.Context(), r.account.ID
@@ -646,12 +666,21 @@ func (s *Service) enqueueTurn(r *request) error {
 		return err
 	}
 	accountID := r.account.ID
+	if submission.retryOf != "" {
+		err := s.db.QueryRow(ctx, `SELECT t.transform_confirm FROM conversation_turns t
+			JOIN conversations c ON c.id=t.conversation_id
+			WHERE t.id=$1 AND c.id=$2 AND c.account_id=$3 AND t.status='failed'`,
+			submission.retryOf, id, accountID).Scan(&submission.transformConfirm)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+	}
 	check := func(tx pgx.Tx, lock bool) (*turnIDs, error) {
 		c, err := ownedConversation(ctx, tx, accountID, id, lock)
 		if err != nil {
 			return nil, err
 		}
-		if c.Archived && submission.clarificationReply != nil {
+		if c.Archived && (submission.clarificationReply != nil || submission.transformConfirm != nil) {
 			return nil, conversationMissing
 		}
 		var internal bool
@@ -671,7 +700,11 @@ func (s *Service) enqueueTurn(r *request) error {
 		return r.json(202, ids)
 	}
 	// Runtime may fetch the pinned version from this API before responding.
-	version, prepareErr := s.prepareTurn(ctx, r.id, submission)
+	var version turnConfig
+	var prepareErr error
+	if submission.transformConfirm == nil {
+		version, prepareErr = s.prepareTurn(ctx, r.id, submission)
+	}
 	ids, err = transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (*turnIDs, error) {
 		existing, err := check(tx, true)
 		if err != nil || existing != nil {
@@ -722,10 +755,25 @@ func cancelConversationTurn(ctx context.Context, db *pgxpool.Pool, accountID, co
 }
 
 func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, submission turnSubmission, config turnConfig) (turnIDs, error) {
+	if submission.retryOf != "" {
+		if err := validateTurnRetry(ctx, tx, id, submission); err != nil {
+			return turnIDs{}, err
+		}
+	}
 	if submission.clarificationReply != nil {
 		if err := validateClarificationSubmission(ctx, tx, id, &submission); err != nil {
 			return turnIDs{}, err
 		}
+	}
+	if submission.transformConfirm != nil {
+		if err := validateTransformConfirm(ctx, tx, id, accountID, &submission); err != nil {
+			return turnIDs{}, err
+		}
+		pinned, err := transformTurnConfig(ctx, tx, submission.transformConfirm.DraftID)
+		if err != nil {
+			return turnIDs{}, err
+		}
+		config = pinned
 	}
 	preferences, err := readProfilePreferences(ctx, tx, accountID)
 	if err != nil {
@@ -738,11 +786,6 @@ func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, 
 	data, _ := marshalJSON(chatInput{contextInput: contextInput{submission.model, config.modelVersion, config.promptVersion}, Preferences: personalization, Messages: []message{{"user", submission.content}}, ThinkingMode: submission.thinkingMode, ThinkingEffort: submission.thinkingEffort})
 	if len(data) > runtimeBodyLimit {
 		return turnIDs{}, conversationTooLarge
-	}
-	if submission.retryOf != "" {
-		if err := validateTurnRetry(ctx, tx, id, submission); err != nil {
-			return turnIDs{}, err
-		}
 	}
 	kind := submission.dispatchKind
 	if kind == "" {
@@ -813,9 +856,9 @@ func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, 
 	}
 	ids := turnIDs{uuid.NewString(), uuid.NewString(), uuid.NewString()}
 	if _, err := tx.Exec(ctx, `INSERT INTO conversation_turns
-		(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,prompt_version,status,attachment_ids,thinking_mode,thinking_effort,retry_of,profile_preferences,time_zone,dispatch_kind,requested_skill_id,skill_catalog,named_skill_id,requested_export,export_plan,clarification_reply)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued',COALESCE($10::text[]::uuid[],'{}'),$11,$12,NULLIF($13,'')::uuid,$14,$15,$16,$17,$18,$19,$20,$21,$22)`, ids.TurnID, id, submission.key, ids.UserID, ids.AssistantID,
-		submission.model, config.modelVersion, requestID, config.promptVersion, submission.attachments, submission.thinkingMode, submission.thinkingEffort, submission.retryOf, personalization, submission.timeZone, kind, submission.skillID, catalog, namedSkill, submission.export, plan, submission.clarificationReply); err != nil {
+		(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,prompt_version,status,attachment_ids,thinking_mode,thinking_effort,retry_of,profile_preferences,time_zone,dispatch_kind,requested_skill_id,skill_catalog,named_skill_id,requested_export,export_plan,clarification_reply,transform_confirm)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,''),'queued',COALESCE($10::text[]::uuid[],'{}'),$11,$12,NULLIF($13,'')::uuid,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`, ids.TurnID, id, submission.key, ids.UserID, ids.AssistantID,
+		submission.model, config.modelVersion, requestID, config.promptVersion, submission.attachments, submission.thinkingMode, submission.thinkingEffort, submission.retryOf, personalization, submission.timeZone, kind, submission.skillID, catalog, namedSkill, submission.export, plan, submission.clarificationReply, submission.transformConfirm); err != nil {
 		return turnIDs{}, err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO conversation_messages (id,conversation_id,turn_id,role,content)
