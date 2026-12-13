@@ -7,21 +7,22 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"mime/multipart"
 	"net"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/minio/minio-go/v7"
+
+	"personal-agent/backend-go/internal/timeouts"
 )
 
-const defaultTableTransformAllowance = 360 * time.Second
-
 var (
+	tableWorkerTimeout     = problem(504, "TABLE_WORKER_TIMEOUT", "表格处理超时，请重试。")
 	tableWorkerUnavailable = problem(503, "TABLE_WORKER_UNAVAILABLE", "表格转换沙箱服务暂时不可用，请稍后重试。")
 	tableVerifyFailed      = problem(422, "TABLE_VERIFY_FAILED", "表格校验未通过，为保证数据准确性已拦截生成结果。")
 )
@@ -32,19 +33,6 @@ func tableWorkerSocket() string {
 
 func tableTransformEnabled() bool {
 	return os.Getenv("TABLE_TRANSFORM_ENABLED") == "true" && tableWorkerSocket() != ""
-}
-
-func tableTransformAllowance() time.Duration {
-	raw := strings.TrimSpace(os.Getenv("TABLE_TRANSFORM_ALLOWANCE_SECONDS"))
-	if raw == "" {
-		return defaultTableTransformAllowance
-	}
-	secs, err := strconv.Atoi(raw)
-	if err != nil {
-		return defaultTableTransformAllowance
-	}
-	secs = max(60, min(900, secs))
-	return time.Duration(secs) * time.Second
 }
 
 type tableWorkerFile struct {
@@ -60,23 +48,23 @@ type tableInspectResponse struct {
 }
 
 type tableDryRunResponse struct {
-	Status          string           `json:"status"`
-	Preview         json.RawMessage  `json:"preview"`
-	Warnings        []object         `json:"warnings"`
-	SchemaErrors    []object         `json:"schemaErrors"`
-	PreflightChecks []object         `json:"preflightChecks"`
-	SourceLedgers   map[string]any   `json:"sourceLedgers"`
+	Status          string          `json:"status"`
+	Preview         json.RawMessage `json:"preview"`
+	Warnings        []object        `json:"warnings"`
+	SchemaErrors    []object        `json:"schemaErrors"`
+	PreflightChecks []object        `json:"preflightChecks"`
+	SourceLedgers   map[string]any  `json:"sourceLedgers"`
 }
 
-func newTableWorkerHTTPClient(timeout time.Duration) (*http.Client, func()) {
+func newTableWorkerHTTPClient() (*http.Client, func()) {
 	socket := tableWorkerSocket()
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+			return (&net.Dialer{Timeout: timeouts.Current().Control}).DialContext(ctx, "unix", socket)
 		},
 		DisableKeepAlives: true,
 	}
-	return &http.Client{Transport: transport, Timeout: timeout}, transport.CloseIdleConnections
+	return &http.Client{Transport: transport}, transport.CloseIdleConnections
 }
 
 func streamTableWorkerMultipart(
@@ -85,7 +73,6 @@ func streamTableWorkerMultipart(
 	endpoint string,
 	files []tableWorkerFile,
 	spec json.RawMessage,
-	timeout time.Duration,
 ) (*http.Response, func(), error) {
 	if storage == nil {
 		return nil, func() {}, storageUnavailable
@@ -97,6 +84,9 @@ func streamTableWorkerMultipart(
 	if err != nil {
 		return nil, func() {}, err
 	}
+	started := time.Now()
+	parent := ctx
+	ctx, cancel, deadline := timeouts.Downstream(parent, timeouts.Current().TableJob)
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
 	contentType := mw.FormDataContentType()
@@ -123,21 +113,32 @@ func streamTableWorkerMultipart(
 			if writeErr != nil {
 				return
 			}
-			obj, _, _, getErr := storage.GetObject(ctx, storage.bucket, f.Key, minio.GetObjectOptions{})
-			if getErr != nil {
+			fileCtx, stop := context.WithTimeout(parent, timeouts.Current().FileIO)
+			stopOnRequestEnd := context.AfterFunc(ctx, stop)
+			obj, _, _, getErr := storage.GetObject(fileCtx, storage.bucket, f.Key, minio.GetObjectOptions{})
+			if getErr == nil {
+				_, writeErr = io.Copy(part, io.LimitReader(obj, maxFileBytes+1))
+				_ = obj.Close()
+			} else {
 				writeErr = storageUnavailable
-				return
 			}
-			_, copyErr := io.Copy(part, io.LimitReader(obj, maxFileBytes+1))
-			_ = obj.Close()
-			if copyErr != nil {
-				writeErr = copyErr
+			if fileCtx.Err() == context.DeadlineExceeded {
+				writeErr = fileIOTimeout
+			}
+			stopOnRequestEnd()
+			stop()
+			if writeErr != nil {
 				return
 			}
 		}
 	}()
 
-	client, cleanup := newTableWorkerHTTPClient(timeout)
+	client, closeIdle := newTableWorkerHTTPClient()
+	cleanup := func() {
+		cancel()
+		_ = pr.Close()
+		closeIdle()
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://table-worker"+endpoint, pr)
 	if err != nil {
 		_ = pr.Close()
@@ -145,19 +146,50 @@ func streamTableWorkerMultipart(
 		return nil, func() {}, err
 	}
 	req.Header.Set("Content-Type", contentType)
+	timeouts.SetDeadline(req, deadline)
+	requestID, _ := parent.Value(turnRequestKey{}).(string)
+	req.Header.Set("X-Request-Id", requestID)
 	resp, err := client.Do(req)
 	if err != nil {
-		_ = pr.Close()
-		cleanup()
-		if ctx.Err() != nil {
-			return nil, func() {}, ctx.Err()
+		issue := tableWorkerUnavailable
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			issue = tableWorkerTimeout
+		} else if errors.Is(err, fileIOTimeout) {
+			issue = fileIOTimeout
 		}
-		return nil, func() {}, tableWorkerUnavailable
+		log.Printf("table worker request_id=%s stage=%s deadline=%s elapsed_ms=%d code=%s",
+			requestID, endpoint, deadline.Format(time.RFC3339Nano), time.Since(started).Milliseconds(), issue.Code)
+		cleanup()
+		return nil, func() {}, issue
 	}
+	resp.Body = tableWorkerBody{resp.Body, ctx}
 	return resp, cleanup, nil
 }
 
+type tableWorkerBody struct {
+	io.ReadCloser
+	ctx context.Context
+}
+
+func (b tableWorkerBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF && errors.Is(b.ctx.Err(), context.DeadlineExceeded) {
+		err = tableWorkerTimeout
+	}
+	return n, err
+}
+
+func tableWorkerReadError(err error) error {
+	if errors.Is(err, tableWorkerTimeout) {
+		return tableWorkerTimeout
+	}
+	return tableWorkerUnavailable
+}
+
 func readTableWorkerError(resp *http.Response) error {
+	if resp.StatusCode == http.StatusGatewayTimeout {
+		return tableWorkerTimeout
+	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 	var body struct {
 		Detail string `json:"detail"`
@@ -177,7 +209,7 @@ func readTableWorkerError(resp *http.Response) error {
 
 func callTableWorkerInspect(ctx context.Context, storage *objectStorage, files []tableWorkerFile) (tableInspectResponse, error) {
 	var out tableInspectResponse
-	resp, cleanup, err := streamTableWorkerMultipart(ctx, storage, "/v1/inspect", files, nil, 130*time.Second)
+	resp, cleanup, err := streamTableWorkerMultipart(ctx, storage, "/v1/inspect", files, nil)
 	if err != nil {
 		return out, err
 	}
@@ -187,14 +219,14 @@ func callTableWorkerInspect(ctx context.Context, storage *objectStorage, files [
 		return out, readTableWorkerError(resp)
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&out); err != nil {
-		return out, tableWorkerUnavailable
+		return out, tableWorkerReadError(err)
 	}
 	return out, nil
 }
 
 func callTableWorkerDryRun(ctx context.Context, storage *objectStorage, files []tableWorkerFile, spec json.RawMessage) (tableDryRunResponse, error) {
 	var out tableDryRunResponse
-	resp, cleanup, err := streamTableWorkerMultipart(ctx, storage, "/v1/dry-run", files, spec, 160*time.Second)
+	resp, cleanup, err := streamTableWorkerMultipart(ctx, storage, "/v1/dry-run", files, spec)
 	if err != nil {
 		return out, err
 	}
@@ -204,13 +236,13 @@ func callTableWorkerDryRun(ctx context.Context, storage *objectStorage, files []
 		return out, readTableWorkerError(resp)
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
-		return out, tableWorkerUnavailable
+		return out, tableWorkerReadError(err)
 	}
 	return out, nil
 }
 
 func callTableWorkerExecute(ctx context.Context, storage *objectStorage, files []tableWorkerFile, spec json.RawMessage) (object, *os.File, int64, error) {
-	resp, cleanup, err := streamTableWorkerMultipart(ctx, storage, "/v1/execute", files, spec, 260*time.Second)
+	resp, cleanup, err := streamTableWorkerMultipart(ctx, storage, "/v1/execute", files, spec)
 	if err != nil {
 		return nil, nil, 0, err
 	}
@@ -243,7 +275,7 @@ func callTableWorkerExecute(ctx context.Context, storage *objectStorage, files [
 			break
 		}
 		if err != nil {
-			return nil, nil, 0, tableWorkerUnavailable
+			return nil, nil, 0, tableWorkerReadError(err)
 		}
 		switch part.FormName() {
 		case "report":

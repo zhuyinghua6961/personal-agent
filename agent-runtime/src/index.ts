@@ -1,14 +1,15 @@
 import { serve } from '@hono/node-server';
-import { createRuntimeApp, defaultUpstreamTimeoutMs } from './app.js';
+import { createRuntimeApp } from './app.js';
 import { loadYamlCatalog } from './config.js';
 import { modelConfigRuntimeOptions } from './features/model-config/index.js';
 import { createOutboundPolicy } from './outbound.js';
+import { timeouts } from './timeouts.js';
 import { redisPromptResolver } from './prompts.js';
 
 function integer(value: string | undefined, fallback: number, max: number): number {
   const result = Number(value ?? fallback);
   if (!Number.isInteger(result) || result < 1 || result > max) {
-    throw new Error('Invalid Runtime port or timeout setting.');
+    throw new Error('RUNTIME_PORT must be an integer from 1 to 65535.');
   }
   return result;
 }
@@ -28,14 +29,24 @@ async function main() {
     outbound,
     resolvePrompts: process.env.REDIS_URL ? redisPromptResolver(process.env.REDIS_URL) : undefined,
     yamlCatalog: path ? await loadYamlCatalog(path, outbound) : new Map(),
-    timeoutMs: integer(process.env.RUNTIME_UPSTREAM_TIMEOUT_MS, defaultUpstreamTimeoutMs, 2_147_483_647),
     log: (entry) => console.info(JSON.stringify(entry)),
   });
-  serve({
+  const server = serve({
+    serverOptions: { headersTimeout: timeouts.SERVICE_CONTROL_TIMEOUT_SECONDS,
+      keepAliveTimeout: timeouts.HTTP_IDLE_TIMEOUT_SECONDS, requestTimeout: timeouts.FILE_IO_TIMEOUT_SECONDS,
+      connectionsCheckingInterval: timeouts.SERVICE_CONTROL_TIMEOUT_SECONDS },
     fetch: app.fetch,
     hostname: process.env.RUNTIME_HOST ?? '127.0.0.1',
     port: integer(process.env.RUNTIME_PORT, 3001, 65_535),
   }, ({ address, port }) => console.info(`Runtime listening on ${address}:${port}`));
+  const stop = () => {
+    server.close();
+    if ('closeAllConnections' in server) {
+      setTimeout(() => server.closeAllConnections(), timeouts.SERVICE_CONTROL_TIMEOUT_SECONDS).unref();
+    }
+  };
+  process.once('SIGTERM', stop);
+  process.once('SIGINT', stop);
 }
 
 main().catch((error: unknown) => {

@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"personal-agent/backend-go/internal/messaging"
+
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 const interactiveTopic = "conversation.interactive"
@@ -55,7 +57,7 @@ func publishWork(ctx context.Context, db *pgxpool.Pool, url string) error {
 			return err
 		}
 		work.Version = 1
-		deadline, cancel := context.WithTimeout(ctx, 5*time.Second)
+		deadline, cancel := context.WithTimeout(ctx, timeouts.Current().Control)
 		err = publisher.Send(deadline, work)
 		cancel()
 		if err != nil {

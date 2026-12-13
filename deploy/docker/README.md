@@ -96,3 +96,19 @@ docker compose exec -T api prompts rollback <version>
 `table-worker` 与 `document-renderer` 保持同等安全边界：非 root（UID 10001）、`network_mode: none`、只读根文件系统、`cap_drop: [ALL]`、独立的磁盘暂存卷和共享卷 Unix Socket（`/run/table-worker/worker.sock`）。镜像内置 Python 表格处理栈（`python-calamine`、`openpyxl`、`pandas`、`pandera`）及 `libreoffice-calc`，用于无头公式重算与零错误校验。回滚时关闭 `TABLE_TRANSFORM_ENABLED=false`，待在途轮次结束后移除 `table-worker` 服务，已生成的成品表继续走现有下载接口。
 
 每个会话轮次最多关联 24 个附件，单文件最大 50 MiB。沙箱用 `table-worker-scratch` 暂存上传、试算和成品，每个满载任务最多约需 2.4 GiB 的上传及输入副本空间，另需预留 Calc 和输出空间。线上应按并发数预留磁盘容量。超过 10 MiB 或超过 5,000 个可索引行的表格不写入逐行问答段落。
+
+
+## 后端超时
+
+在与本文件同目录的部署 `.env` 中按需写入秒数。Compose 将这些键传给 API、对话 Worker、Runtime、表格 Worker、渲染器与网关。默认值由 [defaults.env](../../backend-go/internal/timeouts/defaults.env) 提供。Compose 命令的环境变量优先于项目 `.env`，显式空值会在服务启动时被拒绝。值须为 1 至 2147483 的十进制整数。
+
+| 旧键 | Go 生产栈迁移 |
+| --- | --- |
+| `LLM_RUNTIME_TIMEOUT_MS` | 删除。单次模型调用用 `LLM_CALL_TIMEOUT_SECONDS`，Go 的等待余量用 `SERVICE_TIMEOUT_GRACE_SECONDS`。 |
+| `RUNTIME_UPSTREAM_TIMEOUT_MS` | 删除。主流程用 `LLM_CALL_TIMEOUT_SECONDS`，辅助模型用 `AUX_LLM_CALL_TIMEOUT_SECONDS`。 |
+| `TABLE_TRANSFORM_ALLOWANCE_SECONDS` | 删除。表格草案和确认分别使用所在轮次的 `TURN_TIMEOUT_SECONDS`。 |
+| `TABLE_WORKER_TIMEOUT_SECONDS` | 删除。用 `TABLE_WORKER_JOB_TIMEOUT_SECONDS` 配置每次探查、试算或执行。 |
+
+旧键在此部署栈中已无效。以毫秒设置过的值在迁移时换算为秒。仓库中的旧版 TypeScript API 有独立的配置入口。
+
+先用 `docker compose --profile table-transform --profile document-exports config --quiet` 验证部署，将现有轮次排空后按启用的 profile 重建六个相关服务。回滚时恢复上一版本的服务镜像、Compose 和对应的 `.env`，再用相同的 profiles 重建。数据库 schema 无需迁移。

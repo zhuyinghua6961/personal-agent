@@ -7,12 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"time"
+
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 const runtimeBodyLimit = 128 * 1024
@@ -47,12 +50,12 @@ func newRuntimeClient() (*runtimeClient, error) {
 	if !bearerToken.MatchString(token) {
 		return nil, fmt.Errorf("RUNTIME_SERVICE_TOKEN must be a non-empty Bearer token")
 	}
-	ms, err := strconv.ParseInt(envDefault("LLM_RUNTIME_TIMEOUT_MS", "310000"), 10, 32)
-	if err != nil || ms < 1 {
-		return nil, fmt.Errorf("invalid LLM_RUNTIME_TIMEOUT_MS")
+	if err := timeouts.Validate(); err != nil {
+		return nil, err
 	}
-	return &runtimeClient{strings.TrimRight(u.String(), "/"), token, time.Duration(ms) * time.Millisecond,
-		http.Client{CheckRedirect: noRedirect}}, nil
+	settings := timeouts.Current()
+	return &runtimeClient{strings.TrimRight(u.String(), "/"), token, settings.LLM,
+		http.Client{Transport: settings.Transport(), CheckRedirect: noRedirect}}, nil
 }
 
 type message struct {
@@ -115,6 +118,7 @@ func (c *runtimeClient) call(ctx context.Context, path, id string, body any) (*h
 	return c.callWithBody(ctx, method, path, id, contentType, reader)
 }
 
+type runtimeDeadlineKey struct{}
 type modelTurnKey struct{}
 type imJobKey struct{}
 
@@ -124,6 +128,11 @@ func (c *runtimeClient) callWithBody(ctx context.Context, method, path, id, cont
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
+	if deadline, ok := ctx.Value(runtimeDeadlineKey{}).(time.Time); ok {
+		timeouts.SetDeadline(req, deadline)
+	} else if deadline, ok := ctx.Deadline(); ok {
+		timeouts.SetDeadline(req, deadline)
+	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -174,11 +183,50 @@ func runtimeStatus(res *http.Response) error {
 }
 
 func (c *runtimeClient) postJSON(ctx context.Context, path, id string, input, output any) error {
-	return c.postJSONWithTimeout(ctx, path, id, input, output, c.timeout)
+	settings := timeouts.Current()
+	limit := settings.Control
+	switch path {
+	case "/internal/v1/llm/vision", "/internal/v1/llm/intent", "/internal/v1/llm/ocr", "/internal/v1/llm/title":
+		limit = settings.AuxLLM
+	case "/internal/v1/llm/summary":
+		limit = settings.Standard
+	case "/internal/v1/llm/skill-analysis":
+		limit = c.llmLimit()
+	case "/internal/v1/model-config/capabilities":
+		limit = settings.AuxLLM
+	}
+	return c.postJSONWithTimeout(ctx, path, id, input, output, limit)
+}
+
+func (c *runtimeClient) llmLimit() time.Duration {
+	if c.timeout > 0 {
+		return c.timeout
+	}
+	return timeouts.Current().LLM
+}
+
+func runtimeCallContext(parent context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel, deadline := timeouts.Downstream(parent, limit)
+	return context.WithValue(ctx, runtimeDeadlineKey{}, deadline), cancel
+}
+
+func logRuntimeFailure(ctx context.Context, id, path string, started time.Time, err error) error {
+	mapped := mappedRuntimeError(ctx, err)
+	source := "upstream_response"
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		source = "caller_deadline"
+	} else if errors.Is(mapped, upstreamTimeout) {
+		source = "downstream_timeout"
+	}
+	deadline, _ := ctx.Value(runtimeDeadlineKey{}).(time.Time)
+	log.Printf("runtime request_id=%s stage=%s deadline=%s elapsed_ms=%d source=%s code=%s",
+		id, path, deadline.Format(time.RFC3339Nano), time.Since(started).Milliseconds(), source, errorCodeOf(mapped))
+	return mapped
 }
 
 func (c *runtimeClient) postJSONWithTimeout(ctx context.Context, path, id string, input, output any, timeout time.Duration) error {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	started := time.Now()
+	ctx, cancel := runtimeCallContext(ctx, timeout)
 	defer cancel()
 	res, err := c.call(ctx, path, id, input)
 	if err == nil {
@@ -189,13 +237,17 @@ func (c *runtimeClient) postJSONWithTimeout(ctx context.Context, path, id string
 		}
 	}
 	if err != nil {
-		return mappedRuntimeError(ctx, err)
+		return logRuntimeFailure(ctx, id, path, started, err)
 	}
 	return nil
 }
 
 func mappedRuntimeError(ctx context.Context, err error) error {
-	if errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return upstreamTimeout
+	}
+	var network net.Error
+	if errors.As(err, &network) && network.Timeout() {
 		return upstreamTimeout
 	}
 	var known *apiError
@@ -209,7 +261,7 @@ func (c *runtimeClient) list(ctx context.Context, requestID string, version *str
 	if c == nil {
 		return nil, upstreamError
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	ctx, cancel := runtimeCallContext(ctx, timeouts.Current().Control)
 	defer cancel()
 	path := "/internal/v1/models"
 	if version != nil {
@@ -237,21 +289,31 @@ func (c *runtimeClient) list(ctx context.Context, requestID string, version *str
 
 type runtimeStream struct {
 	io.ReadCloser
-	cancel context.CancelCauseFunc
+	cancel  context.CancelFunc
+	ctx     context.Context
+	id      string
+	started time.Time
 }
 
 func (s runtimeStream) Close() error {
-	defer s.cancel(nil)
+	defer s.cancel()
 	return s.ReadCloser.Close()
+}
+
+func (s runtimeStream) Read(p []byte) (int, error) {
+	n, err := s.ReadCloser.Read(p)
+	if err != nil && err != io.EOF && s.ctx.Err() != nil {
+		err = logRuntimeFailure(s.ctx, s.id, "/internal/v1/llm/stream", s.started, err)
+	}
+	return n, err
 }
 
 func (c *runtimeClient) stream(ctx context.Context, id string, input chatInput) (io.ReadCloser, error) {
 	if c == nil {
 		return nil, upstreamError
 	}
-	ctx, cancel := context.WithCancelCause(ctx)
-	timer := time.AfterFunc(c.timeout, func() { cancel(context.DeadlineExceeded) })
-	defer timer.Stop()
+	started := time.Now()
+	ctx, cancel := runtimeCallContext(ctx, c.llmLimit())
 	res, err := c.call(ctx, "/internal/v1/llm/stream", id, input)
 	if err == nil {
 		err = runtimeStatus(res)
@@ -259,16 +321,15 @@ func (c *runtimeClient) stream(ctx context.Context, id string, input chatInput) 
 			err = upstreamError
 		}
 	}
-	timer.Stop()
 	if err != nil {
-		mapped := mappedRuntimeError(ctx, err)
-		cancel(nil)
+		mapped := logRuntimeFailure(ctx, id, "/internal/v1/llm/stream", started, err)
+		cancel()
 		if res != nil {
 			res.Body.Close()
 		}
 		return nil, mapped
 	}
-	return runtimeStream{res.Body, cancel}, nil
+	return runtimeStream{res.Body, cancel, ctx, id, started}, nil
 }
 
 func (s *Service) llmRoutes(handle func(string, string, endpoint)) {

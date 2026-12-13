@@ -19,6 +19,9 @@ from .writer import write_output_workbook
 
 def _run_action_in_process(payload_path: Path) -> dict[str, Any]:
     payload = json.loads(payload_path.read_text(encoding="utf-8"))
+    deadline = payload["deadline"]
+    if time.monotonic() >= deadline:
+        raise TimeoutError("table job deadline elapsed")
     action = payload["action"]
     work_dir = Path(payload["workDir"])
     files: dict[str, dict[str, str]] = payload["files"]
@@ -93,6 +96,7 @@ def _run_action_in_process(payload_path: Path) -> dict[str, Any]:
             work_dir=work_dir,
             transform=result,
             write_meta=write_meta,
+            deadline=deadline,
         )
         return {
             "status": audit_report["status"],
@@ -104,9 +108,12 @@ def _run_action_in_process(payload_path: Path) -> dict[str, Any]:
 
 
 def run_isolated_job(
-    payload: dict[str, Any], work_dir: Path, timeout_seconds: int, cancelled: threading.Event,
+    payload: dict[str, Any], work_dir: Path, deadline: float, cancelled: threading.Event,
 ) -> dict[str, Any]:
     """Run each table job in a dedicated subprocess group so OS reclaims memory and kills orphan soffice."""
+    if cancelled.is_set() or time.monotonic() >= deadline:
+        raise TimeoutError("table job cancelled or timed out")
+    payload["deadline"] = deadline
     payload["workDir"] = str(work_dir)
     payload_path = work_dir / "job_request.json"
     result_path = work_dir / "job_result.json"
@@ -121,10 +128,9 @@ def run_isolated_job(
         start_new_session=True,
     )
     try:
-        deadline = time.monotonic() + timeout_seconds
         while not cancelled.is_set() and time.monotonic() < deadline:
             try:
-                _, stderr = proc.communicate(timeout=0.2)
+                _, stderr = proc.communicate(timeout=min(0.2, max(0, deadline - time.monotonic())))
                 break
             except subprocess.TimeoutExpired:
                 continue
@@ -138,6 +144,8 @@ def run_isolated_job(
         proc.communicate()
         raise
 
+    if time.monotonic() >= deadline:
+        raise TimeoutError("table job timed out")
     if result_path.exists():
         return json.loads(result_path.read_text(encoding="utf-8"))
     err = stderr.decode("utf-8", errors="replace").strip()[:600]
@@ -149,6 +157,8 @@ if __name__ == "__main__":
     res_path = Path(sys.argv[2])
     try:
         output = _run_action_in_process(req_path)
+    except TimeoutError as exc:
+        output = {"status": "TIMEOUT", "error": str(exc)}
     except Exception as exc:
         output = {"status": "ERROR", "error": f"{type(exc).__name__}: {exc}"}
     res_path.write_text(json.dumps(output, ensure_ascii=False), encoding="utf-8")

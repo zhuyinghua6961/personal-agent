@@ -201,7 +201,7 @@ func TestTableWorkerUDSMultipartResponseParsing(t *testing.T) {
 		t.Fatalf("expected tableTransformEnabled() == true")
 	}
 
-	client, cleanup := newTableWorkerHTTPClient(5 * 1e9)
+	client, cleanup := newTableWorkerHTTPClient()
 	defer cleanup()
 	resp, err := client.Get("http://table-worker/healthz")
 	if err != nil || resp.StatusCode != 200 {

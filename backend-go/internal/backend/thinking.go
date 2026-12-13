@@ -2,9 +2,9 @@ package backend
 
 import (
 	"context"
+	"personal-agent/backend-go/internal/timeouts"
 	"slices"
 	"sync"
-	"time"
 )
 
 type reasoningCapabilities struct {
@@ -33,7 +33,7 @@ func (c *reasoningCapabilities) supports(mode, effort string) bool {
 }
 
 func (m *modelConfig) identifyReasoning(ctx context.Context, providers, previous []provider) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeouts.Current().Control)
 	defer cancel()
 	var pending sync.WaitGroup
 	for i := range providers {

@@ -13,6 +13,7 @@ import (
 	"io"
 	"log"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,6 +29,8 @@ import (
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 	_ "golang.org/x/image/webp"
+
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 const (
@@ -40,11 +43,19 @@ const (
 )
 
 var (
+	fileIOTimeout      = problem(504, "FILE_IO_TIMEOUT", "文件传输超时，请重试。")
 	storageUnavailable = problem(503, "STORAGE_UNAVAILABLE", "文件存储暂时不可用，请重试。")
 	uploadBusy         = problem(503, "UPLOAD_BUSY", "当前上传请求较多，请稍后重试。")
 	uploadTooLarge     = problem(413, "UPLOAD_TOO_LARGE", "上传文件或请求超过大小限制。")
 	fileMissing        = problem(404, "FILE_NOT_FOUND", "文件不存在。")
 )
+
+func fileTransferFailure(ctx context.Context) *apiError {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fileIOTimeout
+	}
+	return storageUnavailable
+}
 
 type objectStorage struct {
 	minio.Core
@@ -75,7 +86,8 @@ func newObjectStorage() (*objectStorage, error) {
 		return nil, err
 	}
 	client, err := minio.NewCore(u.Host, &minio.Options{
-		Creds: credentials.NewStaticV4(access, secret, ""), Secure: u.Scheme == "https",
+		Transport: timeouts.Current().Transport(),
+		Creds:     credentials.NewStaticV4(access, secret, ""), Secure: u.Scheme == "https",
 		Region: envDefault("OBJECT_STORAGE_REGION", "us-east-1"), BucketLookup: minio.BucketLookupPath,
 	})
 	if err != nil {
@@ -104,6 +116,10 @@ func scanStoredFile(row rowScanner) (storedFile, error) {
 const storedFileColumns = "o.id,o.filename,o.content_type,o.size_bytes,o.object_key"
 
 func uploadReadError(err error) error {
+	var network net.Error
+	if errors.As(err, &network) && network.Timeout() {
+		return fileIOTimeout
+	}
 	var limit *http.MaxBytesError
 	if errors.As(err, &limit) {
 		return uploadTooLarge
@@ -128,7 +144,7 @@ func readMultipartFile(r *request, limit int64) (string, []byte, error) {
 		return "", nil, uploadTooLarge
 	}
 	controller := http.NewResponseController(r.ResponseWriter)
-	_ = controller.SetReadDeadline(time.Now().Add(time.Minute))
+	_ = controller.SetReadDeadline(time.Now().Add(timeouts.Current().FileIO))
 	defer controller.SetReadDeadline(time.Time{})
 	r.Body = http.MaxBytesReader(r.ResponseWriter, r.Body, limit+multipartExtra)
 	reader, err := r.MultipartReader()
@@ -192,7 +208,7 @@ func readUploadSpool(r *request, limit int64, prefix string) (storedFile, *spool
 		return storedFile{}, nil, uploadTooLarge
 	}
 	controller := http.NewResponseController(r.ResponseWriter)
-	_ = controller.SetReadDeadline(time.Now().Add(2 * time.Minute))
+	_ = controller.SetReadDeadline(time.Now().Add(timeouts.Current().FileIO))
 	defer controller.SetReadDeadline(time.Time{})
 	r.Body = http.MaxBytesReader(r.ResponseWriter, r.Body, limit+multipartExtra)
 	reader, err := r.MultipartReader()
@@ -302,7 +318,7 @@ func (s *Service) saveObject(ctx context.Context, file storedFile, data []byte, 
 }
 
 func (s *Service) saveObjectWithExpiry(ctx context.Context, file storedFile, data []byte, expiry string, link func(context.Context, pgx.Tx) error) error {
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeouts.Current().FileIO)
 	defer cancel()
 	// Reserve the key before writing S3. An interrupted upload remains eligible for cleanup.
 	if _, err := s.db.Exec(ctx, `INSERT INTO stored_objects
@@ -319,7 +335,7 @@ func (s *Service) saveObjectWithExpiry(ctx context.Context, file storedFile, dat
 		if _, err := s.storage.Client.PutObject(ctx, s.storage.bucket, file.key, bytes.NewReader(data), file.Size,
 			minio.PutObjectOptions{ContentType: file.ContentType, DisableMultipart: true}); err != nil {
 			log.Printf("object upload failed: %T %s", err, minio.ToErrorResponse(err).Code)
-			return zero, storageUnavailable
+			return zero, fileTransferFailure(ctx)
 		}
 		if err := link(ctx, tx); err != nil {
 			return zero, err
@@ -331,7 +347,7 @@ func (s *Service) saveObjectWithExpiry(ctx context.Context, file storedFile, dat
 }
 
 func (s *Service) saveSpooledObjectWithExpiry(ctx context.Context, file storedFile, spool *spooledUpload, expiry string, link func(context.Context, pgx.Tx) error) error {
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeouts.Current().FileIO)
 	defer cancel()
 	if _, err := s.db.Exec(ctx, `INSERT INTO stored_objects
 		(id,object_key,filename,content_type,size_bytes,cleanup_after)
@@ -351,7 +367,7 @@ func (s *Service) saveSpooledObjectWithExpiry(ctx context.Context, file storedFi
 		opts := minio.PutObjectOptions{ContentType: file.ContentType, DisableMultipart: file.Size <= 5<<20}
 		if _, err := s.storage.Client.PutObject(ctx, s.storage.bucket, file.key, reader, file.Size, opts); err != nil {
 			log.Printf("object upload failed: %T %s", err, minio.ToErrorResponse(err).Code)
-			return zero, storageUnavailable
+			return zero, fileTransferFailure(ctx)
 		}
 		if err := link(ctx, tx); err != nil {
 			return zero, err
@@ -414,14 +430,14 @@ func (s *Service) serveObject(r *request, file storedFile, inline bool) error {
 	if s.storage == nil {
 		return storageUnavailable
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), timeouts.Current().FileIO)
 	defer cancel()
 	body, info, _, err := s.storage.GetObject(ctx, s.storage.bucket, file.key, minio.GetObjectOptions{})
 	if err != nil {
 		if minio.ToErrorResponse(err).Code == "NoSuchKey" {
 			return fileMissing
 		}
-		return storageUnavailable
+		return fileTransferFailure(ctx)
 	}
 	defer body.Close()
 	if info.Size != file.Size {
@@ -437,10 +453,39 @@ func (s *Service) serveObject(r *request, file storedFile, inline bool) error {
 	header.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": file.Name}))
 	header.Set("X-Content-Type-Options", "nosniff")
 	header.Set("Content-Security-Policy", "default-src 'none'; sandbox")
-	_ = http.NewResponseController(r.ResponseWriter).SetWriteDeadline(time.Now().Add(time.Minute))
+	controller := http.NewResponseController(r.ResponseWriter)
+	deadline, _ := ctx.Deadline()
+	_ = controller.SetWriteDeadline(deadline)
+	defer controller.SetWriteDeadline(time.Time{})
 	r.WriteHeader(http.StatusOK)
 	if !r.head {
-		_, _ = io.CopyN(r.ResponseWriter, body, file.Size)
+		started := time.Now()
+		if _, err := io.CopyN(r.ResponseWriter, body, file.Size); err != nil {
+			issue := fileTransferFailure(ctx)
+			log.Printf("file request_id=%s stage=download deadline=%s elapsed_ms=%d code=%s",
+				r.id, deadline.Format(time.RFC3339Nano), time.Since(started).Milliseconds(), issue.Code)
+			return http.ErrAbortHandler
+		}
 	}
 	return nil
+}
+
+type objectDownload struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (d objectDownload) Close() error {
+	defer d.cancel()
+	return d.ReadCloser.Close()
+}
+
+func (s *objectStorage) openFile(ctx context.Context, key string) (io.ReadCloser, minio.ObjectInfo, http.Header, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeouts.Current().FileIO)
+	body, info, headers, err := s.GetObject(ctx, s.bucket, key, minio.GetObjectOptions{})
+	if err != nil {
+		cancel()
+		return nil, info, headers, err
+	}
+	return objectDownload{body, cancel}, info, headers, nil
 }

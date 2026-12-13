@@ -9,11 +9,12 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/net/publicsuffix"
+
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 func skillSourceOnly(question string) bool {
@@ -122,7 +123,7 @@ func (h *turnHarness) skillWeb(ctx context.Context, config contextInput, budget 
 			if err != nil {
 				return err
 			}
-			if retryableWebFailure(call.ErrorCode) && waitBuiltinRetry(ctx, 2*time.Second) {
+			if retryableWebFailure(call.ErrorCode) && waitBuiltinRetry(ctx, timeouts.Current().Control) {
 				call, results, err = h.call(ctx, ctx, webSearch, builtinSearchInput{Query: query, Count: 8}, nil, "", call.ID)
 				if err != nil {
 					return err
@@ -180,7 +181,7 @@ func skillPublisherCount(sources []webEvidence) int {
 
 func (h *turnHarness) skillResearchQueries(ctx context.Context, config contextInput, budget modelBudget, topic string) ([]string, error) {
 	queries := []string{topic, topic + " 官方公告 技术文档", topic + " 论文 数据"}
-	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	callCtx, cancel := context.WithTimeout(ctx, timeouts.Current().Standard)
 	defer cancel()
 	var plan struct{ Queries []string }
 	input := skillAnalysisInput{summaryInput{config, topic, min(512, budget.OutputReserve)}, "research_plan"}
@@ -293,7 +294,7 @@ func (h *turnHarness) skillDocuments(ctx context.Context, storage *objectStorage
 	if err != nil {
 		return err
 	}
-	ocrCtx, stop := context.WithTimeout(ctx, builtinOCRLimit)
+	ocrCtx, stop := context.WithTimeout(ctx, timeouts.Current().Recognition)
 	err = h.recognizeAttachments(ocrCtx, storage, files)
 	stop()
 	if err != nil {
@@ -416,7 +417,7 @@ func (h *turnHarness) analyzeDocument(ctx context.Context, config contextInput, 
 	if err != nil {
 		return nil, err
 	}
-	callCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	callCtx, cancel := context.WithTimeout(ctx, timeouts.Current().Standard)
 	defer cancel()
 	var out struct {
 		Facts []sourcedSkillFact `json:"facts"`

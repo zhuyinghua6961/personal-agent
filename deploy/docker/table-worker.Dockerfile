@@ -26,13 +26,13 @@ COPY table-worker/requirements.txt /opt/table-worker/requirements.txt
 RUN python3 -m venv /opt/table-worker/.venv \
     && /opt/table-worker/.venv/bin/pip install --no-cache-dir -r /opt/table-worker/requirements.txt
 COPY table-worker/app /opt/table-worker/app
+COPY backend-go/internal/timeouts/defaults.env /opt/backend-go/internal/timeouts/defaults.env
 COPY table-worker/pytest.ini /opt/table-worker/pytest.ini
 COPY table-worker/tests /opt/table-worker/tests
 ENV TABLE_WORKER_SOCKET=/run/table-worker/worker.sock \
     TABLE_WORKER_CONCURRENCY=2 \
-    TABLE_WORKER_TIMEOUT_SECONDS=240 \
     TABLE_WORKER_MAX_FILE_BYTES=52428800 \
     TMPDIR=/var/lib/table-worker \
     PYTHONUNBUFFERED=1
 USER 10001:10001
-ENTRYPOINT ["/bin/sh", "-c", "rm -f \"$TABLE_WORKER_SOCKET\" && exec /opt/table-worker/.venv/bin/uvicorn app.server:app --uds \"$TABLE_WORKER_SOCKET\" --workers 1 --log-level info"]
+ENTRYPOINT ["/opt/table-worker/.venv/bin/python", "-m", "app.main"]

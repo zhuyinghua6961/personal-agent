@@ -2,6 +2,7 @@ import { lookup } from 'node:dns';
 import { isIP } from 'node:net';
 import ipaddr from 'ipaddr.js';
 import { Agent } from 'undici';
+import { timeouts } from './timeouts.js';
 
 const globalUnicast = ipaddr.IPv6.parse('2000::');
 
@@ -24,8 +25,12 @@ export function createOutboundPolicy(
     return url.origin;
   }));
 
+  const transport = { headersTimeout: 0, bodyTimeout: 0,
+    keepAliveTimeout: timeouts.HTTP_IDLE_TIMEOUT_SECONDS, keepAliveMaxTimeout: timeouts.HTTP_IDLE_TIMEOUT_SECONDS };
   const publicAgent = new Agent({
+    ...transport,
     connect: {
+      timeout: timeouts.SERVICE_CONTROL_TIMEOUT_SECONDS,
       autoSelectFamily: true,
       lookup(hostname, options, callback) {
         lookup(hostname, { ...options, all: true }, (error, addresses) => {
@@ -41,7 +46,7 @@ export function createOutboundPolicy(
       },
     },
   });
-  const privateAgent = new Agent();
+  const privateAgent = new Agent({ ...transport, connect: { timeout: timeouts.SERVICE_CONTROL_TIMEOUT_SECONDS } });
 
   function validateBaseUrl(value: string): URL {
     const url = new URL(value);

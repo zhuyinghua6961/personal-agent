@@ -168,6 +168,18 @@ jobs:
           node backend-go/scripts/stack.mjs start auth-test
           node backend-go/scripts/verify-table-transform.mjs
 
+      - name: Verify LLM timeout, upstream 502 and exhausted turn state
+        env:
+          LOCAL_TABLE_WORKER: '1'
+        run: |
+          trap 'node backend-go/scripts/stack.mjs stop auth-test' EXIT
+          LLM_CALL_TIMEOUT_SECONDS=1 node backend-go/scripts/stack.mjs start auth-test
+          TABLE_TRANSFORM_TEST_MODE=timeout node backend-go/scripts/verify-table-transform.mjs
+          TABLE_TRANSFORM_TEST_MODE=upstream502 node backend-go/scripts/verify-table-transform.mjs
+          node backend-go/scripts/stack.mjs stop auth-test
+          TURN_TIMEOUT_SECONDS=3 node backend-go/scripts/stack.mjs start auth-test
+          TABLE_TRANSFORM_TEST_MODE=turnTimeout node backend-go/scripts/verify-table-transform.mjs
+
       - name: Show test service logs on failure
         if: failure()
         run: |

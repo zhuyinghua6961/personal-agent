@@ -5,9 +5,10 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 type turnExecution struct {
@@ -48,7 +49,7 @@ func (e turnExecution) auxiliary(ctx context.Context, kind, key, summary string,
 		if err := recordStep(ctx, e.db, e.turn, step, "running", summary, ""); err != nil {
 			return "", err
 		}
-		attempt, cancel := context.WithTimeout(ctx, 10*time.Second)
+		attempt, cancel := context.WithTimeout(ctx, timeouts.Current().AuxLLM)
 		value, err := run(attempt, contextInput{model.ID, e.turn.version, e.turn.promptVersion})
 		attemptErr := attempt.Err()
 		cancel()
@@ -67,7 +68,7 @@ func (e turnExecution) auxiliary(ctx context.Context, kind, key, summary string,
 		} else if kind == "intent" {
 			result = value
 		}
-		writeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		writeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), timeouts.Current().Control)
 		if err == nil && store != nil {
 			if storeErr := store(writeCtx, value); storeErr != nil {
 				stop()

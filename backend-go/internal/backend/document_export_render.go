@@ -18,13 +18,14 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/minio/minio-go/v7"
 	"github.com/xuri/excelize/v2"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
 	tableast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/text"
+
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 const maxReportBytes = 256 << 10
@@ -97,19 +98,27 @@ func renderExport(ctx context.Context, db database, storage *objectStorage, t *t
 	}
 	path := os.Getenv("DOCUMENT_RENDER_SOCKET")
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", path)
+		return (&net.Dialer{Timeout: timeouts.Current().Control}).DialContext(ctx, "unix", path)
 	}, DisableKeepAlives: true}
 	defer transport.CloseIdleConnections()
-	client := http.Client{Transport: transport, Timeout: 35 * time.Second}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://renderer/"+format, bytes.NewReader(html))
+	client := http.Client{Transport: transport}
+	wait, cancel, deadline := timeouts.Downstream(ctx, timeouts.Current().Standard)
+	defer cancel()
+	req, err := http.NewRequestWithContext(wait, http.MethodPost, "http://renderer/"+format, bytes.NewReader(html))
 	if err != nil {
 		return nil, err
 	}
+	timeouts.SetDeadline(req, deadline)
+	requestID, _ := ctx.Value(turnRequestKey{}).(string)
+	req.Header.Set("X-Request-Id", requestID)
 	response, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusGatewayTimeout {
+		return nil, exportRenderTimeout
+	}
 	if response.StatusCode != http.StatusOK {
 		return nil, exportFailed
 	}
@@ -402,7 +411,7 @@ func copyExportTable(ctx context.Context, storage *objectStorage, book *excelize
 	if selection != nil {
 		bounds = *selection
 	}
-	body, info, _, err := storage.GetObject(ctx, storage.bucket, file.key, minio.GetObjectOptions{})
+	body, info, _, err := storage.openFile(ctx, file.key)
 	if err != nil {
 		return storageUnavailable
 	}

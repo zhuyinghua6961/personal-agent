@@ -22,3 +22,5 @@ COPY --from=admin /app/admin-vue/dist/ /usr/share/nginx/admin/
 COPY --from=user-ui /app/user/dist/ /usr/share/nginx/user/
 COPY deploy/docker/nginx/*.template /etc/nginx/templates/
 COPY deploy/docker/nginx/*.conf /etc/nginx/snippets/
+COPY backend-go/internal/timeouts/defaults.env /etc/nginx/timeout-defaults.env
+COPY deploy/docker/nginx/15-timeouts.envsh /docker-entrypoint.d/15-timeouts.envsh

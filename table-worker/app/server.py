@@ -2,27 +2,29 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import shutil
 import tempfile
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Iterator
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
-from starlette.background import BackgroundTask
 from starlette.datastructures import UploadFile
 
 from .job_runner import run_isolated_job
+from .timeouts import DEADLINE_HEADER, TIMEOUTS, job_deadline
 from .verifier import find_soffice
 
 MAX_FILE_BYTES = int(os.environ.get("TABLE_WORKER_MAX_FILE_BYTES", str(50 * 1024 * 1024)))
 MAX_FILES = 24
 MAX_REQUEST_BYTES = MAX_FILES * MAX_FILE_BYTES + 2 * 1024 * 1024
 MAX_WORKERS = max(1, min(4, int(os.environ.get("TABLE_WORKER_CONCURRENCY", "2"))))
-JOB_TIMEOUT_SECONDS = max(30, min(600, int(os.environ.get("TABLE_WORKER_TIMEOUT_SECONDS", "240"))))
+logger = logging.getLogger("uvicorn.error")
 
 app = FastAPI(title="personal-agent-table-worker", docs_url=None, redoc_url=None, openapi_url=None)
 _gate = asyncio.Semaphore(MAX_WORKERS)
@@ -66,7 +68,23 @@ def _cleanup(work_dir: Path) -> None:
     shutil.rmtree(work_dir, ignore_errors=True)
 
 
-def _build_multipart_response(report: dict[str, Any], output_path: Path | None, work_dir: Path) -> StreamingResponse:
+class JobResponse(StreamingResponse):
+    def __init__(self, parts: Iterator[bytes], media_type: str, work_dir: Path, deadline: float):
+        super().__init__(parts, media_type=media_type)
+        self.parts = parts
+        self.work_dir = work_dir
+        self.deadline = deadline
+
+    async def __call__(self, scope, receive, send):
+        try:
+            async with asyncio.timeout(max(0, self.deadline - time.monotonic())):
+                await super().__call__(scope, receive, send)
+        finally:
+            self.parts.close()
+            _cleanup(self.work_dir)
+
+
+def _build_multipart_response(report: dict[str, Any], output_path: Path | None, work_dir: Path, deadline: float) -> StreamingResponse:
     boundary = f"tw-{uuid.uuid4().hex}"
     if output_path is not None and output_path.stat().st_size > MAX_FILE_BYTES:
         raise HTTPException(status_code=413, detail="generated workbook exceeds size limit")
@@ -91,30 +109,31 @@ def _build_multipart_response(report: dict[str, Any], output_path: Path | None, 
             yield b"\r\n"
         yield f"--{boundary}--\r\n".encode()
 
-    return StreamingResponse(
-        parts(), media_type=f"multipart/mixed; boundary={boundary}",
-        background=BackgroundTask(_cleanup, work_dir),
-    )
+    return JobResponse(parts(), f"multipart/mixed; boundary={boundary}", work_dir, deadline)
 
 
-async def _run_job(request: Request, payload: dict[str, Any], work_dir: Path, timeout: int) -> dict[str, Any]:
+async def _run_job(request: Request, payload: dict[str, Any], work_dir: Path, deadline: float) -> dict[str, Any]:
     cancelled = threading.Event()
-    job = asyncio.create_task(asyncio.to_thread(run_isolated_job, payload, work_dir, timeout, cancelled))
+    job = asyncio.create_task(asyncio.to_thread(run_isolated_job, payload, work_dir, deadline, cancelled))
     try:
         while not job.done():
             if await request.is_disconnected():
                 raise HTTPException(status_code=499, detail="table request disconnected")
             await asyncio.wait((job,), timeout=0.2)
         return job.result()
-    except TimeoutError as exc:
-        raise HTTPException(status_code=504, detail=str(exc)) from exc
     finally:
         if not job.done():
             cancelled.set()
-            await asyncio.gather(job, return_exceptions=True)
+            await asyncio.gather(asyncio.shield(job), return_exceptions=True)
 
 
-async def _process(request: Request, action: str, timeout: int) -> Response:
+async def _process(request: Request, action: str) -> Response:
+    started = time.monotonic()
+    try:
+        deadline = job_deadline(request.headers.get(DEADLINE_HEADER))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    request_id = request.headers.get("X-Request-Id", "")
     received = 0
 
     async def receive() -> dict[str, Any]:
@@ -126,29 +145,46 @@ async def _process(request: Request, action: str, timeout: int) -> Response:
         return event
 
     bounded = Request(request.scope, receive=receive)
-    async with _gate:
-        work_dir = Path(tempfile.mkdtemp(prefix=f"tw-{action}-"))
-        streaming = False
+    try:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("table job deadline elapsed")
+        await asyncio.wait_for(_gate.acquire(), min(remaining, TIMEOUTS["SERVICE_CONTROL_TIMEOUT_SECONDS"]))
         try:
-            async with bounded.form(max_files=MAX_FILES, max_fields=2) as form:
-                files = form.getlist("files")
-                if any(not isinstance(upload, UploadFile) for upload in files):
-                    raise HTTPException(status_code=400, detail="invalid file part")
-                manifest = _parse_json_field(form.get("manifest"), "manifest")
-                spec = _parse_json_field(form.get("spec"), "spec") if action != "inspect" else None
-                saved = await _save_uploads(work_dir, files, manifest)
-            result = await _run_job(request, {"action": action, "files": saved, "spec": spec}, work_dir, timeout)
-            if result.get("status") == "ERROR":
-                raise HTTPException(status_code=422, detail=result.get("error", "table job failed"))
-            if action != "execute":
-                return JSONResponse(result)
-            output = Path(result["outputPath"]) if result.get("outputPath") else None
-            response = _build_multipart_response(result["auditReport"], output, work_dir)
-            streaming = True
-            return response
+            work_dir = Path(tempfile.mkdtemp(prefix=f"tw-{action}-"))
+            streaming = False
+            try:
+                remaining = deadline - time.monotonic()
+                async with asyncio.timeout(min(remaining, TIMEOUTS["FILE_IO_TIMEOUT_SECONDS"])):
+                    async with bounded.form(max_files=MAX_FILES, max_fields=2) as form:
+                        files = form.getlist("files")
+                        if any(not isinstance(upload, UploadFile) for upload in files):
+                            raise HTTPException(status_code=400, detail="invalid file part")
+                        manifest = _parse_json_field(form.get("manifest"), "manifest")
+                        spec = _parse_json_field(form.get("spec"), "spec") if action != "inspect" else None
+                        saved = await _save_uploads(work_dir, files, manifest)
+                result = await _run_job(request, {"action": action, "files": saved, "spec": spec}, work_dir, deadline)
+                if result.get("status") == "TIMEOUT":
+                    raise TimeoutError(result.get("error", "table job timed out"))
+                if result.get("status") == "ERROR":
+                    raise HTTPException(status_code=422, detail=result.get("error", "table job failed"))
+                if action != "execute":
+                    return JSONResponse(result)
+                output = Path(result["outputPath"]) if result.get("outputPath") else None
+                response_end = min(deadline + TIMEOUTS["SERVICE_TIMEOUT_GRACE_SECONDS"],
+                                   time.monotonic() + TIMEOUTS["FILE_IO_TIMEOUT_SECONDS"])
+                response = _build_multipart_response(result["auditReport"], output, work_dir, response_end)
+                streaming = True
+                return response
+            finally:
+                if not streaming:
+                    _cleanup(work_dir)
         finally:
-            if not streaming:
-                _cleanup(work_dir)
+            _gate.release()
+    except TimeoutError as exc:
+        logger.warning("table job request_id=%r stage=%s deadline_ms=%r elapsed_ms=%d source=worker_deadline code=TABLE_WORKER_TIMEOUT",
+                       request_id, action, request.headers.get(DEADLINE_HEADER), (time.monotonic() - started) * 1000)
+        raise HTTPException(status_code=504, detail=str(exc) or "table request timed out") from exc
 
 
 @app.get("/healthz")
@@ -158,14 +194,14 @@ async def healthz() -> dict[str, Any]:
 
 @app.post("/v1/inspect")
 async def inspect_endpoint(request: Request) -> Response:
-    return await _process(request, "inspect", min(JOB_TIMEOUT_SECONDS, 120))
+    return await _process(request, "inspect")
 
 
 @app.post("/v1/dry-run")
 async def dry_run_endpoint(request: Request) -> Response:
-    return await _process(request, "dry_run", min(JOB_TIMEOUT_SECONDS, 150))
+    return await _process(request, "dry_run")
 
 
 @app.post("/v1/execute")
 async def execute_endpoint(request: Request) -> Response:
-    return await _process(request, "execute", JOB_TIMEOUT_SECONDS)
+    return await _process(request, "execute")

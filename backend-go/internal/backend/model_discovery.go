@@ -3,7 +3,7 @@ package backend
 import (
 	"context"
 	"errors"
-	"time"
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 var discoveryErrors = map[string]*apiError{
@@ -56,7 +56,7 @@ func (m *modelConfig) discover(r *request) error {
 	} else {
 		input["credentialRef"] = p.CredentialRef
 	}
-	ctx, cancel := context.WithTimeout(ctx, 14*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeouts.Current().AuxLLM+timeouts.Current().Grace)
 	defer cancel()
 	res, err := m.runtime.call(ctx, "/internal/v1/model-config/discover", r.id, input)
 	if err != nil {

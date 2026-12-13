@@ -13,9 +13,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
-	"github.com/minio/minio-go/v7"
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 type visionRequest struct {
@@ -90,7 +89,7 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 	if len(requests) == 0 {
 		return nil
 	}
-	stageCtx, stop := context.WithTimeout(ctx, 50*time.Second)
+	stageCtx, stop := context.WithTimeout(ctx, timeouts.Current().Standard)
 	defer stop()
 	var models []modelSummary
 	var listed bool
@@ -129,7 +128,7 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 		}
 		if !listed {
 			listed = true
-			modelCtx, cancel := context.WithTimeout(stageCtx, 3*time.Second)
+			modelCtx, cancel := context.WithTimeout(stageCtx, timeouts.Current().Control)
 			if h.turn.version != nil {
 				models, _ = h.client.list(modelCtx, h.turn.requestID, h.turn.version)
 			}
@@ -176,7 +175,7 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 			if err := recordStep(ctx, h.db, h.turn, step, "running", "", "", activity); err != nil {
 				return err
 			}
-			attempt, cancel := context.WithTimeout(stageCtx, 10*time.Second)
+			attempt, cancel := context.WithTimeout(stageCtx, timeouts.Current().AuxLLM)
 			var result struct{ Text string }
 			err := h.client.postJSON(attempt, "/internal/v1/llm/vision", h.turn.requestID, struct {
 				contextInput
@@ -246,13 +245,13 @@ func visionImage(ctx context.Context, storage *objectStorage, file turnAttachmen
 	if storage == nil {
 		return nil, parseStorage
 	}
-	body, _, _, err := storage.GetObject(ctx, storage.bucket, file.key, minio.GetObjectOptions{})
+	body, _, _, err := storage.openFile(ctx, file.key)
 	if err != nil {
 		return nil, err
 	}
 	defer body.Close()
 	if page > 0 {
-		ctx, stop := context.WithTimeout(ctx, 18*time.Second)
+		ctx, stop := context.WithTimeout(ctx, timeouts.Current().Standard)
 		defer stop()
 		return renderSlide(ctx, body, page)
 	}

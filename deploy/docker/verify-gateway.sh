@@ -38,6 +38,9 @@ server {
     location = /v1/public/conversation-share { return 204; }
     location = /v1/public/conversation-share/files/1 { return 204; }
     location = /v1/me { return 204; }
+    location = /v1/attachments/drafts { return 204; }
+    location = /v1/conversations/1/files/1 { return 204; }
+    location = /v1/events { return 204; }
     location / { return 404; }
 }
 NGINX
@@ -47,7 +50,9 @@ printf '%s\n' '<!doctype html><title>Share fixture</title>' > "$fixture/user/sha
 
 docker network create "$network" >/dev/null
 docker run -d --name "$container" --network "$network" --network-alias runtime --network-alias api \
-    -e PUBLIC_USER_HOST=localhost -e PUBLIC_SHARE_HOST=share.test -e 'NGINX_ENVSUBST_FILTER=^PUBLIC_(USER|SHARE)_HOST$' \
+    -e PUBLIC_USER_HOST=localhost -e PUBLIC_SHARE_HOST=share.test \
+    -v "$deploy_dir/../../backend-go/internal/timeouts/defaults.env:/etc/nginx/timeout-defaults.env:ro" \
+    -v "$deploy_dir/nginx/15-timeouts.envsh:/docker-entrypoint.d/15-timeouts.envsh:ro" \
     -v "$deploy_dir/nginx/personal-agent.conf.template:/etc/nginx/templates/default.conf.template:ro" \
     -v "$deploy_dir/nginx:/etc/nginx/snippets:ro" \
     -v "$fixture:/etc/nginx/tls:ro" \
@@ -143,3 +148,27 @@ done
 [ "$(share_status share.test /v1/admin/conversation-share-settings)" = 404 ]
 [ "$(share_status share.test /v1/public/conversation-share/not-a-route)" = 404 ]
 printf '%s\n' 'PASS the public share host serves the isolated share page and API'
+
+
+for route in /v1/attachments/drafts /v1/conversations/1/files/1 /v1/events; do
+    [ "$(status "$public" GET)" = 204 ]
+done
+rendered=$(docker exec "$container" nginx -T 2>/dev/null)
+assert_read_timeout() {
+    if ! printf '%s\n' "$rendered" | awk -v location="$1" -v timeout="$2" '
+        index($0, location " {") { in_route=1; next }
+        in_route && $1=="proxy_read_timeout" && $2==timeout ";" { found=1 }
+        $1=="}" { in_route=0 }
+        END { exit !found }
+    '; then
+        printf 'Missing proxy_read_timeout %s for %s\n' "$2" "$1" >&2
+        exit 1
+    fi
+}
+assert_read_timeout '^/internal/v1/llm/(stream|skill-analysis)$' 620s
+assert_read_timeout '= /internal/v1/builtin-tools/asr' 320s
+assert_read_timeout '= /v1/speech/transcriptions' 440s
+assert_read_timeout '^/v1/(attachments/drafts|conversations/[^/]+/files)$' 250s
+assert_read_timeout '= /v1/events' 60s
+assert_read_timeout '^/v1/public/conversation-share/files/[1-9][0-9]?$' 130s
+printf '%s\n' 'PASS rendered model, speech, uploads, SSE and downloads use their route timeouts'

@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 	"unicode"
-)
 
-const documentContextWait = documentParseTimeout + 5*time.Second
+	"personal-agent/backend-go/internal/timeouts"
+)
 
 type documentExcerpt struct {
 	File         string            `json:"file"`
@@ -28,7 +28,7 @@ func (e turnExecution) prepareAttachments(ctx context.Context, files []turnAttac
 	if err := recordStep(ctx, e.db, e.turn, step, "running", "", ""); err != nil {
 		return nil, err
 	}
-	deadline := time.NewTimer(documentContextWait)
+	deadline := time.NewTimer(timeouts.Current().Standard + timeouts.Current().Control)
 	defer deadline.Stop()
 	status, code := "completed", ""
 	for slices.ContainsFunc(files, func(f turnAttachment) bool { return oneOf(f.status, "queued", "parsing") }) {

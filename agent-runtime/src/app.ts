@@ -12,15 +12,19 @@ import type { OutboundPolicy } from './outbound.js';
 import { createModelProbe, generateAuxiliary, generateVision, generateSummary, openModelStream } from './provider.js';
 import { mainSystemPrompt } from './profile-preferences.js';
 import type { PromptBundle } from './prompts.js';
+import { deadlineHeader, deadlineSignal, timeouts } from './timeouts.js';
 import { intentThinkingMode, supportsThinking, webEvidenceThinkingEffort } from './thinking.js';
 
 const builtinIntentModelId = 'builtin-deepseek/deepseek-v4-flash';
 
-export type RuntimeEnv = { Variables: { requestId: string } };
+export type RuntimeEnv = { Variables: { requestId: string; deadlineMs?: number } };
 export type RuntimeLog = {
   requestId: string;
   modelId: string;
   durationMs: number;
+  stage?: string;
+  deadlineMs?: number;
+  source?: string;
 } & Parameters<Parameters<typeof openModelStream>[0]['onEnd']>[0];
 
 export interface RuntimeOptions {
@@ -43,8 +47,6 @@ export interface RuntimeOptions {
   reportModelCall?: (call: ModelCall) => Promise<void>;
 }
 
-export const defaultUpstreamTimeoutMs = 300_000;
-
 const digest = (token: string) => createHash('sha256').update(token).digest();
 
 export function createRuntimeApp(options: RuntimeOptions) {
@@ -52,7 +54,9 @@ export function createRuntimeApp(options: RuntimeOptions) {
     throw new Error('RUNTIME_SERVICE_TOKEN must be a non-empty Bearer token.');
   }
   const tokenDigest = digest(options.serviceToken);
-  const timeoutMs = options.timeoutMs ?? defaultUpstreamTimeoutMs;
+  const mainLimit = options.timeoutMs ?? timeouts.LLM_CALL_TIMEOUT_SECONDS;
+  const auxLimit = timeouts.AUX_LLM_CALL_TIMEOUT_SECONDS;
+  const standardLimit = timeouts.STANDARD_STAGE_TIMEOUT_SECONDS;
   const app = new Hono<RuntimeEnv>();
   const internal = new Hono<RuntimeEnv>();
   const reportModelCall = modelCallReporter(options.reportModelCall);
@@ -74,16 +78,28 @@ export function createRuntimeApp(options: RuntimeOptions) {
     return { provider: model.provider.id, model: model.upstreamModel, modelId: model.summary.id };
   }
 
+  function deadlineFor(c: Context<RuntimeEnv>, limit: number) {
+    return deadlineSignal(c.get('deadlineMs'), limit);
+  }
+
   async function measured<T>(c: Context<RuntimeEnv>, model: ConfiguredModel, purpose: ModelPurpose,
     deadline: AbortSignal, run: (measurement: ModelMeasurement) => Promise<T>) {
     const measurement = measure(c, modelRoute(model), purpose);
+    const started = Date.now();
     try {
+      deadline.throwIfAborted();
+      c.req.raw.signal.throwIfAborted();
       const result = await run(measurement);
       measurement.finish('completed');
       return result;
     } catch (error) {
-      measurement.finish(c.req.raw.signal.aborted ? 'cancelled' :
-        upstreamErrorCode(error, deadline) === 'UPSTREAM_TIMEOUT' ? 'timeout' : 'failed');
+      const code = upstreamErrorCode(error, deadline);
+      const cancelled = c.req.raw.signal.aborted;
+      measurement.finish(cancelled ? 'cancelled' : code === 'UPSTREAM_TIMEOUT' ? 'timeout' : 'failed');
+      options.log?.({ requestId: c.get('requestId'), modelId: model.summary.id, stage: purpose,
+        deadlineMs: c.get('deadlineMs'), durationMs: Date.now() - started,
+        status: cancelled ? 'cancelled' : 'error', code,
+        source: deadline.aborted ? 'business_deadline' : cancelled ? 'caller_cancelled' : 'upstream' });
       throw error;
     }
   }
@@ -108,6 +124,14 @@ export function createRuntimeApp(options: RuntimeOptions) {
       c.header('WWW-Authenticate', 'Bearer');
       return errorResponse('UNAUTHENTICATED', c.get('requestId'));
     }
+    const inherited = c.req.header(deadlineHeader);
+    if (inherited !== undefined) {
+      const ms = Number(inherited);
+      if (!/^[0-9]+$/.test(inherited) || !Number.isSafeInteger(ms) || ms <= 0) {
+        return errorResponse('INVALID_REQUEST', c.get('requestId'));
+      }
+      c.set('deadlineMs', ms);
+    }
     await next();
   });
 
@@ -115,7 +139,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
     const requestId = c.get('requestId');
     const version = configVersionId.optional().safeParse(c.req.query('configVersionId'));
     if (!version.success) return errorResponse('INVALID_REQUEST', requestId);
-    const deadline = AbortSignal.timeout(timeoutMs);
+    const deadline = deadlineFor(c, timeouts.SERVICE_CONTROL_TIMEOUT_SECONDS);
     const signal = AbortSignal.any([c.req.raw.signal, deadline]);
     try {
       const catalog = await catalogFor(version.data, signal);
@@ -147,7 +171,8 @@ export function createRuntimeApp(options: RuntimeOptions) {
       const input = kind === 'asr'
         ? await c.req.arrayBuffer().catch(() => undefined)
         : await c.req.json().catch(() => undefined);
-      const result = await runBuiltinTool(kind, input, options.outbound, options.resolveBuiltinKey, c.req.raw.signal, timeoutMs,
+      const result = await runBuiltinTool(kind, input, options.outbound, options.resolveBuiltinKey, c.req.raw.signal,
+        deadlineFor(c, kind === 'ocr' || kind === 'asr' ? timeouts.RECOGNITION_TIMEOUT_SECONDS : standardLimit),
         kind === 'ocr' ? () => measure(c, { provider: 'builtin-deepseek', model: 'ocr', modelId: 'builtin-deepseek/ocr' }, 'ocr') : undefined);
       return c.json(result, 200, { 'Cache-Control': 'no-store' });
     });
@@ -157,7 +182,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
     const id = c.get('requestId');
     const input = contextRequest.safeParse(await c.req.json().catch(() => undefined));
     if (!input.success) return errorResponse('INVALID_REQUEST', id);
-    const deadline = AbortSignal.timeout(timeoutMs);
+    const deadline = deadlineFor(c, timeouts.SERVICE_CONTROL_TIMEOUT_SECONDS);
     const signal = AbortSignal.any([c.req.raw.signal, deadline]);
     try {
       const { modelId, configVersionId: version, promptVersion, preferences } = input.data;
@@ -178,7 +203,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
     const id = c.get('requestId');
     const input = summaryRequest.safeParse(await c.req.json().catch(() => undefined));
     if (!input.success) return errorResponse('INVALID_REQUEST', id);
-    const deadline = AbortSignal.timeout(timeoutMs);
+    const deadline = deadlineFor(c, standardLimit);
     const signal = AbortSignal.any([c.req.raw.signal, deadline]);
     try {
       const { modelId, configVersionId: version, promptVersion, content, maxOutputTokens } = input.data;
@@ -203,7 +228,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
       operation: z.enum(['document_facts', 'research_plan', 'table_mapping', 'table_repair']),
     }).safeParse(await c.req.json().catch(() => undefined));
     if (!input.success) return errorResponse('INVALID_REQUEST', id);
-    const deadline = AbortSignal.timeout(timeoutMs);
+    const deadline = deadlineFor(c, mainLimit);
     const signal = AbortSignal.any([c.req.raw.signal, deadline]);
     try {
       const { modelId, configVersionId: version, content, maxOutputTokens, operation } = input.data;
@@ -245,7 +270,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
     const id = c.get('requestId');
     const input = titleRequest.safeParse(await c.req.json().catch(() => undefined));
     if (!input.success) return errorResponse('INVALID_REQUEST', id);
-    const deadline = AbortSignal.timeout(Math.min(20_000, timeoutMs));
+    const deadline = deadlineFor(c, auxLimit);
     const signal = AbortSignal.any([c.req.raw.signal, deadline]);
     try {
       const { modelId, configVersionId: version, promptVersion, defaultPromptVersion, content } = input.data;
@@ -318,7 +343,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
     const id = c.get('requestId');
     const input = visionInput.safeParse(await c.req.json().catch(() => undefined));
     if (!input.success) return errorResponse('INVALID_REQUEST', id);
-    const deadline = AbortSignal.timeout(Math.min(timeoutMs, 9500));
+    const deadline = deadlineFor(c, auxLimit);
     const signal = AbortSignal.any([c.req.raw.signal, deadline]);
     try {
       const { configVersionId, modelId, ...payload } = input.data;
@@ -338,7 +363,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
       const input = (kind === 'ocr' ? imageInput : intentInput).safeParse(await c.req.json().catch(() => undefined));
       if (!input.success) return errorResponse('INVALID_REQUEST', id);
       const { configVersionId: version, modelId, promptVersion } = input.data;
-      const deadline = AbortSignal.timeout(Math.min(timeoutMs, 9500));
+      const deadline = deadlineFor(c, auxLimit);
       const signal = AbortSignal.any([c.req.raw.signal, deadline]);
       try {
         const model = (await catalogFor(version, signal, modelId)).get(modelId);
@@ -403,13 +428,15 @@ export function createRuntimeApp(options: RuntimeOptions) {
     const { modelId, messages, configVersionId: version, promptVersion, webEnabled, thinkingMode, thinkingEffort, intent, preferences, conversationId, skillInstructions } = request.data;
     const started = Date.now();
     const callerSignal = c.req.raw.signal;
-    const deadline = AbortSignal.timeout(timeoutMs);
+    const deadline = deadlineFor(c, mainLimit);
     const signal = AbortSignal.any([callerSignal, deadline]);
     let measurement: ModelMeasurement | undefined;
     const onEnd: Parameters<typeof openModelStream>[0]['onEnd'] = async (outcome) => {
       measurement?.finish(outcome.status === 'done' ? 'completed' : outcome.status === 'cancelled' ? 'cancelled' :
         outcome.code === 'UPSTREAM_TIMEOUT' ? 'timeout' : 'failed');
-      options.log?.({ ...outcome, requestId, modelId, durationMs: Date.now() - started });
+      options.log?.({ ...outcome, requestId, modelId, durationMs: Date.now() - started, stage: 'answer',
+        deadlineMs: c.get('deadlineMs'), source: deadline.aborted ? 'business_deadline' :
+          outcome.status === 'cancelled' ? 'caller_cancelled' : outcome.status === 'error' ? 'upstream' : undefined });
     };
     let minimum = 0;
     try {
@@ -450,7 +477,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
 
   options.registerModelConfigRoutes?.(internal, {
     compileCatalog,
-    probeModel: createModelProbe(options.outbound, Math.min(timeoutMs, 10_000)),
+    probeModel: createModelProbe(options.outbound, auxLimit),
     outbound: options.outbound,
   });
   app.route('/internal/v1', internal);

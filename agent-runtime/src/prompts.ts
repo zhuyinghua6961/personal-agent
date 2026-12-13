@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createClient } from 'redis';
 import { z } from 'zod';
+import { timeouts } from './timeouts.js';
 
 const bundleSchema = z.object({ 'system.txt': z.string().min(1), 'context-summary.txt': z.string().min(1),
   'conversation-title.txt': z.string().min(1).optional(), 'intent.txt': z.string().min(1).optional(), 'ocr.txt': z.string().min(1).optional(),
@@ -15,7 +16,7 @@ const bundleSchema = z.object({ 'system.txt': z.string().min(1), 'context-summar
 export type PromptBundle = z.infer<typeof bundleSchema>;
 
 export function redisPromptResolver(url: string) {
-  const client = createClient({ url, disableOfflineQueue: true, socket: { connectTimeout: 2000 } });
+  const client = createClient({ url, disableOfflineQueue: true, socket: { connectTimeout: timeouts.SERVICE_CONTROL_TIMEOUT_SECONDS } });
   client.on('error', () => {});
   void client.connect().catch(() => {});
   return async (version: string, signal: AbortSignal): Promise<PromptBundle> => {

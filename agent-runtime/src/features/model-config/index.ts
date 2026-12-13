@@ -1,3 +1,4 @@
+import { deadlineSignal, timeouts } from '../../timeouts.js';
 import { deepSeekBinding } from '../../builtin-tools.js';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
@@ -95,11 +96,12 @@ export async function modelConfigRuntimeOptions(
 
   return {
     async reportModelCall(call) {
-      for (let attempt = 0; attempt < 2; attempt++) {
+      const signal = AbortSignal.timeout(timeouts.SERVICE_CONTROL_TIMEOUT_SECONDS);
+      for (let attempt = 0; attempt < 2 && !signal.aborted; attempt++) {
         try {
           const response = await fetch(new URL('/internal/v1/model-calls', url), {
             method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-            redirect: 'error', signal: AbortSignal.timeout(1_500), body: JSON.stringify(call),
+            redirect: 'error', signal, body: JSON.stringify(call),
           });
           await response.body?.cancel();
           if (response.ok) return;
@@ -111,7 +113,7 @@ export async function modelConfigRuntimeOptions(
       console.error(JSON.stringify({ event: 'model_call_delivery_failed', id: call.id, requestId: call.requestId }));
     },
     async resolveBuiltinKey(callerSignal) {
-      const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(5_000)]);
+      const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(timeouts.SERVICE_CONTROL_TIMEOUT_SECONDS)]);
       const response = await fetch(new URL('/internal/v1/builtin-tools/credential', url), {
         headers: { Authorization: `Bearer ${token}` }, redirect: 'error', signal,
       });
@@ -120,7 +122,7 @@ export async function modelConfigRuntimeOptions(
       return credentialRef ? resolve(deepSeekBinding, credentialRef, signal) : undefined;
     },
     async resolveConfigVersion(versionId, callerSignal, modelId) {
-      const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(5_000)]);
+      const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(timeouts.SERVICE_CONTROL_TIMEOUT_SECONDS)]);
       const response = await fetch(new URL(`/internal/v1/model-config/versions/${encodeURIComponent(versionId)}`, url), {
         headers: { Authorization: `Bearer ${token}` }, redirect: 'error', signal,
       });
@@ -149,7 +151,7 @@ export async function modelConfigRuntimeOptions(
         } catch {
           return c.json({ errorCode: 'MODEL_PROVIDER_URL_REJECTED' });
         }
-        const deadline = AbortSignal.timeout(10_000);
+        const deadline = deadlineSignal(c.get('deadlineMs'), timeouts.AUX_LLM_CALL_TIMEOUT_SECONDS);
         const signal = AbortSignal.any([c.req.raw.signal, deadline]);
         try {
           const apiKey = input.data.apiKey ?? await resolve({ providerId, origin: url.origin }, credentialRef!, signal);
@@ -166,7 +168,7 @@ export async function modelConfigRuntimeOptions(
         const input = capabilityRequest.safeParse(await c.req.json().catch(() => undefined));
         if (!input.success) return errorResponse('INVALID_REQUEST', c.get('requestId'));
         const { models, ...provider } = input.data;
-        const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(4_000)]);
+        const signal = AbortSignal.any([c.req.raw.signal, deadlineSignal(c.get('deadlineMs'), timeouts.SERVICE_CONTROL_TIMEOUT_SECONDS)]);
         // Manual entry works with providers that have no catalog or no catalog permission.
         const directory = provider.enabled !== false && provider.credentialRef
           ? await (async () => {
@@ -204,7 +206,7 @@ export async function modelConfigRuntimeOptions(
         const { provider, modelId: id } = input.data;
         const model = provider.models.find((entry) => entry.enabled && `${provider.id}/${entry.id}` === id);
         if (!model) return errorResponse('MODEL_NOT_FOUND', c.get('requestId'));
-        const deadline = AbortSignal.timeout(12_000);
+        const deadline = deadlineSignal(c.get('deadlineMs'), timeouts.AUX_LLM_CALL_TIMEOUT_SECONDS);
         const signal = AbortSignal.any([c.req.raw.signal, deadline]);
         try {
           const resolved = await resolveProvider({ ...provider, models: [model] }, signal);

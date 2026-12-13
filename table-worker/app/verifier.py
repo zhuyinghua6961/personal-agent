@@ -4,6 +4,7 @@ import datetime as dt
 import os
 import shutil
 import subprocess
+import time
 from copy import deepcopy
 from decimal import Decimal
 from pathlib import Path
@@ -15,6 +16,7 @@ from lxml import etree
 from openpyxl.utils import column_index_from_string, coordinate_to_tuple, get_column_letter
 
 from .spec import MappingSpec
+from .timeouts import TIMEOUTS
 from .transformer import TransformResult, parse_decimal_value
 from .writer import shifted_row
 
@@ -30,7 +32,7 @@ def find_soffice() -> str | None:
 def recalculate_with_libreoffice(
     input_xlsx: Path,
     work_dir: Path,
-    timeout_seconds: int = 90,
+    deadline: float,
 ) -> Path:
     soffice = find_soffice()
     if not soffice:
@@ -61,6 +63,9 @@ def recalculate_with_libreoffice(
         "LANG": "C.UTF-8",
     }
 
+    if time.monotonic() >= deadline:
+        raise TimeoutError("table job deadline elapsed before LibreOffice recalculation")
+
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -68,14 +73,14 @@ def recalculate_with_libreoffice(
         env=env,
     )
     try:
-        stdout, stderr = proc.communicate(timeout=timeout_seconds)
+        stdout, stderr = proc.communicate(timeout=max(0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired as exc:
         try:
             proc.kill()
         except ProcessLookupError:
             pass
-        proc.communicate()
-        raise TimeoutError(f"LibreOffice recalculation timed out after {timeout_seconds}s") from exc
+        proc.wait()
+        raise TimeoutError("table job deadline elapsed during LibreOffice recalculation") from exc
 
     if proc.returncode != 0:
         err_msg = stderr.decode("utf-8", errors="replace").strip()[:400]
@@ -245,11 +250,14 @@ def verify_and_audit(
     work_dir: Path,
     transform: TransformResult,
     write_meta: dict[str, Any],
+    deadline: float | None = None,
 ) -> tuple[Path, dict[str, Any]]:
+    if deadline is None:
+        deadline = time.monotonic() + TIMEOUTS["TABLE_WORKER_JOB_TIMEOUT_SECONDS"]
     final_path = work_dir / "verified.xlsx"
     l2_report: dict[str, Any] = {"status": "FAIL", "engine": "unavailable", "error": "LIBREOFFICE_UNAVAILABLE"}
     if find_soffice() is not None:
-        recalculated = recalculate_with_libreoffice(written_path, work_dir)
+        recalculated = recalculate_with_libreoffice(written_path, work_dir, deadline)
         l2_report = cache_formula_results(written_path, recalculated, final_path)
 
     reconciliations = [dict(c) for c in transform.preflight_checks if c["kind"] != "rows"]

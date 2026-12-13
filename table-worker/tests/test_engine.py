@@ -624,3 +624,16 @@ def test_excel_source_requires_formula_cache_and_preserves_visible_id(tmp_path: 
     assert result.preview["rows"][0][0] == "00123"
     assert result.preview["rows"][1][0] == "00234"
     assert all(check["status"] == "PASS" for check in result.preflight_checks)
+
+
+def test_timeout_configuration_and_inherited_deadline():
+    import time
+
+    from app.timeouts import job_deadline, load_timeouts
+
+    assert load_timeouts({})["TABLE_WORKER_JOB_TIMEOUT_SECONDS"] == 600
+    assert load_timeouts({"TABLE_WORKER_JOB_TIMEOUT_SECONDS": "700"})["TABLE_WORKER_JOB_TIMEOUT_SECONDS"] == 700
+    with pytest.raises(ValueError, match="TABLE_WORKER_JOB_TIMEOUT_SECONDS"):
+        load_timeouts({"TABLE_WORKER_JOB_TIMEOUT_SECONDS": "0"})
+    now = time.monotonic()
+    assert now < job_deadline(str(time.time_ns() // 1_000_000 + 100)) < now + 0.2

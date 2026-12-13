@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"personal-agent/backend-go/internal/timeouts"
 	"regexp"
 	"strconv"
 	"strings"
@@ -165,7 +166,7 @@ func (m *modelConfig) initialize(ctx context.Context) error {
 }
 
 func (m *modelConfig) validateProvider(ctx context.Context, p provider) error {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeouts.Current().Control)
 	defer cancel()
 	res, err := m.runtime.call(ctx, "/internal/v1/model-config/validate", "", object{"baseUrl": p.BaseURL, "protocol": p.Protocol})
 	if err != nil {
@@ -634,7 +635,7 @@ func (m *modelConfig) runTest(ctx context.Context, requestID, id string, p provi
 		return modelTest{ErrorCode: credentialRequired.Code}
 	}
 	start := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeouts.Current().AuxLLM+timeouts.Current().Grace)
 	defer cancel()
 	input := object{"modelId": id, "provider": p}
 	if vision {
