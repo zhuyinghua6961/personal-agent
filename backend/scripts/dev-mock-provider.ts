@@ -232,10 +232,12 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   if (intent) {
     return c.json({ ...base, choices: [{ index: 0, message: { role: 'assistant', content: intentResponse() }, finish_reason: 'stop' }] });
   }
-  if (!request.stream && typeof system === 'string' && system.includes('deterministic tabular data architect')) {
+  if (!request.stream && typeof system === 'string' && (system.includes('deterministic tabular data architect') || system.includes('Repair the provided MappingSpec'))) {
     const input = JSON.parse(latest);
     if (input.request?.startsWith('table-transform-fixture ')) {
       const mode = input.request.split(' ')[1];
+      const repairing = system.includes('Repair the provided MappingSpec');
+      const wrongColumn = mode === 'repair' && !repairing;
       if (mode === 'late') await delay(92_000);
       if (mode === 'timeout') await delay(3_000);
       if (mode === 'upstream502') return c.json({ error: { message: 'fixture upstream error' } }, 502);
@@ -254,7 +256,7 @@ app.post('/:provider/v1/chat/completions', async (c) => {
             sheet: 'Orders', source_table: table, start_row: 2, preserve_formula_columns: ['C'],
             column_mappings: [
               { target_col: 'A', from_col: 'ID', required: true },
-              { target_col: 'B', from_col: 'Amount', target_type: 'decimal', scale: 2, required: true },
+              { target_col: 'B', from_col: wrongColumn ? 'Incorrect Amount' : 'Amount', target_type: 'decimal', scale: 2, required: true },
             ],
           }] },
           checks: { sum_reconciliations: [{

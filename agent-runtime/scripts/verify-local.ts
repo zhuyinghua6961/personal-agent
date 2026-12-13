@@ -256,6 +256,15 @@ try {
   await expectError(await chat('alpha/small', 'redirect'), 502, 'UPSTREAM_ERROR');
   assert.equal(redirectHits, 0);
   await expectError(await chat('beta/fast', 'timeout'), 504, 'UPSTREAM_TIMEOUT');
+  const internalStream = (deadline: string, token?: string) => fetch(runtimeUrl + '/internal/v1/llm/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Internal-Deadline-Ms': deadline,
+      ...(token && { Authorization: `Bearer ${token}` }) },
+    body: JSON.stringify({ modelId: 'alpha/small', messages: [{ role: 'user', content: 'test inherited deadline' }] }),
+  });
+  await expectError(await internalStream('invalid'), 401, 'UNAUTHENTICATED');
+  await expectError(await internalStream('invalid', serviceToken), 400, 'INVALID_REQUEST');
+  await expectError(await internalStream(String(Date.now() - 1000), serviceToken), 504, 'UPSTREAM_TIMEOUT');
   const wrongRuntimeAuth = await backend(createLlmRegistrar({
     client: createRuntimeClient({ baseUrl: runtimeUrl, serviceToken: 'incorrect-token' }),
   }));

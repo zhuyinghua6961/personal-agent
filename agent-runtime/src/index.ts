@@ -40,10 +40,8 @@ async function main() {
     port: integer(process.env.RUNTIME_PORT, 3001, 65_535),
   }, ({ address, port }) => console.info(`Runtime listening on ${address}:${port}`));
   const stop = () => {
-    server.close();
-    if ('closeAllConnections' in server) {
-      setTimeout(() => server.closeAllConnections(), timeouts.SERVICE_CONTROL_TIMEOUT_SECONDS).unref();
-    }
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), timeouts.SERVICE_CONTROL_TIMEOUT_SECONDS).unref();
   };
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);

@@ -49,7 +49,11 @@ func (e turnExecution) auxiliary(ctx context.Context, kind, key, summary string,
 		if err := recordStep(ctx, e.db, e.turn, step, "running", summary, ""); err != nil {
 			return "", err
 		}
-		attempt, cancel := context.WithTimeout(ctx, timeouts.Current().AuxLLM)
+		attempt := ctx
+		cancel := func() {}
+		if index+1 < len(candidates) {
+			attempt, cancel = timeouts.Reserve(ctx, timeouts.Current().AuxLLM)
+		}
 		value, err := run(attempt, contextInput{model.ID, e.turn.version, e.turn.promptVersion})
 		attemptErr := attempt.Err()
 		cancel()

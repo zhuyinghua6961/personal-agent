@@ -567,7 +567,14 @@ func (h *turnHarness) runTableTransformPlan(
 			}
 		}
 		if repairErr != nil || len(repaired.MappingSpec) == 0 {
-			_ = recordStep(ctx, h.db, h.turn, repairStep, "failed", "", "TABLE_REPAIR_FAILED", object{"skillStage": fmt.Sprintf("自动修正映射 (%d/2)", attempt+1)})
+			code := "TABLE_REPAIR_FAILED"
+			if repairErr != nil {
+				code = errorCodeOf(repairErr)
+			}
+			_ = recordStep(ctx, h.db, h.turn, repairStep, "failed", "", code, object{"skillStage": fmt.Sprintf("自动修正映射 (%d/2)", attempt+1)})
+			if errors.Is(repairErr, upstreamTimeout) || errors.Is(repairErr, upstreamError) {
+				return repairErr
+			}
 			break
 		}
 		currentSpec = repaired.MappingSpec
@@ -581,6 +588,10 @@ func (h *turnHarness) runTableTransformPlan(
 	}
 
 	if lastErr != nil || dryRun.Status != "PASS" {
+		if errors.Is(lastErr, tableWorkerTimeout) || errors.Is(lastErr, fileIOTimeout) {
+			_ = recordStep(ctx, h.db, h.turn, dryStep, "failed", "", errorCodeOf(lastErr), object{"skillStage": "试算与预校验"})
+			return lastErr
+		}
 		_ = recordStep(ctx, h.db, h.turn, dryStep, "failed", "", "TABLE_DRY_RUN_FAILED", object{"skillStage": "试算与预校验"})
 		metadata["status"] = "needs_input"
 		_ = h.saveSkill(ctx, metadata, allIDs, revision)

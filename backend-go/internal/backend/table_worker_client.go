@@ -115,6 +115,11 @@ func streamTableWorkerMultipart(
 			}
 			fileCtx, stop := context.WithTimeout(parent, timeouts.Current().FileIO)
 			stopOnRequestEnd := context.AfterFunc(ctx, stop)
+			stopMultipartOnFileEnd := context.AfterFunc(fileCtx, func() {
+				if fileCtx.Err() == context.DeadlineExceeded {
+					_ = pw.CloseWithError(fileIOTimeout)
+				}
+			})
 			obj, _, _, getErr := storage.GetObject(fileCtx, storage.bucket, f.Key, minio.GetObjectOptions{})
 			if getErr == nil {
 				_, writeErr = io.Copy(part, io.LimitReader(obj, maxFileBytes+1))
@@ -126,6 +131,7 @@ func streamTableWorkerMultipart(
 				writeErr = fileIOTimeout
 			}
 			stopOnRequestEnd()
+			stopMultipartOnFileEnd()
 			stop()
 			if writeErr != nil {
 				return

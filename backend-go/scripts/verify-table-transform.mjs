@@ -96,6 +96,9 @@ workbook.save(sys.argv[1])
     assert.equal(draft.status, 'pending');
     assert.equal(draft.preview.totalOutputRows, totalRows);
     assert.equal(planned.artifacts?.length ?? 0, 0);
+    if (mode === 'repair') {
+      assert.ok(planned.steps.some((step) => step.stepKey === 'skill:table-repair:1' && step.status === 'completed'));
+    }
 
     const query = page.getByRole('navigation', { name: '云端对话' });
     const { conversation } = await (await api(context, user, base)).json();

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import email
 import json
+import time
 from pathlib import Path
 
 import openpyxl
@@ -127,3 +128,17 @@ def test_http_inspect_dry_run_and_execute(tmp_path: Path):
     report = json.loads(parts["report"].decode("utf-8"))
     assert report["status"] == "PASS"
     assert parts["workbook"].startswith(b"PK\x03\x04")
+
+
+def test_http_inherited_deadline_before_starting_job(monkeypatch):
+    def unexpected_job(*args, **kwargs):
+        pytest.fail("deadline must be checked before launching work")
+
+    monkeypatch.setattr(server, "run_isolated_job", unexpected_job)
+    client = TestClient(server.app)
+    for endpoint in ("inspect", "dry-run", "execute"):
+        expired = str(time.time_ns() // 1_000_000 - 100)
+        response = client.post(f"/v1/{endpoint}", headers={"X-Internal-Deadline-Ms": expired})
+        assert response.status_code == 504
+    response = client.post("/v1/inspect", headers={"X-Internal-Deadline-Ms": "invalid"})
+    assert response.status_code == 400

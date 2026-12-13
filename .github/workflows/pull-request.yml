@@ -166,7 +166,7 @@ jobs:
           python3 -m venv table-worker/.venv
           table-worker/.venv/bin/pip install -r table-worker/requirements.txt
           node backend-go/scripts/stack.mjs start auth-test
-          node backend-go/scripts/verify-table-transform.mjs
+          TABLE_TRANSFORM_TEST_MODE=repair node backend-go/scripts/verify-table-transform.mjs
 
       - name: Verify LLM timeout, upstream 502 and exhausted turn state
         env:
