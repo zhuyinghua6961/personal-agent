@@ -49,7 +49,15 @@ try {
   const detail = await (await api(author, origin, root)).json();
   const userMessage = detail.messages.find(({ role }) => role === 'user');
 
-  const idButton = page.getByRole('button', { name: '查看会话 ID' });
+  const idLabel = `sessionID：${conversationId.slice(0, 8)}…`;
+  const idButton = page.getByRole('button', { name: idLabel, exact: true });
+  const idText = idButton.getByText(idLabel, { exact: true });
+  await idText.waitFor({ state: 'visible' });
+  assert.ok(await idText.evaluate((label) => {
+    const text = label.getBoundingClientRect();
+    const button = label.closest('button').getBoundingClientRect();
+    return text.left >= button.left && text.right <= button.right && label.scrollWidth <= label.clientWidth;
+  }), 'The session ID label should fit inside its button');
   await idButton.click();
   assert.equal(await page.getByLabel('完整会话 ID').inputValue(), conversationId);
   await page.keyboard.press('Escape');

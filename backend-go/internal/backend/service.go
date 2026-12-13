@@ -77,6 +77,7 @@ func withRequest(req *http.Request, r *request) *http.Request {
 
 type Service struct {
 	sharing       conversationShareConfig
+	billing       *billingConfig
 	qqMediaReader func(context.Context, string, int) ([]byte, string, error)
 	db            *pgxpool.Pool
 	auth          *authenticator
@@ -156,6 +157,10 @@ func NewService(db *pgxpool.Pool) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	billing, err := loadBillingConfig()
+	if err != nil {
+		return nil, err
+	}
 	storage, err := newObjectStorage()
 	if err != nil {
 		return nil, err
@@ -184,11 +189,22 @@ func NewService(db *pgxpool.Pool) (*Service, error) {
 	store := prompts.Store{Redis: auth.redis}
 	ctx, cancel := context.WithTimeout(context.Background(), timeouts.Current().Control)
 	defer cancel()
+	if billing != nil {
+		var persisted *string
+		if err := db.QueryRow(ctx, "SELECT (SELECT currency FROM billing_wallet_currency WHERE singleton)").Scan(&persisted); err != nil {
+			auth.redis.Close()
+			return nil, fmt.Errorf("read billing currency: %w", err)
+		}
+		if persisted != nil && *persisted != billing.currency {
+			auth.redis.Close()
+			return nil, fmt.Errorf("configured billing currency differs from stored wallet currency")
+		}
+	}
 	if err := store.Bootstrap(ctx); err != nil {
 		auth.redis.Close()
 		return nil, fmt.Errorf("initialize prompts: %w", err)
 	}
-	return &Service{db: db, auth: auth, runtime: runtime, models: models, self: self, storage: storage, prompts: store, qq: qq, sharing: sharing}, nil
+	return &Service{db: db, auth: auth, runtime: runtime, models: models, self: self, storage: storage, prompts: store, qq: qq, sharing: sharing, billing: billing}, nil
 }
 
 func (s *Service) Close() { _ = s.auth.redis.Close() }

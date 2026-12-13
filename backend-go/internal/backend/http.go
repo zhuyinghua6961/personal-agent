@@ -313,6 +313,7 @@ func (s *Service) Handler() http.Handler {
 	handle("GET", "/v1/me", func(r *request) error { return r.json(200, object{"id": r.account.ID}) })
 	s.auth.loginRoutes(handle)
 	s.accountRoutes(handle)
+	s.billingRoutes(handle)
 	if s.self != nil {
 		s.self.routes(handle)
 	}
