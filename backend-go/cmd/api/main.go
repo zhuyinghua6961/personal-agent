@@ -7,12 +7,15 @@ import (
 	"net/http"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"personal-agent/backend-go/internal/backend"
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 func run() error {
+	if err := timeouts.Validate(); err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	db, err := backend.OpenDB(ctx)
@@ -33,7 +36,7 @@ func run() error {
 	}
 	defer service.Close()
 	server := &http.Server{
-		Addr: address, Handler: service.Handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute,
+		Addr: address, Handler: service.Handler(), ReadHeaderTimeout: timeouts.Current().Control, IdleTimeout: timeouts.Current().HTTPIdle,
 	}
 	done := make(chan error, 1)
 	go service.MaintainAccountSelfService(ctx)
@@ -56,7 +59,7 @@ func run() error {
 	case err := <-done:
 		return err
 	case <-ctx.Done():
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdown, cancel := context.WithTimeout(context.Background(), timeouts.Current().Control)
 		defer cancel()
 		if err := server.Shutdown(shutdown); err != nil {
 			_ = server.Close()

@@ -8,10 +8,11 @@ import (
 	"log"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 type conversationSummary struct {
@@ -454,7 +455,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 			}
 		}
 		defer finishCompression()
-		compactCtx, cancel := context.WithTimeout(ctx, min(time.Minute, client.timeout/2))
+		compactCtx, cancel := context.WithTimeout(ctx, timeouts.Current().Standard)
 		defer cancel()
 		summarizer := turnSummarizer{db, client, t, input.contextInput, budget, summary.Revision}
 		candidate := input

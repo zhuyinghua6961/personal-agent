@@ -11,7 +11,12 @@ upstream agent_runtime {
 }
 
 ssl_protocols TLSv1.2 TLSv1.3;
-proxy_read_timeout 195s;
+proxy_connect_timeout ${SERVICE_CONTROL_TIMEOUT_SECONDS}s;
+client_header_timeout ${SERVICE_CONTROL_TIMEOUT_SECONDS}s;
+client_body_timeout ${FILE_IO_TIMEOUT_SECONDS}s;
+proxy_read_timeout ${PROXY_CONTROL_SECONDS}s;
+proxy_send_timeout ${FILE_IO_TIMEOUT_SECONDS}s;
+send_timeout ${HTTP_IDLE_TIMEOUT_SECONDS}s;
 limit_req_zone $binary_remote_addr zone=share_read:1m rate=60r/m;
 limit_req_zone $binary_remote_addr zone=share_download:1m rate=30r/m;
 
@@ -41,6 +46,7 @@ server {
 
 server {
     listen 443 ssl default_server;
+    keepalive_timeout ${HTTP_IDLE_TIMEOUT_SECONDS}s;
     server_name ${PUBLIC_USER_HOST};
     http2 on;
     access_log /var/log/nginx/access.log agent_access;
@@ -59,6 +65,7 @@ server {
         proxy_pass http://go_api;
     }
     location = /v1/profile/avatar {
+        proxy_read_timeout ${PROXY_UPLOAD_SECONDS}s;
         client_max_body_size 5136k;
         proxy_request_buffering off;
         include /etc/nginx/snippets/proxy.conf;
@@ -67,13 +74,34 @@ server {
     location ~ ^/v1/(attachments/drafts|conversations/[^/]+/files)$ {
         client_max_body_size 52m;
         proxy_request_buffering off;
-        proxy_read_timeout 120s;
+        proxy_read_timeout ${PROXY_UPLOAD_SECONDS}s;
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://go_api;
     }
     location = /v1/speech/transcriptions {
+        proxy_read_timeout ${PROXY_SPEECH_SECONDS}s;
         client_max_body_size 8208k;
         proxy_request_buffering off;
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://go_api;
+    }
+    location = /v1/events {
+        proxy_read_timeout ${HTTP_IDLE_TIMEOUT_SECONDS}s;
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://go_api;
+    }
+    location = /v1/chat/stream {
+        proxy_read_timeout ${PROXY_CHAT_SECONDS}s;
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://go_api;
+    }
+    location ~ ^/v1/conversations/[^/]+/title-suggestion$ {
+        proxy_read_timeout ${PROXY_AUX_SECONDS}s;
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://go_api;
+    }
+    location ~ ^/v1/(conversations/[^/]+/files/[^/]+|profile/avatar/[^/]+|conversations/[^/]+/files/[^/]+/document/slide-image)$ {
+        proxy_read_timeout ${PROXY_DOWNLOAD_SECONDS}s;
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://go_api;
     }
@@ -97,12 +125,20 @@ server {
         try_files $uri /admin/index.html;
     }
 
+    location ~ ^/v1/public/conversation-share/files/[1-9][0-9]?$ {
+        limit_req zone=share_download burst=20 nodelay;
+        limit_req_status 429;
+        proxy_read_timeout ${PROXY_DOWNLOAD_SECONDS}s;
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://go_api;
+    }
     include /etc/nginx/snippets/conversation-share.conf;
     include /etc/nginx/snippets/spa.conf;
 }
 
 server {
     listen 8443 ssl;
+    keepalive_timeout ${HTTP_IDLE_TIMEOUT_SECONDS}s;
     server_name gateway;
     access_log /var/log/nginx/access.log agent_access;
     ssl_certificate /etc/nginx/tls/internal-fullchain.pem;
@@ -122,37 +158,53 @@ server {
         proxy_pass http://go_api;
     }
     location = /internal/v1/builtin-tools/ocr {
+        proxy_read_timeout ${PROXY_RECOGNITION_SECONDS}s;
         client_max_body_size 4100k;
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://agent_runtime;
     }
     location = /internal/v1/builtin-tools/asr {
+        proxy_read_timeout ${PROXY_RECOGNITION_SECONDS}s;
         client_max_body_size 8m;
         proxy_request_buffering off;
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://agent_runtime;
     }
     location ~ ^/internal/v1/builtin-tools/(search|fetch)$ {
+        proxy_read_timeout ${PROXY_STANDARD_SECONDS}s;
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://agent_runtime;
     }
     location ~ ^/internal/v1/llm/(ocr|vision)$ {
+        proxy_read_timeout ${PROXY_AUX_SECONDS}s;
         client_max_body_size 4112k;
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://agent_runtime;
     }
     location = /internal/v1/llm/intent {
+        proxy_read_timeout ${PROXY_AUX_SECONDS}s;
         client_max_body_size 1m;
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://agent_runtime;
     }
-    location ~ ^/internal/v1/llm/(stream|summary|skill-analysis)$ {
+    location ~ ^/internal/v1/llm/(stream|skill-analysis)$ {
         client_max_body_size 16m;
-        proxy_read_timeout 315s;
+        proxy_read_timeout ${PROXY_LLM_SECONDS}s;
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://agent_runtime;
     }
-    location ~ ^/internal/v1/(models|llm/(context|title)|model-config/(validate|tests|discover|capabilities))$ {
+    location = /internal/v1/llm/summary {
+        client_max_body_size 16m;
+        proxy_read_timeout ${PROXY_STANDARD_SECONDS}s;
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://agent_runtime;
+    }
+    location ~ ^/internal/v1/(llm/title|model-config/(tests|discover|capabilities))$ {
+        proxy_read_timeout ${PROXY_AUX_SECONDS}s;
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://agent_runtime;
+    }
+    location ~ ^/internal/v1/(models|llm/context|model-config/validate)$ {
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://agent_runtime;
     }
@@ -161,6 +213,7 @@ server {
 
 server {
     listen 443 ssl;
+    keepalive_timeout ${HTTP_IDLE_TIMEOUT_SECONDS}s;
     server_name ${PUBLIC_SHARE_HOST};
     http2 on;
     access_log /var/log/nginx/access.log agent_access;
@@ -169,6 +222,13 @@ server {
     root /usr/share/nginx/user;
     if ($host != ${PUBLIC_SHARE_HOST}) { return 444; }
 
+    location ~ ^/v1/public/conversation-share/files/[1-9][0-9]?$ {
+        limit_req zone=share_download burst=20 nodelay;
+        limit_req_status 429;
+        proxy_read_timeout ${PROXY_DOWNLOAD_SECONDS}s;
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://go_api;
+    }
     include /etc/nginx/snippets/conversation-share.conf;
     location ^~ /assets/ {
         try_files $uri =404;

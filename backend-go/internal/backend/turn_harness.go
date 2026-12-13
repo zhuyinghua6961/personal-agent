@@ -7,10 +7,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"personal-agent/backend-go/internal/skills"
+
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 type harnessCall struct {
@@ -292,7 +293,7 @@ func (h *turnHarness) attachments(ctx context.Context, storage *objectStorage, b
 	if err != nil {
 		return err
 	}
-	ocrCtx, cancel := context.WithTimeout(ctx, builtinOCRLimit)
+	ocrCtx, cancel := context.WithTimeout(ctx, timeouts.Current().Recognition)
 	ocrFiles := files
 	if len(vision) > 0 {
 		ocrFiles = slices.DeleteFunc(slices.Clone(files), func(f turnAttachment) bool {
@@ -348,7 +349,7 @@ type webRead struct {
 }
 
 func (h *turnHarness) research(ctx context.Context, intent turnIntent, links []intentLink) error {
-	webCtx, stop := context.WithTimeout(ctx, 55*time.Second)
+	webCtx, stop := context.WithTimeout(ctx, timeouts.Current().Standard)
 	defer stop()
 	var reads []string
 	var searchWithoutText bool
@@ -376,10 +377,8 @@ func (h *turnHarness) research(ctx context.Context, intent turnIntent, links []i
 		if err != nil {
 			return err
 		}
-		if retryableWebFailure(search.ErrorCode) && waitBuiltinRetry(webCtx, 5*time.Second) {
-			retryCtx, cancel := context.WithTimeout(webCtx, 10*time.Second)
-			search, sources, err = h.call(ctx, retryCtx, webSearch, input, reads, "", search.ID)
-			cancel()
+		if retryableWebFailure(search.ErrorCode) && waitBuiltinRetry(webCtx, timeouts.Current().Control) {
+			search, sources, err = h.call(ctx, webCtx, webSearch, input, reads, "", search.ID)
 			if err != nil {
 				return err
 			}
@@ -442,7 +441,7 @@ func (h *turnHarness) readPages(ctx, webCtx context.Context, targets []webRead, 
 		}
 		ids = append(ids, call.ID)
 	}
-	if retryIndex >= 0 && waitBuiltinRetry(webCtx, 5*time.Second) {
+	if retryIndex >= 0 && waitBuiltinRetry(webCtx, timeouts.Current().Control) {
 		target := targets[retryIndex]
 		call, _, err := h.call(ctx, webCtx, webFetch, builtinFetchInput{URL: target.url}, dependencies, target.from, ids[retryIndex])
 		if err != nil {
@@ -483,9 +482,9 @@ func (h *turnHarness) call(ctx, webCtx context.Context, kind builtinKind, input 
 		return harnessCall{}, nil, err
 	}
 	callCtx := webCtx
-	if kind == webFetch {
+	if retryOf == "" {
 		var stop context.CancelFunc
-		callCtx, stop = context.WithTimeout(webCtx, 12*time.Second)
+		callCtx, stop = timeouts.Reserve(webCtx, timeouts.Current().Standard)
 		defer stop()
 	}
 	result := h.client.builtinTool(callCtx, h.turn.requestID, kind, input)

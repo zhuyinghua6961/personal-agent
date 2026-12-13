@@ -17,6 +17,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 type object = map[string]any
@@ -93,6 +95,13 @@ func (r *request) query(name string) *string {
 }
 
 func (r *request) body(limit int64, requireJSON bool, invalidBody, tooLarge *apiError) (object, error) {
+	controller := http.NewResponseController(r.ResponseWriter)
+	deadline := time.Now().Add(timeouts.Current().FileIO)
+	if parent, ok := r.Context().Deadline(); ok && parent.Before(deadline) {
+		deadline = parent
+	}
+	_ = controller.SetReadDeadline(deadline)
+	defer controller.SetReadDeadline(time.Time{})
 	reader := io.Reader(r.Body)
 	if limit > 0 {
 		if r.ContentLength > limit {
@@ -271,7 +280,7 @@ func (r *request) startSSE() *http.ResponseController {
 }
 
 func (r *request) writeSSE(controller *http.ResponseController, lines string) error {
-	_ = controller.SetWriteDeadline(time.Now().Add(30 * time.Second))
+	_ = controller.SetWriteDeadline(time.Now().Add(timeouts.Current().WriteIdle()))
 	defer controller.SetWriteDeadline(time.Time{})
 	if _, err := fmt.Fprint(r.ResponseWriter, lines); err != nil {
 		return err

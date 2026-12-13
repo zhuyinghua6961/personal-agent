@@ -16,6 +16,12 @@ import { createRuntimeApp } from '../src/app.js';
 import type { RuntimeLog } from '../src/app.js';
 import { loadYamlCatalog } from '../src/config.js';
 import { createOutboundPolicy } from '../src/outbound.js';
+import { httpServerOptions, loadTimeouts } from '../src/timeouts.js';
+
+const shortUploads = createServer(httpServerOptions(loadTimeouts({ FILE_IO_TIMEOUT_SECONDS: '1', SERVICE_CONTROL_TIMEOUT_SECONDS: '5' })));
+assert.equal(shortUploads.headersTimeout, 1_000);
+assert.equal(shortUploads.requestTimeout, 1_000);
+console.log('PASS Runtime HTTP options support a file timeout shorter than the control timeout');
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 assert(databaseUrl, 'Set TEST_DATABASE_URL to a local PostgreSQL database with schema creation permission.');
@@ -256,6 +262,15 @@ try {
   await expectError(await chat('alpha/small', 'redirect'), 502, 'UPSTREAM_ERROR');
   assert.equal(redirectHits, 0);
   await expectError(await chat('beta/fast', 'timeout'), 504, 'UPSTREAM_TIMEOUT');
+  const internalStream = (deadline: string, token?: string) => fetch(runtimeUrl + '/internal/v1/llm/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Internal-Deadline-Ms': deadline,
+      ...(token && { Authorization: `Bearer ${token}` }) },
+    body: JSON.stringify({ modelId: 'alpha/small', messages: [{ role: 'user', content: 'test inherited deadline' }] }),
+  });
+  await expectError(await internalStream('invalid'), 401, 'UNAUTHENTICATED');
+  await expectError(await internalStream('invalid', serviceToken), 400, 'INVALID_REQUEST');
+  await expectError(await internalStream(String(Date.now() - 1000), serviceToken), 504, 'UPSTREAM_TIMEOUT');
   const wrongRuntimeAuth = await backend(createLlmRegistrar({
     client: createRuntimeClient({ baseUrl: runtimeUrl, serviceToken: 'incorrect-token' }),
   }));

@@ -9,9 +9,12 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 const (
@@ -20,6 +23,10 @@ const (
 )
 
 func main() {
+	if err := timeouts.Validate(); err != nil {
+		log.Fatal(err)
+	}
+	settings := timeouts.Current()
 	socket := os.Getenv("DOCUMENT_RENDER_SOCKET")
 	if socket == "" {
 		log.Fatal("DOCUMENT_RENDER_SOCKET is required")
@@ -34,10 +41,26 @@ func main() {
 	}
 	server := http.Server{
 		Handler:           renderHandler(make(chan struct{}, 1)),
-		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 36 * time.Second,
+		ReadHeaderTimeout: settings.Control, IdleTimeout: settings.HTTPIdle,
 		MaxHeaderBytes: 8192,
 	}
-	log.Fatal(server.Serve(listener))
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(listener) }()
+	select {
+	case err := <-done:
+		log.Fatal(err)
+	case <-ctx.Done():
+		shutdown, cancel := context.WithTimeout(context.Background(), settings.Control)
+		defer cancel()
+		if err := server.Shutdown(shutdown); err != nil {
+			_ = server.Close()
+		}
+		if err := <-done; !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	}
 }
 
 func renderHandler(gate chan struct{}) http.Handler {
@@ -53,13 +76,29 @@ func renderHandler(gate chan struct{}) http.Handler {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxHTMLBytes))
+		started := time.Now()
+		settings := timeouts.Current()
+		ctx, cancel, err := timeouts.AcceptDeadline(r, settings.Standard)
 		if err != nil {
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
+		deadline, _ := ctx.Deadline()
+		controller := http.NewResponseController(w)
+		_ = controller.SetReadDeadline(minDeadline(deadline, started.Add(settings.FileIO)))
+		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxHTMLBytes))
+		_ = controller.SetReadDeadline(time.Time{})
+		if err != nil {
+			var network net.Error
+			if errors.As(err, &network) && network.Timeout() {
+				w.WriteHeader(http.StatusGatewayTimeout)
+			} else {
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+			}
+			return
+		}
+		_ = controller.SetWriteDeadline(deadline.Add(settings.Grace))
 		dir, err := os.MkdirTemp("", "document-")
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -68,13 +107,25 @@ func renderHandler(gate chan struct{}) http.Handler {
 		defer os.RemoveAll(dir)
 		result, err := render(ctx, dir, r.URL.Path, data)
 		if err != nil {
-			log.Printf("document conversion failed on %s: %v", r.URL.Path, err)
-			w.WriteHeader(http.StatusUnprocessableEntity)
+			code, status := "EXPORT_FAILED", http.StatusUnprocessableEntity
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				code, status = "EXPORT_RENDER_TIMEOUT", http.StatusGatewayTimeout
+			}
+			log.Printf("render request_id=%q stage=%s deadline=%s elapsed_ms=%d code=%s",
+				r.Header.Get("X-Request-Id"), r.URL.Path, deadline.Format(time.RFC3339Nano), time.Since(started).Milliseconds(), code)
+			w.WriteHeader(status)
 			return
 		}
 		w.Header().Set("Content-Type", "application/octet-stream")
 		_, _ = w.Write(result)
 	})
+}
+
+func minDeadline(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 
 func render(ctx context.Context, dir, format string, html []byte) ([]byte, error) {

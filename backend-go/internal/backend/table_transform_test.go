@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -12,14 +13,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"personal-agent/backend-go/internal/skills"
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 func TestDocumentKindAndLargeTableSegmentBypass(t *testing.T) {
@@ -201,13 +205,83 @@ func TestTableWorkerUDSMultipartResponseParsing(t *testing.T) {
 		t.Fatalf("expected tableTransformEnabled() == true")
 	}
 
-	client, cleanup := newTableWorkerHTTPClient(5 * 1e9)
+	client, cleanup := newTableWorkerHTTPClient()
 	defer cleanup()
 	resp, err := client.Get("http://table-worker/healthz")
 	if err != nil || resp.StatusCode != 200 {
 		t.Fatalf("UDS healthz failed: %v", err)
 	}
 	_ = resp.Body.Close()
+}
+
+func TestTableWorkerStopsObjectReadAtJobDeadline(t *testing.T) {
+	if timeouts.Current().TableJob != time.Second || timeouts.Current().Grace != 4*time.Second {
+		command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTableWorkerStopsObjectReadAtJobDeadline$")
+		command.Env = append(os.Environ(), "TABLE_WORKER_JOB_TIMEOUT_SECONDS=1", "FILE_IO_TIMEOUT_SECONDS=10", "SERVICE_TIMEOUT_GRACE_SECONDS=4")
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("short timeout fixture failed: %v\n%s", err, output)
+		}
+		return
+	}
+
+	dir, err := os.MkdirTemp("/tmp", "tw-deadline-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	socket := filepath.Join(dir, "worker.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+	})}
+	go func() { _ = worker.Serve(listener) }()
+	defer worker.Close()
+
+	objectRead := make(chan struct{})
+	objects := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(objectRead)
+		<-r.Context().Done()
+	}))
+	defer objects.Close()
+	t.Setenv("TABLE_WORKER_SOCKET", socket)
+	t.Setenv("OBJECT_STORAGE_URL", objects.URL)
+	t.Setenv("OBJECT_STORAGE_BUCKET", "fixture")
+	t.Setenv("OBJECT_STORAGE_ACCESS_KEY", "fixture-access")
+	t.Setenv("OBJECT_STORAGE_SECRET_KEY", "fixture-secret")
+	storage, err := newObjectStorage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	started := time.Now()
+	resp, cleanup, err := streamTableWorkerMultipart(ctx, storage, "/v1/inspect",
+		[]tableWorkerFile{{FileID: "source", Name: "source.csv", Kind: "csv", Key: "source"}}, nil)
+	defer cleanup()
+	if resp != nil {
+		defer resp.Body.Close()
+	}
+	if elapsed := time.Since(started); !errors.Is(err, tableWorkerTimeout) || elapsed >= 3*time.Second {
+		t.Fatalf("object read should end at the 1s job deadline with %v, got %v after %s", tableWorkerTimeout, err, elapsed)
+	}
+	select {
+	case <-objectRead:
+	default:
+		t.Fatal("fixture never attempted the object read")
+	}
+}
+
+func TestReadTableWorkerTimeoutCodes(t *testing.T) {
+	for _, code := range []*apiError{tableWorkerTimeout, tableWorkerQueueTimeout, fileIOTimeout} {
+		body := io.NopCloser(strings.NewReader(fmt.Sprintf(`{"detail":"timed out","code":%q}`, code.Code)))
+		response := &http.Response{StatusCode: http.StatusGatewayTimeout, Body: body}
+		if got := readTableWorkerError(response); got != code {
+			t.Errorf("readTableWorkerError(%s) = %v", code.Code, got)
+		}
+	}
 }
 
 func TestTableTransformDraftConfirmationDB(t *testing.T) {
@@ -319,6 +393,84 @@ func TestTableTransformDraftConfirmationDB(t *testing.T) {
 		!sameTransformConfirm(retriedConfirm, sub.transformConfirm) {
 		t.Fatalf("retry dropped confirmed mapping: %+v, %v", retriedConfirm, err)
 	}
+
+	t.Run("expiry while waiting to publish retains pending draft", func(t *testing.T) {
+		fixtureCtx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+		defer stop()
+		fileID := uuid.NewString()
+		if _, err := db.Exec(fixtureCtx, `INSERT INTO stored_objects (id,object_key,filename,content_type,size_bytes,cleanup_after)
+			VALUES ($1,$2,'out.xlsx',$3,128,clock_timestamp()+interval '1 minute')`,
+			fileID, "files/"+fileID, exportTypes["xlsx"].mime); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(fixtureCtx, `UPDATE conversation_turns SET status='generating',lease_expires_at=clock_timestamp()+interval '1 minute'
+			WHERE id=$1`, retried.TurnID); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := db.Begin(fixtureCtx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(context.Background())
+		if err := lockContextEvidence(fixtureCtx, tx, convID); err != nil {
+			t.Fatal(err)
+		}
+		var holderPID int
+		if err := tx.QueryRow(fixtureCtx, "SELECT pg_backend_pid()").Scan(&holderPID); err != nil {
+			t.Fatal(err)
+		}
+		ready := &turn{
+			turnIDs: retried, accountID: accountID, conversationID: convID,
+			transformConfirm: sub.transformConfirm,
+			stagedTransform: &stagedTransformArtifact{
+				File: storedFile{ID: fileID}, DraftID: draftID, AuditReport: object{"status": "PASS"},
+			},
+		}
+		turnCtx, expire := context.WithCancelCause(fixtureCtx)
+		defer expire(nil)
+		done := make(chan error, 1)
+		go func() { done <- finishGeneratedTurn(turnCtx, fixtureCtx, db, ready, nil) }()
+		for {
+			var blocked bool
+			err := db.QueryRow(fixtureCtx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+				WHERE $1=ANY(pg_blocking_pids(pid)))`, holderPID).Scan(&blocked)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if blocked {
+				break
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("finalization returned before waiting for the lock: %v", err)
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		expire(turnTimeout)
+		if err := tx.Rollback(fixtureCtx); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-fixtureCtx.Done():
+			t.Fatal(fixtureCtx.Err())
+		}
+		var status, code, draftStatus string
+		var staged, published bool
+		if err := db.QueryRow(fixtureCtx, `SELECT t.status,t.failure_code,d.status,
+			o.cleanup_after IS NOT NULL, EXISTS(SELECT 1 FROM conversation_files WHERE object_id=o.id)
+			FROM conversation_turns t, table_transform_drafts d, stored_objects o
+			WHERE t.id=$1 AND d.id=$2 AND o.id=$3`, retried.TurnID, draftID, fileID).
+			Scan(&status, &code, &draftStatus, &staged, &published); err != nil {
+			t.Fatal(err)
+		}
+		if status != "failed" || code != turnTimeout.Code || draftStatus != "pending" || !staged || published {
+			t.Fatalf("turn=%s/%s, draft=%s, staged=%t, published=%t", status, code, draftStatus, staged, published)
+		}
+	})
 
 	// 3. Projection SQL dynamically reflects updated status ('executed') on conversationDetail.
 	if _, err := db.Exec(ctx, `UPDATE table_transform_drafts SET status='executed' WHERE id=$1`, draftID); err != nil {

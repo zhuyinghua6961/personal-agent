@@ -13,6 +13,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 const maxSearchTopic = 128
@@ -278,10 +280,10 @@ func (e turnExecution) classifyTurn(ctx context.Context, question string, files 
 			return turnIntent{}, nil, false, err
 		}
 	}
-	modelsCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+	modelsCtx, stop := context.WithTimeout(ctx, timeouts.Current().Control)
 	models, _ := e.client.list(modelsCtx, e.turn.requestID, e.turn.version)
 	stop()
-	intentCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	intentCtx, cancel := context.WithTimeout(ctx, timeouts.Current().AuxLLM)
 	defer cancel()
 	attachments, err := e.intentAttachments(ctx, files)
 	if err != nil {

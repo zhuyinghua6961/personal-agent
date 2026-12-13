@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"personal-agent/backend-go/internal/messaging"
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 var (
@@ -69,13 +70,6 @@ type turn struct {
 	stagedTransformDraft                          *stagedTransformDraft
 	failedTransformAudit                          object
 	directReply                                   string
-}
-
-func (t turn) attachmentAllowance() time.Duration {
-	if t.hasAttachments {
-		return builtinOCRLimit
-	}
-	return 0
 }
 
 func (t turn) event() object {
@@ -446,7 +440,7 @@ func (s *Service) prepareTurn(ctx context.Context, requestID string, submission 
 	if err != nil {
 		return config, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeouts.Current().Control)
 	defer cancel()
 	models, err := s.runtime.list(ctx, requestID, version)
 	if err != nil {
@@ -975,7 +969,7 @@ func (s *Service) events(r *request) error {
 	if r.writeSSE(controller, ": connected\n\n") != nil || r.head {
 		return nil
 	}
-	heartbeat := time.Now().Add(15 * time.Second)
+	heartbeat := time.Now().Add(timeouts.Current().Heartbeat())
 	for ctx.Err() == nil {
 		for _, e := range events {
 			if r.writeSSE(controller, fmt.Sprintf("id: %d\nevent: %s\ndata: %s\n\n", e.id, e.name, e.data)) != nil {
@@ -990,7 +984,7 @@ func (s *Service) events(r *request) error {
 			if r.writeSSE(controller, ": heartbeat\n\n") != nil {
 				return nil
 			}
-			heartbeat = time.Now().Add(15 * time.Second)
+			heartbeat = time.Now().Add(timeouts.Current().Heartbeat())
 		}
 		events, err = s.eventPage(ctx, r.account.ID, after)
 		if err != nil {

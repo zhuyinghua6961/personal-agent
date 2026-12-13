@@ -7,9 +7,13 @@ import (
 	"syscall"
 
 	"personal-agent/backend-go/internal/backend"
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 func run() error {
+	if err := timeouts.Validate(); err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	db, err := backend.OpenDB(ctx)

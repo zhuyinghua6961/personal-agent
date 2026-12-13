@@ -7,13 +7,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 const (
 	builtinOrigin    = "https://api.deepseek.com"
 	builtinProvider  = "builtin-deepseek"
 	builtinToolsPath = "/internal/v1/builtin-tools/"
-	builtinOCRLimit  = 190 * time.Second
 )
 
 var builtinCredential = binding{builtinProvider, builtinOrigin}
@@ -64,11 +65,11 @@ type builtinResult struct {
 }
 
 func (c *runtimeClient) builtinTool(ctx context.Context, id string, kind builtinKind, input any) builtinResult {
-	timeout := min(c.timeout, 25*time.Second)
+	timeout := timeouts.Current().Standard
 	path := string(kind)
 	switch kind {
 	case ocr:
-		timeout = builtinOCRLimit
+		timeout = timeouts.Current().Recognition
 	case webSearch:
 		path = "search"
 	case webFetch:
@@ -85,7 +86,7 @@ func (c *runtimeClient) builtinTool(ctx context.Context, id string, kind builtin
 }
 
 func waitBuiltinRetry(ctx context.Context, minimumAttempt time.Duration) bool {
-	const delay = time.Second
+	delay := timeouts.Current().Control / 5
 	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < delay+minimumAttempt {
 		return false
 	}

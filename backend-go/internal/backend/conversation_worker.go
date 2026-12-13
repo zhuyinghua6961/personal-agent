@@ -17,24 +17,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"personal-agent/backend-go/internal/messaging"
 	"personal-agent/backend-go/internal/prompts"
-	"personal-agent/backend-go/internal/skills"
+
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 var turnCancelled = problem(409, "TURN_CANCELLED", "本轮已取消。")
 
-const harnessAllowance = 120 * time.Second
+type turnRequestKey struct{}
 
-func (t *turn) preparationAllowance() time.Duration {
-	allowance := harnessAllowance + t.attachmentAllowance() + skillAllowance
-	if t.dispatchKind == "interactive" && (exportsEnabled() || t.exportPlan != nil) {
-		allowance += exportAllowance
-	}
-	if t.transformConfirm != nil || (t.dispatchKind == "interactive" && tableTransformEnabled() &&
-		(t.requestedSkill == skills.TableTransformID || t.hasAttachments)) {
-		allowance += tableTransformAllowance()
-	}
-	return allowance
-}
+var turnTimeout = problem(504, "TURN_TIMEOUT", "本轮处理超时，请重试。")
 
 var generationInterrupted = problem(500, "GENERATION_INTERRUPTED", "Generation was interrupted")
 
@@ -90,6 +81,12 @@ func claimTurn(ctx context.Context, db *pgxpool.Pool, lease time.Duration) (clai
 	})
 }
 
+func turnLease() time.Duration {
+	// Recovery must wait for execution and its terminal write.
+	settings := timeouts.Current()
+	return settings.Turn + 2*settings.Control
+}
+
 func startTurn(ctx context.Context, tx pgx.Tx, t *turn, lease time.Duration) error {
 	if t.promptVersion == "" {
 		version, err := prompts.DefaultVersion()
@@ -100,7 +97,7 @@ func startTurn(ctx context.Context, tx pgx.Tx, t *turn, lease time.Duration) err
 	}
 	_, err := tx.Exec(ctx, `UPDATE conversation_turns SET status='generating',
 		lease_expires_at=clock_timestamp()+($2::double precision*interval '1 millisecond'),prompt_version=$3 WHERE id=$1`,
-		t.TurnID, float64((lease + t.preparationAllowance()).Milliseconds()), t.promptVersion)
+		t.TurnID, float64(lease.Milliseconds()), t.promptVersion)
 	if err != nil {
 		return err
 	}
@@ -333,6 +330,9 @@ func readTurnStream(body io.Reader, yield func(string) error, web, reasoning fun
 		}
 		event, data, size = "", nil, 0
 	}
+	if err := scanner.Err(); err != nil {
+		return err
+	}
 	return upstreamError
 }
 
@@ -363,7 +363,7 @@ func watchTurn(ctx context.Context, db *pgxpool.Pool, t *turn, interrupt context
 func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeClient, storage *objectStorage, t *turn) error {
 	work, interrupt := context.WithCancelCause(shutdown)
 	defer interrupt(nil)
-	ctx, cancel := context.WithTimeout(context.WithValue(work, modelTurnKey{}, t.TurnID), client.timeout+t.preparationAllowance())
+	ctx, cancel := context.WithTimeoutCause(context.WithValue(context.WithValue(work, turnRequestKey{}, t.requestID), modelTurnKey{}, t.TurnID), timeouts.Current().Turn, turnTimeout)
 	watcherDone := make(chan struct{})
 	go func() {
 		defer close(watcherDone)
@@ -438,7 +438,14 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 				err = recordStep(ctx, db, t, executionStep{"model", "model", provider, t.modelID}, "running", "", "")
 			}
 			if err == nil {
-				body, err = client.stream(ctx, t.requestID, input)
+				modelCtx := ctx
+				if t.exportPlan != nil {
+					var release context.CancelFunc
+					settings := timeouts.Current()
+					modelCtx, release = timeouts.Reserve(ctx, settings.Standard, settings.FileIO)
+					defer release()
+				}
+				body, err = client.stream(modelCtx, t.requestID, input)
 			}
 			if body != nil {
 				defer body.Close()
@@ -531,7 +538,7 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 		if pending.Len() == 0 {
 			return true, nil
 		}
-		writeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		writeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), timeouts.Current().Control)
 		defer stop()
 		ok, err := appendDelta(writeCtx, db, t, pending.String(), first)
 		if ok && err == nil {
@@ -579,47 +586,63 @@ generating:
 		}
 	}
 	<-ended
-	checkInterruption := func() {
-		if cause := context.Cause(ctx); cause == turnCancelled || cause == skillEvidenceChanged {
-			failure, _ = cause.(*apiError)
-		} else if shutdown.Err() != nil {
-			failure = generationInterrupted
-		} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			failure = upstreamTimeout
-		}
-	}
-	checkInterruption()
 	if ok, err := flush(); err != nil || !ok {
 		return err
 	}
+	if interrupted := turnInterruption(ctx, shutdown); interrupted != nil {
+		failure = interrupted
+	}
 	if failure == nil && t.clarification == nil && t.exportPlan != nil {
 		failure = prepareExport(ctx, db, storage, t)
-		checkInterruption()
 	}
-	writeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer stop()
-	_, err := transaction(writeCtx, db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
-		if t.exportPlan != nil || t.transformConfirm != nil || t.stagedTransformDraft != nil {
-			if err := lockContextEvidence(writeCtx, tx, t.conversationID); err != nil {
-				return struct{}{}, err
+	return finishGeneratedTurn(ctx, shutdown, db, t, failure)
+}
+
+func turnInterruption(ctx, shutdown context.Context) *apiError {
+	cause := context.Cause(ctx)
+	switch {
+	case cause == turnCancelled:
+		return turnCancelled
+	case cause == skillEvidenceChanged:
+		return skillEvidenceChanged
+	case cause == generationInterrupted || shutdown.Err() != nil:
+		return generationInterrupted
+	case errors.Is(cause, turnTimeout):
+		return turnTimeout
+	default:
+		return nil
+	}
+}
+
+func finishGeneratedTurn(ctx, shutdown context.Context, db *pgxpool.Pool, t *turn, failure *apiError) error {
+	persist := func(parent context.Context, failure *apiError) error {
+		writeCtx, stop := context.WithTimeout(parent, timeouts.Current().Control)
+		defer stop()
+		_, err := transaction(writeCtx, db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
+			var result struct{}
+			if t.exportPlan != nil || t.transformConfirm != nil || t.stagedTransformDraft != nil {
+				if err := lockContextEvidence(writeCtx, tx, t.conversationID); err != nil {
+					return result, err
+				}
 			}
-		}
-		if err := checkSkillRevision(writeCtx, tx, t); errors.Is(err, contextEvidenceChanged) {
-			failure = skillEvidenceChanged
-		} else if err != nil {
-			return struct{}{}, err
-		}
-		if t.dispatchKind == "scheduled" {
-			if err := lockScheduledTurnTask(writeCtx, tx, t.TurnID); err != nil {
-				return struct{}{}, err
+			if err := checkSkillRevision(writeCtx, tx, t); errors.Is(err, contextEvidenceChanged) {
+				failure = skillEvidenceChanged
+			} else if err != nil {
+				return result, err
 			}
-		}
-		ok, err := lockGenerating(writeCtx, tx, t)
-		if err == nil && ok {
+			if t.dispatchKind == "scheduled" {
+				if err := lockScheduledTurnTask(writeCtx, tx, t.TurnID); err != nil {
+					return result, err
+				}
+			}
+			ok, err := lockGenerating(writeCtx, tx, t)
+			if err != nil || !ok {
+				return result, err
+			}
 			if failure == nil && (t.stagedTransform != nil || t.stagedTransformDraft != nil) {
 				var live bool
 				if err := tx.QueryRow(writeCtx, "SELECT lease_expires_at>clock_timestamp() FROM conversation_turns WHERE id=$1", t.TurnID).Scan(&live); err != nil {
-					return struct{}{}, err
+					return result, err
 				}
 				if !live {
 					failure = generationInterrupted
@@ -628,18 +651,43 @@ generating:
 			if failure == nil && t.stagedExport != nil {
 				if checkErr := recheckExport(writeCtx, tx, t); checkErr != nil {
 					if !errors.As(checkErr, &failure) {
-						return struct{}{}, checkErr
+						return result, checkErr
 					}
 				}
 			}
-			err = finishLocked(writeCtx, tx, t, failure)
+			if err := writeCtx.Err(); err != nil {
+				return result, err
+			}
+			if failure != nil {
+				deadline, _ := ctx.Deadline()
+				log.Printf("turn request_id=%s turn_id=%s deadline=%s code=%s", t.requestID, t.TurnID, deadline.Format(time.RFC3339Nano), failure.Code)
+			}
+			return result, finishLocked(writeCtx, tx, t, failure)
+		})
+		return err
+	}
+	if interrupted := turnInterruption(ctx, shutdown); interrupted != nil {
+		failure = interrupted
+	}
+	if failure == nil {
+		// Publish only within the turn budget, including time spent waiting on database locks.
+		err := persist(ctx, nil)
+		if err == nil {
+			return nil
 		}
-		return struct{}{}, err
-	})
-	return err
+		failure = turnInterruption(ctx, shutdown)
+		if failure == nil {
+			return err
+		}
+	}
+	// Keep a separate control budget to save a failure after execution stops.
+	return persist(context.WithoutCancel(ctx), failure)
 }
 
 func RunConversationWorker(ctx context.Context, db *pgxpool.Pool) error {
+	if err := timeouts.Validate(); err != nil {
+		return err
+	}
 	client, err := newRuntimeClient()
 	if err != nil {
 		return err
@@ -669,8 +717,8 @@ func RunConversationWorker(ctx context.Context, db *pgxpool.Pool) error {
 		return runRabbitConversations(ctx, db, client, storage, url)
 	}
 	for ctx.Err() == nil {
-		claimCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		claimed, err := claimTurn(claimCtx, db, client.timeout+30*time.Second)
+		claimCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeouts.Current().Control)
+		claimed, err := claimTurn(claimCtx, db, turnLease())
 		cancel()
 		if err == nil && claimed.recovered {
 			continue
@@ -709,7 +757,9 @@ func runRabbitConversations(ctx context.Context, db *pgxpool.Pool, client *runti
 				if !uuidPattern.MatchString(work.Target) {
 					return nil
 				}
-				t, err := claimScheduledTurn(ctx, db, work.Target, client.timeout+30*time.Second)
+				claimCtx, cancel := context.WithTimeout(ctx, timeouts.Current().Control)
+				t, err := claimScheduledTurn(claimCtx, db, work.Target, turnLease())
+				cancel()
 				if err != nil || t == nil {
 					return err
 				}
@@ -722,13 +772,15 @@ func runRabbitConversations(ctx context.Context, db *pgxpool.Pool, client *runti
 		if !uuidPattern.MatchString(work.Target) {
 			return nil
 		}
-		turn, err := transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (*turn, error) {
-			t, err := selectTurn(ctx, tx, `WHERE t.id=$1 AND t.dispatch_kind='interactive' AND t.status='queued' FOR UPDATE OF t`, work.Target)
+		claimCtx, cancel := context.WithTimeout(ctx, timeouts.Current().Control)
+		turn, err := transaction(claimCtx, db, pgx.TxOptions{}, func(tx pgx.Tx) (*turn, error) {
+			t, err := selectTurn(claimCtx, tx, `WHERE t.id=$1 AND t.dispatch_kind='interactive' AND t.status='queued' FOR UPDATE OF t`, work.Target)
 			if err != nil || t == nil {
 				return nil, err
 			}
-			return t, startTurn(ctx, tx, t, client.timeout+30*time.Second)
+			return t, startTurn(claimCtx, tx, t, turnLease())
 		})
+		cancel()
 		if err != nil || turn == nil {
 			return err
 		}

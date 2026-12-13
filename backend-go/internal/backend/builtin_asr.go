@@ -8,14 +8,15 @@ import (
 	"log"
 	"net/http"
 	"time"
+
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 //go:embed builtin_asr_sample.wav
 var builtinASRSample []byte
 
 const (
-	maxASRAudio       = 8 << 20
-	builtinASRTimeout = 185 * time.Second
+	maxASRAudio = 8 << 20
 )
 
 type asrResult struct {
@@ -43,11 +44,14 @@ func (c *runtimeClient) builtinASR(ctx context.Context, id string, audio []byte)
 		return asrResult{ErrorCode: "BUILTIN_UNAVAILABLE"}
 	}
 
-	deadline, cancel := context.WithTimeout(ctx, builtinASRTimeout)
+	deadline, cancel := runtimeCallContext(ctx, timeouts.Current().Recognition)
 	defer cancel()
 	attempts++
 	result = c.requestASR(deadline, id, audio)
-	if result.ErrorCode == "BUILTIN_UNAVAILABLE" && waitBuiltinRetry(deadline, 10*time.Second) {
+	businessEnd := deadline.Value(runtimeDeadlineKey{}).(time.Time)
+	retryCtx, stop := context.WithDeadline(ctx, businessEnd)
+	defer stop()
+	if result.ErrorCode == "BUILTIN_UNAVAILABLE" && waitBuiltinRetry(retryCtx, timeouts.Current().Control) {
 		log.Printf("builtin asr retry request_id=%s status=%s", id, result.ErrorCode)
 		attempts++
 		result = c.requestASR(deadline, id, audio)
@@ -94,6 +98,9 @@ var (
 func (s *Service) transcribeSpeech(r *request) error {
 	_, audio, err := readMultipartFile(r, maxASRAudio)
 	if err != nil {
+		if errors.Is(err, fileIOTimeout) {
+			return err
+		}
 		if errors.Is(err, uploadTooLarge) {
 			return asrTooLarge
 		}

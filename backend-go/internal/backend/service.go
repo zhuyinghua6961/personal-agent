@@ -11,12 +11,13 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"personal-agent/backend-go/internal/prompts"
+
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 type database interface {
@@ -123,8 +124,8 @@ func OpenDB(ctx context.Context) (*pgxpool.Pool, error) {
 		return nil, fmt.Errorf("invalid DATABASE_URL")
 	}
 	cfg.MaxConns = 10
-	cfg.MaxConnIdleTime = 30 * time.Second
-	cfg.ConnConfig.ConnectTimeout = 5 * time.Second
+	cfg.MaxConnIdleTime = timeouts.Current().HTTPIdle
+	cfg.ConnConfig.ConnectTimeout = timeouts.Current().Control
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -145,6 +146,9 @@ func ListenAddress() (string, error) {
 }
 
 func NewService(db *pgxpool.Pool) (*Service, error) {
+	if err := timeouts.Validate(); err != nil {
+		return nil, err
+	}
 	if os.Getenv("SCHEDULED_TASKS_ENABLED") == "true" && (os.Getenv("RABBITMQ_URL") == "" || os.Getenv("CONVERSATION_DISPATCH_MODE") != "rabbitmq") {
 		return nil, fmt.Errorf("scheduled tasks require RABBITMQ_URL and CONVERSATION_DISPATCH_MODE=rabbitmq")
 	}
@@ -178,7 +182,7 @@ func NewService(db *pgxpool.Pool) (*Service, error) {
 		return nil, err
 	}
 	store := prompts.Store{Redis: auth.redis}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeouts.Current().Control)
 	defer cancel()
 	if err := store.Bootstrap(ctx); err != nil {
 		auth.redis.Close()

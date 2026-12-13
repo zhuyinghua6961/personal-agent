@@ -10,11 +10,11 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/minio/minio-go/v7"
+
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 const maxOCRImage = 3 << 20
@@ -56,7 +56,7 @@ func (e turnExecution) recognizeAttachments(ctx context.Context, storage *object
 				return ocrStageError(err)
 			}
 		} else if rasterImage(file.mime) && file.status != "ready" {
-			body, _, _, err := storage.GetObject(ctx, storage.bucket, file.key, minio.GetObjectOptions{})
+			body, _, _, err := storage.openFile(ctx, file.key)
 			if err != nil {
 				if ctx.Err() != nil {
 					return nil
@@ -105,7 +105,7 @@ func (e turnExecution) recognizePDF(ctx context.Context, storage *objectStorage,
 			return err
 		}
 	}
-	body, _, _, err := storage.GetObject(ctx, storage.bucket, file.key, minio.GetObjectOptions{})
+	body, _, _, err := storage.openFile(ctx, file.key)
 	if err != nil {
 		return e.ocrFailure(ctx, file, 0, "OCR_SOURCE_UNAVAILABLE")
 	}
@@ -205,7 +205,7 @@ func (e turnExecution) recognizePage(ctx context.Context, file turnAttachment, p
 	result := e.client.builtinTool(ctx, e.turn.requestID, ocr, image)
 	// Explicit service unavailability is retryable. A disconnected or timed-out
 	// recognition may still be running upstream and is never retried automatically.
-	if result.ErrorCode == "BUILTIN_UNAVAILABLE" && waitBuiltinRetry(ctx, 10*time.Second) {
+	if result.ErrorCode == "BUILTIN_UNAVAILABLE" && waitBuiltinRetry(ctx, timeouts.Current().Control) {
 		if err := recordStep(ctx, e.db, e.turn, step, "failed", summary, result.ErrorCode); err != nil {
 			return err
 		}
@@ -216,7 +216,7 @@ func (e turnExecution) recognizePage(ctx context.Context, file turnAttachment, p
 		}
 		result = e.client.builtinTool(ctx, e.turn.requestID, ocr, image)
 	}
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeouts.Current().Control)
 	defer cancel()
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		result.ErrorCode = "BUILTIN_TIMEOUT"

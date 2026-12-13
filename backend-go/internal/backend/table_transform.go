@@ -10,13 +10,14 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/minio/minio-go/v7"
 	"personal-agent/backend-go/internal/skills"
+
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 var (
@@ -154,7 +155,7 @@ func (h *turnHarness) callTableAnalysisLLM(ctx context.Context, config contextIn
 		summaryInput: summaryInput{config, string(data), maxOut},
 		Operation:    operation,
 	}
-	callCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	callCtx, cancel := timeouts.Reserve(ctx, timeouts.Current().Standard)
 	defer cancel()
 	var resp struct{ Analysis string }
 	if err := h.client.postJSON(callCtx, "/internal/v1/llm/skill-analysis", h.turn.requestID, req, &resp); err != nil {
@@ -440,15 +441,15 @@ func (h *turnHarness) runTableTransformPlan(
 		filesByID[f.FileID] = f
 	}
 
-	workCtx, cancel := context.WithTimeout(ctx, tableTransformAllowance())
-	defer cancel()
-
 	// Step 1: Deterministic structural inspection via table-worker.
 	inspectStep := executionStep{key: "skill:table-inspect", kind: "skill"}
 	if err := recordStep(ctx, h.db, h.turn, inspectStep, "running", "", "", object{"skillStage": "探查表格结构"}); err != nil {
 		return err
 	}
-	inspected, err := callTableWorkerInspect(workCtx, storage, tabularFiles)
+	settings := timeouts.Current()
+	inspectCtx, stopInspect := timeouts.Reserve(ctx, settings.LLM, settings.Standard)
+	inspected, err := callTableWorkerInspect(inspectCtx, storage, tabularFiles)
+	stopInspect()
 	if err != nil {
 		_ = recordStep(ctx, h.db, h.turn, inspectStep, "failed", "", errorCodeOf(err), object{"skillStage": "探查表格结构"})
 		return err
@@ -475,7 +476,7 @@ func (h *turnHarness) runTableTransformPlan(
 	if len(prevSpec) > 0 {
 		mappingInput["previousMappingSpec"] = json.RawMessage(prevSpec)
 	}
-	reply, err := h.callTableAnalysisLLM(workCtx, input.contextInput, budget, "table_mapping", mappingInput)
+	reply, err := h.callTableAnalysisLLM(ctx, input.contextInput, budget, "table_mapping", mappingInput)
 	if err != nil {
 		_ = recordStep(ctx, h.db, h.turn, mapStep, "failed", "", errorCodeOf(err), object{"skillStage": "生成字段映射方案"})
 		return err
@@ -516,6 +517,9 @@ func (h *turnHarness) runTableTransformPlan(
 	var lastErr error
 
 	for attempt := 0; attempt < 3; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		sourceIDs, templateID, extractErr := extractSpecFileIDs(currentSpec)
 		if extractErr == nil {
 			if _, ok := filesByID[templateID]; !ok {
@@ -529,7 +533,7 @@ func (h *turnHarness) runTableTransformPlan(
 			}
 		}
 		if extractErr == nil {
-			dryRun, lastErr = callTableWorkerDryRun(workCtx, storage, tabularFiles, currentSpec)
+			dryRun, lastErr = callTableWorkerDryRun(ctx, storage, tabularFiles, currentSpec)
 			if lastErr == nil && dryRun.Status == "PASS" {
 				break
 			}
@@ -549,7 +553,7 @@ func (h *turnHarness) runTableTransformPlan(
 			"schemaErrors":   dryRun.SchemaErrors,
 			"preflight":      dryRun.PreflightChecks,
 		}
-		repaired, repairErr := h.callTableAnalysisLLM(workCtx, input.contextInput, budget, "table_repair", repairPayload)
+		repaired, repairErr := h.callTableAnalysisLLM(ctx, input.contextInput, budget, "table_repair", repairPayload)
 		if repairErr == nil && repaired.Clarify && validClarificationQuestions(repaired.Questions) {
 			next := nextClarification(h.turn.TurnID, prior, answers, turnIntent{Clarify: true, Questions: repaired.Questions}, "missing_details", files)
 			if next != nil {
@@ -563,7 +567,14 @@ func (h *turnHarness) runTableTransformPlan(
 			}
 		}
 		if repairErr != nil || len(repaired.MappingSpec) == 0 {
-			_ = recordStep(ctx, h.db, h.turn, repairStep, "failed", "", "TABLE_REPAIR_FAILED", object{"skillStage": fmt.Sprintf("自动修正映射 (%d/2)", attempt+1)})
+			code := "TABLE_REPAIR_FAILED"
+			if repairErr != nil {
+				code = errorCodeOf(repairErr)
+			}
+			_ = recordStep(ctx, h.db, h.turn, repairStep, "failed", "", code, object{"skillStage": fmt.Sprintf("自动修正映射 (%d/2)", attempt+1)})
+			if errors.Is(repairErr, upstreamTimeout) || errors.Is(repairErr, upstreamError) {
+				return repairErr
+			}
 			break
 		}
 		currentSpec = repaired.MappingSpec
@@ -577,6 +588,10 @@ func (h *turnHarness) runTableTransformPlan(
 	}
 
 	if lastErr != nil || dryRun.Status != "PASS" {
+		if errors.Is(lastErr, tableWorkerTimeout) || errors.Is(lastErr, tableWorkerQueueTimeout) || errors.Is(lastErr, fileIOTimeout) {
+			_ = recordStep(ctx, h.db, h.turn, dryStep, "failed", "", errorCodeOf(lastErr), object{"skillStage": "试算与预校验"})
+			return lastErr
+		}
 		_ = recordStep(ctx, h.db, h.turn, dryStep, "failed", "", "TABLE_DRY_RUN_FAILED", object{"skillStage": "试算与预校验"})
 		metadata["status"] = "needs_input"
 		_ = h.saveSkill(ctx, metadata, allIDs, revision)
@@ -694,7 +709,7 @@ func runTableTransformExecute(ctx context.Context, db *pgxpool.Pool, storage *ob
 		return err
 	}
 
-	workCtx, cancel := context.WithTimeout(ctx, tableTransformAllowance())
+	workCtx, cancel := timeouts.Reserve(ctx, timeouts.Current().FileIO)
 	defer cancel()
 
 	execStep := executionStep{key: "skill:table-execute", kind: "skill"}
@@ -742,7 +757,15 @@ func runTableTransformExecute(ctx context.Context, db *pgxpool.Pool, storage *ob
 	file := storedFile{
 		ID: fileID, Name: outputFilename, ContentType: fileType.mime, Size: size, key: "files/" + fileID,
 	}
+	uploadStep := executionStep{key: "skill:table-upload", kind: "skill"}
+	if err := recordStep(ctx, db, t, uploadStep, "running", "", "", object{"skillStage": "保存已核验成品"}); err != nil {
+		return err
+	}
 	if err := stageTransformFile(ctx, db, storage, file, tmpFile); err != nil {
+		_ = recordStep(ctx, db, t, uploadStep, "failed", "", errorCodeOf(err), object{"skillStage": "保存已核验成品"})
+		return err
+	}
+	if err := recordStep(ctx, db, t, uploadStep, "completed", "", "", object{"skillStage": "保存已核验成品"}); err != nil {
 		return err
 	}
 
@@ -759,7 +782,7 @@ func stageTransformFile(ctx context.Context, db *pgxpool.Pool, storage *objectSt
 	if storage == nil {
 		return storageUnavailable
 	}
-	uploadCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	uploadCtx, cancel := context.WithTimeout(ctx, timeouts.Current().FileIO)
 	defer cancel()
 	if _, err := db.Exec(uploadCtx, `INSERT INTO stored_objects (id,object_key,filename,content_type,size_bytes,cleanup_after)
 		VALUES ($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')`,
@@ -776,7 +799,7 @@ func stageTransformFile(ctx context.Context, db *pgxpool.Pool, storage *objectSt
 		}
 		opts := minio.PutObjectOptions{ContentType: file.ContentType, DisableMultipart: file.Size <= 5<<20}
 		if _, err := storage.Client.PutObject(uploadCtx, storage.bucket, file.key, f, file.Size, opts); err != nil {
-			return zero, storageUnavailable
+			return zero, fileTransferFailure(uploadCtx)
 		}
 		return zero, nil
 	})

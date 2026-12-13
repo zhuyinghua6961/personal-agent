@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"personal-agent/backend-go/internal/prompts"
+
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 func (c *runtimeClient) title(ctx context.Context, requestID string, input contextInput, content string) (string, error) {
@@ -86,7 +88,7 @@ func (s *Service) suggestTitle(r *request) error {
 	for i := len(lines) - 1; i >= 0; i-- {
 		content.WriteString(lines[i] + "\n")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 23*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeouts.Current().AuxLLM+timeouts.Current().Grace)
 	defer cancel()
 	title, err := s.runtime.title(ctx, r.id, input, content.String())
 	if err != nil {
@@ -108,7 +110,8 @@ func runTitleWorker(shutdown context.Context, db *pgxpool.Pool, client *runtimeC
 }
 
 func nameNextConversation(shutdown context.Context, db *pgxpool.Pool, client *runtimeClient) (bool, error) {
-	ctx, cancel := context.WithTimeout(shutdown, 25*time.Second)
+	settings := timeouts.Current()
+	ctx, cancel := context.WithTimeout(shutdown, settings.Control)
 	defer cancel()
 	var id, accountID, requestID, content string
 	var input contextInput
@@ -119,9 +122,9 @@ func nameNextConversation(shutdown context.Context, db *pgxpool.Pool, client *ru
 		JOIN conversation_messages m ON m.id=t.user_message_id
 		WHERE c.title_pending AND (c.title_lease IS NULL OR c.title_lease<=clock_timestamp())
 		ORDER BY c.updated_at,c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED
-	) UPDATE conversations c SET title_lease=clock_timestamp()+interval '35 seconds'
+	) UPDATE conversations c SET title_lease=clock_timestamp()+($1::double precision*interval '1 millisecond')
 	FROM candidate t WHERE c.id=t.id
-	RETURNING c.id,c.account_id,c.title_lease,t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.content`).
+	RETURNING c.id,c.account_id,c.title_lease,t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.content`, (settings.Control+settings.AuxLLM+settings.Grace+settings.Control).Milliseconds()).
 		Scan(&id, &accountID, &lease, &input.ModelID, &input.Version, &requestID, &input.PromptVersion, &content)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -129,11 +132,12 @@ func nameNextConversation(shutdown context.Context, db *pgxpool.Pool, client *ru
 	if err != nil {
 		return false, err
 	}
-	title, failure := client.title(ctx, requestID, input, content)
+	cancel()
+	title, failure := client.title(shutdown, requestID, input, content)
 	if shutdown.Err() != nil {
 		return true, shutdown.Err()
 	}
-	writeCtx, stop := context.WithTimeout(shutdown, 5*time.Second)
+	writeCtx, stop := context.WithTimeout(shutdown, timeouts.Current().Control)
 	defer stop()
 	_, err = transaction(writeCtx, db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
 		var zero struct{}

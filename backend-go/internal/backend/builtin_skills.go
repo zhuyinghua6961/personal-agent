@@ -8,14 +8,11 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"personal-agent/backend-go/internal/skills"
 )
-
-const skillAllowance = 180 * time.Second
 
 var skillUnavailable = problem(422, "SKILL_UNAVAILABLE", "所选技能不可用。")
 var skillEvidenceChanged = problem(409, "SKILL_EVIDENCE_CHANGED", "本轮资料已变更，请重试。")
@@ -413,8 +410,7 @@ func (h *turnHarness) trySkill(ctx context.Context, storage *objectStorage, budg
 	if err := h.saveSkill(ctx, metadata, ids, revision); err != nil {
 		return true, err
 	}
-	workCtx, cancel := context.WithTimeout(ctx, skillAllowance)
-	defer cancel()
+	workCtx := ctx
 	step := executionStep{key: "skill:prepare", kind: "skill"}
 	if err := recordStep(ctx, h.db, h.turn, step, "running", "", "", object{"skillStage": "准备资料"}); err != nil {
 		return true, err

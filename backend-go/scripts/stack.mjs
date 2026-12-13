@@ -2,7 +2,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { openSync, closeSync, existsSync } from 'node:fs';
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import { basename, resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -94,6 +94,7 @@ async function supervise() {
   const yaml = join(state, 'providers.yaml');
   const runtimeToken = randomUUID(), readToken = randomUUID();
   const cert = join(state, 'local-tls.pem'), key = join(state, 'local-tls-key.pem');
+  let tableSocketDir;
   const env = {
     ...process.env, NODE_ENV: 'development', HOST: '127.0.0.1', PORT: String(ports.backend),
     DATABASE_URL: target.dsn, BOOTSTRAP_OWNER_SUB: target.owner,
@@ -256,14 +257,15 @@ async function supervise() {
     service('TypeScript Runtime', node, ['--import', 'tsx', ...toolFixture, 'src/index.ts'], workspace('agent-runtime'));
     await health(origins.runtime + '/internal/v1/models', shutdown, runtimeToken);
     if (target.go) {
-      const twVenv = resolve(root, 'table-worker/.venv/bin/uvicorn');
+      const twVenv = resolve(root, 'table-worker/.venv/bin/python');
       if (process.env.LOCAL_TABLE_WORKER === '1' && existsSync(twVenv)) {
-        const twSocket = join(state, 'table-worker.sock');
+        tableSocketDir = await mkdtemp('/tmp/pa-table-');
+        const twSocket = join(tableSocketDir, 'worker.sock');
         Object.assign(env, {
           TABLE_TRANSFORM_ENABLED: 'true',
           TABLE_WORKER_SOCKET: twSocket,
         });
-        service('Table worker', twVenv, ['app.server:app', '--uds', twSocket, '--workers', '1'], resolve(root, 'table-worker'));
+        service('Table worker', twVenv, ['-m', 'app.main'], resolve(root, 'table-worker'));
       }
       service('Go API', bin('api'), [], goRoot);
     } else service('TS API', node, ['--import', 'tsx', 'src/server.ts'], workspace('backend'));
@@ -294,6 +296,7 @@ async function supervise() {
   } catch (error) {
     if (!shutdown.signal.aborted) shutdown.abort(error);
   } finally {
+    if (tableSocketDir) await rm(tableSocketDir, { recursive: true, force: true });
     status = 'stopping';
     for (const { child } of children) child.kill('SIGTERM');
     const exited = Promise.all(children.map(child => child.exited));

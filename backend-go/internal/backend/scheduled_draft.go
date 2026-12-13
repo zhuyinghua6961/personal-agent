@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"encoding/json"
+	"personal-agent/backend-go/internal/timeouts"
 	"strings"
 	"time"
 )
@@ -23,7 +24,7 @@ func (s *Service) draftScheduledTask(r *request) error {
 	if s.runtime == nil {
 		return upstreamError
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 18*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), timeouts.Current().AuxLLM+timeouts.Current().Grace)
 	defer cancel()
 	version, err := s.models.active(ctx)
 	if err != nil {

@@ -22,6 +22,8 @@ import (
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
 	"personal-agent/backend-go/internal/skills"
+
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 const exportAllowance = 75 * time.Second
@@ -280,6 +282,8 @@ func failExport(t *turn, cause error) *apiError {
 	return nil
 }
 
+var exportRenderTimeout = problem(504, "EXPORT_RENDER_TIMEOUT", "文档渲染超时，请重试。")
+
 func prepareExport(ctx context.Context, db *pgxpool.Pool, storage *objectStorage, t *turn) *apiError {
 	if _, ok := exportTypes[t.exportPlan.Format]; !ok {
 		return failExport(t, exportUnavailable)
@@ -307,7 +311,15 @@ func prepareExport(ctx context.Context, db *pgxpool.Pool, storage *objectStorage
 	if err != nil {
 		return failExport(t, err)
 	}
-	data, err := renderExport(ctx, db, storage, t, body)
+	settings := timeouts.Current()
+	renderParent, release := timeouts.Reserve(ctx, settings.FileIO)
+	renderCtx, cancel := context.WithTimeout(renderParent, settings.Standard)
+	data, err := renderExport(renderCtx, db, storage, t, body)
+	if errors.Is(renderCtx.Err(), context.DeadlineExceeded) {
+		err = exportRenderTimeout
+	}
+	cancel()
+	release()
 	if err != nil {
 		failure := failExport(t, err)
 		_ = recordStep(ctx, db, t, step, "failed", "", t.exportResult.Error.Code, object{"skillStage": "生成文件"})
@@ -436,7 +448,7 @@ func stageExport(ctx context.Context, db *pgxpool.Pool, storage *objectStorage, 
 	if storage == nil {
 		return storageUnavailable
 	}
-	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeouts.Current().FileIO)
 	defer cancel()
 	if _, err := db.Exec(ctx, `INSERT INTO stored_objects (id,object_key,filename,content_type,size_bytes,cleanup_after)
 		VALUES ($1,$2,$3,$4,$5,clock_timestamp()+interval '5 minutes')`, file.ID, file.key, file.Name, file.ContentType, file.Size); err != nil {
@@ -449,7 +461,7 @@ func stageExport(ctx context.Context, db *pgxpool.Pool, storage *objectStorage, 
 		}
 		info, err := storage.PutObject(ctx, storage.bucket, file.key, bytes.NewReader(data), file.Size, "", "", minio.PutObjectOptions{ContentType: file.ContentType, DisableMultipart: true})
 		if err != nil || info.Size != file.Size {
-			return false, storageUnavailable
+			return false, fileTransferFailure(ctx)
 		}
 		return true, nil
 	})

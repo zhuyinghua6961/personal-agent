@@ -98,12 +98,12 @@ function upstreamCode(kind: ToolKind, status: number, upstream: string | null | 
 }
 
 export async function runBuiltinTool(kind: ToolKind, input: unknown, policy: OutboundPolicy,
-  resolveKey: ((signal: AbortSignal) => Promise<string | undefined>) | undefined, caller: AbortSignal, timeoutMs: number, measure?: () => ModelMeasurement) {
-  const deadline = AbortSignal.timeout(kind === 'ocr' ? 185_000 : kind === 'asr' ? 180_000 : Math.min(timeoutMs, 20_000));
+  resolveKey: ((signal: AbortSignal) => Promise<string | undefined>) | undefined, caller: AbortSignal, deadline: AbortSignal, measure?: () => ModelMeasurement) {
   const signal = AbortSignal.any([caller, deadline]);
   let measurement: ModelMeasurement | undefined;
   let status: CallStatus = 'failed';
   try {
+    signal.throwIfAborted();
     let body: BodyInit;
     let count = 0;
     let targetURL = '';
@@ -133,7 +133,7 @@ export async function runBuiltinTool(kind: ToolKind, input: unknown, policy: Out
       targetURL = await validateFetchURL(request.data.url, signal);
       body = JSON.stringify({ url: targetURL });
     }
-    const apiKey = await resolveKey?.(signal).catch(() => { throw new ToolError('BUILTIN_CREDENTIAL_UNAVAILABLE'); });
+    const apiKey = await resolveKey?.(signal).catch(() => { signal.throwIfAborted(); throw new ToolError('BUILTIN_CREDENTIAL_UNAVAILABLE'); });
     if (!apiKey || apiKey.length > 8192 || !/^[\x21-\x7e]+$/.test(apiKey)) throw new ToolError('BUILTIN_KEY_REQUIRED');
     const headers = new Headers({ Authorization: 'Bearer ' + apiKey });
     if (typeof body === 'string') headers.set('Content-Type', 'application/json');

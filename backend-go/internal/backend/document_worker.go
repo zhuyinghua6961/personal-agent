@@ -8,10 +8,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/minio/minio-go/v7"
-)
 
-const documentParseTimeout = time.Minute
+	"personal-agent/backend-go/internal/timeouts"
+)
 
 type documentJob struct {
 	id, token, name, contentType, key string
@@ -40,7 +39,7 @@ func (s *Service) MaintainAttachmentDocuments(ctx context.Context) {
 }
 
 func (s *Service) claimAttachmentDocument(ctx context.Context) (documentJob, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeouts.Current().Control)
 	defer cancel()
 	_, err := s.db.Exec(ctx, `UPDATE attachment_documents
 		SET status='failed',error_code=$1,lease_token=NULL,lease_until=NULL
@@ -54,10 +53,10 @@ func (s *Service) claimAttachmentDocument(ctx context.Context) (documentJob, err
 		ORDER BY enqueued_at,attachment_id LIMIT 1 FOR UPDATE SKIP LOCKED
 	)
 	UPDATE attachment_documents d SET status='parsing',lease_token=$1,
-		lease_until=clock_timestamp()+interval '75 seconds'
+		lease_until=clock_timestamp()+($2::double precision*interval '1 millisecond')
 	FROM next_job n JOIN stored_objects o ON o.id=n.attachment_id
 	WHERE d.attachment_id=n.attachment_id
-	RETURNING d.attachment_id,o.filename,o.content_type,o.object_key,o.size_bytes`, job.token).
+	RETURNING d.attachment_id,o.filename,o.content_type,o.object_key,o.size_bytes`, job.token, (timeouts.Current().Standard+timeouts.Current().Control).Milliseconds()).
 		Scan(&job.id, &job.name, &job.contentType, &job.key, &job.size)
 	return job, err
 }
@@ -70,16 +69,13 @@ func (s *Service) processAttachmentDocument(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	parseCtx, cancel := context.WithTimeout(ctx, documentParseTimeout)
+	parseCtx, cancel := context.WithTimeout(ctx, timeouts.Current().Standard)
 	defer cancel()
 	result, failure := s.parseAttachmentDocument(parseCtx, job)
-	if ctx.Err() != nil {
-		return true, ctx.Err()
-	}
 	if parseCtx.Err() != nil {
 		failure = parseTimeout
 	}
-	return true, s.finishAttachmentDocument(ctx, job, result, failure)
+	return true, s.finishAttachmentDocument(context.WithoutCancel(ctx), job, result, failure)
 }
 
 func (s *Service) parseAttachmentDocument(ctx context.Context, job documentJob) (parsedDocument, error) {
@@ -90,7 +86,7 @@ func (s *Service) parseAttachmentDocument(ctx context.Context, job documentJob) 
 	if kind == "" {
 		return parsedDocument{}, parseFailed
 	}
-	body, info, _, err := s.storage.GetObject(ctx, s.storage.bucket, job.key, minio.GetObjectOptions{})
+	body, info, _, err := s.storage.openFile(ctx, job.key)
 	if err != nil {
 		return parsedDocument{}, parseStorage
 	}
@@ -102,7 +98,7 @@ func (s *Service) parseAttachmentDocument(ctx context.Context, job documentJob) 
 }
 
 func (s *Service) finishAttachmentDocument(ctx context.Context, job documentJob, result parsedDocument, failure error) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeouts.Current().Control)
 	defer cancel()
 	_, err := transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
 		var zero struct{}
