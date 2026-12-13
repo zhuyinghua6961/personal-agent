@@ -20,6 +20,9 @@ var auditFields = map[string][]string{
 	"conversation.share.settings":    {"enabled", "baseUrl", "generation"},
 	"conversation.share.create":      {"conversationId", "messageCount", "fileCount"},
 	"conversation.share.revoke":      {"conversationId"},
+	"billing.wallet.adjust":          {"type", "amount", "entryId"},
+	"billing.redemption.create":      {"amount", "quantity"},
+	"billing.redemption.disable":     {"codeIds", "disabled"},
 }
 
 var auditID = regexp.MustCompile(`^[A-Za-z0-9_.:/-]{1,256}$`)
