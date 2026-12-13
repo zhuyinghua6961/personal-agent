@@ -45,6 +45,7 @@ export function ConversationShareControls({ api, conversation, messages }: {
   const idTrigger = useRef<HTMLButtonElement>(null);
   const [capabilities, setCapabilities] = useState<ShareCapabilities>();
   const [capabilityError, setCapabilityError] = useState(false);
+  const idPreview = conversation.id.length > 8 ? `${conversation.id.slice(0, 8)}…` : conversation.id;
   useEffect(() => {
     const abort = new AbortController();
     const load = () => void api<ShareCapabilities>('/v1/conversation-share-capabilities', { signal: abort.signal })
@@ -60,8 +61,8 @@ export function ConversationShareControls({ api, conversation, messages }: {
   }, [api, view]);
   return <>
     <button type="button" ref={idTrigger} className="icon-button conversation-id-trigger"
-      title="查看会话 ID" aria-label="查看会话 ID" onClick={() => setView('id')}>
-      <Copy size={16} aria-hidden="true" /><span>{conversation.id.slice(0, 8)}</span>
+      title={`sessionID：${conversation.id}`} aria-haspopup="dialog" onClick={() => setView('id')}>
+      <Copy size={16} aria-hidden="true" /><span>sessionID：{idPreview}</span>
     </button>
     <button type="button" ref={trigger} className="icon-button" title="分享会话" aria-label="分享会话" onClick={() => setView('options')}>
       <Link2 size={17} aria-hidden="true" />

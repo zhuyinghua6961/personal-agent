@@ -1,4 +1,7 @@
-.conversation-id-trigger { font-variant-numeric: tabular-nums; gap: 5px; width: auto; padding-inline: 8px; }
+.icon-button.conversation-id-trigger {
+  width: auto; padding-inline: 6px;
+  gap: 4px; font-size: 12px; font-variant-numeric: tabular-nums;
+}
 .profile-dialog.conversation-share-dialog { width: min(42rem, calc(100% - 24px)); max-height: min(50rem, calc(100dvh - 24px)); padding: 0; }
 .conversation-share-dialog[open] { display: flex; flex-direction: column; }
 .share-dialog-heading, .share-dialog-footer { display: flex; align-items: center; gap: 8px; padding: 12px 18px; }
@@ -73,8 +76,6 @@ body:has(.public-share) {
 .shared-files small { color: var(--muted); white-space: nowrap; }
 .shared-files button { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 @media (max-width: 560px) {
-  .conversation-id-trigger span { display: none; }
-  .conversation-id-trigger { padding-inline: 6px; }
   .share-dialog-heading, .share-dialog-footer, .share-dialog-body { padding-inline: 12px; }
   .share-count { order: -1; flex: 1 0 100%; }
   .share-count:empty { display: none; }
