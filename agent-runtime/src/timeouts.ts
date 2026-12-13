@@ -27,6 +27,16 @@ export function loadTimeouts(env = process.env): Record<TimeoutKey, number> {
 
 export const timeouts = loadTimeouts();
 
+export function httpServerOptions(settings = timeouts) {
+  const { SERVICE_CONTROL_TIMEOUT_SECONDS: control, FILE_IO_TIMEOUT_SECONDS: fileIO, HTTP_IDLE_TIMEOUT_SECONDS: idle } = settings;
+  return {
+    headersTimeout: Math.min(control, fileIO),
+    requestTimeout: fileIO,
+    keepAliveTimeout: idle,
+    connectionsCheckingInterval: control,
+  };
+}
+
 export function deadlineSignal(deadline: number | undefined, limit: number) {
   const remaining = deadline === undefined ? limit : Math.min(limit, deadline - Date.now());
   if (remaining <= 0) return AbortSignal.abort(new DOMException('Deadline exceeded', 'TimeoutError'));

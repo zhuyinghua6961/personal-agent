@@ -16,6 +16,12 @@ import { createRuntimeApp } from '../src/app.js';
 import type { RuntimeLog } from '../src/app.js';
 import { loadYamlCatalog } from '../src/config.js';
 import { createOutboundPolicy } from '../src/outbound.js';
+import { httpServerOptions, loadTimeouts } from '../src/timeouts.js';
+
+const shortUploads = createServer(httpServerOptions(loadTimeouts({ FILE_IO_TIMEOUT_SECONDS: '1', SERVICE_CONTROL_TIMEOUT_SECONDS: '5' })));
+assert.equal(shortUploads.headersTimeout, 1_000);
+assert.equal(shortUploads.requestTimeout, 1_000);
+console.log('PASS Runtime HTTP options support a file timeout shorter than the control timeout');
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 assert(databaseUrl, 'Set TEST_DATABASE_URL to a local PostgreSQL database with schema creation permission.');

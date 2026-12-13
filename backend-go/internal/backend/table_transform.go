@@ -588,7 +588,7 @@ func (h *turnHarness) runTableTransformPlan(
 	}
 
 	if lastErr != nil || dryRun.Status != "PASS" {
-		if errors.Is(lastErr, tableWorkerTimeout) || errors.Is(lastErr, fileIOTimeout) {
+		if errors.Is(lastErr, tableWorkerTimeout) || errors.Is(lastErr, tableWorkerQueueTimeout) || errors.Is(lastErr, fileIOTimeout) {
 			_ = recordStep(ctx, h.db, h.turn, dryStep, "failed", "", errorCodeOf(lastErr), object{"skillStage": "试算与预校验"})
 			return lastErr
 		}

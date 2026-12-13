@@ -129,8 +129,10 @@ async def _run_job(request: Request, payload: dict[str, Any], work_dir: Path, de
 
 async def _process(request: Request, action: str) -> Response:
     started = time.monotonic()
+    started_ms = time.time_ns() // 1_000_000
+    inherited_deadline = request.headers.get(DEADLINE_HEADER)
     try:
-        deadline = job_deadline(request.headers.get(DEADLINE_HEADER))
+        deadline = job_deadline(inherited_deadline)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     request_id = request.headers.get("X-Request-Id", "")
@@ -145,17 +147,28 @@ async def _process(request: Request, action: str) -> Response:
         return event
 
     bounded = Request(request.scope, receive=receive)
+    stage, source, code = "request", "job_deadline", "TABLE_WORKER_TIMEOUT"
+    effective_deadline = deadline
     try:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        if deadline <= time.monotonic():
             raise TimeoutError("table job deadline elapsed")
-        await asyncio.wait_for(_gate.acquire(), min(remaining, TIMEOUTS["SERVICE_CONTROL_TIMEOUT_SECONDS"]))
+        stage = "claim"
+        claim_deadline = time.monotonic() + TIMEOUTS["SERVICE_CONTROL_TIMEOUT_SECONDS"]
+        if claim_deadline < deadline:
+            effective_deadline = claim_deadline
+            source, code = "control_deadline", "TABLE_WORKER_QUEUE_TIMEOUT"
+        async with asyncio.timeout(max(0, effective_deadline - time.monotonic())):
+            await _gate.acquire()
         try:
             work_dir = Path(tempfile.mkdtemp(prefix=f"tw-{action}-"))
             streaming = False
             try:
-                remaining = deadline - time.monotonic()
-                async with asyncio.timeout(min(remaining, TIMEOUTS["FILE_IO_TIMEOUT_SECONDS"])):
+                stage, source, code = "upload", "job_deadline", "TABLE_WORKER_TIMEOUT"
+                upload_deadline = time.monotonic() + TIMEOUTS["FILE_IO_TIMEOUT_SECONDS"]
+                effective_deadline = min(deadline, upload_deadline)
+                if upload_deadline < deadline:
+                    source, code = "file_io_deadline", "FILE_IO_TIMEOUT"
+                async with asyncio.timeout(max(0, effective_deadline - time.monotonic())):
                     async with bounded.form(max_files=MAX_FILES, max_fields=2) as form:
                         files = form.getlist("files")
                         if any(not isinstance(upload, UploadFile) for upload in files):
@@ -163,6 +176,8 @@ async def _process(request: Request, action: str) -> Response:
                         manifest = _parse_json_field(form.get("manifest"), "manifest")
                         spec = _parse_json_field(form.get("spec"), "spec") if action != "inspect" else None
                         saved = await _save_uploads(work_dir, files, manifest)
+                stage, source, code = "execute", "job_deadline", "TABLE_WORKER_TIMEOUT"
+                effective_deadline = deadline
                 result = await _run_job(request, {"action": action, "files": saved, "spec": spec}, work_dir, deadline)
                 if result.get("status") == "TIMEOUT":
                     raise TimeoutError(result.get("error", "table job timed out"))
@@ -182,9 +197,10 @@ async def _process(request: Request, action: str) -> Response:
         finally:
             _gate.release()
     except TimeoutError as exc:
-        logger.warning("table job request_id=%r stage=%s deadline_ms=%r elapsed_ms=%d source=worker_deadline code=TABLE_WORKER_TIMEOUT",
-                       request_id, action, request.headers.get(DEADLINE_HEADER), (time.monotonic() - started) * 1000)
-        raise HTTPException(status_code=504, detail=str(exc) or "table request timed out") from exc
+        logger.warning("table job request_id=%r action=%s stage=%s deadline_ms=%d elapsed_ms=%d source=%s code=%s",
+                       request_id, action, stage, started_ms + (effective_deadline - started) * 1000,
+                       (time.monotonic() - started) * 1000, source, code)
+        return JSONResponse({"detail": str(exc) or "table request timed out", "code": code}, status_code=504)
 
 
 @app.get("/healthz")

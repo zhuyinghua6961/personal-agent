@@ -22,9 +22,10 @@ import (
 )
 
 var (
-	tableWorkerTimeout     = problem(504, "TABLE_WORKER_TIMEOUT", "表格处理超时，请重试。")
-	tableWorkerUnavailable = problem(503, "TABLE_WORKER_UNAVAILABLE", "表格转换沙箱服务暂时不可用，请稍后重试。")
-	tableVerifyFailed      = problem(422, "TABLE_VERIFY_FAILED", "表格校验未通过，为保证数据准确性已拦截生成结果。")
+	tableWorkerQueueTimeout = problem(504, "TABLE_WORKER_QUEUE_TIMEOUT", "等待表格处理服务超时，请重试。")
+	tableWorkerTimeout      = problem(504, "TABLE_WORKER_TIMEOUT", "表格处理超时，请重试。")
+	tableWorkerUnavailable  = problem(503, "TABLE_WORKER_UNAVAILABLE", "表格转换沙箱服务暂时不可用，请稍后重试。")
+	tableVerifyFailed       = problem(422, "TABLE_VERIFY_FAILED", "表格校验未通过，为保证数据准确性已拦截生成结果。")
 )
 
 func tableWorkerSocket() string {
@@ -92,10 +93,18 @@ func streamTableWorkerMultipart(
 	contentType := mw.FormDataContentType()
 
 	go func() {
+		uploadCtx, stopUpload := context.WithDeadlineCause(ctx, deadline, tableWorkerTimeout)
+		defer stopUpload()
+		closeExpiredUpload := context.AfterFunc(uploadCtx, func() {
+			if errors.Is(context.Cause(uploadCtx), tableWorkerTimeout) {
+				_ = pw.CloseWithError(tableWorkerTimeout)
+			}
+		})
+		defer closeExpiredUpload()
 		var writeErr error
 		defer func() {
-			if closeErr := mw.Close(); writeErr == nil && closeErr != nil {
-				writeErr = closeErr
+			if writeErr == nil {
+				writeErr = mw.Close()
 			}
 			_ = pw.CloseWithError(writeErr)
 		}()
@@ -113,10 +122,9 @@ func streamTableWorkerMultipart(
 			if writeErr != nil {
 				return
 			}
-			fileCtx, stop := context.WithTimeout(parent, timeouts.Current().FileIO)
-			stopOnRequestEnd := context.AfterFunc(ctx, stop)
+			fileCtx, stop := context.WithTimeoutCause(uploadCtx, timeouts.Current().FileIO, fileIOTimeout)
 			stopMultipartOnFileEnd := context.AfterFunc(fileCtx, func() {
-				if fileCtx.Err() == context.DeadlineExceeded {
+				if errors.Is(context.Cause(fileCtx), fileIOTimeout) {
 					_ = pw.CloseWithError(fileIOTimeout)
 				}
 			})
@@ -128,9 +136,8 @@ func streamTableWorkerMultipart(
 				writeErr = storageUnavailable
 			}
 			if fileCtx.Err() == context.DeadlineExceeded {
-				writeErr = fileIOTimeout
+				writeErr = context.Cause(fileCtx)
 			}
-			stopOnRequestEnd()
 			stopMultipartOnFileEnd()
 			stop()
 			if writeErr != nil {
@@ -158,7 +165,7 @@ func streamTableWorkerMultipart(
 	resp, err := client.Do(req)
 	if err != nil {
 		issue := tableWorkerUnavailable
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, tableWorkerTimeout) {
 			issue = tableWorkerTimeout
 		} else if errors.Is(err, fileIOTimeout) {
 			issue = fileIOTimeout
@@ -193,16 +200,24 @@ func tableWorkerReadError(err error) error {
 }
 
 func readTableWorkerError(resp *http.Response) error {
-	if resp.StatusCode == http.StatusGatewayTimeout {
-		return tableWorkerTimeout
-	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 	var body struct {
 		Detail string `json:"detail"`
+		Code   string `json:"code"`
 	}
 	msg := strings.TrimSpace(string(raw))
 	if json.Unmarshal(raw, &body) == nil && strings.TrimSpace(body.Detail) != "" {
 		msg = strings.TrimSpace(body.Detail)
+	}
+	if resp.StatusCode == http.StatusGatewayTimeout {
+		switch body.Code {
+		case tableWorkerQueueTimeout.Code:
+			return tableWorkerQueueTimeout
+		case fileIOTimeout.Code:
+			return fileIOTimeout
+		default:
+			return tableWorkerTimeout
+		}
 	}
 	if resp.StatusCode == http.StatusUnprocessableEntity || resp.StatusCode == http.StatusBadRequest {
 		return problem(422, "TABLE_TRANSFORM_INVALID", msg)

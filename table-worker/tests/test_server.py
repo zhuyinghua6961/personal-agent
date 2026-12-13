@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import email
 import json
 import time
@@ -142,3 +143,35 @@ def test_http_inherited_deadline_before_starting_job(monkeypatch):
         assert response.status_code == 504
     response = client.post("/v1/inspect", headers={"X-Internal-Deadline-Ms": "invalid"})
     assert response.status_code == 400
+
+@pytest.mark.parametrize(("stage", "source", "code"), [
+    ("claim", "control_deadline", "TABLE_WORKER_QUEUE_TIMEOUT"),
+    ("upload", "file_io_deadline", "FILE_IO_TIMEOUT"),
+    ("execute", "job_deadline", "TABLE_WORKER_TIMEOUT"),
+])
+def test_http_timeout_logs_the_effective_stage(monkeypatch, caplog, stage, source, code):
+    async def stalled_upload(*args, **kwargs):
+        await asyncio.Future()
+
+    async def expired_job(*args, **kwargs):
+        assert stage == "execute"
+        raise TimeoutError("table job deadline elapsed")
+
+    monkeypatch.setattr(server, "_gate", asyncio.Semaphore(0 if stage == "claim" else 1))
+    monkeypatch.setattr(server, "_run_job", expired_job)
+    if stage == "claim":
+        monkeypatch.setitem(server.TIMEOUTS, "SERVICE_CONTROL_TIMEOUT_SECONDS", 0.02)
+    if stage == "upload":
+        monkeypatch.setitem(server.TIMEOUTS, "FILE_IO_TIMEOUT_SECONDS", 0.02)
+        monkeypatch.setattr(server, "_save_uploads", stalled_upload)
+
+    client = TestClient(server.app)
+    response = client.post(
+        "/v1/inspect", headers={"X-Request-Id": "timeout-fixture"},
+        data={"manifest": json.dumps([{"fileId": "src"}])},
+        files={"files": ("src.csv", b"id,amount\n1,2\n")},
+    )
+    assert response.status_code == 504
+    assert response.json()["code"] == code
+    assert f"request_id='timeout-fixture' action=inspect stage={stage} deadline_ms=" in caplog.text
+    assert f"source={source} code={code}" in caplog.text

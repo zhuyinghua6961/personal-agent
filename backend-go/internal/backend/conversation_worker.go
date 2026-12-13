@@ -364,7 +364,6 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 	work, interrupt := context.WithCancelCause(shutdown)
 	defer interrupt(nil)
 	ctx, cancel := context.WithTimeoutCause(context.WithValue(context.WithValue(work, turnRequestKey{}, t.requestID), modelTurnKey{}, t.TurnID), timeouts.Current().Turn, turnTimeout)
-	deadline, _ := ctx.Deadline()
 	watcherDone := make(chan struct{})
 	go func() {
 		defer close(watcherDone)
@@ -587,50 +586,63 @@ generating:
 		}
 	}
 	<-ended
-	checkInterruption := func() {
-		if cause := context.Cause(ctx); cause == turnCancelled || cause == skillEvidenceChanged {
-			failure, _ = cause.(*apiError)
-		} else if shutdown.Err() != nil {
-			failure = generationInterrupted
-		} else if errors.Is(context.Cause(ctx), turnTimeout) {
-			failure = turnTimeout
-		}
-	}
-	checkInterruption()
 	if ok, err := flush(); err != nil || !ok {
 		return err
 	}
+	if interrupted := turnInterruption(ctx, shutdown); interrupted != nil {
+		failure = interrupted
+	}
 	if failure == nil && t.clarification == nil && t.exportPlan != nil {
 		failure = prepareExport(ctx, db, storage, t)
-		checkInterruption()
 	}
-	writeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), timeouts.Current().Control)
-	defer stop()
-	if failure != nil {
-		log.Printf("turn request_id=%s turn_id=%s deadline=%s code=%s", t.requestID, t.TurnID, deadline.Format(time.RFC3339Nano), failure.Code)
+	return finishGeneratedTurn(ctx, shutdown, db, t, failure)
+}
+
+func turnInterruption(ctx, shutdown context.Context) *apiError {
+	cause := context.Cause(ctx)
+	switch {
+	case cause == turnCancelled:
+		return turnCancelled
+	case cause == skillEvidenceChanged:
+		return skillEvidenceChanged
+	case cause == generationInterrupted || shutdown.Err() != nil:
+		return generationInterrupted
+	case errors.Is(cause, turnTimeout):
+		return turnTimeout
+	default:
+		return nil
 	}
-	_, err := transaction(writeCtx, db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
-		if t.exportPlan != nil || t.transformConfirm != nil || t.stagedTransformDraft != nil {
-			if err := lockContextEvidence(writeCtx, tx, t.conversationID); err != nil {
-				return struct{}{}, err
+}
+
+func finishGeneratedTurn(ctx, shutdown context.Context, db *pgxpool.Pool, t *turn, failure *apiError) error {
+	persist := func(parent context.Context, failure *apiError) error {
+		writeCtx, stop := context.WithTimeout(parent, timeouts.Current().Control)
+		defer stop()
+		_, err := transaction(writeCtx, db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
+			var result struct{}
+			if t.exportPlan != nil || t.transformConfirm != nil || t.stagedTransformDraft != nil {
+				if err := lockContextEvidence(writeCtx, tx, t.conversationID); err != nil {
+					return result, err
+				}
 			}
-		}
-		if err := checkSkillRevision(writeCtx, tx, t); errors.Is(err, contextEvidenceChanged) {
-			failure = skillEvidenceChanged
-		} else if err != nil {
-			return struct{}{}, err
-		}
-		if t.dispatchKind == "scheduled" {
-			if err := lockScheduledTurnTask(writeCtx, tx, t.TurnID); err != nil {
-				return struct{}{}, err
+			if err := checkSkillRevision(writeCtx, tx, t); errors.Is(err, contextEvidenceChanged) {
+				failure = skillEvidenceChanged
+			} else if err != nil {
+				return result, err
 			}
-		}
-		ok, err := lockGenerating(writeCtx, tx, t)
-		if err == nil && ok {
+			if t.dispatchKind == "scheduled" {
+				if err := lockScheduledTurnTask(writeCtx, tx, t.TurnID); err != nil {
+					return result, err
+				}
+			}
+			ok, err := lockGenerating(writeCtx, tx, t)
+			if err != nil || !ok {
+				return result, err
+			}
 			if failure == nil && (t.stagedTransform != nil || t.stagedTransformDraft != nil) {
 				var live bool
 				if err := tx.QueryRow(writeCtx, "SELECT lease_expires_at>clock_timestamp() FROM conversation_turns WHERE id=$1", t.TurnID).Scan(&live); err != nil {
-					return struct{}{}, err
+					return result, err
 				}
 				if !live {
 					failure = generationInterrupted
@@ -639,15 +651,37 @@ generating:
 			if failure == nil && t.stagedExport != nil {
 				if checkErr := recheckExport(writeCtx, tx, t); checkErr != nil {
 					if !errors.As(checkErr, &failure) {
-						return struct{}{}, checkErr
+						return result, checkErr
 					}
 				}
 			}
-			err = finishLocked(writeCtx, tx, t, failure)
+			if err := writeCtx.Err(); err != nil {
+				return result, err
+			}
+			if failure != nil {
+				deadline, _ := ctx.Deadline()
+				log.Printf("turn request_id=%s turn_id=%s deadline=%s code=%s", t.requestID, t.TurnID, deadline.Format(time.RFC3339Nano), failure.Code)
+			}
+			return result, finishLocked(writeCtx, tx, t, failure)
+		})
+		return err
+	}
+	if interrupted := turnInterruption(ctx, shutdown); interrupted != nil {
+		failure = interrupted
+	}
+	if failure == nil {
+		// Publish only within the turn budget, including time spent waiting on database locks.
+		err := persist(ctx, nil)
+		if err == nil {
+			return nil
 		}
-		return struct{}{}, err
-	})
-	return err
+		failure = turnInterruption(ctx, shutdown)
+		if failure == nil {
+			return err
+		}
+	}
+	// Keep a separate control budget to save a failure after execution stops.
+	return persist(context.WithoutCancel(ctx), failure)
 }
 
 func RunConversationWorker(ctx context.Context, db *pgxpool.Pool) error {
