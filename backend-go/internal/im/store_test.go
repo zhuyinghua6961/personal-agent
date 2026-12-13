@@ -43,7 +43,7 @@ func TestQQMemoryLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { release() }()
+	defer release()
 	defer func() {
 		if _, err := db.Exec(context.Background(), "DELETE FROM im_instances WHERE id=$1", settings.Instance); err != nil {
 			t.Error(err)
@@ -108,6 +108,10 @@ func TestQQMemoryLifecycle(t *testing.T) {
 	id := strings.TrimSuffix(strings.TrimPrefix(replies[0].Text, "已保存记忆 "), "。")
 
 	// A service restart keeps chat scope, topics, and idempotency.
+	if competingRelease, err := store.Activate(ctx); err == nil {
+		competingRelease()
+		t.Fatal("another gateway acquired the active instance lock")
+	}
 	release()
 	store, err = NewStore(db, settings)
 	if err != nil {
@@ -117,6 +121,7 @@ func TestQQMemoryLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	ingest(event("direct", "A", "A", "", "发版怎么做？"))
 	ingest(event("group", "G", "A", "member", "/记住 上线 | 普通成员写入"))
 	ingest(event("group", "G", "A", "member", "发版怎么做？"))

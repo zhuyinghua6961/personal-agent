@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"personal-agent/backend-go/internal/messaging"
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 const (
@@ -327,22 +329,28 @@ func (s *Store) Activate(ctx context.Context) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
+	key := "qq-worker:" + s.settings.Instance.String()
 	var locked bool
-	err = conn.QueryRow(ctx, "SELECT pg_try_advisory_lock(hashtextextended($1,0))",
-		"qq-worker:"+s.settings.Instance.String()).Scan(&locked)
-	if err != nil || !locked {
+	err = conn.QueryRow(ctx, "SELECT pg_try_advisory_lock(hashtextextended($1,0))", key).Scan(&locked)
+	if err != nil {
+		// The server may have acquired the lock before the query was interrupted.
+		shutdown, cancel := context.WithTimeout(context.Background(), timeouts.Current().Control)
+		defer cancel()
+		_ = conn.Hijack().Close(shutdown)
+		return nil, err
+	}
+	if !locked {
 		conn.Release()
-		if err != nil {
-			return nil, err
-		}
 		return nil, errors.New("QQ instance already has an active gateway")
 	}
-	release := func() {
-		shutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	release := sync.OnceFunc(func() {
+		shutdown, cancel := context.WithTimeout(context.Background(), timeouts.Current().Control)
 		defer cancel()
-		// Closing the actual session releases the advisory lock even on error.
-		_ = conn.Hijack().Close(shutdown)
-	}
+		session := conn.Hijack()
+		// Wait for PostgreSQL to release the lock before returning to a caller that may restart immediately.
+		_, _ = session.Exec(shutdown, "SELECT pg_advisory_unlock(hashtextextended($1,0))", key)
+		_ = session.Close(shutdown)
+	})
 	err = s.Initialize(ctx)
 	if err != nil {
 		release()
