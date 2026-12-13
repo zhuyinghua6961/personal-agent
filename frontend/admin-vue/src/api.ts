@@ -1,5 +1,10 @@
 export interface Page<T> { items: T[]; nextCursor: string | null }
-export interface AdminAccount { id: string; email: string | null; role: 'owner' | 'operator' }
+export interface AdminAccount {
+  id: string;
+  email: string | null;
+  role: 'owner' | 'operator';
+  billing?: { wallet: boolean; redemption: boolean };
+}
 
 export class ApiError extends Error {
   constructor(readonly status: number, readonly code: string, message: string, readonly requestId?: string) {

@@ -12,7 +12,9 @@ import ChangePassword from './components/ChangePassword.vue';
 
 const route = useRoute();
 const router = useRouter();
-const links = computed(() => pages.filter((page) => !page.ownerOnly || account.value?.role === 'owner'));
+const links = computed(() => pages.filter((page) =>
+  (!page.ownerOnly || account.value?.role === 'owner') &&
+  (page.path !== '/redemption-codes' || account.value?.billing?.redemption)));
 const menuOpen = ref(false);
 const content = ref<HTMLElement>();
 const mobileNav = ref<HTMLDialogElement>();

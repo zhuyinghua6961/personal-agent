@@ -4,6 +4,7 @@ import { ApiError, dateLabel, errorMessage, payload } from '../../api';
 import { account, api, refreshIdentity } from '../../session';
 import Feedback from '../../components/Feedback.vue';
 import Modal from '../../components/Modal.vue';
+import AccountWallet from './AccountWallet.vue';
 import { accountPath, roleLabels, statusLabels, type Account } from './contracts';
 
 const props = defineProps<{ id: string; owner: boolean }>();
@@ -14,6 +15,7 @@ const status = ref<Account['status']>('active');
 const reason = ref('');
 const loading = ref(true);
 const busy = ref(false);
+const walletBusy = ref(false);
 const error = ref('');
 const notice = ref('');
 const controller = new AbortController();
@@ -69,7 +71,7 @@ async function save() {
 </script>
 
 <template>
-  <Modal title="账号详情" :busy="busy" @close="emit('close')">
+  <Modal title="账号详情" :busy="busy || walletBusy" @close="emit('close')">
     <Feedback :error="error" :notice="notice" />
     <p v-if="loading" class="muted" role="status">正在加载详情…</p>
     <template v-else-if="row">
@@ -88,10 +90,11 @@ async function save() {
         </div>
         <label>操作原因<textarea v-model="reason" required maxlength="500" rows="3" :disabled="busy" /></label>
         <div class="form-actions">
-          <button type="button" :disabled="busy" @click="emit('close')">关闭</button>
-          <button class="primary" :disabled="busy || !changed || !reason.trim()">{{ busy ? '正在保存…' : '保存变更' }}</button>
+          <button type="button" :disabled="busy || walletBusy" @click="emit('close')">关闭</button>
+          <button class="primary" :disabled="busy || walletBusy || !changed || !reason.trim()">{{ busy ? '正在保存…' : '保存变更' }}</button>
         </div>
       </form>
+      <AccountWallet v-if="owner && account?.billing?.wallet" :id="id" @busy="walletBusy = $event" />
     </template>
     <button v-else type="button" @click="load">重新加载</button>
   </Modal>

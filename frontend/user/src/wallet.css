@@ -1,0 +1,15 @@
+.wallet-dialog { max-height: min(42rem, calc(100dvh - 2rem)); overflow: auto; }
+.wallet-totals { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .8rem; }
+.wallet-totals dt, .wallet-ledger small { font-size: .8rem; color: var(--muted); }
+.wallet-totals dd { margin: .3rem 0 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.wallet-dialog h3 { font-size: .95rem; margin-top: 1.4rem; }
+.wallet-redeem { margin-top: 1rem; }
+.wallet-ledger { list-style: none; margin: 0 0 .8rem; padding: 0; }
+.wallet-ledger li { display: flex; justify-content: space-between; gap: 1rem; align-items: center; padding: .55rem 0; }
+.wallet-ledger small { display: block; }
+.wallet-ledger strong { text-align: end; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+@media (max-width: 460px) {
+  .wallet-totals { grid-template-columns: 1fr; }
+  .wallet-totals > div { display: flex; justify-content: space-between; gap: .5rem; }
+  .wallet-totals dd { margin: 0; text-align: end; }
+}

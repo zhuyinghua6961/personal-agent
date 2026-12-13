@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
-import { ChevronUp, KeyRound, LogOut, Pencil, Radio, SlidersHorizontal, Upload, UserRound, X } from 'lucide-react';
+import { ChevronUp, KeyRound, LogOut, Pencil, Radio, SlidersHorizontal, Upload, UserRound, Wallet, X } from 'lucide-react';
 import type { Api } from './conversations';
 import { selfServiceEnabled } from './account';
 import { PreferencesDialog } from './Preferences';
 import { QQSettings } from './QQSettings';
+import { WalletDialog } from './WalletDialog';
 
 type Profile = { nickname: string; avatarUrl: string };
 
@@ -18,6 +19,7 @@ export function AccountMenu({ api, changePassword, signOut, toggleRef: toggle }:
   toggleRef: RefObject<HTMLButtonElement | null>; api: Api; changePassword: () => void; signOut: () => Promise<void>;
 }) {
   const [profile, setProfile] = useState<Profile>();
+  const [billing, setBilling] = useState<{ wallet: boolean; redemption: boolean }>();
   const [open, setOpen] = useState(false);
   const [nickname, setNickname] = useState('');
   const [busy, setBusy] = useState(false);
@@ -26,6 +28,13 @@ export function AccountMenu({ api, changePassword, signOut, toggleRef: toggle }:
   const [notice, setNotice] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
   const pending = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void api<{ wallet: boolean; redemption: boolean }>('/v1/billing/capabilities', { signal: controller.signal })
+      .then((value) => { if (!controller.signal.aborted) setBilling(value); }).catch(() => undefined);
+    return () => controller.abort();
+  }, [api]);
 
   useEffect(() => {
     function refresh() {
@@ -103,6 +112,7 @@ export function AccountMenu({ api, changePassword, signOut, toggleRef: toggle }:
       <Avatar src={profile?.avatarUrl} /><span className="account-name" title={profile?.nickname}>{profile?.nickname ?? '当前账号'}</span>
       <ChevronUp size={16} aria-hidden="true" />
     </button>
+    <WalletDialog api={api} redemption={billing?.redemption === true} onClose={() => toggle.current?.focus()} trigger={(showWallet) =>
     <QQSettings api={api} onClose={() => toggle.current?.focus()} trigger={(showQQ) =>
     <PreferencesDialog api={api} onClose={() => toggle.current?.focus()} trigger={(showPreferences) =>
       open && <div className="account-menu" id="account-menu">
@@ -113,11 +123,14 @@ export function AccountMenu({ api, changePassword, signOut, toggleRef: toggle }:
         <button type="button" onClick={() => { showQQ(); setOpen(false); }}>
           <Radio size={16} aria-hidden="true" /> IM 接入
         </button>
+        {billing?.wallet && <button type="button" onClick={() => { showWallet(); setOpen(false); }}>
+          <Wallet size={16} aria-hidden="true" /> 余额与流水
+        </button>}
         {selfServiceEnabled && <button type="button" onClick={changePassword}><KeyRound size={16} /> 修改密码</button>}
         <button type="button" onClick={() => void signOut().catch(() => setLoadError('退出失败，请重试。'))}>
           <LogOut size={16} /> 退出登录
         </button>
-      </div>} />} />
+      </div>} />} />} />
     <dialog ref={dialog} className="profile-dialog" aria-labelledby="profile-title" onClose={() => toggle.current?.focus()}
       onCancel={(event) => { event.stopPropagation(); if (busy) event.preventDefault(); }}
       onKeyDown={(event) => event.stopPropagation()}>

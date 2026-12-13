@@ -17,7 +17,8 @@ if ! node scripts/stack.mjs status auth-test >/dev/null; then
 fi
 if [ "${1:-}" != "--browser-only" ]; then
   TEST_DATABASE_URL=$(node --input-type=module -e "import { localConfig } from './scripts/local-config.mjs'; console.log(localConfig('auth-test').dsn)")
-  export TEST_DATABASE_URL
+  TEST_REDIS_URL=$(node --input-type=module -e "import { localConfig } from './scripts/local-config.mjs'; console.log(localConfig('auth-test').origins.redis.replace(/^http/, 'redis'))")
+  export TEST_DATABASE_URL TEST_REDIS_URL
   go test -race -count=1 ./...
   go vet ./...
   go build ./...
