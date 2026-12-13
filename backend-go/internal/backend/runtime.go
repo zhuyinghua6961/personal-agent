@@ -64,6 +64,7 @@ type message struct {
 }
 
 type modelSummary struct {
+	BillingQuote     *publishedBillingQuote `json:"billingQuote,omitempty"`
 	ID               string                 `json:"id"`
 	Name             string                 `json:"name"`
 	ProviderID       string                 `json:"providerId"`
@@ -89,13 +90,16 @@ type contextInput struct {
 }
 
 type chatInput struct {
-	exportWorkbook  bool
-	webSubmissions  []webSubmission
-	turnMessages    []message
-	skillCoverage   object
-	skillLocalOnly  bool
-	skillNeedsInput bool
-	ConversationID  string `json:"conversationId,omitempty"`
+	BillingPurpose              string `json:"billingPurpose,omitempty"`
+	BillingAttempt              string `json:"billingAttempt,omitempty"`
+	billingInput, billingOutput int
+	exportWorkbook              bool
+	webSubmissions              []webSubmission
+	turnMessages                []message
+	skillCoverage               object
+	skillLocalOnly              bool
+	skillNeedsInput             bool
+	ConversationID              string `json:"conversationId,omitempty"`
 	contextInput
 	Preferences       *chatPreferences `json:"preferences,omitempty"`
 	Messages          []message        `json:"messages"`
@@ -109,6 +113,14 @@ func (c *runtimeClient) call(ctx context.Context, path, id string, body any) (*h
 	var reader io.Reader
 	method, contentType := "GET", ""
 	if body != nil {
+		if input, ok := body.(chatInput); ok && path == "/internal/v1/llm/stream" {
+			if input.BillingAttempt != "" {
+				input.BillingPurpose = "metered"
+			} else if os.Getenv("BILLING_METERING_TOKEN") != "" && input.BillingPurpose == "" {
+				input.BillingPurpose = "unmetered"
+			}
+			body = input
+		}
 		data, err := marshalJSON(body)
 		if err != nil {
 			return nil, err
@@ -345,8 +357,25 @@ func (s *Service) llmRoutes(handle func(string, string, endpoint)) {
 		if err != nil {
 			return err
 		}
+		quotes := map[string]publishedBillingQuote{}
+		if version != nil && billingPhase(r.account.ID) == "live" {
+			providers, err := modelVersion(r.Context(), s.db, *version)
+			if err != nil {
+				return err
+			}
+			for _, p := range providers {
+				for _, m := range p.Models {
+					if m.BillingPrice != nil {
+						quotes[p.ID+"/"+m.ID] = publishedBillingQuote{*version, *m.BillingPrice}
+					}
+				}
+			}
+		}
 		visible := make([]modelSummary, 0, len(models))
 		for _, model := range models {
+			if quote, ok := quotes[model.ID]; ok {
+				model.BillingQuote = &quote
+			}
 			if model.chatAvailable() {
 				model.OCRPriority, model.IntentPriority, model.VisionPriority = 0, 0, 0
 				visible = append(visible, model)
@@ -408,6 +437,15 @@ func (s *Service) streamChat(r *request) error {
 	budget, err := s.runtime.budget(r.Context(), r.id, input)
 	if err != nil {
 		return err
+	}
+	if billingPhase(r.account.ID) == "live" {
+		price, _, _, err := billingModelPrice(r.Context(), s.db, input.Version, input.ModelID)
+		if err != nil {
+			return err
+		}
+		if price != nil {
+			return problem(409, "BILLING_CONVERSATION_REQUIRED", "此计费模型请在会话中使用")
+		}
 	}
 	if !budget.fits(input) {
 		return contextTooLarge

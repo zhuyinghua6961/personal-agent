@@ -27,7 +27,9 @@ import { useDraftAttachments } from './useDraftAttachments';
 import '../../workspace.css';
 import './styles.css';
 
-type Model = ModelContext & { name: string; providerName: string; thinking?: { modes?: string[]; efforts: string[] } };
+type Model = ModelContext & { name: string; providerName: string; thinking?: { modes?: string[]; efforts: string[] };
+  billingQuote?: { version: string; currency: string; input: string; cacheRead: string; cacheWrite: string; output: string };
+};
 const modeLabel: Record<string, string> = { default: '默认', enabled: '开启', disabled: '关闭' };
 const errorText = (error: unknown) => error instanceof Error ? error.message : '请求失败';
 const drawerQuery = '(max-width: 920px)';
@@ -346,7 +348,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   }
 
   async function enqueue(content: string, attachmentIds: string[], retryOf?: string, exportRequest?: ExportRequest, skillId?: string, clarificationReply?: ClarificationReply, transformConfirm?: TransformConfirm) {
-    const body = JSON.stringify({ content: content || undefined, modelId, skillId, export: exportRequest, clarificationReply, transformConfirm,
+    const body = JSON.stringify({ content: content || undefined, modelId, billingQuoteVersion: currentModel?.billingQuote?.version, skillId, export: exportRequest, clarificationReply, transformConfirm,
       thinkingMode: mode !== 'default' ? mode : undefined, thinkingEffort: effort || undefined, attachmentIds, retryOf, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
     const prior = pendingSubmission.current;
     const key = prior?.body === body ? prior.key : crypto.randomUUID();
@@ -370,7 +372,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     } catch (error) {
       if (!clarificationReply?.answers?.length && !transformConfirm) setFailure(error instanceof ApiError ? error.message : '发送未获确认，请重试。');
       if (error instanceof ApiError) {
-        if (error.code === 'MODEL_NOT_FOUND') await refreshModels().catch(() => undefined);
+        if (['MODEL_NOT_FOUND', 'BILLING_PRICE_CHANGED'].includes(error.code)) await refreshModels().catch(() => undefined);
         if (['SKILL_NOT_INSTALLED', 'SKILL_DISABLED'].includes(error.code)) await refreshSkills().catch(() => undefined);
       }
       return error instanceof ApiError ? error.message : '发送未获确认，请重试。';
@@ -498,7 +500,10 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
               }}>
                 {modelId && !currentModel && <option value={modelId} disabled>{modelId}（已停用）</option>}
                 {!modelId && !models.length && <option value="">暂无可用模型</option>}
-                {models.map(({ id, name, providerName }) => <option key={id} value={id}>{name} · {providerName}</option>)}
+                {models.map(({ id, name, providerName, billingQuote }) => <option key={id} value={id}>
+                  {name} · {providerName}{billingQuote ? ' · ' + billingQuote.currency + ' ' + billingQuote.input +
+                    ' 输入 / ' + billingQuote.output + ' 输出（每百万 token）' : ''}
+                </option>)}
               </select>
               {!!thinking?.modes?.length && <select aria-label="本轮思考" value={mode} disabled={sending} onChange={(event) => {
                 setThinkingMode(event.target.value);

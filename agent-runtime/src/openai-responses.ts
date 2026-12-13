@@ -149,7 +149,7 @@ export type ResponsesStreamPart =
   | { type: 'text-delta'; delta: string }
   | { type: 'reasoning-summary'; summary: string }
   | { type: 'web'; activity: ReturnType<typeof webActivity> }
-  | { type: 'responses-completed'; usage: Usage | null };
+  | { type: 'responses-completed'; usage: Usage | null; billingUsage?: Usage | null };
 
 export async function streamResponses(model: ConfiguredModel, policy: OutboundPolicy, messages: ChatMessage[],
   system: string | undefined, signal: AbortSignal, webEnabled: boolean, reasoning?: Reasoning, cache = {}, measurement?: ModelMeasurement) {
@@ -190,6 +190,8 @@ export async function streamResponses(model: ConfiguredModel, policy: OutboundPo
           throw new ResponsesError(undefined, undefined, true);
         case 'response.completed': {
           const result = completedResponse(event.response);
+          const billingUsage = providerUsage(result.usage);
+          if (measurement) measurement.finalBillingUsage = billingUsage;
           if (!sentText) {
             const text = responseText(result);
             if (!text.trim()) throw new ResponsesError();
@@ -199,7 +201,7 @@ export async function streamResponses(model: ConfiguredModel, policy: OutboundPo
             const activity = webActivity(result.output ?? []);
             if (activity.calls.length || activity.sources.length) controller.enqueue({ type: 'web', activity });
           }
-          controller.enqueue({ type: 'responses-completed', usage: completeUsage(usage) });
+          controller.enqueue({ type: 'responses-completed', usage: completeUsage(usage), billingUsage });
           controller.terminate();
           break;
         }

@@ -19,6 +19,8 @@ import (
 type Generate func(context.Context, Input) (string, error)
 type Send func(context.Context, Reply) error
 
+var ErrAnswerQuota = errors.New("QQ answer quota unavailable")
+
 type job struct {
 	id, chatID, kind, state string
 	position                int64
@@ -131,6 +133,7 @@ func (s *Store) recoverQueue(ctx context.Context) error {
 // process interrupted after that marker leaves a lease that expires as unknown.
 func (s *Store) Step(ctx context.Context, generate Generate, send Send) (bool, error) {
 	var current job
+	var input *Input
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		if err := s.check(ctx, tx); err != nil {
 			return err
@@ -138,46 +141,51 @@ func (s *Store) Step(ctx context.Context, generate Generate, send Send) (bool, e
 		err := tx.QueryRow(ctx, `SELECT c.id
 			FROM im_chats c
 			CROSS JOIN LATERAL (
-				SELECT state,sending_since,trigger_position FROM im_jobs
+				SELECT state,sending_since,trigger_position,generation_until FROM im_jobs
 				WHERE chat_id=c.id AND state IN ('queued','ready','sending')
 				ORDER BY trigger_position LIMIT 1
 			) j
 			WHERE c.instance_id=$1 AND
 				(j.state<>'sending' OR j.sending_since<=clock_timestamp()-interval '30 seconds')
+				AND (j.generation_until IS NULL OR j.generation_until<=clock_timestamp())
 			ORDER BY j.trigger_position LIMIT 1 FOR UPDATE OF c SKIP LOCKED`, s.settings.Instance).Scan(&current.chatID)
 		if err != nil {
 			return err
 		}
 		// Read in a fresh snapshot after acquiring the chat lock. The initial
 		// candidate scan can race with cancellation or revocation.
-		var sendingSince *time.Time
-		err = tx.QueryRow(ctx, `SELECT id,kind,state,trigger_position,deadline,request,response,sending_since
+		var sendingSince, generationUntil *time.Time
+		err = tx.QueryRow(ctx, `SELECT id,kind,state,trigger_position,deadline,request,response,sending_since,generation_until
 			FROM im_jobs WHERE chat_id=$1 AND state IN ('queued','ready','sending')
 			ORDER BY trigger_position LIMIT 1`, current.chatID).
 			Scan(&current.id, &current.kind, &current.state, &current.position, &current.deadline,
-				&current.request, &current.response, &sendingSince)
+				&current.request, &current.response, &sendingSince, &generationUntil)
 		if err != nil {
 			return err
 		}
-		if sendingSince != nil && time.Since(*sendingSince) < 30*time.Second {
+		if (sendingSince != nil && time.Since(*sendingSince) < 30*time.Second) || (generationUntil != nil && time.Now().Before(*generationUntil)) {
 			current.id = ""
 			return nil
 		}
 		switch {
 		case current.state == "sending":
-			return setJobState(ctx, tx, current.id, "unknown")
+			return s.setJobState(ctx, tx, current.id, "unknown")
 		case !time.Now().Before(current.deadline):
-			return setJobState(ctx, tx, current.id, "failed")
+			return s.setJobState(ctx, tx, current.id, "failed")
 		case current.state == "ready":
 			_, err := tx.Exec(ctx, `UPDATE im_jobs SET state='sending',sending_since=clock_timestamp()
 				WHERE id=$1`, current.id)
 			return err
 		default:
-			return s.generate(ctx, tx, current, generate)
+			input, err = s.claimAnswer(ctx, tx, current)
+			return err
 		}
 	})
 	if errors.Is(err, pgx.ErrNoRows) && current.id == "" {
 		return false, nil
+	}
+	if err == nil && input != nil {
+		return true, s.generate(ctx, current, *input, generate)
 	}
 	if err != nil || current.state != "ready" || !time.Now().Before(current.deadline) {
 		return current.id != "", err
@@ -185,38 +193,53 @@ func (s *Store) Step(ctx context.Context, generate Generate, send Send) (bool, e
 	return true, s.deliver(ctx, current, send)
 }
 
-func setJobState(ctx context.Context, tx pgx.Tx, id, state string) error {
-	_, err := tx.Exec(ctx, `UPDATE im_jobs SET state=$2,sending_since=NULL,response=NULL WHERE id=$1`, id, state)
+func (s *Store) setJobState(ctx context.Context, tx pgx.Tx, id, state string) error {
+	_, err := tx.Exec(ctx, "UPDATE im_jobs SET state=$2,sending_since=NULL,generation_until=NULL,response=NULL WHERE id=$1", id, state)
+	if err == nil && s.settings.FinishAnswer != nil {
+		err = s.settings.FinishAnswer(ctx, tx, id, false, "QQ_"+state)
+	}
 	return err
 }
 
-func (s *Store) generate(ctx context.Context, tx pgx.Tx, current job, generate Generate) error {
+func (s *Store) claimAnswer(ctx context.Context, tx pgx.Tx, current job) (*Input, error) {
 	var event Event
 	if err := s.open(current.chatID+":"+current.id+":request", current.request, &event); err != nil {
-		return err
+		return nil, err
 	}
 	history, err := s.history(ctx, tx, current)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	memory, err := s.recall(ctx, tx, current.chatID, current.position, event.Text)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	cutoff := earlierTime(time.Now().Add(100*time.Second), current.deadline.Add(-5*time.Second))
-	generation, cancel := context.WithDeadline(ctx, cutoff)
-	defer cancel()
-	question := s.attributed(current.chatID, event)
 	consent, err := readConsent(ctx, tx, current.chatID, s.digest(current.chatID+":sender", event.Sender))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	allowed := consent.granted && consent.version == s.settings.NoticeVersion &&
 		(consent.toolsAt == nil || (consent.toolsGranted && event.At.After(*consent.toolsAt)))
+	input := &Input{Question: s.attributed(current.chatID, event), Text: event.Text, History: history, Memory: memory,
+		Owner: s.settings.Owner, ChatID: current.chatID, JobID: current.id, At: event.At,
+		Images: event.Images, Attachments: event.Attachments, ToolsAllowed: allowed}
+	if s.settings.PrepareAnswer != nil && current.kind == "chat" {
+		input.ModelVersion, err = s.settings.PrepareAnswer(ctx, tx, current.id, current.deadline)
+		if err != nil {
+			return nil, err
+		}
+	}
+	_, err = tx.Exec(ctx, "UPDATE im_jobs SET generation_until=deadline WHERE id=$1", current.id)
+	return input, err
+}
+
+func (s *Store) generate(ctx context.Context, current job, input Input, generate Generate) error {
+	cutoff := earlierTime(time.Now().Add(100*time.Second), current.deadline.Add(-5*time.Second))
+	generation, cancel := context.WithDeadline(ctx, cutoff)
+	defer cancel()
 	var steps []Step
-	answer, err := generate(generation, Input{Question: question, Text: event.Text, History: history, Memory: memory,
-		Owner: s.settings.Owner, ChatID: current.chatID, JobID: current.id, At: event.At, Images: event.Images, Attachments: event.Attachments, ToolsAllowed: allowed,
-		Trace: func(step Step) { steps = append(steps, step) }})
+	input.Trace = func(step Step) { steps = append(steps, step) }
+	answer, err := generate(generation, input)
 	execution, marshalErr := json.Marshal(steps)
 	if marshalErr != nil {
 		return marshalErr
@@ -224,16 +247,36 @@ func (s *Store) generate(ctx context.Context, tx pgx.Tx, current job, generate G
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if err != nil || strings.TrimSpace(answer) == "" {
+	mainAnswer := err == nil && strings.TrimSpace(answer) != ""
+	if !mainAnswer {
 		answer = "这次暂时无法生成回复，请稍后再试。"
+		if errors.Is(err, ErrAnswerQuota) {
+			answer = "当前账号额度不足，请前往 Personal Agent 补充额度。"
+		}
 	}
-	answer = strings.TrimSpace(answer)
-	data, err := s.seal(current.chatID+":"+current.id+":response", answer)
+	data, err := s.seal(current.chatID+":"+current.id+":response", strings.TrimSpace(answer))
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, "UPDATE im_jobs SET state='ready',response=$2,execution=$3 WHERE id=$1", current.id, data, execution)
-	return err
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if err := s.check(ctx, tx); err != nil {
+			return err
+		}
+		var id string
+		err := tx.QueryRow(ctx, "SELECT id FROM im_chats WHERE id=$1 FOR UPDATE", current.chatID).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE im_jobs SET state='ready',response=$2,execution=$3,generation_until=NULL,main_answer=$4
+			WHERE id=$1 AND state='queued' AND generation_until>clock_timestamp()`, current.id, data, execution, mainAnswer)
+		if err == nil && tag.RowsAffected() == 1 && !mainAnswer && s.settings.FinishAnswer != nil {
+			err = s.settings.FinishAnswer(ctx, tx, current.id, false, "QQ_GENERATION_FAILED")
+		}
+		return err
+	})
 }
 
 func (s *Store) deliver(ctx context.Context, current job, send Send) error {
@@ -250,7 +293,8 @@ func (s *Store) deliver(ctx context.Context, current job, send Send) error {
 			return err
 		}
 		var state string
-		err = tx.QueryRow(ctx, "SELECT state FROM im_jobs WHERE chat_id=$1 AND id=$2", id, current.id).Scan(&state)
+		var mainAnswer bool
+		err = tx.QueryRow(ctx, "SELECT state,main_answer FROM im_jobs WHERE chat_id=$1 AND id=$2", id, current.id).Scan(&state, &mainAnswer)
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && state != "sending") {
 			return nil
 		}
@@ -258,7 +302,7 @@ func (s *Store) deliver(ctx context.Context, current job, send Send) error {
 			return err
 		}
 		if !time.Now().Before(current.deadline) {
-			return setJobState(ctx, tx, current.id, "failed")
+			return s.setJobState(ctx, tx, current.id, "failed")
 		}
 		var event Event
 		var answer string
@@ -269,6 +313,7 @@ func (s *Store) deliver(ctx context.Context, current job, send Send) error {
 			return err
 		}
 		parts := []string{answer}
+		truncated := false
 		response := current.response
 		timeout := 10 * time.Second
 		if current.kind == "chat" {
@@ -277,6 +322,7 @@ func (s *Store) deliver(ctx context.Context, current job, send Send) error {
 				timeout = 25 * time.Second
 			}
 			if sentText := strings.Join(parts, ""); sentText != answer {
+				truncated = true
 				response, err = s.seal(id+":"+current.id+":response", sentText)
 				if err != nil {
 					return err
@@ -288,14 +334,23 @@ func (s *Store) deliver(ctx context.Context, current job, send Send) error {
 		for index, part := range parts {
 			err = send(outbound, Reply{Kind: event.Kind, Peer: event.Peer, EventID: event.ID, Text: part, Sequence: index + 1})
 			if errors.Is(err, ErrSendRejected) {
-				return setJobState(ctx, tx, current.id, "failed")
+				return s.setJobState(ctx, tx, current.id, "failed")
 			}
 			if err != nil {
-				return setJobState(ctx, tx, current.id, "unknown")
+				return s.setJobState(ctx, tx, current.id, "unknown")
 			}
 		}
 		_, err = tx.Exec(ctx, `UPDATE im_jobs SET state='sent',sending_since=NULL,delivered_at=clock_timestamp(),
 			response=$2,visible_position=CASE WHEN kind='chat' THEN nextval('im_visible_position') END WHERE id=$1`, current.id, response)
+		if err == nil && s.settings.FinishAnswer != nil && current.kind == "chat" {
+			reason := ""
+			if truncated {
+				reason = "QQ_TRUNCATED"
+			} else if !mainAnswer {
+				reason = "QQ_FALLBACK"
+			}
+			err = s.settings.FinishAnswer(ctx, tx, current.id, mainAnswer && !truncated, reason)
+		}
 		return err
 	})
 }

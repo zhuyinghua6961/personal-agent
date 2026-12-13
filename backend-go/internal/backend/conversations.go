@@ -387,20 +387,20 @@ func (s *Service) conversationDetail(r *request) error {
 func checkSubmission(ctx context.Context, db database, id string, submission turnSubmission) (*turnIDs, error) {
 	var ids turnIDs
 	var savedModel, savedContent, mode, effort string
-	var retryOf, timeZone, requestedSkill string
+	var retryOf, timeZone, requestedSkill, quoteVersion string
 	var attachments []string
 	var requestedExport *documentExport
 	var reply *clarificationReply
 	var confirm *transformConfirm
-	err := db.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.model_id,m.content,t.attachment_ids::text[],t.thinking_mode,t.thinking_effort,COALESCE(t.retry_of::text,''),t.time_zone,t.requested_skill_id,t.requested_export,t.clarification_reply,t.transform_confirm
+	err := db.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.model_id,m.content,t.attachment_ids::text[],t.thinking_mode,t.thinking_effort,COALESCE(t.retry_of::text,''),t.time_zone,t.requested_skill_id,t.requested_export,t.clarification_reply,t.transform_confirm,COALESCE(t.billing_quote_version::text,'')
 		FROM conversation_turns t JOIN conversation_messages m ON m.id=t.user_message_id
 		WHERE t.conversation_id=$1 AND t.idempotency_key=$2`, id, submission.key).
-		Scan(&ids.TurnID, &ids.UserID, &ids.AssistantID, &savedModel, &savedContent, &attachments, &mode, &effort, &retryOf, &timeZone, &requestedSkill, &requestedExport, &reply, &confirm)
+		Scan(&ids.TurnID, &ids.UserID, &ids.AssistantID, &savedModel, &savedContent, &attachments, &mode, &effort, &retryOf, &timeZone, &requestedSkill, &requestedExport, &reply, &confirm, &quoteVersion)
 	if err == nil {
 		if (reply != nil && len(reply.Answers) > 0) || (confirm != nil && retryOf == "") {
 			savedContent = ""
 		}
-		if savedModel != submission.model || savedContent != submission.content || !sameClarificationReply(reply, submission.clarificationReply) || !sameTransformConfirm(confirm, submission.transformConfirm) || mode != submission.thinkingMode || effort != submission.thinkingEffort || retryOf != submission.retryOf || timeZone != submission.timeZone || requestedSkill != submission.skillID || !sameExport(requestedExport, submission.export) || !slices.Equal(attachments, submission.attachments) {
+		if quoteVersion != submission.billingQuoteVersion || savedModel != submission.model || savedContent != submission.content || !sameClarificationReply(reply, submission.clarificationReply) || !sameTransformConfirm(confirm, submission.transformConfirm) || mode != submission.thinkingMode || effort != submission.thinkingEffort || retryOf != submission.retryOf || timeZone != submission.timeZone || requestedSkill != submission.skillID || !sameExport(requestedExport, submission.export) || !slices.Equal(attachments, submission.attachments) {
 			return nil, problem(409, "IDEMPOTENCY_CONFLICT", "Idempotency key was used with different input")
 		}
 		return &ids, nil
@@ -458,6 +458,7 @@ func (s *Service) prepareTurn(ctx context.Context, requestID string, submission 
 }
 
 type turnSubmission struct {
+	billingQuoteVersion          string
 	key, model, content          string
 	attachments                  []string
 	thinkingMode, thinkingEffort string
@@ -484,11 +485,17 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 			return submission, conversationInvalid
 		}
 	}
-	if key == "" || textLength(key) > 200 || strings.ContainsRune(key, 0) || !allowedFields(input, "content", "modelId", "webEnabled", "attachmentIds", "thinkingMode", "thinkingEffort", "retryOf", "timeZone", "skillId", "export", "clarificationReply", "transformConfirm") ||
+	if key == "" || textLength(key) > 200 || strings.ContainsRune(key, 0) || !allowedFields(input, "content", "modelId", "webEnabled", "attachmentIds", "thinkingMode", "thinkingEffort", "retryOf", "timeZone", "skillId", "export", "clarificationReply", "transformConfirm", "billingQuoteVersion") ||
 		!modelIDPattern.MatchString(model) || (content != "" && !validText(content, runtimeBodyLimit)) {
 		return submission, conversationInvalid
 	}
 	submission = turnSubmission{key: key, model: model, content: content, attachments: []string{}, thinkingMode: "default"}
+	if raw, found := input["billingQuoteVersion"]; found {
+		submission.billingQuoteVersion = modelVersionID(raw)
+		if submission.billingQuoteVersion == "" {
+			return submission, conversationInvalid
+		}
+	}
 	if raw, exists := input["export"]; exists {
 		plan, err := parseDocumentExport(raw)
 		if err != nil {
@@ -853,6 +860,27 @@ func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, 
 		(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,prompt_version,status,attachment_ids,thinking_mode,thinking_effort,retry_of,profile_preferences,time_zone,dispatch_kind,requested_skill_id,skill_catalog,named_skill_id,requested_export,export_plan,clarification_reply,transform_confirm)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,''),'queued',COALESCE($10::text[]::uuid[],'{}'),$11,$12,NULLIF($13,'')::uuid,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`, ids.TurnID, id, submission.key, ids.UserID, ids.AssistantID,
 		submission.model, config.modelVersion, requestID, config.promptVersion, submission.attachments, submission.thinkingMode, submission.thinkingEffort, submission.retryOf, personalization, submission.timeZone, kind, submission.skillID, catalog, namedSkill, submission.export, plan, submission.clarificationReply, submission.transformConfirm); err != nil {
+		return turnIDs{}, err
+	}
+	if submission.billingQuoteVersion != "" {
+		if _, err := tx.Exec(ctx, "UPDATE conversation_turns SET billing_quote_version=$2 WHERE id=$1", ids.TurnID, submission.billingQuoteVersion); err != nil {
+			return turnIDs{}, err
+		}
+	}
+	channel, source := "web", ids.TurnID
+	if kind == "scheduled" {
+		channel, source = "scheduled", submission.scheduledRunID
+	}
+	if channel == "web" && submission.transformConfirm == nil && billingPhase(accountID) == "live" && config.modelVersion != nil {
+		price, _, _, err := billingModelPrice(ctx, tx, config.modelVersion, submission.model)
+		if err != nil {
+			return turnIDs{}, err
+		}
+		if price != nil && *config.modelVersion != submission.billingQuoteVersion {
+			return turnIDs{}, &billingPriceChanged{publishedBillingQuote{*config.modelVersion, *price}}
+		}
+	}
+	if err := registerMeteredRequest(ctx, tx, channel, source, accountID, submission.model, &ids.TurnID, config.modelVersion, nil); err != nil {
 		return turnIDs{}, err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO conversation_messages (id,conversation_id,turn_id,role,content)

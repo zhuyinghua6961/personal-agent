@@ -40,6 +40,7 @@ type Reply struct {
 }
 
 type Input struct {
+	ModelVersion *string
 	Owner        string
 	Question     string
 	Text         string
@@ -55,6 +56,8 @@ type Input struct {
 }
 
 type Settings struct {
+	PrepareAnswer         func(context.Context, pgx.Tx, string, time.Time) (*string, error)
+	FinishAnswer          func(context.Context, pgx.Tx, string, bool, string) error
 	Owner                 string
 	Check                 func(context.Context, pgx.Tx) error
 	Instance              uuid.UUID

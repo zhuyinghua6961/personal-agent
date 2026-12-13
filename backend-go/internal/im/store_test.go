@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"personal-agent/backend-go/migrations"
@@ -198,6 +199,16 @@ func TestQQMemoryLifecycle(t *testing.T) {
 
 	for _, kind := range []string{"direct", "group"} {
 		t.Run("long reply "+kind, func(t *testing.T) {
+			type delivery struct {
+				complete bool
+				reason   string
+			}
+			var deliveries []delivery
+			store.settings.FinishAnswer = func(_ context.Context, _ pgx.Tx, _ string, complete bool, reason string) error {
+				deliveries = append(deliveries, delivery{complete, reason})
+				return nil
+			}
+			defer func() { store.settings.FinishAnswer = nil }()
 			peer := "long-" + kind
 			answer := strings.Repeat("中", 499) + "🌏" + strings.Repeat("长回复。\n", 80) + "保留末尾"
 			first := event(kind, peer, "long", "member", "请给详细回复")
@@ -221,6 +232,9 @@ func TestQQMemoryLifecycle(t *testing.T) {
 			if len(messages) != 2 || received.String() != answer {
 				t.Fatalf("QQ delivered %d messages with %d of %d bytes, tail received=%t", len(messages), received.Len(), len(answer),
 					strings.HasSuffix(received.String(), "保留末尾"))
+			}
+			if len(deliveries) != 1 || !deliveries[0].complete {
+				t.Fatalf("confirmed long reply did not report delivery: %+v", deliveries)
 			}
 
 			ingest(event(kind, peer, "long", "member", "继续"))
@@ -249,6 +263,9 @@ func TestQQMemoryLifecycle(t *testing.T) {
 			if len(messages) != maxParts || !strings.HasSuffix(messages[len(messages)-1].Text, notice) {
 				t.Fatalf("QQ reply quota not enforced, got %d parts", len(messages))
 			}
+			if len(deliveries) != 3 || deliveries[2] != (delivery{false, "QQ_TRUNCATED"}) {
+				t.Fatalf("truncated reply reported as complete: %+v", deliveries)
+			}
 			received.Reset()
 			for index, part := range messages {
 				if part.Sequence != index+1 || len(part.Text) > 1500 || !utf8.ValidString(part.Text) {
@@ -274,6 +291,9 @@ func TestQQMemoryLifecycle(t *testing.T) {
 			}
 			if err := store.drain(ctx, respond, rejectSecond); err != nil || attempted != 2 {
 				t.Fatalf("partial reply attempted %d parts, err=%v", attempted, err)
+			}
+			if len(deliveries) != 4 || deliveries[3] != (delivery{false, "QQ_failed"}) {
+				t.Fatalf("partially confirmed reply reported as complete: %+v", deliveries)
 			}
 			ingest(event(kind, peer, "long", "member", "再次继续"))
 			respond = func(_ context.Context, input Input) (string, error) {

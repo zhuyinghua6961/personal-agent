@@ -10,7 +10,8 @@
     "check": "tsc --noEmit",
     "verify:local": "tsx scripts/verify-local.ts",
     "verify:responses": "tsx scripts/verify-responses.ts",
-    "verify:builtin-tools": "tsx scripts/verify-builtin-tools.ts"
+    "verify:builtin-tools": "tsx scripts/verify-builtin-tools.ts",
+    "verify:billing": "tsx scripts/verify-billing.ts"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.96",

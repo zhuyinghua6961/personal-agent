@@ -144,6 +144,23 @@ func (s *Service) serveQQBinding(ctx context.Context, binding managedQQBinding) 
 		Instance: binding.id, Key: credentials.MemoryKey, AppID: binding.appID, Owner: binding.owner,
 		RabbitURL: broker, Notice: notice, NoticeVersion: fmt.Sprintf("v1-%x", sha256.Sum256([]byte(notice)))[:23],
 		Check: binding.check, AcceptAfter: binding.createdAt,
+		PrepareAnswer: func(ctx context.Context, tx pgx.Tx, job string, deadline time.Time) (*string, error) {
+			if billingPhase(binding.owner) == "" {
+				return nil, nil
+			}
+			version, err := activeVersion(ctx, tx)
+			if err != nil {
+				return nil, err
+			}
+			return version, registerMeteredRequest(ctx, tx, "qq", job, binding.owner, binding.model, nil, version, &deadline)
+		},
+		FinishAnswer: func(ctx context.Context, tx pgx.Tx, job string, delivered bool, reason string) error {
+			outcome := "failed"
+			if delivered {
+				outcome = "delivered"
+			}
+			return markBillingDelivery(ctx, tx, "qq", job, outcome, reason)
+		},
 	})
 	if err != nil {
 		return err

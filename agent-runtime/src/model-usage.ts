@@ -82,14 +82,14 @@ export function modelCallReporter(report: ((call: ModelCall) => Promise<void>) |
 export class ModelMeasurement {
   private readonly startedAt = new Date();
   private readonly started = performance.now();
-  private readonly id = randomUUID();
   private firstTokenMs?: number;
   private finished = false;
   usage: Usage | null = null;
+  finalBillingUsage: Usage | null = null;
 
   constructor(private readonly route: Pick<ModelCall, 'provider' | 'model' | 'modelId'>, private readonly purpose: ModelPurpose,
     private readonly requestId: string, private readonly turnId: string | undefined,
-    private readonly report?: (call: ModelCall) => void, private readonly imJobId?: string) {}
+    private readonly report?: (call: ModelCall) => void, private readonly imJobId?: string, private readonly id: string = randomUUID()) {}
 
   firstToken() {
     this.firstTokenMs ??= Math.round(performance.now() - this.started);

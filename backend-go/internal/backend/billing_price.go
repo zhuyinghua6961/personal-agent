@@ -1,0 +1,136 @@
+package backend
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math/big"
+	"os"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const maxBillingTokens = 100_000_000
+
+var billingUnavailable = problem(503, "BILLING_UNAVAILABLE", "该模型暂时无法计费，请稍后重试")
+
+type publishedBillingQuote struct {
+	Version string `json:"version"`
+	billingPrice
+}
+
+type billingPriceChanged struct{ quote publishedBillingQuote }
+
+func (e *billingPriceChanged) Error() string { return "BILLING_PRICE_CHANGED" }
+func (e *billingPriceChanged) Unwrap() error {
+	return problem(409, "BILLING_PRICE_CHANGED", "模型价格已更新，请核对当前价格后重新发送。")
+}
+
+type billingPrice struct {
+	Currency   string `json:"currency"`
+	Format     string `json:"usageFormat"`
+	Input      string `json:"input"`
+	CacheRead  string `json:"cacheRead"`
+	CacheWrite string `json:"cacheWrite"`
+	Output     string `json:"output"`
+}
+
+func (p billingPrice) amounts() ([]int64, bool) {
+	if !oneOf(p.Format, "cache-read", "cache-read-write", "uncached") || p.Currency == "" {
+		return nil, false
+	}
+	rates := make([]int64, 0, 4)
+	for _, value := range []string{p.Input, p.CacheRead, p.CacheWrite, p.Output} {
+		rate, ok := parseBillingAmount(value)
+		if !ok {
+			return nil, false
+		}
+		rates = append(rates, int64(rate))
+	}
+	if p.Format == "uncached" && rates[1] != 0 || p.Format != "cache-read-write" && rates[2] != 0 || rates[0]+rates[1]+rates[2]+rates[3] == 0 {
+		return nil, false
+	}
+	return rates, true
+}
+
+func billingCost(rates []int64, counts [4]int, roundUp bool) int64 {
+	var total, term, rate big.Int
+	for index, count := range counts {
+		term.SetInt64(int64(count))
+		total.Add(&total, term.Mul(&term, rate.SetInt64(rates[index])))
+	}
+	rounder := billingMicro / 2
+	if roundUp {
+		rounder = billingMicro - 1
+	}
+	total.Add(&total, term.SetInt64(rounder))
+	total.Quo(&total, term.SetInt64(billingMicro))
+	return total.Int64()
+}
+
+func billingCurrency() string { return os.Getenv("BILLING_CURRENCY") }
+
+func billingPhase(account string) string {
+	mode := os.Getenv("BILLING_METERING_MODE")
+	if mode == "shadow" {
+		return mode
+	}
+	if mode == "live" {
+		for _, enabled := range strings.Split(os.Getenv("BILLING_METERING_ACCOUNTS"), ",") {
+			if strings.TrimSpace(enabled) == account {
+				return mode
+			}
+		}
+	}
+	return ""
+}
+
+func validateBillingMetering(currency string) error {
+	mode := os.Getenv("BILLING_METERING_MODE")
+	token := os.Getenv("BILLING_METERING_TOKEN")
+	if mode != "" && !oneOf(mode, "off", "shadow", "live") {
+		return fmt.Errorf("BILLING_METERING_MODE must be off, shadow or live")
+	}
+	if token != "" && (!bearerToken.MatchString(token) || len(token) < 32 ||
+		token == os.Getenv("RUNTIME_SERVICE_TOKEN") || token == os.Getenv("MODEL_CONFIG_READ_TOKEN")) {
+		return fmt.Errorf("BILLING_METERING_TOKEN must be a distinct service token of at least 32 characters")
+	}
+	if oneOf(mode, "shadow", "live") && (currency == "" || token == "") {
+		return fmt.Errorf("metering requires BILLING_CURRENCY and BILLING_METERING_TOKEN")
+	}
+	if mode == "live" && strings.TrimSpace(os.Getenv("BILLING_METERING_ACCOUNTS")) == "" {
+		return fmt.Errorf("live metering requires explicit BILLING_METERING_ACCOUNTS")
+	}
+	return nil
+}
+
+func billingModelPrice(ctx context.Context, db database, version *string, modelID string) (*billingPrice, string, string, error) {
+	if version == nil {
+		return nil, "", "", nil
+	}
+	providerID, model, ok := strings.Cut(modelID, "/")
+	if !ok {
+		return nil, "", "", modelInvalid
+	}
+	var raw []byte
+	var upstream, protocol string
+	var usage *bool
+	err := db.QueryRow(ctx, `SELECT m->'billingPrice',m->>'upstreamModel',p->>'protocol', (p->>'includeUsage')::boolean
+		FROM model_config_versions v, jsonb_array_elements(v.providers) p, jsonb_array_elements(p->'models') m
+		WHERE v.id=$1 AND p->>'id'=$2 AND m->>'id'=$3`, *version, providerID, model).Scan(&raw, &upstream, &protocol, &usage)
+	if err == pgx.ErrNoRows || err == nil && len(raw) == 0 {
+		return nil, "", "", nil
+	}
+	if err != nil {
+		return nil, "", "", err
+	}
+	var price billingPrice
+	if err := json.Unmarshal(raw, &price); err != nil {
+		return nil, "", "", err
+	}
+	if !oneOf(protocol, "openai-compatible", "openai-responses") || protocol == "openai-compatible" && usage != nil && !*usage {
+		return nil, "", "", billingUnavailable
+	}
+	return &price, providerID, upstream, nil
+}
