@@ -89,7 +89,7 @@ button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accen
   height: 100dvh;
   overflow: clip;
   grid-template-columns: var(--history-track, 0px) minmax(0, 1fr) var(--details-track, 0px);
-  grid-template-rows: var(--top-height) minmax(0, 1fr);
+  grid-template-rows: minmax(var(--top-height), auto) minmax(0, 1fr);
   grid-template-areas: "sidebar top details" "sidebar main details";
 }
 .workspace[data-history-open="true"] { --history-track: var(--left-width); }
@@ -97,14 +97,16 @@ button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accen
 .top {
   grid-area: top;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  align-content: center;
   min-width: 0;
-  gap: 10px;
-  padding: 0 15px;
+  gap: 4px 10px;
+  padding: 4px 15px;
   border-bottom: 1px solid var(--line);
 }
-.top h1 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
-.tools { display: flex; align-items: center; gap: 4px; }
+.top h1 { flex: 1 1 6rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
+.tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; min-width: 0; margin-inline-start: auto; }
 .tools .icon-button[aria-expanded="true"], .history-toggle[aria-expanded="true"] { color: var(--accent-hover); background: var(--rail); }
 .archived-status, .sync-status { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .archived-status { display: inline-flex; gap: 4px; align-items: center; }
@@ -336,10 +338,10 @@ details[open] > summary .disclosure-chevron { transform: rotate(180deg); }
 @media (max-width: 920px) {
   .workspace[data-history-open], .workspace[data-details-open] {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: calc(var(--top-height) + env(safe-area-inset-top)) minmax(0, 1fr);
+    grid-template-rows: minmax(calc(var(--top-height) + env(safe-area-inset-top)), auto) minmax(0, 1fr);
     grid-template-areas: "top" "main";
   }
-  .top { padding-block-start: env(safe-area-inset-top); }
+  .top { padding-block-start: calc(4px + env(safe-area-inset-top)); }
   .sidebar, .conversation-sidebar {
     position: fixed;
     z-index: 3;

@@ -211,7 +211,7 @@ try {
       } else {
         await usage.tap();
         await panel.waitFor();
-        await view.touchscreen.tap(2, 2);
+        await view.getByRole('banner').getByRole('heading', { level: 1 }).tap();
         await panel.waitFor({ state: 'hidden' });
         await usage.tap();
       }

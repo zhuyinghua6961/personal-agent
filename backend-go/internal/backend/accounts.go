@@ -116,7 +116,11 @@ func asOwner[T any](r *request, db *pgxpool.Pool, run func(pgx.Tx) (T, error)) (
 
 func (s *Service) accountRoutes(handle func(string, string, endpoint)) {
 	handle("GET", "/v1/admin/me", func(r *request) error {
-		return r.json(200, object{"id": r.account.ID, "email": r.account.Email, "role": r.account.Role})
+		result := object{"id": r.account.ID, "email": r.account.Email, "role": r.account.Role}
+		if s.billing != nil && r.account.Role == "owner" {
+			result["billing"] = s.billingCapabilities()
+		}
+		return r.json(200, result)
 	})
 	handle("GET", "/v1/admin/accounts", s.listAccounts)
 	handle("GET", "/v1/admin/accounts/{id}", func(r *request) error {
