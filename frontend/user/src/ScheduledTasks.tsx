@@ -270,7 +270,7 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
         {[...runs, ...olderRuns.filter((run) => !runs.some(({ id }) => id === run.id))].map((run) => <div className="schedule-run" key={run.id}>
           <div><time dateTime={run.scheduledAt ?? run.requestedAt}>{dateLabel(run.scheduledAt ?? run.requestedAt, task.schedule.timeZone)}</time>
             <p>{triggers[run.trigger]} · {states[run.status]}{run.deliveryStatus && ` · ${states[run.deliveryStatus]}`}</p>
-            {(run.errorCode || run.deliveryErrorCode) && <small>{run.errorCode || run.deliveryErrorCode}</small>}
+            {(run.errorCode || run.deliveryErrorCode) && <small>{run.errorCode === 'BILLING_INSUFFICIENT_FUNDS' ? '余额不足，已跳过' : run.errorCode || run.deliveryErrorCode}</small>}
           </div>
           <div className="schedule-actions">
             {run.executionConversationId && <button type="button" onClick={() => openConversation(run.executionConversationId!, run.assistantMessageId)}>查看执行</button>}

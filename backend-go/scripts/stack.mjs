@@ -145,6 +145,9 @@ async function supervise() {
       }
       Object.assign(env, {
         IM_CREDENTIAL_KEY: process.env.IM_CREDENTIAL_KEY || await readFile(imKeyPath, 'utf8'),
+        ...(process.env.BILLING_METERING_TOKEN && {
+          BILLING_METERING_SPOOL: process.env.BILLING_METERING_SPOOL || join(state, 'billing-usage.sqlite'),
+        }),
         REDIS_URL: 'redis://127.0.0.1:' + ports.redis,
         PUBLIC_USER_ORIGIN: origins.user,
         ACCOUNT_SELF_SERVICE: 'true', ACCOUNT_CODE_HMAC_KEY: randomBytes(32).toString('base64'),

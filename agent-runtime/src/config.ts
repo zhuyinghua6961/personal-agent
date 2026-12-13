@@ -9,6 +9,10 @@ import { minimumInputFields, modelBudget, modelBudgetFields } from './model-budg
 const identifier = z.string().regex(modelIdSegment);
 const name = z.string().trim().min(1);
 export const providerModelSchema = z.strictObject({
+  billingPrice: z.strictObject({
+    currency: z.string().regex(/^[A-Z]{3}$/), usageFormat: z.enum(['uncached', 'cache-read', 'cache-read-write']),
+    input: z.string(), output: z.string(), cacheRead: z.string(), cacheWrite: z.string(),
+  }).optional(),
   id: identifier,
   upstreamModel: name,
   name,

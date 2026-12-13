@@ -111,7 +111,7 @@ export function createModelProbe(policy: OutboundPolicy, timeoutMs: number) {
 }
 
 type StreamOutcome =
-  | { status: 'done'; usage: Usage | null }
+  | { status: 'done'; usage: Usage | null; billingUsage?: Usage | null }
   | { status: 'error'; code: UpstreamErrorCode }
   | { status: 'cancelled' };
 
@@ -161,6 +161,7 @@ export async function openModelStream(options: ModelStreamOptions) {
   let ended = false;
   let answering = false;
   let rawUsage: Usage | null = null;
+  let billingUsage: Usage | null = null;
   let reportedReasoning: string | undefined;
 
   async function end(outcome: StreamOutcome) {
@@ -185,7 +186,14 @@ export async function openModelStream(options: ModelStreamOptions) {
           abortSignal.throwIfAborted();
           if (done) throw new Error('Provider stream closed prematurely.');
           if (value.type === 'raw' && value.rawValue && typeof value.rawValue === 'object') {
-            rawUsage = mergeUsage(rawUsage, providerUsage(Reflect.get(value.rawValue, 'usage'), true));
+            const observed = providerUsage(Reflect.get(value.rawValue, 'usage'), true);
+            rawUsage = mergeUsage(rawUsage, observed);
+            const choices: unknown = Reflect.get(value.rawValue, 'choices');
+            if (Array.isArray(choices) && (choices.length === 0 ||
+                choices.some((choice: { finish_reason?: unknown } | null) => typeof choice?.finish_reason === 'string'))) {
+              billingUsage = mergeUsage(billingUsage, observed);
+              if (measurement) measurement.finalBillingUsage = completeUsage(billingUsage);
+            }
             if (measurement) measurement.usage = rawUsage;
           }
           if (value.type === 'error') throw value.error;
@@ -218,14 +226,15 @@ export async function openModelStream(options: ModelStreamOptions) {
             const usage = value.type === 'responses-completed' ? value.usage : completeUsage(mergeUsage(sdkUsage(value.usage), rawUsage));
             if (measurement) measurement.usage = usage;
             if (value.type === 'finish' && value.finishReason.unified === 'error') throw new Error('Provider stream failed.');
-            await end({ status: 'done', usage });
+            await end({ status: 'done', usage,
+              billingUsage: value.type === 'responses-completed' ? value.billingUsage : completeUsage(billingUsage) });
             controller.enqueue(event('done', { usage, ...(value.type === 'finish' && value.finishReason.unified === 'length' && { truncated: true }) }));
             controller.close();
             return;
           }
         }
       } catch (error) {
-        if (ended) return;
+        if (ended) { controller.error(error); return; }
         if (callerSignal.aborted) {
           controller.close();
           return end({ status: 'cancelled' });

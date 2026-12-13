@@ -30,9 +30,13 @@ func (s *Service) qqGenerator(modelID string) (im.Generate, error) {
 		modelStart := start
 		code := "QQ_MODEL_FAILED"
 		defer func() { qqStep(source, "model", "model", "", modelID, code, "", modelStart) }()
-		version, err := models.active(ctx)
-		if err != nil {
-			return "", err
+		version := source.ModelVersion
+		if version == nil {
+			var err error
+			version, err = models.active(ctx)
+			if err != nil {
+				return "", err
+			}
 		}
 		input := chatInput{
 			contextInput:      contextInput{modelID, version, promptVersion},
@@ -98,6 +102,27 @@ func (s *Service) qqGenerator(modelID string) (im.Generate, error) {
 		}
 		code = "QQ_MODEL_FAILED"
 		modelStart = time.Now()
+		if source.JobID != "" && s.billing != nil {
+			var eligible bool
+			if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM im_jobs j
+				JOIN im_chats c ON c.id=j.chat_id JOIN im_instances i ON i.id=c.instance_id
+				JOIN qq_bindings b ON b.id=i.id JOIN accounts a ON a.id=b.account_id
+				WHERE j.id=$1 AND j.state='queued' AND j.generation_until>clock_timestamp()
+				AND b.enabled AND b.model_id=$2 AND a.status='active')`, source.JobID, modelID).Scan(&eligible); err != nil {
+				return "", err
+			}
+			if !eligible {
+				return "", context.Canceled
+			}
+			deadline, _ := ctx.Deadline()
+			input.BillingAttempt, err = reserveMeteredRequest(ctx, s.db, "qq", source.JobID, meteredInputBound(budget, input.Messages), budget.OutputReserve, deadline)
+			if errors.Is(err, billingInsufficient) {
+				return "", im.ErrAnswerQuota
+			}
+			if err != nil {
+				return "", err
+			}
+		}
 		res, err := runtime.call(ctx, "/internal/v1/llm/stream", id, input)
 		if err != nil {
 			return "", err

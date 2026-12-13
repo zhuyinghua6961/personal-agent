@@ -7,7 +7,7 @@ type Wallet = { currency: string; available: string; reserved: string; expiring:
 type Entry = { id: string; kind: keyof typeof labels; amount: string; createdAt: string };
 type Ledger = { items: Entry[]; nextCursor: string | null };
 type Receipt = { amount: string; expiresAt: string | null; wallet: Wallet };
-const labels = { grant: '额度发放', redemption: '兑换到账', deduction: '额度扣回', expiration: '额度到期' };
+const labels = { grant: '额度发放', redemption: '兑换到账', deduction: '额度扣回', expiration: '额度到期', charge: '模型消耗' };
 const dateLabel = (date: string) => new Date(date).toLocaleString();
 
 export function WalletDialog({ api, redemption, trigger, onClose }: {

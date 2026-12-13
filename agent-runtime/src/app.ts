@@ -28,6 +28,7 @@ export type RuntimeLog = {
 } & Parameters<Parameters<typeof openModelStream>[0]['onEnd']>[0];
 
 export interface RuntimeOptions {
+  billing?: import('./billing-meter.js').BillingMeter;
   serviceToken: string;
   yamlCatalog: ModelCatalog;
   outbound: OutboundPolicy;
@@ -68,10 +69,10 @@ export function createRuntimeApp(options: RuntimeOptions) {
     return compileCatalog(await options.resolveConfigVersion(version, signal, modelId));
   }
 
-  function measure(c: Context<RuntimeEnv>, route: Pick<ModelCall, 'provider' | 'model' | 'modelId'>, purpose: ModelPurpose) {
+  function measure(c: Context<RuntimeEnv>, route: Pick<ModelCall, 'provider' | 'model' | 'modelId'>, purpose: ModelPurpose, id?: string) {
     const turn = z.uuid().safeParse(c.req.header('X-Turn-Id'));
     const imJob = z.uuid().safeParse(c.req.header('X-IM-Job-Id'));
-    return new ModelMeasurement(route, purpose, c.get('requestId'), turn.data, reportModelCall, imJob.data);
+    return new ModelMeasurement(route, purpose, c.get('requestId'), turn.data, reportModelCall, imJob.data, id);
   }
 
   function modelRoute(model: ConfiguredModel) {
@@ -425,15 +426,25 @@ export function createRuntimeApp(options: RuntimeOptions) {
     const request = streamRequest.safeParse(await c.req.json().catch(() => undefined));
     if (!request.success) return errorResponse('INVALID_REQUEST', requestId);
 
-    const { modelId, messages, configVersionId: version, promptVersion, webEnabled, thinkingMode, thinkingEffort, intent, preferences, conversationId, skillInstructions } = request.data;
+    const { modelId, messages, configVersionId: version, promptVersion, webEnabled, thinkingMode, thinkingEffort, intent, preferences, conversationId, skillInstructions, billingAttempt, billingPurpose } = request.data;
     const started = Date.now();
     const callerSignal = c.req.raw.signal;
     const deadline = deadlineFor(c, mainLimit);
     const signal = AbortSignal.any([callerSignal, deadline]);
     let measurement: ModelMeasurement | undefined;
+    let deliver: Awaited<ReturnType<NonNullable<RuntimeOptions['billing']>['start']>> | undefined;
     const onEnd: Parameters<typeof openModelStream>[0]['onEnd'] = async (outcome) => {
-      measurement?.finish(outcome.status === 'done' ? 'completed' : outcome.status === 'cancelled' ? 'cancelled' :
-        outcome.code === 'UPSTREAM_TIMEOUT' ? 'timeout' : 'failed');
+      const status = outcome.status === 'done' ? 'completed' : outcome.status === 'cancelled' ? 'cancelled' :
+        outcome.code === 'UPSTREAM_TIMEOUT' ? 'timeout' : 'failed';
+      measurement?.finish(status);
+      if (deliver) {
+        const persist = deliver;
+        deliver = undefined;
+        const usage = outcome.status === 'done' ? outcome.billingUsage :
+          outcome.status === 'cancelled' ? measurement?.finalBillingUsage : null;
+        persist({ status, final: !!usage, inputTokens: usage?.inputTokens, outputTokens: usage?.outputTokens,
+          cacheHitTokens: usage?.cacheHitTokens, cacheWriteTokens: usage?.cacheWriteTokens });
+      }
       options.log?.({ ...outcome, requestId, modelId, durationMs: Date.now() - started, stage: 'answer',
         deadlineMs: c.get('deadlineMs'), source: deadline.aborted ? 'business_deadline' :
           outcome.status === 'cancelled' ? 'caller_cancelled' : outcome.status === 'error' ? 'upstream' : undefined });
@@ -452,7 +463,16 @@ export function createRuntimeApp(options: RuntimeOptions) {
       let system = promptVersion ? await mainSystemPrompt(await promptsFor(promptVersion, signal),
         preferences, (version) => promptsFor(version, signal)) : undefined;
       if (skillInstructions) system = [system, skillInstructions].filter(Boolean).join('\n\n');
-      measurement = measure(c, modelRoute(model), 'answer');
+      if ((options.billing && !billingPurpose) || (billingPurpose === 'metered') !== !!billingAttempt) {
+        return errorResponse('INVALID_REQUEST', requestId);
+      }
+      if (billingAttempt) {
+        if (!options.billing || !version || webEnabled) return errorResponse('INVALID_REQUEST', requestId);
+        deliver = await options.billing.start(billingAttempt, {
+          modelVersion: version, modelId, providerId: model.provider.id, upstreamModel: model.upstreamModel,
+        }, Math.min(Date.now() + mainLimit, c.get('deadlineMs') ?? Infinity), signal);
+      }
+      measurement = measure(c, modelRoute(model), 'answer', billingAttempt);
       const body = await openModelStream({
         model, policy: options.outbound, messages, system, webEnabled, thinkingMode, thinkingEffort, intent, requestId, callerSignal, deadline, onEnd, measurement, conversationId,
       });

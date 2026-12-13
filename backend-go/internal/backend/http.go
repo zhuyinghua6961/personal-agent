@@ -72,9 +72,12 @@ func (r *request) fail(err error) {
 		log.Printf("request %s failed (%T)", r.id, err)
 		issue = internalError
 	}
-	_ = r.json(issue.Status, object{"error": object{
-		"code": issue.Code, "message": issue.Message, "requestId": r.id,
-	}})
+	payload := object{"code": issue.Code, "message": issue.Message, "requestId": r.id}
+	var priceChanged *billingPriceChanged
+	if errors.As(err, &priceChanged) {
+		payload["quote"] = priceChanged.quote
+	}
+	_ = r.json(issue.Status, object{"error": payload})
 }
 
 func (r *request) param(name string) string {
@@ -314,6 +317,7 @@ func (s *Service) Handler() http.Handler {
 	s.auth.loginRoutes(handle)
 	s.accountRoutes(handle)
 	s.billingRoutes(handle)
+	s.meteringRoutes(handle)
 	if s.self != nil {
 		s.self.routes(handle)
 	}

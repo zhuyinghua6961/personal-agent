@@ -369,6 +369,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	compressionBefore, attachmentTokens, webTokens, historyTokens := 0, 0, 0, 0
 	baseTokens := budget.inputTokens(nil)
 	defer func() {
+		input.billingInput, input.billingOutput = meteredInputBound(budget, input.Messages), budget.OutputReserve
 		trace := object{"contextWindow": budget.ContextWindow, "inputLimit": budget.inputLimit(),
 			"outputReserve": budget.OutputReserve, "inputTokensEstimate": budget.inputTokens(input.Messages),
 			"messageCount": len(input.Messages) + 1, "tokenizer": budget.Tokenizer, "upstreamModel": budget.UpstreamModel,

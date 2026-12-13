@@ -16,6 +16,8 @@ const versionedModel = z.strictObject({ modelId, configVersionId: configVersionI
 export const contextRequest = versionedModel.extend({ preferences: profilePreferences.optional() });
 
 export const streamRequest = z.strictObject({
+  billingAttempt: z.uuid().optional(),
+  billingPurpose: z.enum(['unmetered', 'platform', 'metered']).optional(),
   modelId,
   configVersionId: configVersionId.optional(),
   promptVersion: promptVersion.optional(),

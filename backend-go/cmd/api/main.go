@@ -41,6 +41,7 @@ func run() error {
 	done := make(chan error, 1)
 	go service.MaintainAccountSelfService(ctx)
 	go service.MaintainBillingWallets(ctx)
+	go service.MaintainMetering(ctx)
 	go service.MaintainObjectStorage(ctx)
 	go service.MaintainConversationShares(ctx)
 	go service.MaintainAttachmentDocuments(ctx)

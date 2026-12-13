@@ -1,3 +1,4 @@
+import { openBillingMeter } from '../../billing-meter.js';
 import { deadlineSignal, timeouts } from '../../timeouts.js';
 import { deepSeekBinding } from '../../builtin-tools.js';
 import { readFile } from 'node:fs/promises';
@@ -72,10 +73,10 @@ async function loadResolver(env: NodeJS.ProcessEnv): Promise<CredentialResolver>
 
 export async function modelConfigRuntimeOptions(
   env: NodeJS.ProcessEnv = process.env,
-): Promise<Pick<RuntimeOptions, 'resolveConfigVersion' | 'registerModelConfigRoutes' | 'resolveBuiltinKey' | 'reportModelCall'>> {
+): Promise<Pick<RuntimeOptions, 'resolveConfigVersion' | 'registerModelConfigRoutes' | 'resolveBuiltinKey' | 'reportModelCall' | 'billing'>> {
   const backend = env.MODEL_CONFIG_BACKEND_URL;
   const token = env.MODEL_CONFIG_READ_TOKEN;
-  if (!backend && !token) return {};
+  if (!backend && !token && !env.BILLING_METERING_TOKEN) return {};
   if (!backend || !token || token === env.RUNTIME_SERVICE_TOKEN || !/^[A-Za-z0-9._~+/-]+=*$/.test(token)) {
     throw new Error('Configure the model configuration backend URL and a separate read token.');
   }
@@ -95,6 +96,7 @@ export async function modelConfigRuntimeOptions(
   }
 
   return {
+    billing: openBillingMeter(env, url),
     async reportModelCall(call) {
       const signal = AbortSignal.timeout(timeouts.SERVICE_CONTROL_TIMEOUT_SECONDS);
       for (let attempt = 0; attempt < 2 && !signal.aborted; attempt++) {

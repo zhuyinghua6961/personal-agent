@@ -90,7 +90,7 @@ func (s *Service) getBillingLedger(r *request, id string, admin bool) error {
 		return err
 	}
 	kind := r.query("type")
-	if kind != nil && !oneOf(*kind, "grant", "redemption", "deduction", "expiration") {
+	if kind != nil && !oneOf(*kind, "grant", "redemption", "deduction", "expiration", "charge") {
 		return invalid("流水类型无效")
 	}
 	from, err := billingTime(r.URL.Query().Get("from"))

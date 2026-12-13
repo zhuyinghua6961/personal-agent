@@ -38,7 +38,10 @@ type billingConfig struct {
 }
 
 func loadBillingConfig() (*billingConfig, error) {
-	code := os.Getenv("BILLING_CURRENCY")
+	code := billingCurrency()
+	if err := validateBillingMetering(code); err != nil {
+		return nil, err
+	}
 	if code == "" {
 		return nil, nil
 	}

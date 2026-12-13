@@ -101,6 +101,10 @@ func startTurn(ctx context.Context, tx pgx.Tx, t *turn, lease time.Duration) err
 	if err != nil {
 		return err
 	}
+	if _, err := tx.Exec(ctx, `UPDATE billing_requests b SET delivery_deadline=t.lease_expires_at,next_check=t.lease_expires_at
+		FROM conversation_turns t WHERE b.turn_id=t.id AND t.id=$1 AND b.delivery_deadline IS NULL`, t.TurnID); err != nil {
+		return err
+	}
 	if err := writeStep(ctx, tx, t, executionStep{key: "queue", kind: "queue"}, "completed", "", ""); err != nil {
 		return err
 	}
@@ -228,6 +232,11 @@ func finishLocked(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) er
 	if failure != nil {
 		payload["error"] = failure
 		payload["resultUnread"] = resultMessageID != ""
+	}
+	if failure != nil || t.dispatchKind != "scheduled" {
+		if err := finishTurnMetering(ctx, tx, t, failure); err != nil {
+			return err
+		}
 	}
 	return appendEvent(ctx, tx, t.accountID, "turn."+status, payload)
 }
@@ -445,7 +454,15 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 					modelCtx, release = timeouts.Reserve(ctx, settings.Standard, settings.FileIO)
 					defer release()
 				}
-				body, err = client.stream(modelCtx, t.requestID, input)
+				if input.exportWorkbook || input.createSkill {
+					input.BillingPurpose = "platform"
+				} else {
+					deadline, _ := modelCtx.Deadline()
+					input.BillingAttempt, err = reserveMeteredRequest(modelCtx, db, "turn", t.TurnID, input.billingInput, input.billingOutput, deadline)
+				}
+				if err == nil {
+					body, err = client.stream(modelCtx, t.requestID, input)
+				}
 			}
 			if body != nil {
 				defer body.Close()
@@ -685,6 +702,9 @@ func finishGeneratedTurn(ctx, shutdown context.Context, db *pgxpool.Pool, t *tur
 }
 
 func RunConversationWorker(ctx context.Context, db *pgxpool.Pool) error {
+	if err := validateBillingMetering(billingCurrency()); err != nil {
+		return err
+	}
 	if err := timeouts.Validate(); err != nil {
 		return err
 	}

@@ -309,6 +309,9 @@ func cancelQueuedTaskTurn(ctx context.Context, tx pgx.Tx, task scheduledTask, ru
 			}
 			payload["error"] = failure
 			payload["resultUnread"] = false
+			if err := finishTurnMetering(ctx, tx, t, failure); err != nil {
+				return err
+			}
 			if err := appendEvent(ctx, tx, t.accountID, "turn.failed", payload); err != nil {
 				return err
 			}
@@ -348,6 +351,9 @@ func finishScheduledTurn(ctx context.Context, tx pgx.Tx, t *turn, failure *apiEr
 	if failure != nil {
 		status, code = "failed", failure.Code
 	}
+	if code == billingInsufficient.Code {
+		status = "skipped"
+	}
 	if code == turnCancelled.Code {
 		status = "cancelled"
 	}
@@ -365,8 +371,11 @@ func finishScheduledTurn(ctx context.Context, tx pgx.Tx, t *turn, failure *apiEr
 			return err
 		}
 	}
-	if failure != nil || destination == nil {
+	if failure != nil {
 		return nil
+	}
+	if destination == nil {
+		return finishTurnMetering(ctx, tx, t, nil)
 	}
 	if _, err := tx.Exec(ctx, "INSERT INTO task_run_deliveries(run_id,destination_id,status) VALUES($1,$2,'pending') ON CONFLICT DO NOTHING", runID, *destination); err != nil {
 		return err

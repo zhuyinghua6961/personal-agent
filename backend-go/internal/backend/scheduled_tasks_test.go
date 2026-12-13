@@ -185,6 +185,10 @@ func TestScheduledTaskRoundTrip(t *testing.T) {
 	if err := db.QueryRow(ctx, "SELECT turn_id FROM scheduled_task_runs WHERE id=$1", runID).Scan(&turnID); err != nil {
 		t.Fatal(err)
 	}
+	exec(`INSERT INTO billing_requests(channel,source_id,turn_id,account_id,model_version,model_id,provider_id,upstream_model,
+		currency,phase,prices,usage_format,state,started_at,reserve)
+		VALUES('scheduled',$1,$2,'schedule-user',gen_random_uuid(),'test/model','test','model','CNY',
+		'shadow','{1000000,0,0,1000000}','uncached','waiting',clock_timestamp(),1000)`, runID, turnID)
 	legacy, err := claimTurn(ctx, db, time.Minute)
 	if err != nil || legacy.turn != nil {
 		t.Fatalf("PostgreSQL fallback claimed a scheduled turn: %v", err)
@@ -215,6 +219,11 @@ func TestScheduledTaskRoundTrip(t *testing.T) {
 	}
 	if taskState != "completed" || runState != "succeeded" || delivered {
 		t.Fatalf("states %s %s, forwarded %t", taskState, runState, delivered)
+	}
+	var billingOutcome string
+	if err := db.QueryRow(ctx, `SELECT f.outcome FROM billing_delivery_facts f JOIN billing_requests b ON b.id=f.request_id
+		WHERE b.source_id=$1 AND f.recorded_at<b.delivery_deadline`, runID).Scan(&billingOutcome); err != nil || billingOutcome != "delivered" {
+		t.Fatalf("scheduled result did not record billing delivery: %q %v", billingOutcome, err)
 	}
 	out = httptest.NewRecorder()
 	req = withTestID(httptest.NewRequest("GET", "/", nil).WithContext(ctx), destination)

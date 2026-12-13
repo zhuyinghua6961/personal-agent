@@ -53,6 +53,14 @@ docker compose ps
 
 在管理端配置并测试 SMTP，再通过统一入口验证角色跳转、邮件流程和两台设备的独立会话。常规停止使用 `docker compose stop`。
 
+## 模型计量试运行
+
+保持 `BILLING_METERING_MODE=off` 可只使用钱包。试算时设为 `shadow`，用量与交付照常核对，钱包余额保持原值。实扣试点使用 `live`，并在 `BILLING_METERING_ACCOUNTS` 显式列出允许收费的账号 ID。网关、Go API、会话 Worker 和 Runtime 必须成套部署。Go 与 Runtime 使用同一个独立的 `BILLING_METERING_TOKEN`，与已有 Runtime 和模型配置凭据分别生成。
+
+本阶段可在受控试点通过现有模型配置草稿接口提交 `billingPrice`，随模型版本发布。它包含与 `BILLING_CURRENCY` 一致的 `currency`、每百万 token 的四项十进制字符串 `input`、`cacheRead`、`cacheWrite`、`output` 以及 `usageFormat`，取值为 `uncached`、`cache-read` 或 `cache-read-write`。只为已验证实际终帧和输出上限的路由配置售价。
+
+保留 Runtime 的 `runtime-billing` 持久卷。Compose 示例运行单个 Runtime。多副本部署时每个副本用独立卷，缩容前确认待投递用量已入库。暂停新计费时保留凭据和卷，已有预留仍可继续结算。 [计费实现方案](../../docs/token-billing-implementation.md)
+
 ## 提示词热发布
 
 首次启动时，Go API 将镜像内置的一套提示词写入 Redis，并在尚无生效版本时启用。以后可从部署主机发布同一目录下的 UTF-8 TXT 文件。可发布镜像内的 `/opt/prompts`，也可按以下方式上传修改过的 TXT 后发布。

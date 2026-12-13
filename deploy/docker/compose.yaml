@@ -8,6 +8,7 @@ x-database-env: &database-env
 x-runtime-client-env: &runtime-client-env
   LLM_RUNTIME_URL: https://gateway:8443
   RUNTIME_SERVICE_TOKEN: ${RUNTIME_SERVICE_TOKEN:?set RUNTIME_SERVICE_TOKEN}
+  BILLING_METERING_TOKEN: ${BILLING_METERING_TOKEN:-}
   SSL_CERT_FILE: /etc/agent/internal-ca.pem
 
 x-backend-image: &backend-image
@@ -169,6 +170,8 @@ services:
       MODEL_CONFIG_READ_TOKEN: ${MODEL_CONFIG_READ_TOKEN:?set MODEL_CONFIG_READ_TOKEN}
       MODEL_CACHE_PRICES_USD: ${MODEL_CACHE_PRICES_USD:-}
       BILLING_CURRENCY: ${BILLING_CURRENCY:-}
+      BILLING_METERING_MODE: ${BILLING_METERING_MODE:-off}
+      BILLING_METERING_ACCOUNTS: ${BILLING_METERING_ACCOUNTS:-}
       BILLING_REDEMPTION_KEY_ID: ${BILLING_REDEMPTION_KEY_ID:-}
       BILLING_REDEMPTION_KEYS: ${BILLING_REDEMPTION_KEYS:-}
       MODEL_CONFIG_BOOTSTRAP_ACTOR_ID: ${BOOTSTRAP_OWNER_SUB:?set BOOTSTRAP_OWNER_SUB}
@@ -293,12 +296,15 @@ services:
       RUNTIME_PORT: "3001"
       RUNTIME_SERVICE_TOKEN: ${RUNTIME_SERVICE_TOKEN:?set RUNTIME_SERVICE_TOKEN}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      BILLING_METERING_TOKEN: ${BILLING_METERING_TOKEN:-}
+      BILLING_METERING_SPOOL: /var/lib/runtime-billing/usage.sqlite
       MODEL_CONFIG_BACKEND_URL: https://gateway:8443
       MODEL_CONFIG_READ_TOKEN: ${MODEL_CONFIG_READ_TOKEN:?set MODEL_CONFIG_READ_TOKEN}
       MODEL_CONFIG_SECRET_MODULE: /opt/model-credentials/resolve.mjs
       NODE_EXTRA_CA_CERTS: /etc/agent/internal-ca.pem
     volumes:
       - *internal-ca
+      - runtime-billing:/var/lib/runtime-billing
       - type: bind
         source: ./config/runtime
         target: /opt/model-credentials
@@ -362,6 +368,7 @@ networks:
     internal: true
 
 volumes:
+  runtime-billing: {}
   postgres-data: {}
   redis-data: {}
   minio-data: {}
