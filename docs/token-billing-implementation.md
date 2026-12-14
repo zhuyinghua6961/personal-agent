@@ -165,7 +165,8 @@ stateDiagram-v2
 | `GET /v1/admin/billing/reconciliation` | 查询按日或模型聚合的金额和异常，支持 `format=csv` 使用相同过滤条件，包含成本币种、成本来源及金额是否齐全。 |
 | `GET /v1/admin/billing/requests/{id}` | 查看业务 ID、模型配置、价格版本、账单状态、预留分摊、用量与交付事实和流水 ID。列表按账单 ID 或服务端请求 ID 查询可跳转到此接口。 |
 | `POST /v1/admin/billing/requests/{id}/resolution` | `{ action: retry or waive, reason }` 与幂等键。重试使用持久化证据，人工免单释放预留。已扣费的修正走冲正。 |
-| `GET/PUT /v1/admin/billing/settings` | 所有者查看部署币种和计费阶段，调整提醒阈值与提前天数，写操作审计。 |
+| `GET /v1/admin/billing/settings` | 所有者查看部署币种、计费阶段、放量比例、待结算账单和账本巡检。 |
+| `PUT /v1/admin/billing/live-control` | 所有者提交暂停或恢复、预期修订号、操作原因和幂等键。用于控制新请求实扣，操作写入审计。 |
 | 现有 `/v1/admin/model-config/*` | 扩展模型草稿、发布和历史的数据结构，沿用现有保存及版本接口。为草稿提供服务端样例报价预览。 |
 | `GET/PUT /v1/admin/model-config/price-sync` | 所有者读取与更新 models.dev 映射、同步开关、周期和币种换算配置，并查看候选及最近运行结果。 |
 | `POST /v1/admin/model-config/price-sync/runs`、`POST /v1/admin/model-config/price-sync/apply` | 触发手动同步时提交明确的模型列表。确认应用时提交候选 ID、预期草稿修订号和幂等键，返回更新后的草稿。 |
@@ -183,7 +184,7 @@ stateDiagram-v2
 2. 接入 Go 预留、Runtime 开始授权及持久化投递。先打通 Web 及可恢复的终态，再接 QQ 和定时任务的交付证据。实现回收、对账指标和故障注入回归。验证本地开发和 Docker 内网网关的凭据、路径与数据卷。
 3. 接入模型售价发布、models.dev 自动和手动同步、React 钱包及消耗明细。实现运营异常核对和导出。新老浏览器混用阶段由服务端校验报价版本，兼容错误需要用户刷新后展示价格。
 4. 部署默认 `off`，随后进入 `shadow` 记录估算、实际 token、模拟价格和渠道交付，用代表性测试流量复算报表。试运行数据标记独立阶段。所有者可按阶段和账号筛选报表，并查看当前部署模式及待结算请求。先完成新旧实例切换和旧 worker 排空，再按测试账号启用 `live`。计费启用由 Go 的部署配置管理，所有接入付费流量的实例必须支持一致的当前计费阶段和运行授权。账单与钱包管理可在试运行时为授权账号发放启动额度。 [试运行操作](../deploy/docker/README.md#模型计量试运行)
-5. 核对所有启用的付费路由受输出上限约束、三端账本可复算、异常告警有效后扩量。紧急暂停新付费请求时保持现有预留的结算和报表运行。回退应用前排空在途付费请求与 Runtime 待投递事件，保留已提交的账本数据。生产发布沿用仓库发版规则。 [发版规则](release-policy.md)
+5. 核对所有启用的付费路由受输出上限约束、三端账本可复算、异常告警有效后扩量。紧急暂停新付费请求时保持现有预留的结算和报表运行。回退应用前排空在途付费请求与 Runtime 待投递事件，保留已提交的账本数据。生产发布沿用仓库发版规则。 [放量操作](../deploy/docker/README.md#分批放量) · [发版规则](release-policy.md)
 
 ### 运行指标
 

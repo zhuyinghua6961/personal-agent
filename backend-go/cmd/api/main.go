@@ -42,6 +42,7 @@ func run() error {
 	go service.MaintainAccountSelfService(ctx)
 	go service.MaintainBillingWallets(ctx)
 	go service.MaintainMetering(ctx)
+	go service.MaintainBillingIntegrity(ctx)
 	go service.MaintainPriceSync(ctx)
 	go service.MaintainObjectStorage(ctx)
 	go service.MaintainConversationShares(ctx)

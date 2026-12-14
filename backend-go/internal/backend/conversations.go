@@ -876,7 +876,11 @@ func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, 
 	if kind == "scheduled" {
 		channel, source = "scheduled", submission.scheduledRunID
 	}
-	if channel == "web" && submission.transformConfirm == nil && billingPhase(accountID) == "live" && config.modelVersion != nil {
+	phase, err := newBillingPhase(ctx, tx, accountID, true)
+	if err != nil {
+		return turnIDs{}, err
+	}
+	if channel == "web" && submission.transformConfirm == nil && phase == "live" && config.modelVersion != nil {
 		price, _, _, err := billingModelPrice(ctx, tx, config.modelVersion, submission.model)
 		if err != nil {
 			return turnIDs{}, err
@@ -885,7 +889,7 @@ func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, 
 			return turnIDs{}, &billingPriceChanged{publishedBillingQuote{*config.modelVersion, *price}}
 		}
 	}
-	if err := registerMeteredRequest(ctx, tx, channel, source, accountID, submission.model, &ids.TurnID, config.modelVersion, nil); err != nil {
+	if err := registerMeteredRequest(ctx, tx, channel, source, accountID, submission.model, phase, &ids.TurnID, config.modelVersion, nil); err != nil {
 		return turnIDs{}, err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO conversation_messages (id,conversation_id,turn_id,role,content)

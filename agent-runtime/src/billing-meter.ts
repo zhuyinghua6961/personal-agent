@@ -24,6 +24,10 @@ export function openBillingMeter(env: NodeJS.ProcessEnv, backend: URL) {
   const authorization = "Bearer " + token;
   const active = new Set<string>();
   const recovered = new Set(db.prepare('SELECT id FROM deliveries WHERE payload IS NULL').all().map((row) => String(row.id)));
+  const capacity = 10_000;
+  const backlogWarningAge = 60_000;
+  let lastBacklogCheck = 0;
+  let reportedBacklog = false;
   let flushing = false;
   const delay = timeouts.SERVICE_CONTROL_TIMEOUT_SECONDS;
 
@@ -32,6 +36,17 @@ export function openBillingMeter(env: NodeJS.ProcessEnv, backend: URL) {
     flushing = true;
     try {
       const now = Date.now();
+      if (now - lastBacklogCheck >= backlogWarningAge) {
+        lastBacklogCheck = now;
+        const pending = db.prepare("SELECT count(*) AS queued, min(CASE WHEN payload IS NOT NULL THEN created END) AS oldest FROM deliveries").get();
+        const queued = Number(pending?.queued ?? 0);
+        const age = pending?.oldest == null ? 0 : now - Number(pending.oldest);
+        const unhealthy = queued >= capacity || age >= backlogWarningAge;
+        if (unhealthy || reportedBacklog) {
+          console.error(JSON.stringify({ event: unhealthy ? 'billing_spool_backlog' : 'billing_spool_recovered', queued, oldestPendingMs: age }));
+        }
+        reportedBacklog = unhealthy;
+      }
       const abandoned = db.prepare('SELECT id FROM deliveries WHERE payload IS NULL AND expires<=?').all(now);
       const discard = (id: string) => {
         db.prepare('DELETE FROM deliveries WHERE id=? AND payload IS NULL').run(id);
@@ -92,7 +107,7 @@ export function openBillingMeter(env: NodeJS.ProcessEnv, backend: URL) {
       const now = Date.now();
       if (!Number.isFinite(requestDeadline) || now >= requestDeadline) throw new Error('Billing authorization expired');
       const inserted = db.prepare('INSERT OR IGNORE INTO deliveries(id,expires,created,retry_at) ' +
-        'SELECT ?,?,?,? WHERE (SELECT count(*) FROM deliveries) < 10_000').run(id, requestDeadline, now, now);
+        'SELECT ?,?,?,? WHERE (SELECT count(*) FROM deliveries) < ?').run(id, requestDeadline, now, now, capacity);
       if (inserted.changes !== 1) throw new Error('Billing spool cannot accept this attempt');
       active.add(id);
       try {
@@ -111,8 +126,9 @@ export function openBillingMeter(env: NodeJS.ProcessEnv, backend: URL) {
         db.prepare('UPDATE deliveries SET expires=? WHERE id=? AND payload IS NULL').run(startBy, id);
         return (event: Event) => {
           try {
-            const saved = db.prepare('UPDATE deliveries SET payload=?,retry_at=? WHERE id=? AND payload IS NULL')
-              .run(JSON.stringify(event), Date.now(), id);
+            const terminalAt = Date.now();
+            const saved = db.prepare('UPDATE deliveries SET payload=?,created=?,retry_at=? WHERE id=? AND payload IS NULL')
+              .run(JSON.stringify(event), terminalAt, terminalAt, id);
             if (saved.changes !== 1) throw new Error('Billing usage could not be saved');
           } finally {
             active.delete(id);

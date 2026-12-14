@@ -9,6 +9,7 @@ import PageHeading from '../components/PageHeading.vue';
 
 const path = '/v1/admin/billing/reconciliation';
 const settingsPath = '/v1/admin/billing/settings';
+const liveControlPath = '/v1/admin/billing/live-control';
 const requestPath = '/v1/admin/billing/requests/';
 const enabled = computed(() => account.value?.billing?.wallet === true);
 const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -23,7 +24,11 @@ type Totals = { requests: number; charged: string; reversed: string; calculated:
 type Row = { id: string; requestId?: string; accountId: string; createdAt: string; settledAt?: string; modelId: string; channel: string;
   phase: string; state: string; charged: string; reversed: string; calculated: string | null; anomaly: boolean; reason?: string };
 type Report = { items: Row[]; summary: Totals; series: (Totals & { key: string })[]; currency: string; nextCursor: string | null; from: string; to: string };
-type Pilot = { mode: string; currency: string; configuredAccountIds: string[]; activeAccountIds: string[];
+type LiveControl = { paused: boolean; revision: number };
+type Pilot = { mode: string; configuredMode: string; currency: string; configuredAccountIds: string[]; activeAccountIds: string[];
+  rolloutPercent: number; control: LiveControl;
+  integrity: { alertCount: number; lastCheckedAt: string | null;
+    alerts: { grantId: string; accountId: string; firstSeenAt: string; balanceMismatch: boolean; holdMismatch: boolean }[] };
   backlog: { phase: string; open: number; due: number; oldest: string; held: string }[] };
 type Detail = Row & { sourceId: string; upstreamModel: string; modelVersion: string; reserved: string; ledgerId?: string;
   reversalId?: string; reversedAt?: string; deliveryOutcome?: string; deliveredAt?: string; deliveryDeadline?: string; nextCheck?: string;
@@ -33,6 +38,13 @@ type Detail = Row & { sourceId: string; upstreamModel: string; modelVersion: str
 const report = ref<Report>();
 const pilot = ref<Pilot>();
 const pilotError = ref('');
+const liveChange = ref<LiveControl>();
+const liveReason = ref('');
+const liveBusy = ref(false);
+const liveError = ref('');
+const liveNotice = ref('');
+const liveTrigger = ref<HTMLButtonElement>();
+let liveSubmission: { input: string; key: string } | undefined;
 const pilotLoading = ref(false);
 const pilotController = new AbortController();
 const inactivePilotIds = computed(() => pilot.value?.configuredAccountIds.filter((id) => !pilot.value?.activeAccountIds.includes(id)) ?? []);
@@ -95,6 +107,41 @@ async function loadPilot() {
     if (!pilotController.signal.aborted) pilotError.value = errorMessage(failure);
   } finally {
     pilotLoading.value = false;
+  }
+}
+
+function openLiveChange() {
+  if (!pilot.value) return;
+  liveChange.value = { ...pilot.value.control, paused: !pilot.value.control.paused };
+  liveReason.value = '';
+  liveError.value = '';
+  liveNotice.value = '';
+  liveSubmission = undefined;
+}
+
+function closeLiveChange() {
+  liveChange.value = undefined;
+  void nextTick(() => liveTrigger.value?.focus());
+}
+
+async function saveLiveChange() {
+  if (!liveChange.value || liveBusy.value || !liveReason.value.trim()) return;
+  const input = { paused: liveChange.value.paused, expectedRevision: liveChange.value.revision, reason: liveReason.value.trim() };
+  const serialized = JSON.stringify(input);
+  if (liveSubmission?.input !== serialized) liveSubmission = { input: serialized, key: crypto.randomUUID() };
+  liveBusy.value = true;
+  liveError.value = '';
+  try {
+    await api<LiveControl>(liveControlPath, { ...payload('PUT', input), headers: { 'Idempotency-Key': liveSubmission.key } });
+    liveNotice.value = input.paused ? '新请求实扣已暂停。' : '已恢复按部署范围实扣。';
+    closeLiveChange();
+    await loadPilot();
+  } catch (failure) {
+    liveError.value = errorMessage(failure);
+    void loadPilot();
+  } finally {
+    liveBusy.value = false;
+    if (!liveChange.value) void nextTick(() => liveTrigger.value?.focus());
   }
 }
 
@@ -187,21 +234,37 @@ onUnmounted(() => { reportRequest?.abort(); detailRequest?.abort(); pilotControl
   <section>
     <PageHeading title="计费对账"><a v-if="report && !loading" :href="csvLink" download>导出 CSV</a></PageHeading>
     <div class="pilot-status">
-      <Feedback :error="pilotError" />
+      <Feedback :error="pilotError" :notice="liveNotice" />
       <p v-if="pilotLoading && !pilot" role="status" class="muted">正在读取计费状态…</p>
       <div v-if="pilot" class="pilot-summary">
         <strong>新请求计费 · {{ phases[pilot.mode] ?? pilot.mode }}</strong>
-        <span v-if="pilot.mode === 'live'">生效账号 {{ pilot.activeAccountIds.length }} / {{ pilot.configuredAccountIds.length }}</span>
+        <span v-if="pilot.configuredMode === 'live'">白名单 {{ pilot.activeAccountIds.length }} / {{ pilot.configuredAccountIds.length }} · 按比例放量 {{ pilot.rolloutPercent }}%</span>
         <span v-if="!pilot.backlog.length">无在途账单</span>
       </div>
-      <p v-if="pilot?.mode === 'live' && inactivePilotIds.length" class="muted">不存在或已停用的试点账号 {{ inactivePilotIds.join('、') }}</p>
+      <p v-if="pilot?.configuredMode === 'live' && inactivePilotIds.length" class="muted">不存在或已停用的试点账号 {{ inactivePilotIds.join('、') }}</p>
       <ul v-if="pilot?.backlog.length" class="pilot-backlog">
         <li v-for="backlog in pilot.backlog" :key="backlog.phase">{{ phases[backlog.phase] }}待结算 {{ backlog.open }} 笔
           · 到期检查 {{ backlog.due }} 笔 · 最早 {{ dateLabel(backlog.oldest) }}
           <template v-if="backlog.phase === 'live'"> · 预留 {{ pilot.currency }} {{ backlog.held }}</template>
         </li>
       </ul>
-      <button type="button" :disabled="pilotLoading" @click="loadPilot">刷新计费状态</button>
+      <div class="pilot-actions">
+        <button type="button" :disabled="pilotLoading" @click="loadPilot">刷新计费状态</button>
+        <button v-if="pilot && enabled && pilot.configuredMode === 'live'" ref="liveTrigger" type="button"
+          :disabled="pilotLoading || liveBusy" @click="openLiveChange">{{ pilot.control.paused ? '恢复实扣' : '暂停实扣' }}</button>
+      </div>
+      <details v-if="pilot && enabled" class="integrity">
+        <summary>账本巡检 · {{ pilot.integrity.alertCount }} 项异常</summary>
+        <p class="muted">最近一批巡检 {{ dateLabel(pilot.integrity.lastCheckedAt) }}</p>
+        <ul v-if="pilot.integrity.alerts.length">
+          <li v-for="alert in pilot.integrity.alerts" :key="alert.grantId">
+            {{ alert.accountId }} · {{ alert.grantId }} · {{ dateLabel(alert.firstSeenAt) }}
+            <span v-if="alert.balanceMismatch">余额与账本分摊不一致</span>
+            <span v-if="alert.holdMismatch">预留与在途账单不一致</span>
+          </li>
+        </ul>
+        <p v-if="pilot.integrity.alertCount > pilot.integrity.alerts.length" class="muted">显示最早发现的 {{ pilot.integrity.alerts.length }} 项。</p>
+      </details>
     </div>
     <p v-if="!enabled" class="muted">此部署尚未启用钱包。</p>
     <template v-else>
@@ -249,6 +312,21 @@ onUnmounted(() => { reportRequest?.abort(); detailRequest?.abort(); pilotControl
         <button v-if="report.nextCursor" type="button" :disabled="loading" @click="load(true)">更多账单</button>
       </template>
     </template>
+    <Modal v-if="liveChange" :title="liveChange.paused ? '暂停实扣' : '恢复实扣'" :busy="liveBusy" @close="closeLiveChange">
+      <Feedback :error="liveError" />
+      <form id="billing-live-control" class="stack-form" @submit.prevent="saveLiveChange">
+        <p>{{ liveChange.paused ? '之后的新请求暂停实扣。已有账单会继续结算。' : '新请求将按部署配置的白名单和比例实扣。' }}</p>
+        <label>操作原因<textarea v-model="liveReason" maxlength="500" required :disabled="liveBusy" data-initial-focus /></label>
+      </form>
+      <template #footer>
+        <div class="form-actions">
+          <button type="button" :disabled="liveBusy" @click="closeLiveChange">取消</button>
+          <button class="primary" type="submit" form="billing-live-control" :disabled="liveBusy || !liveReason.trim()">
+            {{ liveChange.paused ? '确认暂停' : '确认恢复' }}
+          </button>
+        </div>
+      </template>
+    </Modal>
     <Modal v-if="detailID" title="账单对账详情" :busy="busy" @close="close">
       <Feedback :error="detailError" :notice="notice" />
       <p v-if="detailLoading" role="status" class="muted">正在读取账单…</p>
@@ -307,6 +385,9 @@ onUnmounted(() => { reportRequest?.abort(); detailRequest?.abort(); pilotControl
 <style scoped>
 .pilot-status { margin-bottom: 1rem; overflow-wrap: anywhere; }
 .pilot-summary { display: flex; flex-wrap: wrap; gap: .4rem 1rem; margin-bottom: .5rem; }
+.pilot-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.integrity li + li { margin-top: .4rem; }
+.integrity li span { display: block; }
 .pilot-backlog { padding-left: 1.3rem; }
 
 .billing-filter { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: .65rem; align-items: end; margin-bottom: 1rem; }

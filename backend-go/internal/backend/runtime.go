@@ -358,7 +358,11 @@ func (s *Service) llmRoutes(handle func(string, string, endpoint)) {
 			return err
 		}
 		quotes := map[string]publishedBillingQuote{}
-		if version != nil && billingPhase(r.account.ID) == "live" {
+		phase, err := newBillingPhase(r.Context(), s.db, r.account.ID, false)
+		if err != nil {
+			return err
+		}
+		if version != nil && phase == "live" {
 			providers, err := modelVersion(r.Context(), s.db, *version)
 			if err != nil {
 				return err
@@ -438,7 +442,11 @@ func (s *Service) streamChat(r *request) error {
 	if err != nil {
 		return err
 	}
-	if billingPhase(r.account.ID) == "live" {
+	phase, err := newBillingPhase(r.Context(), s.db, r.account.ID, false)
+	if err != nil {
+		return err
+	}
+	if phase == "live" {
 		price, _, _, err := billingModelPrice(r.Context(), s.db, input.Version, input.ModelID)
 		if err != nil {
 			return err

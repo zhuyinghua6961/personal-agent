@@ -44,8 +44,7 @@ func (u meteredUsage) counts(format string) ([4]int, bool) {
 	return [4]int{*u.Input - read - write, read, write, *u.Output}, true
 }
 
-func registerMeteredRequest(ctx context.Context, tx pgx.Tx, channel, source, owner, model string, turnID, version *string, deadline *time.Time) error {
-	phase := billingPhase(owner)
+func registerMeteredRequest(ctx context.Context, tx pgx.Tx, channel, source, owner, model, phase string, turnID, version *string, deadline *time.Time) error {
 	if phase == "" || version == nil {
 		return nil
 	}

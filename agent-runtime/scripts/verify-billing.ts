@@ -5,6 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { openBillingMeter } from '../src/billing-meter.js';
@@ -55,9 +56,11 @@ if (process.argv[2] === '--spool-child') {
   const origin = 'http://127.0.0.1:' + bind.port;
   const path = join(dir, 'usage.sqlite');
   const children: ChildProcess[] = [];
+  let runtimeLogs = '';
   function launch(stage: string) {
     const processFile = fileURLToPath(import.meta.url);
-    const child = spawn(process.execPath, ['--import', 'tsx', processFile, '--spool-child', origin, path, stage], { stdio: 'ignore' });
+    const child = spawn(process.execPath, ['--import', 'tsx', processFile, '--spool-child', origin, path, stage], { stdio: ['ignore', 'ignore', 'pipe'] });
+    child.stderr?.on('data', (chunk) => { runtimeLogs += String(chunk); });
     children.push(child);
     return child;
   }
@@ -76,12 +79,15 @@ if (process.argv[2] === '--spool-child') {
     const writer = launch('record');
     await waitFor(() => attempts > 0);
     await kill(writer);
+    const db = new DatabaseSync(path);
+    db.prepare('UPDATE deliveries SET created=?,retry_at=0 WHERE id=?').run(Date.now() - 61_000, id);
+    db.close();
     accepting = true;
     launch('replay');
-    await waitFor(() => attempts > 1);
+    await waitFor(() => attempts > 1 && runtimeLogs.includes('"event":"billing_spool_backlog"'));
     assert.equal(starts, 1);
     assert.deepEqual(events, [event, event]);
-    console.log('Billing usage survived abrupt Runtime termination and replayed the same attempt.');
+    console.log('Billing usage survived Runtime termination, alerted on the overdue queue, and replayed the same attempt.');
   } finally {
     await Promise.all(children.map(kill));
     server.close();

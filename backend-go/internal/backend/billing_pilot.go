@@ -59,8 +59,32 @@ func (s *Service) getBillingPilotStatus(r *request) error {
 			err := row.Scan(&item.Phase, &item.Open, &item.Due, &item.Oldest, &item.Held)
 			return item, err
 		})
-		return object{"mode": mode, "currency": billingCurrency(), "configuredAccountIds": configured, "activeAccountIds": active,
-			"backlog": backlog}, err
+		if err != nil {
+			return nil, err
+		}
+		var control billingLiveControl
+		var checkedAt *time.Time
+		var alertCount int64
+		err = tx.QueryRow(ctx, `SELECT c.paused,c.revision,i.last_checked_at,(SELECT count(*) FROM billing_integrity_alerts)
+			FROM billing_live_control c CROSS JOIN billing_integrity_cursor i`).Scan(&control.Paused, &control.Revision, &checkedAt, &alertCount)
+		if err != nil {
+			return nil, err
+		}
+		alerts, err := queryRows(ctx, tx, `SELECT a.grant_id,g.account_id,a.first_seen_at,a.balance_mismatch,a.hold_mismatch
+			FROM billing_integrity_alerts a JOIN billing_grants g ON g.id=a.grant_id ORDER BY a.first_seen_at,a.grant_id LIMIT 20`,
+			func(row rowScanner) (billingIntegrityAlert, error) {
+				var item billingIntegrityAlert
+				err := row.Scan(&item.GrantID, &item.AccountID, &item.FirstSeenAt, &item.BalanceMismatch, &item.HoldMismatch)
+				return item, err
+			})
+		effectiveMode := mode
+		if mode == "live" && control.Paused {
+			effectiveMode = "off"
+		}
+		percent, _ := billingRolloutPercent()
+		return object{"mode": effectiveMode, "configuredMode": mode, "currency": billingCurrency(), "control": control,
+			"rolloutPercent": percent, "configuredAccountIds": configured, "activeAccountIds": active, "backlog": backlog,
+			"integrity": object{"lastCheckedAt": checkedAt, "alertCount": alertCount, "alerts": alerts}}, err
 	})
 	if err != nil {
 		return err
