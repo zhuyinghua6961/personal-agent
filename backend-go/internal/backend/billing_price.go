@@ -2,11 +2,14 @@ package backend
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"math/big"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -94,10 +97,29 @@ func billingPilotAccounts() []string {
 	return accounts
 }
 
+func billingRolloutPercent() (int, bool) {
+	raw := os.Getenv("BILLING_METERING_ROLLOUT_PERCENT")
+	if raw == "" {
+		return 0, true
+	}
+	percent, err := strconv.Atoi(raw)
+	if !digits.MatchString(raw) || err != nil || percent < 0 || percent > 100 {
+		return 0, false
+	}
+	return percent, true
+}
+
 func billingPhase(account string) string {
 	mode := billingMode()
-	if mode == "shadow" || mode == "live" && slices.Contains(billingPilotAccounts(), account) {
+	if mode == "shadow" {
 		return mode
+	}
+	if mode == "live" && account != "" {
+		percent, _ := billingRolloutPercent()
+		digest := sha256.Sum256([]byte("personal-agent:billing-rollout:v1:" + account))
+		if int(binary.BigEndian.Uint32(digest[:4])%100) < percent || slices.Contains(billingPilotAccounts(), account) {
+			return mode
+		}
 	}
 	return ""
 }
@@ -115,8 +137,12 @@ func validateBillingMetering(currency string) error {
 	if oneOf(mode, "shadow", "live") && (currency == "" || token == "") {
 		return fmt.Errorf("metering requires BILLING_CURRENCY and BILLING_METERING_TOKEN")
 	}
-	if mode == "live" && len(billingPilotAccounts()) == 0 {
-		return fmt.Errorf("live metering requires explicit BILLING_METERING_ACCOUNTS")
+	percent, valid := billingRolloutPercent()
+	if !valid {
+		return fmt.Errorf("BILLING_METERING_ROLLOUT_PERCENT must be an integer from 0 to 100")
+	}
+	if mode == "live" && percent == 0 && len(billingPilotAccounts()) == 0 {
+		return fmt.Errorf("live metering requires BILLING_METERING_ACCOUNTS or a positive BILLING_METERING_ROLLOUT_PERCENT")
 	}
 	return nil
 }
