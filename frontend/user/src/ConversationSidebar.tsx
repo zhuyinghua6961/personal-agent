@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, FileImage, FileText, Files, List, LocateFixed, PanelRightClose, RefreshCw, Trash2 } from 'lucide-react';
+import { Download, FileImage, FileText, Files, FolderOpen, List, LocateFixed, MessageSquare, PanelRightClose, RefreshCw, RotateCw, Trash2 } from 'lucide-react';
 import { FileTypeIcon, filePresentation } from './FileTypeIcon';
 import { keepDrawerFocus } from './drawerFocus';
 import type { Api, Message } from './conversations';
@@ -98,7 +98,7 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
     return <ul className="attachment-list">
       {items.map(({ id, name, contentType, size, document, generated, messageId }) => <li key={id}>
         <div className="attachment-row">
-          {generated && <FileTypeIcon type={filePresentation(name, document?.kind)} />}
+          <FileTypeIcon type={filePresentation(name, document?.kind)} />
           <div className="attachment-info">
             <span title={name}>{name}</span>
             <small className="muted"><span>{fileSize(size)}</span>{document && <> · <span aria-live="polite">{documentStatus[document.status]}</span></>}</small>
@@ -130,7 +130,7 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
           <button type="button" disabled={busy || loading} onClick={() => void mutate(async () => {
             const updated = await api<AttachmentDocument>(root + '/' + id + '/document', { method: 'POST' });
             setFiles((current) => current.map((item) => item.id === id ? { ...item, document: updated } : item));
-          })}>{document.status === 'failed' ? '重试解析' : '解析文档'}</button>
+          })}>{document.status === 'failed' ? <><RotateCw size={14} aria-hidden="true" /> 重试解析</> : <><FileText size={14} aria-hidden="true" /> 解析文档</>}</button>
         </div>}
         {preview === id && document?.status === 'ready' &&
           <DocumentPreview api={api} path={root + '/' + id + '/document/segments'} document={document}
@@ -156,10 +156,10 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
     {source && !loading && !error && !files.some(({ id }) => id === preview) &&
       <p className="error" role="alert">来源附件已删除或无法访问。</p>}
     {busy && <p className="muted" role="status">正在处理文件…</p>}
-    {!loading && !error && uploads.length === 0 && <p className="muted">此对话暂无上传文件。</p>}
+    {!loading && !error && uploads.length === 0 && <p className="sidebar-empty muted"><FolderOpen size={15} aria-hidden="true" /> 此对话暂无上传文件</p>}
     {list(uploads)}
     <h2 className="generated-files-heading">生成的文件</h2>
-    {!loading && !error && generated.length === 0 && <p className="muted">此对话暂无生成文件。</p>}
+    {!loading && !error && generated.length === 0 && <p className="sidebar-empty muted"><FileText size={15} aria-hidden="true" /> 此对话暂无生成文件</p>}
     {list(generated)}
   </>;
 }
@@ -213,7 +213,7 @@ export function ConversationSidebar({ selected, api, messages, error, close, loc
         {questions.map(({ id, content }) => <li key={id}>
           <button type="button" title={content} onClick={() => locate(id)}>{content}</button>
         </li>)}
-      </ol> : <p className="muted">此对话暂无问题。</p>}
+      </ol> : <p className="sidebar-empty muted"><MessageSquare size={15} aria-hidden="true" /> 此对话暂无问题</p>}
     </div>
   </aside>;
 }

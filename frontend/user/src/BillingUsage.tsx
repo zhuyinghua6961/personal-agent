@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { X } from 'lucide-react';
+import { ChevronDown, ExternalLink, ReceiptText, RotateCw, Search, X } from 'lucide-react';
 import type { Api } from './conversations';
 
 type Bill = { id: string; modelId: string; channel: string; state: string; phase: string; currency: string; createdAt: string;
@@ -80,13 +80,13 @@ export function BillingUsage({ api }: { api: Api }) {
       <label>状态<select name="state"><option value="">全部状态</option>
         {Object.entries(states).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
       </select></label>
-      <button type="submit" disabled={loading}>查询消耗</button>
+      <button type="submit" className="primary" disabled={loading}><Search size={14} aria-hidden="true" /> 查询消耗</button>
     </form>
     {loading && <p role="status" className="muted">正在读取消耗记录…</p>}
-    {error && <p role="alert" className="error">{error} <button type="button" onClick={() => setRefresh((value) => value + 1)}>重试</button></p>}
+    {error && <p role="alert" className="error">{error} <button type="button" onClick={() => setRefresh((value) => value + 1)}><RotateCw size={14} aria-hidden="true" /> 重试</button></p>}
     {usage && <>
-      <p>{usage.summary.requests} 笔 · 实扣 {usage.currency} {usage.summary.charged} · 冲正 {usage.currency} {usage.summary.reversed}</p>
-      {!!usage.series.length && <details><summary>按日查看汇总</summary>
+      <p className="usage-summary">{usage.summary.requests} 笔 · 实扣 {usage.currency} {usage.summary.charged} · 冲正 {usage.currency} {usage.summary.reversed}</p>
+      {!!usage.series.length && <details className="usage-series"><summary><ChevronDown size={14} className="disclosure-chevron" aria-hidden="true" /> 按日查看汇总</summary>
         <ul className="wallet-ledger">{usage.series.map((day) => <li key={day.key}><span>{day.key} · {day.requests} 笔</span>
           <span>实扣 {usage.currency} {day.charged} · 冲正 {day.reversed}</span></li>)}</ul>
       </details>}
@@ -131,16 +131,16 @@ function BillingDetail({ api, id }: { api: Api; id: string }) {
     <p>理论费用 {bill.calculated ?? '—'} · 舍入差额 {bill.rounding ?? '—'} · 平台承担 {bill.platformCovered} · 实扣 {bill.charged} {bill.currency}</p>
     {bill.reversalId && <p>已冲正 {bill.currency} {bill.reversed}{bill.reversedAt ? ' · ' + time(bill.reversedAt) : ''}</p>}
     {bill.ledgerId && <small>流水 ID {bill.ledgerId}</small>}
-    {bill.conversationId && !location.search.includes(bill.conversationId) && <p><a href={'/?conversation=' + encodeURIComponent(bill.conversationId)}>查看原会话</a></p>}
+    {bill.conversationId && !location.search.includes(bill.conversationId) && <p><a className="usage-link" href={'/?conversation=' + encodeURIComponent(bill.conversationId)}><ExternalLink size={13} aria-hidden="true" /> 查看原会话</a></p>}
   </div>;
 }
 
 export function AnswerBill({ api, id }: { api: Api; id: string }) {
   const [open, setOpen] = useState(false);
   const dialog = (element: HTMLDialogElement | null) => { if (element && !element.open) element.showModal(); };
-  return <div className="answer-export"><button type="button" onClick={() => setOpen(true)}>查看账单</button>
+  return <div className="answer-export"><button type="button" className="bill-trigger" onClick={() => setOpen(true)}><ReceiptText size={14} aria-hidden="true" /> 查看账单</button>
     {open && <dialog ref={dialog} className="profile-dialog wallet-dialog" aria-label="本轮账单" onClose={() => setOpen(false)}>
-      <div className="profile-heading"><h2>本轮账单</h2><form method="dialog">
+      <div className="profile-heading"><h2 className="dialog-title-with-icon"><ReceiptText size={17} aria-hidden="true" /><span>本轮账单</span></h2><form method="dialog">
         <button autoFocus type="submit" className="icon-button" aria-label="关闭账单"><X size={18} /></button>
       </form></div>
       <BillingDetail api={api} id={id} />

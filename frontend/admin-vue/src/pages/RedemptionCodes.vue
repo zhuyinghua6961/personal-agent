@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue';
+import { Download, Plus, Search } from 'lucide-vue-next';
 import { dateLabel, errorMessage, payload } from '../api';
 import { api, account } from '../session';
 import { usePage } from '../paging';
+import FilterToolbar from '../components/FilterToolbar.vue';
 import Modal from '../components/Modal.vue';
 import PageHeading from '../components/PageHeading.vue';
 import Feedback from '../components/Feedback.vue';
@@ -108,25 +110,34 @@ async function create() {
 
 <template>
   <section>
-    <PageHeading title="兑换码" />
+    <PageHeading title="兑换码">
+      <button v-if="enabled" type="button" class="primary" @click="openCreator"><Plus :size="16" aria-hidden="true" />新建批次</button>
+    </PageHeading>
     <p v-if="!enabled" class="muted">当前部署未启用兑换码。</p>
     <template v-else>
       <Feedback :notice="notice" />
-      <form class="filters" @submit.prevent="filter">
-        <input v-model="search" type="search" aria-label="搜索批次" placeholder="搜索批次" maxlength="100">
-        <button type="submit">查询</button>
-        <button type="button" class="primary" @click="openCreator">新建批次</button>
-      </form>
+      <FilterToolbar>
+        <form class="filters" @submit.prevent="filter">
+          <div class="search-field">
+            <Search :size="16" aria-hidden="true" />
+            <input v-model="search" type="search" aria-label="搜索批次" placeholder="搜索批次名称" maxlength="100">
+          </div>
+          <button type="submit"><Search :size="15" aria-hidden="true" />查询</button>
+        </form>
+      </FilterToolbar>
       <RecordTable label="兑换码批次" :loading="loading">
         <table>
           <thead><tr><th scope="col">批次</th><th scope="col">单码额度</th><th scope="col">可用 / 总数</th><th scope="col">已核销</th>
             <th scope="col">已停用 / 过期</th><th scope="col">兑换截止</th><th scope="col">到账有效期</th></tr></thead>
           <tbody>
             <tr v-for="item in items" :key="item.id">
-              <td><button :id="'redemption-batch-' + item.id" class="text-button row-title" type="button"
+              <td><button :id="'redemption-batch-' + item.id" class="text-button row-title link" type="button"
                 @click="trigger = $event.currentTarget as HTMLElement; batch = item">{{ item.name }}</button></td>
-              <td>{{ item.amount }}</td><td>{{ item.available }} / {{ item.quantity }}</td><td>{{ item.redeemed }}</td>
-              <td>{{ item.disabled }} / {{ item.expired }}</td><td>{{ dateLabel(item.redeemUntil) }}</td>
+              <td class="mono">{{ item.amount }}</td>
+              <td class="mono">{{ item.available }} / {{ item.quantity }}</td>
+              <td class="mono">{{ item.redeemed }}</td>
+              <td class="mono">{{ item.disabled }} / {{ item.expired }}</td>
+              <td class="date-cell">{{ dateLabel(item.redeemUntil) }}</td>
               <td>{{ item.grantValidDays ? item.grantValidDays + ' 天' : '长期有效' }}</td>
             </tr>
           </tbody>
@@ -150,7 +161,9 @@ async function create() {
         </form>
         <template #footer>
           <button type="button" :disabled="busy" @click="close">取消</button>
-          <button type="submit" class="primary" form="create-redemption-batch" :disabled="busy">{{ busy ? '正在生成…' : '生成并下载' }}</button>
+          <button type="submit" class="primary" form="create-redemption-batch" :disabled="busy">
+            <Download :size="15" aria-hidden="true" />{{ busy ? '正在生成…' : '生成并下载' }}
+          </button>
         </template>
       </Modal>
       <RedemptionCodePicker v-if="batch" :key="batch.id" :batch-id="batch.id" :name="batch.name" @close="close" @updated="refresh" />

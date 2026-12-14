@@ -3,7 +3,19 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
-    <meta name="theme-color" content="#f8f9fc" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#ffffff" />
+    <script>
+      try {
+        var s = localStorage.getItem('personal-agent:color-scheme');
+        if (s === 'light' || s === 'dark') {
+          document.querySelector('meta[name="color-scheme"]').content = s;
+          document.querySelector('meta[name="theme-color"]').content = s === 'dark' ? '#212121' : '#ffffff';
+        } else if (matchMedia('(prefers-color-scheme: dark)').matches) {
+          document.querySelector('meta[name="theme-color"]').content = '#212121';
+        }
+      } catch (e) {}
+    </script>
     <title>Personal Agent</title>
   </head>
   <body>

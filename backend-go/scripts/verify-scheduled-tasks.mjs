@@ -60,7 +60,7 @@ try {
   await showSidebar();
   const taskLink = sidebar.getByRole('button', { name: '定时任务', exact: true });
   const newChatLink = sidebar.getByRole('button', { name: '新建对话', exact: true });
-  assert.ok((await taskLink.boundingBox()).y < (await newChatLink.boundingBox()).y);
+  assert.ok((await newChatLink.boundingBox()).y < (await taskLink.boundingBox()).y);
   await taskLink.click();
   await page.getByRole('button', { name: '新建任务' }).click();
   await fillTask(manualName);

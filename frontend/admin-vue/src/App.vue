@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { LogIn, Menu, ShieldAlert, X } from 'lucide-vue-next';
+import { ArrowLeft, LogIn, Menu, PanelLeftClose, PanelLeftOpen, ShieldAlert, X } from 'lucide-vue-next';
 import Brand from './components/Brand.vue';
 import AdminNavigation from './components/AdminNavigation.vue';
 import Feedback from './components/Feedback.vue';
@@ -10,16 +10,37 @@ import { account, checking, expireSession, initializeSession, login, logout, red
 import { trackSessionActivity } from '../../session-activity';
 import ChangePassword from './components/ChangePassword.vue';
 
+const SIDEBAR_COLLAPSED_KEY = 'personal-agent:admin-sidebar-collapsed';
+
+function readSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 const route = useRoute();
 const router = useRouter();
 const links = computed(() => pages.filter((page) =>
   (!page.ownerOnly || account.value?.role === 'owner') &&
   (page.path !== '/redemption-codes' || account.value?.billing?.redemption)));
 const menuOpen = ref(false);
+const sidebarCollapsed = ref(readSidebarCollapsed());
 const content = ref<HTMLElement>();
 const mobileNav = ref<HTMLDialogElement>();
 const navToggle = ref<HTMLButtonElement>();
 const mobile = matchMedia('(max-width: 720px)');
+
+function toggleSidebar() {
+  sidebarCollapsed.value = !sidebarCollapsed.value;
+  try {
+    window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, sidebarCollapsed.value ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function closeNavigation(restore = true) {
   menuOpen.value = false;
   mobileNav.value?.close();
@@ -75,15 +96,18 @@ onMounted(async () => {
   <main v-if="!account" class="login-frame">
     <section class="login-panel" aria-labelledby="login-title">
       <Brand />
-      <h1 id="login-title">登录</h1>
+      <div class="login-heading">
+        <h1 id="login-title">登录管理后台</h1>
+        <p class="muted">使用所有者或运营管理员账号进入控制中心</p>
+      </div>
       <Feedback :error="sessionError" />
       <p v-if="checking || redirecting" role="status" class="muted">正在验证登录…</p>
       <button v-else class="primary login-button" :disabled="redirecting" @click="openLogin">
-        <LogIn :size="17" />打开统一登录
+        <LogIn :size="17" aria-hidden="true" />打开统一登录
       </button>
     </section>
   </main>
-  <div v-else class="workspace">
+  <div v-else class="workspace" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
     <a class="skip-link" href="#admin-main">跳到管理内容</a>
     <header class="mobile-bar">
       <Brand />
@@ -91,8 +115,28 @@ onMounted(async () => {
         :aria-expanded="menuOpen" aria-controls="admin-drawer" @click="openNavigation"><Menu :size="20" aria-hidden="true" /></button>
     </header>
     <aside class="sidebar">
-      <Brand />
-      <AdminNavigation :links="links" :account="account" :self-service="selfService" @password="openPassword" @logout="logout" />
+      <div class="sidebar-top">
+        <Brand />
+        <button
+          type="button"
+          class="icon-button sidebar-collapse-btn"
+          :aria-label="sidebarCollapsed ? '展开导航栏' : '收起导航栏'"
+          :title="sidebarCollapsed ? '展开导航栏' : '收起导航栏'"
+          :aria-expanded="!sidebarCollapsed"
+          @click="toggleSidebar"
+        >
+          <PanelLeftOpen v-if="sidebarCollapsed" :size="17" aria-hidden="true" />
+          <PanelLeftClose v-else :size="17" aria-hidden="true" />
+        </button>
+      </div>
+      <AdminNavigation
+        :links="links"
+        :account="account"
+        :self-service="selfService"
+        :collapsed="sidebarCollapsed"
+        @password="openPassword"
+        @logout="logout"
+      />
     </aside>
     <dialog id="admin-drawer" ref="mobileNav" class="navigation-drawer" aria-label="管理导航"
       @cancel.prevent="closeNavigation()" @click.self="closeNavigation()">
@@ -111,8 +155,8 @@ onMounted(async () => {
         <ChangePassword v-if="changePassword" @close="closePassword" />
         <section v-else-if="route.meta.ownerOnly && account.role !== 'owner'" class="forbidden">
           <h1>{{ route.meta.label }}</h1>
-          <p role="alert" class="feedback error"><ShieldAlert :size="18" />此页面仅所有者可访问。</p>
-          <RouterLink class="button" to="/accounts">返回账号管理</RouterLink>
+          <p role="alert" class="feedback error"><ShieldAlert :size="18" aria-hidden="true" />此页面仅所有者可访问。</p>
+          <RouterLink class="button" to="/accounts"><ArrowLeft :size="15" aria-hidden="true" />返回账号管理</RouterLink>
         </section>
         <RouterView v-else />
       </main>

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { X } from 'lucide-react';
+import { BarChart3, ReceiptText, RefreshCw, Ticket, Wallet as WalletIcon, X } from 'lucide-react';
 import type { Api } from './conversations';
 import { BillingUsage } from './BillingUsage';
+import { bindDialogLightDismiss } from '../../dialog';
 import './wallet.css';
 
 type Wallet = { currency: string; available: string; reserved: string; expiring: string };
@@ -26,6 +27,12 @@ export function WalletDialog({ api, redemption, trigger, onClose }: {
   const controller = useRef<AbortController>(null);
 
   useEffect(() => () => controller.current?.abort(), []);
+
+  useEffect(() => {
+    const el = dialog.current;
+    if (!el || !open) return;
+    return bindDialogLightDismiss(el, () => { if (!busy) el.close(); }, () => !busy);
+  }, [open, busy]);
 
   async function load(cursor?: string) {
     controller.current?.abort();
@@ -88,14 +95,14 @@ export function WalletDialog({ api, redemption, trigger, onClose }: {
     onClose={() => { setOpen(false); onClose(); }} onCancel={(event) => { event.stopPropagation(); if (busy) event.preventDefault(); }}
     onKeyDown={(event) => event.stopPropagation()}>
     <div className="profile-heading">
-      <h2 id="wallet-title">余额与用量</h2>
+      <h2 id="wallet-title" className="dialog-title-with-icon"><WalletIcon size={18} aria-hidden="true" /><span>余额与用量</span></h2>
       <button autoFocus type="button" className="icon-button" aria-label="关闭钱包" aria-disabled={busy}
         onClick={() => { if (!busy) dialog.current?.close(); }}><X size={18} /></button>
     </div>
     <nav className="wallet-tabs" aria-label="钱包视图">
-      <button type="button" aria-pressed={view === 'wallet'} onClick={() => setView('wallet')}>钱包</button>
-      <button type="button" aria-pressed={view === 'ledger'} onClick={() => setView('ledger')}>余额流水</button>
-      <button type="button" aria-pressed={view === 'usage'} onClick={() => setView('usage')}>消耗</button>
+      <button type="button" aria-pressed={view === 'wallet'} onClick={() => setView('wallet')}><WalletIcon size={14} aria-hidden="true" /> 钱包</button>
+      <button type="button" aria-pressed={view === 'ledger'} onClick={() => setView('ledger')}><ReceiptText size={14} aria-hidden="true" /> 余额流水</button>
+      <button type="button" aria-pressed={view === 'usage'} onClick={() => setView('usage')}><BarChart3 size={14} aria-hidden="true" /> 消耗</button>
     </nav>
     {open && view === 'usage' && <BillingUsage api={api} />}
     {wallet && view === 'wallet' && <>
@@ -106,8 +113,8 @@ export function WalletDialog({ api, redemption, trigger, onClose }: {
       </dl>
       {redemption && <form className="account-form wallet-redeem" onSubmit={(event) => { event.preventDefault(); void redeem(); }}>
         <label>兑换码<input name="redemption-code" value={code} onChange={(event) => setCode(event.target.value)}
-          autoComplete="off" spellCheck={false} required maxLength={64} disabled={busy} /></label>
-        <button className="primary" disabled={busy || !code.trim()}>兑换额度</button>
+          placeholder="输入兑换码" autoComplete="off" spellCheck={false} required maxLength={64} disabled={busy} /></label>
+        <button className="primary" disabled={busy || !code.trim()}><Ticket size={15} aria-hidden="true" /> 兑换额度</button>
       </form>}
     </>}
     {wallet && view === 'ledger' && <>
@@ -122,6 +129,6 @@ export function WalletDialog({ api, redemption, trigger, onClose }: {
     {busy && <p className="muted" role="status">正在处理…</p>}
     {notice && <p className="account-notice" role="status">{notice}</p>}
     {error && <p className="error" role="alert">{error}</p>}
-    {error && <button type="button" onClick={() => void load()} disabled={busy}>刷新钱包</button>}
+    {error && <button type="button" onClick={() => void load()} disabled={busy}><RefreshCw size={14} aria-hidden="true" /> 刷新钱包</button>}
   </dialog></>;
 }

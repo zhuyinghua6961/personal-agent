@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue';
+import { RefreshCw, Save } from 'lucide-vue-next';
 import { ApiError, dateLabel, errorMessage, payload } from '../../api';
 import { account, api, refreshIdentity } from '../../session';
 import Feedback from '../../components/Feedback.vue';
@@ -76,12 +77,12 @@ async function save() {
     <p v-if="loading" class="muted" role="status">正在加载详情…</p>
     <template v-else-if="row">
       <dl class="metadata">
-        <dt>账号 ID</dt><dd>{{ row.id }}</dd>
+        <dt>账号 ID</dt><dd class="mono">{{ row.id }}</dd>
         <dt>邮箱</dt><dd>{{ row.email ?? '—' }}</dd>
         <dt>创建时间</dt><dd>{{ dateLabel(row.createdAt) }}</dd>
         <dt>最近登录</dt><dd>{{ dateLabel(row.lastLoginAt) }}</dd>
         <dt>角色</dt><dd>{{ roleLabels[row.role] }}</dd>
-        <dt>状态</dt><dd>{{ statusLabels[row.status] }}</dd>
+        <dt>状态</dt><dd><span class="badge state-dot" :class="row.status === 'active' ? 'green' : 'amber'">{{ statusLabels[row.status] }}</span></dd>
       </dl>
       <form v-if="owner" class="stack-form separated" @submit.prevent="save">
         <div class="form-grid">
@@ -91,11 +92,11 @@ async function save() {
         <label>操作原因<textarea v-model="reason" required maxlength="500" rows="3" :disabled="busy" /></label>
         <div class="form-actions">
           <button type="button" :disabled="busy || walletBusy" @click="emit('close')">关闭</button>
-          <button class="primary" :disabled="busy || walletBusy || !changed || !reason.trim()">{{ busy ? '正在保存…' : '保存变更' }}</button>
+          <button class="primary" :disabled="busy || walletBusy || !changed || !reason.trim()"><Save :size="15" aria-hidden="true" />{{ busy ? '正在保存…' : '保存变更' }}</button>
         </div>
       </form>
       <AccountWallet v-if="owner && account?.billing?.wallet" :id="id" @busy="walletBusy = $event" />
     </template>
-    <button v-else type="button" @click="load">重新加载</button>
+    <button v-else type="button" @click="load"><RefreshCw :size="14" aria-hidden="true" />重新加载</button>
   </Modal>
 </template>

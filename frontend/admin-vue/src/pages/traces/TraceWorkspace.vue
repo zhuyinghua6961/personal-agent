@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
-import { ArrowDown, ArrowLeft, ArrowUp, Bot, ChevronRight, Download, MessageSquare, Search, Wrench } from 'lucide-vue-next';
+import { ArrowDown, ArrowLeft, ArrowUp, Bot, ChevronRight, Download, MessageSquare, RefreshCw, Search, Wrench } from 'lucide-vue-next';
 import { errorMessage, type Page } from '../../api';
 import { api } from '../../session';
 import Feedback from '../../components/Feedback.vue';
@@ -248,7 +248,7 @@ function summary(event: TraceEvent) {
     <div v-if="anchorLoading || anchorError" class="trace-state" :aria-busy="anchorLoading">
       <p v-if="anchorLoading" class="muted" role="status">正在加载对话轨迹…</p>
       <Feedback :error="anchorError" />
-      <button v-if="anchorError" type="button" @click="initialise">重试加载轨迹</button>
+      <button v-if="anchorError" type="button" @click="initialise"><RefreshCw :size="14" aria-hidden="true" />重试加载轨迹</button>
     </div>
     <template v-else>
       <TraceTimeline ref="timeline" :groups="groups" :visible-events="visibleEvents" :active-round="activeRound" :active-event="highlighted"
@@ -293,6 +293,7 @@ function summary(event: TraceEvent) {
             <div v-if="group.error" class="round-error">
               <Feedback :error="group.error" />
               <button class="compact" type="button" :disabled="group.loading" @click="retryRound(group)">
+                <RefreshCw :size="13" :class="{ spin: group.loading }" aria-hidden="true" />
                 {{ group.loading ? '正在加载…' : '重试加载完整详情' }}
               </button>
             </div>
@@ -325,7 +326,7 @@ function summary(event: TraceEvent) {
 <style scoped>
 .trace-workspace {
   display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0;
-  background: var(--paper);
+  background: var(--surface);
 }
 .trace-toolbar {
   flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px;
@@ -339,8 +340,8 @@ function summary(event: TraceEvent) {
 .trace-search { position: relative; display: flex; align-items: center; width: min(250px, 30vw); }
 .trace-search input { width: 100%; }
 .trace-state { padding: 20px; overflow: auto; }
-.trace-workspace :deep([data-lane="user"]) { --lane-ink: #2e557d; --lane-fill: #e8f1fb; }
-.trace-workspace :deep([data-lane="model"]) { --lane-ink: var(--accent-hover); --lane-fill: var(--accent-soft); }
+.trace-workspace :deep([data-lane="user"]) { --lane-ink: var(--info-ink); --lane-fill: var(--info-surface); }
+.trace-workspace :deep([data-lane="model"]) { --lane-ink: var(--text); --lane-fill: var(--accent-soft); }
 .trace-workspace :deep([data-lane="tool"]) { --lane-ink: var(--success-ink); --lane-fill: var(--success-surface); }
 .trace-list-heading {
   flex: none; display: flex; flex-wrap: wrap; align-items: center;

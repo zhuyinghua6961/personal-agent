@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { reactive, ref, useId } from 'vue';
+import { Check } from 'lucide-vue-next';
 import Modal from '../../components/Modal.vue';
 import Feedback from '../../components/Feedback.vue';
 import { stableIdPattern, type Provider, type Model } from './contracts';
@@ -84,7 +85,7 @@ function save() {
     </form>
     <template #footer>
       <div class="form-actions"><button type="button" @click="emit('close')">取消</button>
-        <button class="primary" :form="formId" :disabled="!model.name.trim() || !model.upstreamModel.trim()">应用到草稿</button>
+        <button class="primary" :form="formId" :disabled="!model.name.trim() || !model.upstreamModel.trim()"><Check :size="15" aria-hidden="true" />应用到草稿</button>
       </div>
     </template>
   </Modal>

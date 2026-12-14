@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
-const minimum = { left: 190, right: 236 };
-const defaults = { left: 246, right: 300 };
+const minimum = { left: 210, right: 236 };
+const defaults = { left: 256, right: 276 };
 type Side = keyof typeof defaults;
 const storageKey = 'personal-agent.sidebar-widths';
 

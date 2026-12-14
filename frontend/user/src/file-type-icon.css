@@ -4,11 +4,11 @@
   inline-size: 34px;
   block-size: 34px;
   flex: none;
-  border-radius: var(--control-radius);
-  background: var(--rail);
+  border-radius: 9px;
+  background: var(--surface-hover);
   color: var(--secondary);
 }
 .file-type-icon[data-tone="pdf"] { color: var(--danger-ink); background: var(--danger-surface); }
-.file-type-icon[data-tone="document"] { color: var(--accent-hover); background: var(--accent-soft); }
+.file-type-icon[data-tone="document"] { color: var(--info-ink); background: var(--info-surface); }
 .file-type-icon[data-tone="spreadsheet"] { color: var(--success-ink); background: var(--success-surface); }
-.file-type-icon[data-tone="presentation"] { color: #825008; background: #fff4df; }
+.file-type-icon[data-tone="presentation"] { color: var(--warning-ink); background: var(--warning-surface); }

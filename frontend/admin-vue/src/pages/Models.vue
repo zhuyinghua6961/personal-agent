@@ -3,7 +3,7 @@ import RecordTable from '../components/RecordTable.vue';
 import PageHeading from '../components/PageHeading.vue';
 import { onBeforeRouteLeave, useRoute } from 'vue-router';
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowReactive, shallowRef, watch } from 'vue';
-import { FlaskConical, Pencil, Plus, RefreshCw, RotateCcw, Save, Send, Settings2, Trash2 } from 'lucide-vue-next';
+import { Check, FlaskConical, Pencil, Plus, RefreshCw, RotateCcw, Save, Send, Settings2, Trash2 } from 'lucide-vue-next';
 import { ApiError, dateLabel, errorMessage, payload } from '../api';
 import { usePage } from '../paging';
 import { account, api } from '../session';
@@ -185,7 +185,7 @@ watch([editable, data, loading], () => {
   }
 });
 
-type Operation = { kind: 'publish' | 'rollback' | 'remove-provider'; id?: string };
+type Operation = { kind: 'publish' | 'rollback' | 'remove-provider' | 'discard'; id?: string };
 const operation = shallowRef<Operation>();
 const operationError = ref('');
 const reason = ref('');
@@ -193,7 +193,7 @@ type ModelRow = typeof allModels.value[number];
 const modelEditor = shallowRef<{ row: ModelRow; purpose: Purpose }>();
 const providerEditor = shallowRef<{ provider?: Provider }>();
 const operationTitles = {
-  publish: '发布配置', rollback: '回滚版本', 'remove-provider': '移除供应商',
+  publish: '发布配置', rollback: '回滚版本', 'remove-provider': '移除供应商', discard: '放弃更改',
 };
 function open(next: Operation) {
   if (locked.value) return;
@@ -356,6 +356,11 @@ function submitOperation() {
   const next = operation.value;
   const current = data.value;
   if (!current || !next || !owner.value || locked.value) return;
+  if (next.kind === 'discard') {
+    adopt(current);
+    operation.value = undefined;
+    return;
+  }
   if (next.kind === 'remove-provider') {
     if (next.id) removeProvider(next.id);
     return;
@@ -390,7 +395,7 @@ function shortVersion(id: string) {
   <section class="models-page">
     <PageHeading title="模型配置">
       <span v-if="data" class="header-version" :title="data.activeVersionId">当前版本 <strong class="mono">{{ shortVersion(data.activeVersionId) }}</strong></span>
-        <button class="icon-button bordered" aria-label="刷新模型配置" title="刷新模型配置" :disabled="busy || loading || (dirty && !stale)" @click="reload"><RefreshCw :size="16" /></button>
+        <button class="icon-button bordered" aria-label="刷新模型配置" title="刷新模型配置" :disabled="busy || loading || (dirty && !stale)" @click="reload"><RefreshCw :size="16" :class="{ spin: loading }" aria-hidden="true" /></button>
     </PageHeading>
     <nav class="tabs" aria-label="模型配置视图">
       <button v-for="(label, key) in tabs" :key="key" :aria-pressed="view === key" @click="view = key">{{ label }}</button>
@@ -401,9 +406,13 @@ function shortVersion(id: string) {
     <template v-if="data && view !== 'history'">
       <p v-if="view === 'active' && activeVersion" class="published-time muted">发布于 {{ dateLabel(activeVersion.publishedAt) }}</p>
       <nav class="purpose-index" aria-label="跳转到配置区">
-        <RouterLink :to="{ path: route.path, query: route.query, hash: '#providers' }">供应商</RouterLink>
-        <RouterLink v-for="purpose in purposes" :key="purpose.key"
-          :to="{ path: route.path, query: route.query, hash: '#heading-' + purpose.key }">{{ purpose.label }}</RouterLink>
+        <RouterLink :to="{ path: route.path, query: route.query, hash: '#providers' }">
+          供应商<span class="purpose-count">{{ renderedProviders.length }}</span>
+        </RouterLink>
+        <RouterLink v-for="{ purpose, rows } in groups" :key="purpose.key"
+          :to="{ path: route.path, query: route.query, hash: '#heading-' + purpose.key }">
+          {{ purpose.label }}<span class="purpose-count">{{ rows.length }}</span>
+        </RouterLink>
       </nav>
       <section id="providers" class="model-panel provider-panel">
         <header class="section-heading"><h2>供应商</h2>
@@ -498,9 +507,9 @@ function shortVersion(id: string) {
         <footer class="draft-toolbar">
           <div class="draft-status" aria-live="polite">草稿修订 {{ data.draft.revision }}<span v-if="dirty" class="status state-dot pending">未保存</span></div>
           <div class="heading-actions">
-            <button v-if="dirty" type="button" :disabled="locked" aria-label="放弃更改" title="放弃更改" @click="adopt(data)"><RotateCcw :size="15" /></button>
-            <button type="button" :disabled="locked || !dirty" :class="{ primary: dirty }" @click="saveDraft"><Save :size="15" />保存草稿</button>
-            <button type="button" :disabled="locked || dirty" class="primary" @click="open({ kind: 'publish' })"><Send :size="15" />发布配置</button>
+            <button v-if="dirty" type="button" class="danger" :disabled="locked" @click="open({ kind: 'discard' })"><RotateCcw :size="15" aria-hidden="true" />放弃更改</button>
+            <button type="button" :disabled="locked || !dirty" :class="{ primary: dirty }" @click="saveDraft"><Save :size="15" aria-hidden="true" />保存草稿</button>
+            <button type="button" :disabled="locked || dirty" class="primary" @click="open({ kind: 'publish' })"><Send :size="15" aria-hidden="true" />发布配置</button>
           </div>
         </footer>
       </Teleport>
@@ -553,10 +562,14 @@ function shortVersion(id: string) {
           <p v-else class="muted">草稿修订 {{ data?.draft.revision }}</p>
           <label>{{ operation.kind === 'publish' ? '发布原因' : '回滚原因' }}<input v-model="reason" required maxlength="500" :disabled="busy" /></label>
         </template>
+        <p v-else-if="operation.kind === 'discard'" class="muted">确定放弃当前未保存的草稿更改并恢复为服务器上的草稿修订 {{ data?.draft.revision }} 吗？</p>
         <p v-else class="muted">从草稿移除 {{ operation.id }}？</p>
         <div class="form-actions">
           <button type="button" :disabled="busy" @click="operation = undefined">取消</button>
-          <button :class="operation.kind.startsWith('remove') ? 'danger' : 'primary'" :disabled="busy">
+          <button :class="operation.kind.startsWith('remove') || operation.kind === 'discard' ? 'danger' : 'primary'" :disabled="busy">
+            <Trash2 v-if="operation.kind.startsWith('remove')" :size="15" aria-hidden="true" />
+            <RotateCcw v-else-if="operation.kind === 'discard' || operation.kind === 'rollback'" :size="15" aria-hidden="true" />
+            <Check v-else :size="15" aria-hidden="true" />
             {{ busy ? '正在提交…' : operationTitles[operation.kind] }}
           </button>
         </div>

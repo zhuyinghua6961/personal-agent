@@ -1,5 +1,18 @@
 import { createRouter, createWebHistory } from 'vue-router';
-import { CalendarClock, FileText, Gauge, Layers3, Link2, Ticket, Wrench, Mail, Megaphone, UserRound } from 'lucide-vue-next';
+import {
+  CalendarClock,
+  Gauge,
+  GitBranch,
+  Layers3,
+  Link2,
+  Mail,
+  Megaphone,
+  ReceiptText,
+  ScrollText,
+  Ticket,
+  UserRound,
+  Wrench,
+} from 'lucide-vue-next';
 import Accounts from './pages/Accounts.vue';
 import Announcements from './pages/Announcements.vue';
 import ConversationTraces from './pages/ConversationTraces.vue';
@@ -13,20 +26,31 @@ import ConversationShareSettings from './pages/ConversationShareSettings.vue';
 import PriceSync from './pages/billing/PriceSync.vue';
 import BillingReconciliation from './pages/BillingReconciliation.vue';
 import RedemptionCodes from './pages/RedemptionCodes.vue';
+
+export type NavGroupId = 'account' | 'ai' | 'billing' | 'ops';
+
+export const navGroups: ReadonlyArray<{ id: NavGroupId; label: string }> = [
+  { id: 'account', label: '账号与内容' },
+  { id: 'ai', label: 'AI 与能力' },
+  { id: 'billing', label: '计费与财务' },
+  { id: 'ops', label: '监控与运维' },
+];
+
 export const pages = [
-  { path: '/accounts', label: '账号', icon: UserRound, component: Accounts, ownerOnly: false },
-  { path: '/redemption-codes', label: '兑换码', icon: Ticket, component: RedemptionCodes, ownerOnly: true },
-  { path: '/billing', label: '计费', icon: FileText, component: PriceSync, ownerOnly: true },
-  { path: '/models', label: '模型配置', icon: Layers3, component: Models, ownerOnly: false },
-  { path: '/scheduled-work', label: '定时任务监控', icon: CalendarClock, component: ScheduledWork, ownerOnly: true },
-  { path: '/model-cache', label: '模型监测', icon: Gauge, component: ModelMonitoring, ownerOnly: true },
-  { path: '/builtin-tools', label: '内置能力', icon: Wrench, component: BuiltinTools, ownerOnly: false },
-  { path: '/announcements', label: '站内公告', icon: Megaphone, component: Announcements, ownerOnly: false },
-  { path: '/conversation-traces', label: '对话轨迹', icon: FileText, component: ConversationTraces, ownerOnly: true },
-  { path: '/conversation-sharing', label: '会话分享', icon: Link2, component: ConversationShareSettings, ownerOnly: true },
-  { path: '/audit', label: '操作日志', icon: FileText, component: Audit, ownerOnly: true },
+  { path: '/accounts', label: '账号', icon: UserRound, group: 'account' as NavGroupId, component: Accounts, ownerOnly: false },
+  { path: '/announcements', label: '站内公告', icon: Megaphone, group: 'account' as NavGroupId, component: Announcements, ownerOnly: false },
+  { path: '/conversation-sharing', label: '会话分享', icon: Link2, group: 'account' as NavGroupId, component: ConversationShareSettings, ownerOnly: true },
+  { path: '/models', label: '模型配置', icon: Layers3, group: 'ai' as NavGroupId, component: Models, ownerOnly: false },
+  { path: '/builtin-tools', label: '内置能力', icon: Wrench, group: 'ai' as NavGroupId, component: BuiltinTools, ownerOnly: false },
+  { path: '/model-cache', label: '模型监测', icon: Gauge, group: 'ai' as NavGroupId, component: ModelMonitoring, ownerOnly: true },
+  { path: '/redemption-codes', label: '兑换码', icon: Ticket, group: 'billing' as NavGroupId, component: RedemptionCodes, ownerOnly: true },
+  { path: '/billing', label: '计费', icon: ReceiptText, group: 'billing' as NavGroupId, component: PriceSync, ownerOnly: true },
+  { path: '/scheduled-work', label: '定时任务监控', icon: CalendarClock, group: 'ops' as NavGroupId, component: ScheduledWork, ownerOnly: true },
+  { path: '/conversation-traces', label: '对话轨迹', icon: GitBranch, group: 'ops' as NavGroupId, component: ConversationTraces, ownerOnly: true },
+  { path: '/audit', label: '操作日志', icon: ScrollText, group: 'ops' as NavGroupId, component: Audit, ownerOnly: true },
   ...(import.meta.env.VITE_ACCOUNT_SELF_SERVICE === 'true'
-    ? [{ path: '/mail', label: '发件邮箱', icon: Mail, component: MailSettings, ownerOnly: true }] : []),
+    ? [{ path: '/mail', label: '发件邮箱', icon: Mail, group: 'ops' as NavGroupId, component: MailSettings, ownerOnly: true }]
+    : []),
 ];
 
 export const router = createRouter({

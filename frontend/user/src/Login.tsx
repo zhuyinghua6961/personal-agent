@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { CircleAlert, RefreshCw } from 'lucide-react';
+import { CircleAlert, LogIn, RefreshCw } from 'lucide-react';
 import { PasswordField } from './PasswordField';
 
 export function Login({ signedIn }: { signedIn: () => void }) {
@@ -72,6 +72,6 @@ export function Login({ signedIn }: { signedIn: () => void }) {
       </div>
     </div>
     {error && <p id="login-error" role="alert" className="error"><CircleAlert size={16} aria-hidden="true" />{error}</p>}
-    <button className="primary" disabled={busy || !challenge}>{phase === 'login' ? '正在登录…' : '登录'}</button>
+    <button className="primary" disabled={busy || !challenge}><LogIn size={16} aria-hidden="true" /> {phase === 'login' ? '正在登录…' : '登录'}</button>
   </form>;
 }
