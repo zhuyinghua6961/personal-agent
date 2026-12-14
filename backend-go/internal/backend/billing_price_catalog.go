@@ -17,6 +17,18 @@ import (
 
 const priceCatalogURL = "https://models.dev/api.json"
 
+var priceCatalogClient = newPriceCatalogClient()
+
+func newPriceCatalogClient() *http.Client {
+	settings := timeouts.Current()
+	transport := settings.Transport()
+	transport.TLSHandshakeTimeout = settings.Standard
+	return &http.Client{
+		Transport:     transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
 var catalogDecimal = regexp.MustCompile(`^[0-9]{1,16}(\.[0-9]{1,24})?([eE][+-]?[0-9]{1,2})?$`)
 
 type priceSource struct {
@@ -51,8 +63,7 @@ func loadPriceCatalog(ctx context.Context) (map[string]catalogProvider, string, 
 	if err != nil {
 		return nil, "", err
 	}
-	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	response, err := client.Do(request)
+	response, err := priceCatalogClient.Do(request)
 	if err != nil {
 		return nil, "", err
 	}
