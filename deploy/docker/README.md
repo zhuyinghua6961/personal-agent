@@ -58,8 +58,8 @@ docker compose ps
 ### 部署和试算
 
 1. 按发版规则确定发布标签，完成数据库备份。用同一标签部署网关、Go API、会话 Worker 和 Runtime。等待数据库迁移成功，并在启用试算前排空旧实例上的对话、定时任务投递和 QQ 发送，确认它们已退出。
-2. 首次部署保持 `BILLING_METERING_MODE=off`。设置 `BILLING_CURRENCY` 启用钱包和价格配置。一旦写入钱包币种，后续部署沿用该币种。Go 和 Runtime 共享同一个独立的 `BILLING_METERING_TOKEN`。Go 使用 PostgreSQL 保存账单和结算状态。Compose 的 Runtime 使用 `runtime-billing` 卷，多副本部署为每个 Runtime 配置独立卷。
-3. 在管理后台的「模型配置 → 草稿 → 编辑模型 → 计费价格」配置试点路由。可从 models.dev 生成候选。确认供应商的最终用量口径、缓存字段和实际输出上限后发布价格。
+2. 设置 `BILLING_CURRENCY=CNY` 启用钱包和自动定价。配置共享计量凭据后，计费默认对已定价模型启用实扣。已有部署如需试算，可显式设置 `BILLING_METERING_MODE=shadow`。一旦写入钱包币种，后续部署沿用该币种。Go 和 Runtime 共享同一个独立的 `BILLING_METERING_TOKEN`。Go 使用 PostgreSQL 保存账单和结算状态。Compose 的 Runtime 使用 `runtime-billing` 卷，多副本部署为每个 Runtime 配置独立卷。变更计量凭据后重建 API、会话 Worker 和 Runtime。
+3. 在「计费 → 价格同步」执行全量同步，或设置定时同步周期。系统按固定汇率 1 USD = 6 CNY 自动应用有效报价。到「模型配置」查看匹配来源和已生效的价格。
 4. 将 `BILLING_METERING_MODE` 设为 `shadow`，运行 `docker compose config --quiet`，然后用 `docker compose up -d --wait api conversation-worker` 更新计费模式。检查「计费对账」顶部的计费状态。对 Web、QQ 和定时任务各发送代表性样本，按「试算」和对应渠道筛选。核对最终用量、交付记录、预留估算和理论费用，确认试算没有扣费流水或钱包预留。按模型导出 CSV 留存试算结果。
 
 ### 白名单实扣
@@ -72,7 +72,7 @@ docker compose ps
 
 在试点完成后，同一发布版本的所有 API 实例和会话 Worker 使用统一配置。先核对每条付费路由的实际供应商请求和最终用量。Chat Completions 核对输出上限参数，Responses 核对 `max_output_tokens`。用真实的 Web、QQ 和定时任务样本复核交付、理论费用、实际扣款与流水，并检查挂起账单、异常和 Runtime 待投递队列。
 
-`BILLING_METERING_ROLLOUT_PERCENT` 默认是 `0`。当计费模式为 `live` 时，可提高到 1 至 100。账号 ID 决定所属批次，提高比例会保留之前入选的账号。白名单账号始终纳入部署范围。小比例放量后，按渠道筛选实扣记录，确认终帧用量、未完成结算和封顶差额，再继续提高比例。
+CNY 钱包与共享计量凭据已配置时，默认实扣覆盖全部账号。部署显式配置的 `off`、`shadow`、白名单和比例优先。分批放量时，可显式设置 `BILLING_METERING_MODE=live` 和 `BILLING_METERING_ROLLOUT_PERCENT` 为 1 至 100。账号 ID 决定所属批次，提高比例会保留之前入选的账号。白名单账号始终纳入部署范围。小比例放量后，按渠道筛选实扣记录，确认终帧用量、未完成结算和封顶差额，再继续提高比例。
 
 管理后台「计费对账」的「暂停实扣」和「恢复实扣」由所有者确认并填写原因，操作写入审计。生产实例统一升级至支持暂停的版本后，按钮对共享同一数据库的实例立即生效。暂停只影响新请求，既有请求继续结算。恢复沿用当时的部署白名单与比例。
 

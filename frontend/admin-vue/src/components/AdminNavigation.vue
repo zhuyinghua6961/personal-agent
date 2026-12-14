@@ -9,7 +9,7 @@ defineEmits<{ password: []; logout: []; navigate: [path: string] }>();
 <template>
   <nav class="admin-nav" aria-label="管理后台">
     <span class="nav-label">管理后台</span>
-    <RouterLink v-for="page in links" :key="page.path" :to="page.path" @click="$emit('navigate', page.path)">
+    <RouterLink v-for="page in links" :key="page.path" :to="page.path" :class="{ 'router-link-active': page.path === '/billing' && $route.path === '/billing-reconciliation' }" @click="$emit('navigate', page.path)">
       <component :is="page.icon" :size="17" aria-hidden="true" /><span>{{ page.label }}</span>
     </RouterLink>
   </nav>

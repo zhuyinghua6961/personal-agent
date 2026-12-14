@@ -84,6 +84,9 @@ func billingMode() string {
 	if mode := os.Getenv("BILLING_METERING_MODE"); mode != "" {
 		return mode
 	}
+	if billingCurrency() == catalogCurrency && os.Getenv("BILLING_METERING_TOKEN") != "" {
+		return "live"
+	}
 	return "off"
 }
 
@@ -100,6 +103,9 @@ func billingPilotAccounts() []string {
 func billingRolloutPercent() (int, bool) {
 	raw := os.Getenv("BILLING_METERING_ROLLOUT_PERCENT")
 	if raw == "" {
+		if billingMode() == "live" && os.Getenv("BILLING_METERING_MODE") == "" && len(billingPilotAccounts()) == 0 {
+			return 100, true
+		}
 		return 0, true
 	}
 	percent, err := strconv.Atoi(raw)
