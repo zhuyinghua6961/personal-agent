@@ -189,6 +189,10 @@ func NewService(db *pgxpool.Pool) (*Service, error) {
 	store := prompts.Store{Redis: auth.redis}
 	ctx, cancel := context.WithTimeout(context.Background(), timeouts.Current().Control)
 	defer cancel()
+	if err := ensureBillingDrainConfig(ctx, db, true); err != nil {
+		auth.redis.Close()
+		return nil, err
+	}
 	if billing != nil {
 		var persisted *string
 		if err := db.QueryRow(ctx, "SELECT (SELECT currency FROM billing_wallet_currency WHERE singleton)").Scan(&persisted); err != nil {

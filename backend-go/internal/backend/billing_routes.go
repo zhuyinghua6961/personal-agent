@@ -18,6 +18,7 @@ func (s *Service) billingRoutes(handle func(string, string, endpoint)) {
 	handle("GET", "/v1/billing/capabilities", func(r *request) error {
 		return r.json(200, s.billingCapabilities())
 	})
+	handle("GET", "/v1/admin/billing/settings", ownerOnly(s.getBillingPilotStatus))
 	if s.billing == nil {
 		return
 	}

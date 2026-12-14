@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -76,25 +77,35 @@ func billingCost(rates []int64, counts [4]int, roundUp bool) int64 {
 
 func billingCurrency() string { return os.Getenv("BILLING_CURRENCY") }
 
-func billingPhase(account string) string {
-	mode := os.Getenv("BILLING_METERING_MODE")
-	if mode == "shadow" {
+func billingMode() string {
+	if mode := os.Getenv("BILLING_METERING_MODE"); mode != "" {
 		return mode
 	}
-	if mode == "live" {
-		for _, enabled := range strings.Split(os.Getenv("BILLING_METERING_ACCOUNTS"), ",") {
-			if strings.TrimSpace(enabled) == account {
-				return mode
-			}
+	return "off"
+}
+
+func billingPilotAccounts() []string {
+	accounts := make([]string, 0)
+	for id := range strings.SplitSeq(os.Getenv("BILLING_METERING_ACCOUNTS"), ",") {
+		if id = strings.TrimSpace(id); id != "" && !slices.Contains(accounts, id) {
+			accounts = append(accounts, id)
 		}
+	}
+	return accounts
+}
+
+func billingPhase(account string) string {
+	mode := billingMode()
+	if mode == "shadow" || mode == "live" && slices.Contains(billingPilotAccounts(), account) {
+		return mode
 	}
 	return ""
 }
 
 func validateBillingMetering(currency string) error {
-	mode := os.Getenv("BILLING_METERING_MODE")
+	mode := billingMode()
 	token := os.Getenv("BILLING_METERING_TOKEN")
-	if mode != "" && !oneOf(mode, "off", "shadow", "live") {
+	if !oneOf(mode, "off", "shadow", "live") {
 		return fmt.Errorf("BILLING_METERING_MODE must be off, shadow or live")
 	}
 	if token != "" && (!bearerToken.MatchString(token) || len(token) < 32 ||
@@ -104,7 +115,7 @@ func validateBillingMetering(currency string) error {
 	if oneOf(mode, "shadow", "live") && (currency == "" || token == "") {
 		return fmt.Errorf("metering requires BILLING_CURRENCY and BILLING_METERING_TOKEN")
 	}
-	if mode == "live" && strings.TrimSpace(os.Getenv("BILLING_METERING_ACCOUNTS")) == "" {
+	if mode == "live" && len(billingPilotAccounts()) == 0 {
 		return fmt.Errorf("live metering requires explicit BILLING_METERING_ACCOUNTS")
 	}
 	return nil
