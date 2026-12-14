@@ -10,12 +10,13 @@ import ModelMonitoring from './pages/ModelMonitoring.vue';
 import ScheduledWork from './pages/ScheduledWork.vue';
 import MailSettings from './pages/MailSettings.vue';
 import ConversationShareSettings from './pages/ConversationShareSettings.vue';
+import PriceSync from './pages/billing/PriceSync.vue';
 import BillingReconciliation from './pages/BillingReconciliation.vue';
 import RedemptionCodes from './pages/RedemptionCodes.vue';
 export const pages = [
   { path: '/accounts', label: '账号', icon: UserRound, component: Accounts, ownerOnly: false },
   { path: '/redemption-codes', label: '兑换码', icon: Ticket, component: RedemptionCodes, ownerOnly: true },
-  { path: '/billing-reconciliation', label: '计费对账', icon: FileText, component: BillingReconciliation, ownerOnly: true },
+  { path: '/billing', label: '计费', icon: FileText, component: PriceSync, ownerOnly: true },
   { path: '/models', label: '模型配置', icon: Layers3, component: Models, ownerOnly: false },
   { path: '/scheduled-work', label: '定时任务监控', icon: CalendarClock, component: ScheduledWork, ownerOnly: true },
   { path: '/model-cache', label: '模型监测', icon: Gauge, component: ModelMonitoring, ownerOnly: true },
@@ -32,6 +33,7 @@ export const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
     ...pages.map(({ path, label, component, ownerOnly }) => ({ path, component, meta: { label, ownerOnly } })),
+    { path: '/billing-reconciliation', component: BillingReconciliation, meta: { label: '计费对账', ownerOnly: true } },
     { path: '/', component: { render: () => null } },
     { path: '/:pathMatch(.*)*', redirect: '/accounts' },
   ],

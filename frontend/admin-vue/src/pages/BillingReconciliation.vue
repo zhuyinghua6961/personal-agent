@@ -5,6 +5,7 @@ import { dateLabel, errorMessage, payload } from '../api';
 import Feedback from '../components/Feedback.vue';
 import ListState from '../components/ListState.vue';
 import Modal from '../components/Modal.vue';
+import BillingTabs from './billing/BillingTabs.vue';
 import PageHeading from '../components/PageHeading.vue';
 
 const path = '/v1/admin/billing/reconciliation';
@@ -233,6 +234,7 @@ onUnmounted(() => { reportRequest?.abort(); detailRequest?.abort(); pilotControl
 <template>
   <section>
     <PageHeading title="计费对账"><a v-if="report && !loading" :href="csvLink" download>导出 CSV</a></PageHeading>
+    <BillingTabs current="reconciliation" />
     <div class="pilot-status">
       <Feedback :error="pilotError" :notice="liveNotice" />
       <p v-if="pilotLoading && !pilot" role="status" class="muted">正在读取计费状态…</p>

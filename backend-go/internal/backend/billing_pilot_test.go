@@ -98,7 +98,7 @@ func TestBillingPilotSwitchAndDrain(t *testing.T) {
 		}
 	}
 
-	t.Setenv("BILLING_METERING_MODE", "")
+	t.Setenv("BILLING_METERING_MODE", "off")
 	register("web", pilot)
 	t.Setenv("BILLING_METERING_MODE", "shadow")
 	channels := []string{"web", "qq", "scheduled"}

@@ -21,103 +21,110 @@ func billingOperationRequest(method, path, body, id, actor, key string) (*reques
 	return &request{Request: httpRequest, ResponseWriter: response, id: uuid.NewString(), account: account{ID: actor, Role: "owner"}}, response
 }
 
-func TestBillingCatalogCandidates(t *testing.T) {
+func TestBillingCatalogSynchronizesAllConfiguredModels(t *testing.T) {
 	ctx := context.Background()
 	db := integrationDB(t)
 	t.Setenv("BILLING_CURRENCY", "CNY")
+	t.Setenv("BILLING_METERING_MODE", "")
+	t.Setenv("BILLING_METERING_TOKEN", "shared-test-billing-token-distinct-123")
+	t.Setenv("BILLING_METERING_ACCOUNTS", "")
+	t.Setenv("BILLING_METERING_ROLLOUT_PERCENT", "")
+	if billingPhase("customer") != "live" || validateBillingMetering("CNY") != nil {
+		t.Fatal("configured CNY wallet must default to live billing for priced models")
+	}
 	m := modelConfig{db: db, ready: true}
 	actor := "owner"
-	modelID := "gateway/model"
-	providers := []provider{{ID: "gateway", Models: []providerModel{{ID: "model", UpstreamModel: "gateway-model"}}}}
-	if _, err := db.Exec(ctx, "INSERT INTO accounts(id,role) VALUES('owner','owner')"); err != nil {
+	previousVersion := uuid.NewString()
+	existing := &billingPrice{"CNY", "uncached", "1", "0", "0", "2"}
+	active := []provider{{ID: "gateway", Protocol: "openai-compatible", BaseURL: "https://gateway.test/v1", Models: []providerModel{
+		{ID: "known", Name: "Known", UpstreamModel: "model-v1", BillingPrice: existing},
+		{ID: "unknown", Name: "Unknown", UpstreamModel: "unknown", BillingPrice: existing},
+		{ID: "ambiguous", Name: "Ambiguous", UpstreamModel: "alias"},
+	}}}
+	draft := []provider{{ID: "gateway", Protocol: "openai-compatible", BaseURL: "https://gateway.test/v1", Models: append(append([]providerModel{}, active[0].Models...),
+		providerModel{ID: "draft-only", Name: "Draft", UpstreamModel: "new-v1"})}}
+	if _, err := db.Exec(ctx, "INSERT INTO accounts(id,role) VALUES($1,'owner'),('customer','user')", actor); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(ctx, "INSERT INTO model_config_draft(revision,providers) VALUES(1,$1)", providers); err != nil {
+	if _, err := db.Exec(ctx, "INSERT INTO model_config_draft(revision,providers) VALUES(1,$1)", draft); err != nil {
 		t.Fatal(err)
 	}
-	settings, _ := billingOperationRequest("PUT", "/", "{\"revision\":1,\"config\":{\"hours\":24,\"automatic\":true,\"usdRate\":\"7.25\",\"mappings\":{\"gateway/model\":{\"providerId\":\"openai\",\"modelId\":\"test\",\"usageFormat\":\"cache-read\",\"automatic\":true}}}}", "", actor, "")
+	if _, err := db.Exec(ctx, "INSERT INTO model_config_versions(id,providers,published_by,reason) VALUES($1,$2,'owner','test')", previousVersion, active); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO model_config_active(version_id) VALUES($1)", previousVersion); err != nil {
+		t.Fatal(err)
+	}
+	sourceID := uuid.NewString()
+	if err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		return registerMeteredRequest(ctx, tx, "web", sourceID, "customer", "gateway/known", "live", nil, &previousVersion, nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	settings, _ := billingOperationRequest("PUT", "/", `{"revision":2,"automatic":true,"hours":24}`, "", actor, "")
 	if err := m.savePriceSync(settings); err != nil {
 		t.Fatal(err)
 	}
-	automatic, err := m.claimPriceSync(ctx, nil, nil)
-	if err != nil || automatic.ID == "" {
-		t.Fatalf("automatic claim: %+v %v", automatic, err)
+	if _, err := db.Exec(ctx, "UPDATE billing_price_sync_settings SET next_at=clock_timestamp() WHERE singleton"); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := m.claimPriceSync(ctx, &actor, []string{modelID}); !errors.Is(err, priceSyncBusy) {
-		t.Fatalf("lease: %v", err)
+	run, err := m.claimPriceSync(ctx, nil)
+	if err != nil || run == "" {
+		t.Fatalf("automatic run %q: %v", run, err)
+	}
+	if _, err := m.claimPriceSync(ctx, &actor); !errors.Is(err, priceSyncBusy) {
+		t.Fatalf("manual run must reuse the same lease: %v", err)
 	}
 	var catalog map[string]catalogProvider
-	if err := json.Unmarshal([]byte(`{"openai":{"models":{"test":{"cost":{"input":2,"output":8,"cache_read":0.5}}}}}`), &catalog); err != nil {
+	const fixture = `{
+		"lab":{"models":{"model-v1":{"cost":{"input":2,"output":8,"reasoning":8,"cache_read":0.5}},"new-v1":{"cost":{"input":1,"output":2}}}},
+		"other":{"models":{"model-v1":{"canonical_model_id":"lab/model-v1"},"alias":{"cost":{"input":3,"output":9}}}},
+		"another":{"models":{"alias":{"cost":{"input":4,"output":10}}}}
+	}`
+	if err := json.Unmarshal([]byte(fixture), &catalog); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.finishPriceSync(ctx, automatic, catalog, "digest", nil); err != nil {
+	if err := m.finishPriceSync(ctx, run, catalog, "digest", nil); err != nil {
 		t.Fatal(err)
 	}
-	var candidateID string
-	var candidate priceCandidate
-	if err := db.QueryRow(ctx, "SELECT id,details FROM billing_price_candidates").Scan(&candidateID, &candidate); err != nil {
-		t.Fatal(err)
+	version, err := activeVersion(ctx, db)
+	if err != nil || version == nil || *version == previousVersion {
+		t.Fatalf("pricing was not activated: %v %v", version, err)
 	}
-	if candidate.Price == nil || candidate.Price.Input != "14.500000" || candidate.Price.CacheRead != "3.625000" || candidate.Price.CacheWrite != "0.000000" {
-		t.Fatalf("unexpected conversion: %+v", candidate)
-	}
-	manual, err := m.claimPriceSync(ctx, &actor, []string{modelID})
+	priced, err := modelVersion(ctx, db, *version)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.finishPriceSync(ctx, manual, catalog, "digest", nil); err != nil {
-		t.Fatal(err)
+	models := priced[0].Models
+	if len(models) != 3 || models[0].BillingPrice.Input != "12.000000" || models[0].BillingPrice.CacheRead != "3.000000" ||
+		models[1].BillingPrice.Input != "1" || models[2].BillingPrice != nil {
+		t.Fatalf("unexpected applied prices: %+v", models)
 	}
-	var latest string
-	if err := db.QueryRow(ctx, "SELECT id FROM billing_price_candidates").Scan(&latest); err != nil || latest != candidateID {
-		t.Fatalf("duplicate candidate %s: %v", latest, err)
+	var oldInput int64
+	if err := db.QueryRow(ctx, "SELECT prices[1] FROM billing_requests WHERE source_id=$1", sourceID).Scan(&oldInput); err != nil || oldInput != 1_000_000 {
+		t.Fatalf("in-flight price changed: %d %v", oldInput, err)
 	}
-	manual, err = m.claimPriceSync(ctx, &actor, []string{modelID})
-	if err != nil {
-		t.Fatal(err)
+	rev, storedDraft, err := readDraft(ctx, db, false)
+	if err != nil || rev != 2 || storedDraft[0].Models[3].BillingPrice.Output != "12.000000" {
+		t.Fatalf("draft price missing: %d %v", rev, err)
 	}
-	if err := m.finishPriceSync(ctx, manual, nil, "", errors.New("catalog offline")); err != nil {
-		t.Fatal(err)
+	prices, err := readSyncedModelPrices(ctx, db, priced, storedDraft)
+	if err != nil || prices["active"].(map[string]syncedPrice)["gateway/ambiguous"].Failure != "CATALOG_MODEL_AMBIGUOUS" ||
+		len(prices["draft"].(map[string]syncedPrice)) != 4 {
+		t.Fatalf("missing sync details: %+v %v", prices, err)
 	}
-	makeApply := func(revision string) *request {
-		req, _ := billingOperationRequest("POST", "/", `{"revision":`+revision+`,"candidateIds":["`+candidateID+`"]}`, "", actor, "apply")
-		return req
-	}
-	if err := m.applyCatalogPrices(makeApply("2")); !errors.Is(err, modelRevisionConflict) {
-		t.Fatalf("stale draft: %v", err)
-	}
-	for range 2 {
-		if err := m.applyCatalogPrices(makeApply("1")); err != nil {
+	for _, fetchErr := range []error{nil, errors.New("catalog offline")} {
+		id, err := m.claimPriceSync(ctx, &actor)
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	revision, draft, err := readDraft(ctx, db, false)
-	if err != nil || revision != 2 || draft[0].Models[0].BillingPrice.Output != "58.000000" {
-		t.Fatalf("applied draft: %d %+v %v", revision, draft, err)
-	}
-	draft[0].Models[0].UpstreamModel = "changed-route"
-	if _, err := replaceDraft(ctx, db, draft); err != nil {
-		t.Fatal(err)
-	}
-	manual, err = m.claimPriceSync(ctx, &actor, []string{modelID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := m.finishPriceSync(ctx, manual, catalog, "digest", nil); err != nil {
-		t.Fatal(err)
-	}
-	var blockedRoute priceCandidate
-	if err := db.QueryRow(ctx, "SELECT details FROM billing_price_candidates").Scan(&blockedRoute); err != nil ||
-		blockedRoute.Price != nil || blockedRoute.Failure != "DRAFT_MODEL_ROUTE_CHANGED" {
-		t.Fatalf("catalog mapping survived upstream change: %+v %v", blockedRoute, err)
-	}
-	cost := map[string]json.RawMessage{"input": json.RawMessage("0.01"), "output": json.RawMessage("1")}
-	if blocked := importedPrice(cost, candidate.Source, "CNY", "7.25", nil); blocked.Price != nil || blocked.Failure != "PRICE_MISSING" {
-		t.Fatalf("required cache price: %+v", blocked)
-	}
-	cost["tiers"] = json.RawMessage("[]")
-	if blocked := importedPrice(cost, candidate.Source, "CNY", "7.25", nil); blocked.Price != nil || blocked.Failure != "COMPLEX_PRICE" {
-		t.Fatalf("tiered price: %+v", blocked)
+		if err := m.finishPriceSync(ctx, id, catalog, "digest", fetchErr); err != nil {
+			t.Fatal(err)
+		}
+		current, err := activeVersion(ctx, db)
+		if err != nil || current == nil || *current != *version {
+			t.Fatalf("identical or failed sync published another version: %v %v", current, err)
+		}
 	}
 }
 

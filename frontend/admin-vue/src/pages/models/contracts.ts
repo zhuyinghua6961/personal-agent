@@ -37,7 +37,7 @@ export interface Provider extends MinimumInput {
   hasApiKey: boolean;
 }
 export interface Draft { revision: number; providers: Provider[] }
-export interface ConfigState { billingCurrency: string; activeVersionId: string; activeConfig: { providers: Provider[] }; draft: Draft }
+export interface ConfigState { billingCurrency: string; syncedPrices?: { active: Record<string, SyncedPrice>; draft: Record<string, SyncedPrice> }; activeVersionId: string; activeConfig: { providers: Provider[] }; draft: Draft }
 export interface Version {
   versionId: string;
   publishedAt: string;
@@ -77,7 +77,34 @@ export const priceKeys = ['input', 'cacheRead', 'cacheWrite', 'output'] as const
 export type PriceKey = typeof priceKeys[number];
 export type UsageFormat = keyof typeof usageFormats;
 export type BillingPrice = Record<PriceKey, string> & { currency: string; usageFormat: UsageFormat };
-export const pricePattern = '(0|[1-9][0-9]{0,9})([.][0-9]{1,6})?';
 export function usesPrice(key: PriceKey, format: UsageFormat) {
   return key === 'cacheRead' ? format !== 'uncached' : key === 'cacheWrite' ? format === 'cache-read-write' : true;
+}
+
+export interface SyncedPrice {
+  modelId: string;
+  name: string;
+  upstreamModel: string;
+  draftOnly?: boolean;
+  source?: { providerId: string; modelId: string };
+  price: BillingPrice | null;
+  failure?: string;
+  changed: boolean;
+  syncedAt: string;
+}
+
+export const priceSyncFailures: Record<string, string> = {
+  CATALOG_MODEL_MISSING: '目录未匹配',
+  CATALOG_MODEL_AMBIGUOUS: '目录有多个匹配',
+  PRICE_MISSING: '目录缺少完整报价',
+  COMPLEX_PRICE: '目录报价规则暂不支持',
+  PRICE_OUT_OF_RANGE: '报价超出支持范围',
+  METERING_UNSUPPORTED: '供应商未启用最终用量',
+  CATALOG_UNAVAILABLE: '无法读取 models.dev 目录',
+  INTERRUPTED: '同步中断',
+};
+
+export function displayRate(price: BillingPrice | null | undefined, key: PriceKey) {
+  if (!price || !usesPrice(key, price.usageFormat)) return '—';
+  return price.currency === 'CNY' ? '¥' + price[key] : price.currency + ' ' + price[key];
 }
