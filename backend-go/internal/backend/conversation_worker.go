@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,6 +21,8 @@ import (
 
 	"personal-agent/backend-go/internal/timeouts"
 )
+
+const interactiveConversationConcurrency = 10
 
 var turnCancelled = problem(409, "TURN_CANCELLED", "本轮已取消。")
 
@@ -742,25 +745,48 @@ func RunConversationWorker(ctx context.Context, db *pgxpool.Pool) error {
 		}
 		return runRabbitConversations(ctx, db, client, storage, url)
 	}
+	runPostgresConversations(ctx, db, client, storage)
+	return nil
+}
+
+func runPostgresConversations(ctx context.Context, db *pgxpool.Pool, client *runtimeClient, storage *objectStorage) {
+	slots := make(chan struct{}, interactiveConversationConcurrency)
+	var workers sync.WaitGroup
+	defer workers.Wait()
+
 	for ctx.Err() == nil {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+
 		claimCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeouts.Current().Control)
 		claimed, err := claimTurn(claimCtx, db, turnLease())
 		cancel()
-		if err == nil && claimed.recovered {
+		if err == nil && claimed.turn != nil {
+			workers.Add(1)
+			go func(t *turn) {
+				defer workers.Done()
+				defer func() { <-slots }()
+				if err := generateTurn(ctx, db, client, storage, t); err != nil {
+					log.Printf("conversation generation failed (%T)", err)
+				}
+			}(claimed.turn)
 			continue
 		}
-		if err == nil && claimed.turn != nil {
-			err = generateTurn(ctx, db, client, storage, claimed.turn)
-			if err == nil {
-				continue
-			}
+		<-slots
+		if err == nil && claimed.recovered {
+			continue
 		}
 		if err != nil {
 			log.Printf("conversation worker tick failed (%T)", err)
 		}
 		pause(ctx, 200*time.Millisecond)
 	}
-	return nil
 }
 
 func runRabbitConversations(ctx context.Context, db *pgxpool.Pool, client *runtimeClient, storage *objectStorage, url string) error {
@@ -794,9 +820,17 @@ func runRabbitConversations(ctx context.Context, db *pgxpool.Pool, client *runti
 			})
 		}()
 	}
+	slots := make(chan struct{}, interactiveConversationConcurrency)
+	var workers sync.WaitGroup
 	consumeWork(ctx, url, interactiveTopic, func(ctx context.Context, work messaging.Work, ack func() error) error {
 		if !uuidPattern.MatchString(work.Target) {
 			return nil
+		}
+		// Wait for capacity before starting the database lease.
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 		claimCtx, cancel := context.WithTimeout(ctx, timeouts.Current().Control)
 		turn, err := transaction(claimCtx, db, pgx.TxOptions{}, func(tx pgx.Tx) (*turn, error) {
@@ -808,11 +842,21 @@ func runRabbitConversations(ctx context.Context, db *pgxpool.Pool, client *runti
 		})
 		cancel()
 		if err != nil || turn == nil {
+			<-slots
 			return err
 		}
 		ackErr := ack()
-		return errors.Join(generateTurn(ctx, db, client, storage, turn), ackErr)
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			defer func() { <-slots }()
+			if err := generateTurn(ctx, db, client, storage, turn); err != nil {
+				log.Printf("conversation generation failed (%T)", err)
+			}
+		}()
+		return ackErr
 	})
+	workers.Wait()
 	<-recovered
 	return nil
 }
