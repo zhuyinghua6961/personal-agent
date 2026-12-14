@@ -55,11 +55,34 @@ docker compose ps
 
 ## 模型计量试运行
 
-保持 `BILLING_METERING_MODE=off` 可只使用钱包。试算时设为 `shadow`，用量与交付照常核对，钱包余额保持原值。实扣试点使用 `live`，并在 `BILLING_METERING_ACCOUNTS` 显式列出允许收费的账号 ID。网关、Go API、会话 Worker 和 Runtime 必须成套部署。Go 与 Runtime 使用同一个独立的 `BILLING_METERING_TOKEN`，与已有 Runtime 和模型配置凭据分别生成。
+### 部署和试算
 
-本阶段可在受控试点通过现有模型配置草稿接口提交 `billingPrice`，随模型版本发布。它包含与 `BILLING_CURRENCY` 一致的 `currency`、每百万 token 的四项十进制字符串 `input`、`cacheRead`、`cacheWrite`、`output` 以及 `usageFormat`，取值为 `uncached`、`cache-read` 或 `cache-read-write`。只为已验证实际终帧和输出上限的路由配置售价。
+1. 按发版规则确定发布标签，完成数据库备份。用同一标签部署网关、Go API、会话 Worker 和 Runtime。等待数据库迁移成功，并在启用试算前排空旧实例上的对话、定时任务投递和 QQ 发送，确认它们已退出。
+2. 首次部署保持 `BILLING_METERING_MODE=off`。设置 `BILLING_CURRENCY` 启用钱包和价格配置。一旦写入钱包币种，后续部署沿用该币种。Go 和 Runtime 共享同一个独立的 `BILLING_METERING_TOKEN`。Go 使用 PostgreSQL 保存账单和结算状态。Compose 的 Runtime 使用 `runtime-billing` 卷，多副本部署为每个 Runtime 配置独立卷。
+3. 在管理后台的「模型配置 → 草稿 → 编辑模型 → 计费价格」配置试点路由。可从 models.dev 生成候选。确认供应商的最终用量口径、缓存字段和实际输出上限后发布价格。
+4. 将 `BILLING_METERING_MODE` 设为 `shadow`，运行 `docker compose config --quiet`，然后用 `docker compose up -d --wait api conversation-worker` 更新计费模式。检查「计费对账」顶部的计费状态。对 Web、QQ 和定时任务各发送代表性样本，按「试算」和对应渠道筛选。核对最终用量、交付记录、预留估算和理论费用，确认试算没有扣费流水或钱包预留。按模型导出 CSV 留存试算结果。
 
-保留 Runtime 的 `runtime-billing` 持久卷。Compose 示例运行单个 Runtime。多副本部署时每个副本用独立卷，缩容前确认待投递用量已入库。暂停新计费时保留凭据和卷，已有预留仍可继续结算。 [计费实现方案](../../docs/token-billing-implementation.md)
+### 白名单实扣
+
+1. 从管理后台的「账号」获取测试账号 ID。发放小额测试额度，将 ID 用逗号分隔写入 `BILLING_METERING_ACCOUNTS`。确认账号和定时任务、QQ 绑定的归属一致。
+2. 设为 `BILLING_METERING_MODE=live`。在多副本环境，将切换中的 API 实例从入口摘除，并暂停旧实例的排程与 QQ 领取，等所有实例更新后恢复流量。单组 Compose 执行 `docker compose up -d --wait api conversation-worker`。在「计费对账」核对生效账号数，处理不存在或停用的账号。
+3. 分别使用白名单内外账号验证各可用渠道。白名单内的请求显示在「实扣」报表，按价格快照复算，核对预留、账单和流水。白名单外的请求继续使用原有服务。检查余额不足、交付失败免单和重复用量投递是否按预期处理。保存渠道样本、账单 ID 和核对结果。
+
+### 暂停和排空
+
+将 `BILLING_METERING_MODE` 改为 `off`，保留部署币种、计量凭据和 Runtime 数据卷，更新 API 与会话 Worker。对账页显示「已暂停」，之后创建的请求跳过计量，已有请求沿用创建时的阶段、路由和价格。多副本环境先停止入口分发到旧实例，并结束其排程与 QQ 领取，确保新请求走更新后的配置。
+
+在「计费对账」刷新状态，核对待结算数量、到期检查数量、最早请求时间和实际预留。Runtime 缩容、移除凭据或回退到不支持计量的镜像前，等待各实例的待投递用量和 Go 待结算账单排空。可用以下命令读取每个 Runtime 卷的队列数量，排查隔离记录时用 Runtime 日志中的 attempt ID 查询对账详情。
+
+```sh
+docker compose exec -T runtime node --input-type=module -e '
+import { DatabaseSync } from "node:sqlite"
+const db = new DatabaseSync(process.env.BILLING_METERING_SPOOL, { readOnly: true })
+console.log(db.prepare("SELECT (SELECT count(*) FROM deliveries) AS inFlight, (SELECT count(*) FROM deliveries WHERE payload IS NOT NULL) AS awaitingReport, (SELECT count(*) FROM quarantined) AS quarantined").get())
+'
+```
+
+回退应用时保留 PostgreSQL 钱包、账本和用量数据。 [计费实现方案](../../docs/token-billing-implementation.md) · [发版规则](../../docs/release-policy.md)
 
 ## 提示词热发布
 

@@ -708,6 +708,12 @@ func RunConversationWorker(ctx context.Context, db *pgxpool.Pool) error {
 	if err := timeouts.Validate(); err != nil {
 		return err
 	}
+	checkCtx, cancel := context.WithTimeout(ctx, timeouts.Current().Control)
+	err := ensureBillingDrainConfig(checkCtx, db, false)
+	cancel()
+	if err != nil {
+		return err
+	}
 	client, err := newRuntimeClient()
 	if err != nil {
 		return err

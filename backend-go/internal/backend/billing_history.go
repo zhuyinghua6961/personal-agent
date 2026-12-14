@@ -48,6 +48,7 @@ const billingHistoryFrom = `FROM billing_requests b
 
 const billingHistoryFilter = ` WHERE ($1='' OR (b.account_id=$1 AND b.phase='live'))
 		AND ($4='' OR b.channel=$4) AND ($5='' OR b.model_id=$5) AND ($6='' OR b.state=$6)
+		AND ($9='' OR b.phase=$9) AND ($10='' OR b.account_id=$10)
 		AND ($7='' OR b.id::text=$7 OR c.request_id=$7 OR t.request_id=$7) AND (NOT $8 OR ` + historyAnomaly + `) `
 
 const billingHistoryRows = billingHistoryFrom + billingHistoryFilter
@@ -120,22 +121,23 @@ func (s *Service) billingHistory(admin bool) endpoint {
 		}
 		channel, model, state, search := q.Get("channel"), q.Get("model"), q.Get("state"), strings.TrimSpace(q.Get("request"))
 		group, format := q.Get("group"), q.Get("format")
+		phase, account := q.Get("phase"), strings.TrimSpace(q.Get("accountId"))
 		if !to.After(*from) || to.After(from.In(location).AddDate(0, 0, 90)) ||
 			!oneOf(channel, "", "web", "qq", "scheduled") || !oneOf(state, "", "pending", "reserved", "waiting", "charged", "waived") ||
-			len(model) > 257 || len(search) > 200 || !oneOf(format, "", "csv") || !oneOf(group, "", "day", "model") ||
-			!admin && (search != "" || format != "" || group == "model" || q.Get("anomaly") != "") {
+			len(model) > 257 || len(search) > 200 || len(account) > 200 || !oneOf(phase, "", "shadow", "live") || !oneOf(format, "", "csv") || !oneOf(group, "", "day", "model") ||
+			!admin && (phase != "" || account != "" || search != "" || format != "" || group == "model" || q.Get("anomaly") != "") {
 			return invalid("计费查询条件无效")
 		}
 		owner := r.account.ID
 		if admin {
 			owner = ""
 		}
-		args := []any{owner, *from, *to, channel, model, state, search, q.Get("anomaly") == "true"}
+		args := []any{owner, *from, *to, channel, model, state, search, q.Get("anomaly") == "true", phase, account}
 		ctx := r.Context()
 		result, err := transaction(ctx, s.db, snapshot, func(tx pgx.Tx) (object, error) {
-			dimension := `to_char(at AT TIME ZONE $9,'YYYY-MM-DD')`
+			dimension := `to_char(at AT TIME ZONE $11,'YYYY-MM-DD')`
 			if group == "model" {
-				dimension = `CASE WHEN $9::text IS NOT NULL THEN model_id END`
+				dimension = `CASE WHEN $11::text IS NOT NULL THEN model_id END`
 			}
 			argsWithZone := append(slices.Clone(args), zone)
 			readBucket := func(row rowScanner) (object, error) {
@@ -147,7 +149,7 @@ func (s *Service) billingHistory(admin bool) endpoint {
 			if err != nil {
 				return nil, err
 			}
-			summaries, err := queryRows(ctx, tx, fmt.Sprintf(billingActivity, `CASE WHEN $9::text IS NOT NULL THEN 'total' END`), readBucket, argsWithZone...)
+			summaries, err := queryRows(ctx, tx, fmt.Sprintf(billingActivity, `CASE WHEN $11::text IS NOT NULL THEN 'total' END`), readBucket, argsWithZone...)
 			if err != nil {
 				return nil, err
 			}
@@ -167,8 +169,8 @@ func (s *Service) billingHistory(admin bool) endpoint {
 			var items []billingHistoryItem
 			if format == "" {
 				items, err = queryRows(ctx, tx, billingHistorySelect+billingHistoryRows+billingPeriod+`
-					AND ($9::timestamptz IS NULL OR (b.created_at,b.id)<($9,NULLIF($10,'')::uuid))
-					ORDER BY b.created_at DESC,b.id DESC LIMIT $11`, scanBillingHistory, append(args, cursor.timeArg(), cursor.ID, limit+1)...)
+					AND ($11::timestamptz IS NULL OR (b.created_at,b.id)<($11,NULLIF($12,'')::uuid))
+					ORDER BY b.created_at DESC,b.id DESC LIMIT $13`, scanBillingHistory, append(args, cursor.timeArg(), cursor.ID, limit+1)...)
 				if err != nil {
 					return nil, err
 				}
