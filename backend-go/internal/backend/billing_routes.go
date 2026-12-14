@@ -35,6 +35,12 @@ func (s *Service) billingRoutes(handle func(string, string, endpoint)) {
 		return s.getBillingLedger(r, r.param("accountId"), true)
 	}))
 	handle("POST", wallet+"/adjustments", ownerOnly(s.adjustBillingWallet))
+	handle("GET", "/v1/billing/usage", s.billingHistory(false))
+	handle("GET", "/v1/billing/usage/{id}", s.getBillingHistoryDetail(false))
+	handle("GET", "/v1/admin/billing/reconciliation", ownerOnly(s.billingHistory(true)))
+	handle("GET", "/v1/admin/billing/requests/{id}", ownerOnly(s.getBillingHistoryDetail(true)))
+	handle("POST", "/v1/admin/billing/requests/{id}/resolution", ownerOnly(s.resolveBillingRequest))
+	handle("POST", "/v1/admin/billing/ledger/{id}/reversal", ownerOnly(s.reverseBillingCharge))
 	if s.billing.redemption.active == "" {
 		return
 	}
@@ -77,11 +83,12 @@ func (s *Service) getBillingWallet(r *request, id string, admin bool) error {
 }
 
 type billingLedgerItem struct {
-	ID     string        `json:"id"`
-	Kind   string        `json:"kind"`
-	Amount billingAmount `json:"amount"`
-	At     time.Time     `json:"createdAt"`
-	Actor  *string       `json:"actorId,omitempty"`
+	ID        string        `json:"id"`
+	Kind      string        `json:"kind"`
+	Amount    billingAmount `json:"amount"`
+	At        time.Time     `json:"createdAt"`
+	BillingID *string       `json:"billingId,omitempty"`
+	Actor     *string       `json:"actorId,omitempty"`
 }
 
 func (s *Service) getBillingLedger(r *request, id string, admin bool) error {
@@ -90,7 +97,7 @@ func (s *Service) getBillingLedger(r *request, id string, admin bool) error {
 		return err
 	}
 	kind := r.query("type")
-	if kind != nil && !oneOf(*kind, "grant", "redemption", "deduction", "expiration", "charge") {
+	if kind != nil && !oneOf(*kind, "grant", "redemption", "deduction", "expiration", "charge", "reversal") {
 		return invalid("流水类型无效")
 	}
 	from, err := billingTime(r.URL.Query().Get("from"))
@@ -111,13 +118,15 @@ func (s *Service) getBillingLedger(r *request, id string, admin bool) error {
 				return nil, err
 			}
 		}
-		return queryRows(ctx, tx, `SELECT id,kind,amount,created_at,CASE WHEN $8 THEN actor_id END
+		return queryRows(ctx, tx, `SELECT id,kind,amount,created_at,CASE WHEN $8 THEN actor_id END,
+			(SELECT b.id FROM billing_requests b WHERE b.ledger_id=billing_ledger_entries.id OR
+			 b.ledger_id=(SELECT charge_id FROM billing_reversals WHERE entry_id=billing_ledger_entries.id)) AS billing_id
             FROM billing_ledger_entries WHERE account_id=$1 AND ($2::text IS NULL OR kind=$2)
             AND ($3::timestamptz IS NULL OR created_at>=$3) AND ($4::timestamptz IS NULL OR created_at<$4)
             AND ($5::timestamptz IS NULL OR (created_at,id)<($5,NULLIF($6,'')::uuid))
             ORDER BY created_at DESC,id DESC LIMIT $7`, func(row rowScanner) (billingLedgerItem, error) {
 			var item billingLedgerItem
-			err := row.Scan(&item.ID, &item.Kind, &item.Amount, &item.At, &item.Actor)
+			err := row.Scan(&item.ID, &item.Kind, &item.Amount, &item.At, &item.Actor, &item.BillingID)
 			return item, err
 		}, id, kind, from, to, cursor.timeArg(), cursor.ID, limit+1, admin)
 	})

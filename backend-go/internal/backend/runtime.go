@@ -443,7 +443,7 @@ func (s *Service) streamChat(r *request) error {
 		if err != nil {
 			return err
 		}
-		if price != nil {
+		if price != nil && !price.free() {
 			return problem(409, "BILLING_CONVERSATION_REQUIRED", "此计费模型请在会话中使用")
 		}
 	}

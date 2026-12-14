@@ -33,6 +33,10 @@ type Model = ModelContext & { name: string; providerName: string; thinking?: { m
 const modeLabel: Record<string, string> = { default: '默认', enabled: '开启', disabled: '关闭' };
 const errorText = (error: unknown) => error instanceof Error ? error.message : '请求失败';
 const drawerQuery = '(max-width: 920px)';
+function linkedConversation() {
+  const id = new URLSearchParams(location.search).get('conversation') ?? '';
+  return /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(id) ? id : '';
+}
 
 const publicAccountPurpose = selfServiceEnabled && ({ '/register': 'register', '/forgot-password': 'reset' } as const)
   [location.pathname as '/register' | '/forgot-password'];
@@ -99,7 +103,7 @@ function App() {
     {error && <p role="alert" className="error"><CircleAlert size={17} /> {error}</p>}
     {!loading && accountNotice && <p role="status" className="account-notice">{accountNotice}</p>}
     {loading ? <p role="status">正在验证登录…</p> : <Login signedIn={() => {
-      if (!readDocumentLocation()) history.replaceState(null, '', '/');
+      if (!linkedConversation()) history.replaceState(null, '', '/');
       setError('');
       setAccountNotice('');
       setUser(true);
@@ -134,7 +138,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   }, [authFailed]);
   useEffect(() => trackSessionActivity(() => void authFailed('登录已过期，请重新登录。')), [authFailed]);
   const [documentTarget, setDocumentTarget] = useState(readDocumentLocation);
-  const [selected, select] = useState(documentTarget?.conversation ?? '');
+  const [selected, select] = useState(linkedConversation);
   const [models, setModels] = useState<Model[]>([]);
   const [defaultModel, setDefaultModel] = useState('');
   const [conversationModels, setConversationModels] = useState<Record<string, string>>({});

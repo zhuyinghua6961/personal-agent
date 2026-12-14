@@ -50,7 +50,7 @@ func registerMeteredRequest(ctx context.Context, tx pgx.Tx, channel, source, own
 		return nil
 	}
 	price, provider, upstream, err := billingModelPrice(ctx, tx, version, model)
-	if err != nil || price == nil {
+	if err != nil || price == nil || price.free() {
 		return err
 	}
 	rates, ok := price.amounts()
@@ -229,90 +229,109 @@ func settleMeteredRequest(ctx context.Context, db *pgxpool.Pool, id, owner, curr
 				return err
 			}
 		}
-		var state, format string
-		var rates []int64
-		var reserve int64
-		var deadline, startBy *time.Time
-		err := tx.QueryRow(ctx, `SELECT state,prices,usage_format,reserve,delivery_deadline,start_deadline
-			FROM billing_requests WHERE id=$1 AND next_check<=clock_timestamp() FOR UPDATE`, id).
-			Scan(&state, &rates, &format, &reserve, &deadline, &startBy)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		var at time.Time
-		var outcome, deliveryReason *string
-		var factAt, received *time.Time
-		var usage meteredUsage
-		var raw []byte
-		err = tx.QueryRow(ctx, `SELECT clock_timestamp(),f.outcome,f.recorded_at,f.reason,e.received_at,e.payload
-			FROM billing_requests b LEFT JOIN billing_delivery_facts f ON f.request_id=b.id
-			LEFT JOIN billing_usage_events e ON e.request_id=b.id WHERE b.id=$1`, id).
-			Scan(&at, &outcome, &factAt, &deliveryReason, &received, &raw)
-		if err != nil {
-			return err
-		}
-		if raw != nil {
-			if err := json.Unmarshal(raw, &usage); err != nil {
-				return err
-			}
-		}
-		var next *time.Time
-		var reason string
-		var charge, calculated int64
-		target := "waived"
-		switch {
-		case outcome != nil && oneOf(*outcome, "failed", "user_cancelled_empty"):
-			reason = "NOT_DELIVERED"
-			if deliveryReason != nil {
-				reason = *deliveryReason
-			}
-		case usage.Status == "failed" || usage.Status == "timeout":
-			reason = "MODEL_" + usage.Status
-		case state == "reserved" && startBy != nil && !at.Before(*startBy):
-			reason = "START_EXPIRED"
-		case factAt != nil && deadline != nil && factAt.Before(*deadline) && state == "waiting":
-			usageBy := factAt.Add(billingUsageWindow)
-			counts, complete := usage.counts(format)
-			if received != nil && received.Before(usageBy) && complete && (usage.Status == "completed" || (*outcome == "user_cancelled_visible" && usage.Status == "cancelled")) {
-				calculated = billingCost(rates, counts, false)
-				charge = min(reserve, calculated)
-				target = "charged"
-				if calculated > reserve {
-					reason = "RESERVE_CAP"
-				}
-			} else if at.Before(usageBy) {
-				next = &usageBy
-			} else {
-				reason = "UNVERIFIED_USAGE"
-			}
-		case deadline != nil && at.Before(*deadline):
-			next = deadline
-			if state == "reserved" && startBy != nil && startBy.Before(*deadline) {
-				next = startBy
-			}
-		default:
-			reason = "DELIVERY_EXPIRED"
-		}
-		if next != nil {
-			_, err = tx.Exec(ctx, "UPDATE billing_requests SET next_check=$2 WHERE id=$1", id, *next)
-			return err
-		}
-		var ledgerID *string
-		if phase == "live" {
-			ledgerID, err = releaseMeteredHolds(ctx, tx, id, owner, charge, at)
-			if err != nil {
-				return err
-			}
-		} else {
-			charge = 0
-		}
-		_, err = tx.Exec(ctx, `UPDATE billing_requests SET state=$2,charged=$3,calculated=$4,
-			ledger_id=$5,reason=NULLIF($6,''),next_check=NULL WHERE id=$1`, id, target, charge, calculated, ledgerID, reason)
-		return err
+		return settleMeteredRequestLocked(ctx, tx, id, owner, phase, false)
 	})
+}
+
+func settleMeteredRequestLocked(ctx context.Context, tx pgx.Tx, id, owner, phase string, manual bool) error {
+	var state, format string
+	var rates []int64
+	var reserve int64
+	var deadline, startBy *time.Time
+	err := tx.QueryRow(ctx, `SELECT state,prices,usage_format,reserve,delivery_deadline,start_deadline
+		FROM billing_requests WHERE id=$1 AND state NOT IN ('charged','waived')
+			AND ($2 OR next_check<=clock_timestamp()) FOR UPDATE`, id, manual).
+		Scan(&state, &rates, &format, &reserve, &deadline, &startBy)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var at time.Time
+	var outcome, deliveryReason *string
+	var factAt, received *time.Time
+	var usage meteredUsage
+	var raw []byte
+	err = tx.QueryRow(ctx, `SELECT clock_timestamp(),f.outcome,f.recorded_at,f.reason,e.received_at,e.payload
+		FROM billing_requests b LEFT JOIN billing_delivery_facts f ON f.request_id=b.id
+		LEFT JOIN billing_usage_events e ON e.request_id=b.id WHERE b.id=$1`, id).
+		Scan(&at, &outcome, &factAt, &deliveryReason, &received, &raw)
+	if err != nil {
+		return err
+	}
+	if raw != nil {
+		if err := json.Unmarshal(raw, &usage); err != nil {
+			return err
+		}
+	}
+	var next *time.Time
+	var reason string
+	var charge, calculated int64
+	target := "waived"
+	switch {
+	case outcome != nil && oneOf(*outcome, "failed", "user_cancelled_empty"):
+		reason = "NOT_DELIVERED"
+		if deliveryReason != nil {
+			reason = *deliveryReason
+		}
+	case usage.Status == "failed" || usage.Status == "timeout":
+		reason = "MODEL_" + usage.Status
+	case state == "reserved" && startBy != nil && !at.Before(*startBy):
+		reason = "START_EXPIRED"
+	case factAt != nil && deadline != nil && factAt.Before(*deadline) && state == "waiting":
+		usageBy := factAt.Add(billingUsageWindow)
+		counts, complete := usage.counts(format)
+		if received != nil && received.Before(usageBy) && complete && (usage.Status == "completed" || (*outcome == "user_cancelled_visible" && usage.Status == "cancelled")) {
+			calculated = billingCost(rates, counts, false)
+			charge = min(reserve, calculated)
+			target = "charged"
+			if calculated > reserve {
+				reason = "RESERVE_CAP"
+			}
+		} else if at.Before(usageBy) {
+			next = &usageBy
+		} else {
+			reason = "UNVERIFIED_USAGE"
+		}
+	case manual && state == "pending" && deadline == nil:
+		return nil
+	case deadline != nil && at.Before(*deadline):
+		next = deadline
+		if state == "reserved" && startBy != nil && startBy.Before(*deadline) {
+			next = startBy
+		}
+	default:
+		reason = "DELIVERY_EXPIRED"
+	}
+	if next != nil {
+		_, err = tx.Exec(ctx, "UPDATE billing_requests SET next_check=$2 WHERE id=$1", id, *next)
+		return err
+	}
+	return finishMeteredSettlement(ctx, tx, id, owner, phase, target, reason, charge, calculated, at)
+}
+
+func finishMeteredSettlement(ctx context.Context, tx pgx.Tx, id, owner, phase, target, reason string, charge, calculated int64, at time.Time) error {
+	var ledgerID *string
+	var err error
+	if phase == "live" {
+		ledgerID, err = releaseMeteredHolds(ctx, tx, id, owner, charge, at)
+		if err != nil {
+			return err
+		}
+	} else {
+		charge = 0
+	}
+	var turnID *string
+	err = tx.QueryRow(ctx, `UPDATE billing_requests SET state=$2,charged=$3,calculated=$4,
+		ledger_id=$5,reason=NULLIF($6,''),next_check=NULL,settled_at=$7 WHERE id=$1 RETURNING turn_id`, id, target, charge, calculated, ledgerID, reason, at).Scan(&turnID)
+	if err != nil {
+		return err
+	}
+	if phase == "live" {
+		return appendEvent(ctx, tx, owner, "billing.updated", object{"id": id, "turnId": turnID})
+	}
+	return nil
 }
 
 func releaseMeteredHolds(ctx context.Context, tx pgx.Tx, id, owner string, charge int64, at time.Time) (*string, error) {

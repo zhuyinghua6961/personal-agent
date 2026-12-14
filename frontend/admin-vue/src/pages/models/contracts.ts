@@ -4,6 +4,7 @@ interface MinimumInput {
 }
 
 export interface Model extends MinimumInput {
+  billingPrice?: BillingPrice;
   id: string;
   name: string;
   upstreamModel: string;
@@ -36,7 +37,7 @@ export interface Provider extends MinimumInput {
   hasApiKey: boolean;
 }
 export interface Draft { revision: number; providers: Provider[] }
-export interface ConfigState { activeVersionId: string; activeConfig: { providers: Provider[] }; draft: Draft }
+export interface ConfigState { billingCurrency: string; activeVersionId: string; activeConfig: { providers: Provider[] }; draft: Draft }
 export interface Version {
   versionId: string;
   publishedAt: string;
@@ -66,4 +67,17 @@ export function providerOrigin(baseUrl: string) {
   } catch {
     return '';
   }
+}
+
+export const usageFormats = {
+  uncached: '普通输入和输出', 'cache-read': '含缓存读取', 'cache-read-write': '含缓存读取和写入',
+} as const;
+export const priceFields = { input: '普通输入', cacheRead: '缓存读取', cacheWrite: '缓存写入', output: '输出' } as const;
+export const priceKeys = ['input', 'cacheRead', 'cacheWrite', 'output'] as const;
+export type PriceKey = typeof priceKeys[number];
+export type UsageFormat = keyof typeof usageFormats;
+export type BillingPrice = Record<PriceKey, string> & { currency: string; usageFormat: UsageFormat };
+export const pricePattern = '(0|[1-9][0-9]{0,9})([.][0-9]{1,6})?';
+export function usesPrice(key: PriceKey, format: UsageFormat) {
+  return key === 'cacheRead' ? format !== 'uncached' : key === 'cacheWrite' ? format === 'cache-read-write' : true;
 }

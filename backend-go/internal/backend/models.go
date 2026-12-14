@@ -208,8 +208,7 @@ func (m *modelConfig) validateVersion(ctx context.Context, providers []provider)
 func publishModelVersion(ctx context.Context, tx pgx.Tx, providers []provider, actor, requestID, reason string, previous, rollback *string) (object, error) {
 	for _, p := range providers {
 		for _, m := range p.Models {
-			if m.BillingPrice != nil && (!oneOf(p.Protocol, "openai-compatible", "openai-responses") ||
-				p.Protocol == "openai-compatible" && p.IncludeUsage != nil && !*p.IncludeUsage) {
+			if m.BillingPrice != nil && !m.BillingPrice.free() && !supportsBillingUsage(p.Protocol, p.IncludeUsage) {
 				return nil, problem(422, "MODEL_BILLING_UNSUPPORTED", "计费模型必须向 Runtime 提供最终用量")
 			}
 		}
@@ -302,6 +301,9 @@ func (s *Service) modelRoutes(handle func(string, string, endpoint)) {
 	handle("GET", "/internal/v1/model-config/versions/{id}", m.internalVersion)
 	handle("POST", "/internal/v1/model-calls", m.recordModelCall)
 	m.builtinRoutes(handle)
+	if s.billing != nil {
+		m.priceSyncRoutes(handle, root)
+	}
 }
 
 func modelBody(r *request, fields ...string) (object, error) {
@@ -360,7 +362,7 @@ func (m *modelConfig) state(r *request) error {
 	if err != nil {
 		return err
 	}
-	return r.json(200, object{"activeVersionId": id, "activeConfig": object{"providers": publicProviders(active)},
+	return r.json(200, object{"billingCurrency": billingCurrency(), "activeVersionId": id, "activeConfig": object{"providers": publicProviders(active)},
 		"draft": object{"revision": rev, "providers": publicProviders(draft)}})
 }
 

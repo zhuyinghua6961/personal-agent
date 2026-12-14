@@ -13,3 +13,14 @@
   .wallet-totals > div { display: flex; justify-content: space-between; gap: .5rem; }
   .wallet-totals dd { margin: 0; text-align: end; }
 }
+.wallet-tabs { display: flex; flex-wrap: wrap; gap: .45rem; margin: .8rem 0; }
+.wallet-tabs [aria-pressed=true] { text-decoration: underline; text-underline-offset: .25em; }
+.usage-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); align-items: end; gap: .6rem; }
+.usage-filters label { display: grid; gap: .2rem; min-inline-size: 0; }
+.usage-filters :is(input, select) { min-inline-size: 0; width: 100%; }
+.wallet-ledger .usage-row { display: block; border-top: 1px solid var(--border); }
+.usage-row > button { display: flex; gap: .5rem; align-items: center; justify-content: space-between; width: 100%; text-align: start; overflow-wrap: anywhere; }
+.usage-detail { overflow-wrap: anywhere; }
+.usage-table { overflow: auto; }
+.usage-table table { border-collapse: collapse; width: 100%; white-space: nowrap; }
+.usage-table :is(th, td) { text-align: start; padding: .35rem .45rem; }

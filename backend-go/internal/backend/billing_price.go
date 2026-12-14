@@ -48,10 +48,15 @@ func (p billingPrice) amounts() ([]int64, bool) {
 		}
 		rates = append(rates, int64(rate))
 	}
-	if p.Format == "uncached" && rates[1] != 0 || p.Format != "cache-read-write" && rates[2] != 0 || rates[0]+rates[1]+rates[2]+rates[3] == 0 {
+	if p.Format == "uncached" && rates[1] != 0 || p.Format != "cache-read-write" && rates[2] != 0 {
 		return nil, false
 	}
 	return rates, true
+}
+
+func (p billingPrice) free() bool {
+	rates, ok := p.amounts()
+	return ok && rates[0]+rates[1]+rates[2]+rates[3] == 0
 }
 
 func billingCost(rates []int64, counts [4]int, roundUp bool) int64 {
@@ -129,8 +134,12 @@ func billingModelPrice(ctx context.Context, db database, version *string, modelI
 	if err := json.Unmarshal(raw, &price); err != nil {
 		return nil, "", "", err
 	}
-	if !oneOf(protocol, "openai-compatible", "openai-responses") || protocol == "openai-compatible" && usage != nil && !*usage {
+	if !price.free() && !supportsBillingUsage(protocol, usage) {
 		return nil, "", "", billingUnavailable
 	}
 	return &price, providerID, upstream, nil
+}
+
+func supportsBillingUsage(protocol string, usage *bool) bool {
+	return protocol == "openai-responses" || protocol == "openai-compatible" && (usage == nil || *usage)
 }

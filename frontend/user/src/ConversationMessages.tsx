@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react';
 import { Download, Paperclip, Sparkles } from 'lucide-react';
 import { exportLabels, type Api, type ExportFormat, type Message, type SkillDraft, type WebSource } from './conversations';
 import { WebSnapshotPreview } from './WebSnapshotPreview';
+import { AnswerBill } from './BillingUsage';
 import { AnswerMarkdown } from './AnswerMarkdown';
 import { TurnProcess } from './TurnProcess';
 import { TransformDraftCard } from './TransformDraftCard';
@@ -117,6 +118,7 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
                     {exportFormats.filter((format) => format !== 'xlsx').map((format) => <option key={format} value={format}>{exportLabels[format]}</option>)}
                     </select>
                   </div>)}
+            {role === 'assistant' && message.billingId && <AnswerBill api={api} id={message.billingId} />}
             {error && <p className="message-status" data-status="failed">{error.message}</p>}
             {status === 'failed' && !message.scheduledRunId && !messages.some((item) => item.turnId === message.turnId && item.clarificationReplyTo) && <button type="button" disabled={!canRetry}
               title="使用输入框当前选定的模型和设置" onClick={() => void retryTurn(message.turnId)}>重试本轮</button>}

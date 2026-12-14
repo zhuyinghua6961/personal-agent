@@ -38,6 +38,7 @@ server {
     location = /v1/public/conversation-share { return 204; }
     location = /v1/public/conversation-share/files/1 { return 204; }
     location = /v1/me { return 204; }
+    location = /v1/admin/model-config/price-sync/runs { return 204; }
     location = /v1/attachments/drafts { return 204; }
     location = /v1/conversations/1/files/1 { return 204; }
     location = /v1/events { return 204; }
@@ -146,6 +147,9 @@ done
 [ "$(share_status localhost /v1/me)" = 204 ]
 [ "$(share_status share.test /v1/me)" = 404 ]
 [ "$(share_status share.test /v1/admin/conversation-share-settings)" = 404 ]
+route=/v1/admin/model-config/price-sync/runs
+[ "$(status "$public" POST)" = 204 ]
+[ "$(share_status share.test "$route")" = 404 ]
 [ "$(share_status share.test /v1/public/conversation-share/not-a-route)" = 404 ]
 printf '%s\n' 'PASS the public share host serves the isolated share page and API'
 
@@ -170,5 +174,6 @@ assert_read_timeout '= /internal/v1/builtin-tools/asr' 320s
 assert_read_timeout '= /v1/speech/transcriptions' 440s
 assert_read_timeout '^/v1/(attachments/drafts|conversations/[^/]+/files)$' 250s
 assert_read_timeout '= /v1/events' 60s
+assert_read_timeout '= /v1/admin/model-config/price-sync/runs' 140s
 assert_read_timeout '^/v1/public/conversation-share/files/[1-9][0-9]?$' 130s
-printf '%s\n' 'PASS rendered model, speech, uploads, SSE and downloads use their route timeouts'
+printf '%s\n' 'PASS rendered model, catalog sync, speech, uploads, SSE and downloads use their route timeouts'
