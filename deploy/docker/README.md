@@ -106,6 +106,10 @@ docker compose exec -T api prompts rollback <version>
 - 浏览器通过同源 Go API 上传、预览和下载。头像支持 JPEG、PNG、GIF、WebP，最大 5 MiB，单个附件最大 50 MiB。
 - 删除附件或替换头像后，旧对象立即失去 API 访问权限。Go API 在后台处理 MinIO 对象清理，失败后自动重试。
 
+## 对话 Worker 并发
+
+每个对话 Worker 默认最多同时处理 10 个交互式会话轮次。可在 `deploy/docker/.env` 中设置 `CONVERSATION_WORKER_CONCURRENCY=10`，将值改为所需的正整数。已部署支持此配置的版本后，在该目录执行 `docker compose up -d --no-deps --no-build conversation-worker`，由新启动的 Worker 读取设置。PostgreSQL 和 RabbitMQ 两种调度模式都使用这个设置。
+
 ## RabbitMQ 和定时任务
 
 默认使用 PostgreSQL 对话队列。要验证 RabbitMQ 模式，在部署环境设置 `RABBITMQ_USER`、`RABBITMQ_PASSWORD` 和 `RABBITMQ_URL`，由应用进程连接内部 `queue` 网络上的 broker。这三个值须指向同一个账号，URL 中的凭据需编码。RabbitMQ 使用 `rabbitmq-data` 数据卷和独立的 `personal-agent` vhost。
