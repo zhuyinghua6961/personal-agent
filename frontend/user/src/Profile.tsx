@@ -124,7 +124,7 @@ export function AccountMenu({ api, changePassword, signOut, toggleRef: toggle }:
           <Radio size={16} aria-hidden="true" /> IM 接入
         </button>
         {billing?.wallet && <button type="button" onClick={() => { showWallet(); setOpen(false); }}>
-          <Wallet size={16} aria-hidden="true" /> 余额与流水
+          <Wallet size={16} aria-hidden="true" /> 余额与用量
         </button>}
         {selfServiceEnabled && <button type="button" onClick={changePassword}><KeyRound size={16} /> 修改密码</button>}
         <button type="button" onClick={() => void signOut().catch(() => setLoadError('退出失败，请重试。'))}>

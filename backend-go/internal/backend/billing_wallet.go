@@ -68,13 +68,17 @@ func parseBillingAmount(raw string) (billingAmount, bool) {
 	return billingAmount(value), value <= billingMaxBalance
 }
 
-func (a billingAmount) MarshalJSON() ([]byte, error) {
+func (a billingAmount) decimal() string {
 	value := int64(a)
 	sign := ""
 	if value < 0 {
 		sign, value = "-", -value
 	}
-	return []byte(fmt.Sprintf("\"%s%d.%06d\"", sign, value/billingMicro, value%billingMicro)), nil
+	return fmt.Sprintf("%s%d.%06d", sign, value/billingMicro, value%billingMicro)
+}
+
+func (a billingAmount) MarshalJSON() ([]byte, error) {
+	return json.Marshal(a.decimal())
 }
 
 type billingCursor struct {

@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import type { Api } from './conversations';
+import { BillingUsage } from './BillingUsage';
 import './wallet.css';
 
 type Wallet = { currency: string; available: string; reserved: string; expiring: string };
 type Entry = { id: string; kind: keyof typeof labels; amount: string; createdAt: string };
 type Ledger = { items: Entry[]; nextCursor: string | null };
 type Receipt = { amount: string; expiresAt: string | null; wallet: Wallet };
-const labels = { grant: '额度发放', redemption: '兑换到账', deduction: '额度扣回', expiration: '额度到期', charge: '模型消耗' };
+const labels = { grant: '额度发放', redemption: '兑换到账', deduction: '额度扣回', expiration: '额度到期', charge: '模型消耗', reversal: '账单冲正' };
 const dateLabel = (date: string) => new Date(date).toLocaleString();
 
 export function WalletDialog({ api, redemption, trigger, onClose }: {
@@ -20,6 +21,8 @@ export function WalletDialog({ api, redemption, trigger, onClose }: {
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [view, setView] = useState<'wallet' | 'ledger' | 'usage'>('wallet');
+  const [open, setOpen] = useState(false);
   const controller = useRef<AbortController>(null);
 
   useEffect(() => () => controller.current?.abort(), []);
@@ -46,6 +49,13 @@ export function WalletDialog({ api, redemption, trigger, onClose }: {
     }
   }
 
+  useEffect(() => {
+    if (!open) return;
+    const update = () => { void load(); };
+    window.addEventListener('billing.updated', update);
+    return () => window.removeEventListener('billing.updated', update);
+  }, [api, open]);
+
   async function redeem() {
     if (busy || !code.trim()) return;
     setBusy(true);
@@ -70,17 +80,25 @@ export function WalletDialog({ api, redemption, trigger, onClose }: {
   return <>{trigger(() => {
     setNotice('');
     setCode('');
+    setView('wallet');
+    setOpen(true);
     dialog.current?.showModal();
     void load();
   })}<dialog ref={dialog} className="profile-dialog wallet-dialog" aria-labelledby="wallet-title"
-    onClose={onClose} onCancel={(event) => { event.stopPropagation(); if (busy) event.preventDefault(); }}
+    onClose={() => { setOpen(false); onClose(); }} onCancel={(event) => { event.stopPropagation(); if (busy) event.preventDefault(); }}
     onKeyDown={(event) => event.stopPropagation()}>
     <div className="profile-heading">
-      <h2 id="wallet-title">余额与流水</h2>
+      <h2 id="wallet-title">余额与用量</h2>
       <button autoFocus type="button" className="icon-button" aria-label="关闭钱包" aria-disabled={busy}
         onClick={() => { if (!busy) dialog.current?.close(); }}><X size={18} /></button>
     </div>
-    {wallet && <>
+    <nav className="wallet-tabs" aria-label="钱包视图">
+      <button type="button" aria-pressed={view === 'wallet'} onClick={() => setView('wallet')}>钱包</button>
+      <button type="button" aria-pressed={view === 'ledger'} onClick={() => setView('ledger')}>余额流水</button>
+      <button type="button" aria-pressed={view === 'usage'} onClick={() => setView('usage')}>消耗</button>
+    </nav>
+    {open && view === 'usage' && <BillingUsage api={api} />}
+    {wallet && view === 'wallet' && <>
       <dl className="wallet-totals">
         <div><dt>可用额度</dt><dd>{wallet.currency} {wallet.available}</dd></div>
         <div><dt>预留额度</dt><dd>{wallet.currency} {wallet.reserved}</dd></div>
@@ -91,7 +109,8 @@ export function WalletDialog({ api, redemption, trigger, onClose }: {
           autoComplete="off" spellCheck={false} required maxLength={64} disabled={busy} /></label>
         <button className="primary" disabled={busy || !code.trim()}>兑换额度</button>
       </form>}
-      <h3>余额流水</h3>
+    </>}
+    {wallet && view === 'ledger' && <>
       {ledger && (ledger.items.length > 0 ? <ul className="wallet-ledger">
         {ledger.items.map((item) => <li key={item.id}>
           <span><span>{labels[item.kind]}</span><small>{dateLabel(item.createdAt)}</small></span>

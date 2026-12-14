@@ -312,7 +312,9 @@ func (s *Service) conversationDetail(r *request) error {
             CASE WHEN m.role='assistant' AND m.source_conversation IS NULL THEN t.export_result END,
             CASE WHEN m.role='assistant' AND m.source_conversation IS NULL THEN `+publicArtifactsSQL+` END,
             CASE WHEN m.role='assistant' AND m.source_conversation IS NULL THEN t.clarification - 'resolved' - 'notes' - 'attachmentIds' END,
-            CASE WHEN m.role='user' THEN t.clarification_reply->>'turnId' END
+            CASE WHEN m.role='user' THEN t.clarification_reply->>'turnId' END,
+            CASE WHEN m.role='assistant' THEN (SELECT id FROM billing_requests b
+              WHERE b.turn_id=t.id AND b.account_id=$2 AND b.phase='live') END
 			FROM (
     SELECT m.id,m.turn_id,m.role,m.content,m.web,m.position,m.conversation_id,r.id AS scheduled_run_id,NULL::uuid AS source_conversation
      FROM conversation_messages m LEFT JOIN scheduled_task_runs r ON r.turn_id=m.turn_id
@@ -328,9 +330,12 @@ func (s *Service) conversationDetail(r *request) error {
 			var code, failure, retryOf, scheduledRun, sourceConversation *string
 			var queuedAt time.Time
 			var web, attachments, steps, budget, skill, artifacts, exportResult, clarification json.RawMessage
-			var clarificationReplyTo *string
-			err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure, &web, &retryOf, &queuedAt, &attachments, &steps, &budget, &skill, &scheduledRun, &sourceConversation, &exportResult, &artifacts, &clarification, &clarificationReplyTo)
+			var clarificationReplyTo, billingID *string
+			err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure, &web, &retryOf, &queuedAt, &attachments, &steps, &budget, &skill, &scheduledRun, &sourceConversation, &exportResult, &artifacts, &clarification, &clarificationReplyTo, &billingID)
 			out := object{"id": id, "turnId": turnID, "role": role, "content": content}
+			if billingID != nil {
+				out["billingId"] = *billingID
+			}
 			if len(clarification) > 0 {
 				out["clarification"] = clarification
 			}
@@ -371,7 +376,7 @@ func (s *Service) conversationDetail(r *request) error {
 				}
 			}
 			return out, err
-		}, id)
+		}, id, r.account.ID)
 		if err != nil {
 			return nil, err
 		}

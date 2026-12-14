@@ -13,8 +13,9 @@ import Modal from '../components/Modal.vue';
 import Pager from '../components/Pager.vue';
 import ModelEditor from './models/ModelEditor.vue';
 import ModelPicker from './models/ModelPicker.vue';
+import PriceSync from './models/PriceSync.vue';
 import ProviderEditor from './models/ProviderEditor.vue';
-import { modelKey, providerOrigin, root, type CatalogModel, type ConfigState, type Draft, type Model, type Provider, type TestResult, type Version } from './models/contracts';
+import { modelKey, priceKeys, providerOrigin, root, type CatalogModel, type ConfigState, type Draft, type Model, type Provider, type TestResult, type Version } from './models/contracts';
 import { addPurpose, hasPurpose, purposes, removePurpose, type Purpose } from './models/purposes';
 
 const owner = computed(() => account.value?.role === 'owner');
@@ -105,6 +106,14 @@ watch(dirty, (value) => {
 });
 onUnmounted(() => window.removeEventListener('beforeunload', confirmLeaving));
 onBeforeRouteLeave(() => !dirty.value || window.confirm('草稿有未保存的更改。要离开模型配置吗？'));
+const syncTarget = ref<string>();
+function applyPrices(draft: Draft) {
+  if (!data.value) return;
+  modelEditor.value = undefined;
+  adopt({ ...data.value, draft });
+  syncTarget.value = undefined;
+  notice.value = '候选价格已写入草稿。发布配置后生效。';
+}
 const locked = computed(() => busy.value || loading.value || stale.value);
 const allModels = computed(() => renderedProviders.value.flatMap((provider) => provider.models.map((model) =>
   ({ provider, model, id: provider.id + '/' + model.id }))));
@@ -369,6 +378,7 @@ function shortVersion(id: string) {
 <template>
   <section class="models-page">
     <PageHeading title="模型配置">
+      <button v-if="editable && data?.billingCurrency" type="button" :disabled="locked || dirty" @click="syncTarget = ''">models.dev 价格同步</button>
       <span v-if="data" class="header-version" :title="data.activeVersionId">当前版本 <strong class="mono">{{ shortVersion(data.activeVersionId) }}</strong></span>
         <button class="icon-button bordered" aria-label="刷新模型配置" title="刷新模型配置" :disabled="busy || loading || (dirty && !stale)" @click="reload"><RefreshCw :size="16" /></button>
     </PageHeading>
@@ -430,12 +440,20 @@ function shortVersion(id: string) {
         <div v-if="rows.length" class="table-scroll model-table" :class="{ 'sticky-actions': editable }" tabindex="0" role="region" :aria-label="purpose.label + '列表'">
           <table>
             <thead><tr><th scope="col">模型</th><th scope="col">供应商</th><th scope="col" v-if="purpose.priority">优先级</th>
+              <th v-if="data.billingCurrency && purpose.key === 'chatEnabled'" scope="col">计费价格</th>
               <th scope="col">状态</th><th scope="col" v-if="editable">操作</th></tr></thead>
             <tbody>
               <tr v-for="row in rows" :key="row.id">
                 <td><strong class="table-model-id">{{ row.model.name }}</strong><small class="mono">{{ row.model.upstreamModel }}</small></td>
                 <td>{{ row.provider.name }}<small v-if="row.provider.name !== row.provider.id" class="mono">{{ row.provider.id }}</small></td>
                 <td v-if="purpose.priority">{{ row.model[purpose.key] }}</td>
+                <td v-if="data.billingCurrency && purpose.key === 'chatEnabled'">
+                  <template v-if="row.model.billingPrice && priceKeys.some((key) => Number(row.model.billingPrice?.[key]) > 0)">
+                    {{ row.model.billingPrice.currency }} {{ row.model.billingPrice.input }} / {{ row.model.billingPrice.output }}
+                    <small class="muted">输入 / 输出，每百万 token</small>
+                  </template>
+                  <template v-else>{{ row.model.billingPrice ? '免费' : '未配置' }}</template>
+                </td>
                 <td><span class="status state-dot" :class="{ published: row.model.enabled && row.provider.enabled !== false }">
                   {{ row.provider.enabled === false ? '供应商已停用' : row.model.enabled ? '已启用' : '已停用' }}
                 </span></td>
@@ -497,7 +515,12 @@ function shortVersion(id: string) {
     <ModelPicker v-if="picker && editable" :purpose="picker" :providers="providers" :catalog="catalog" :added="added"
       :loading="discovering" :error="selectionError" @close="picker = undefined" @add="stageSelection" />
     <ModelEditor v-if="modelEditor && editable" :provider="modelEditor.row.provider" :model="modelEditor.row.model" :purpose="modelEditor.purpose"
+      :currency="data?.billingCurrency ?? ''" :can-sync="!dirty" @sync="syncTarget = modelEditor.row.id"
       @close="modelEditor = undefined" @save="stageModel" />
+    <PriceSync v-if="syncTarget !== undefined && data && editable" :initial-model="syncTarget || undefined"
+      :currency="data.billingCurrency" :revision="data.draft.revision"
+      :models="allModels.map(({ id, model }) => ({ id, name: model.name, upstream: model.upstreamModel }))"
+      @close="syncTarget = undefined" @applied="applyPrices" />
     <Modal v-if="operation && owner" :title="operationTitles[operation.kind]" :busy="busy" @close="operation = undefined">
       <Feedback :error="operationError" />
       <form class="stack-form" @submit.prevent="submitOperation">

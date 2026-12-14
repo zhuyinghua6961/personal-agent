@@ -1,0 +1,275 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
+import { account, api } from '../session';
+import { dateLabel, errorMessage, payload } from '../api';
+import Feedback from '../components/Feedback.vue';
+import ListState from '../components/ListState.vue';
+import Modal from '../components/Modal.vue';
+import PageHeading from '../components/PageHeading.vue';
+
+const path = '/v1/admin/billing/reconciliation';
+const requestPath = '/v1/admin/billing/requests/';
+const enabled = computed(() => account.value?.billing?.wallet === true);
+const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+const channels: Record<string, string> = { web: '网页', qq: 'QQ', scheduled: '定时任务' };
+const states: Record<string, string> = { pending: '待处理', reserved: '已预留', waiting: '待结算', charged: '已结算', waived: '免单' };
+const actions = { retry: '重试结算', waive: '人工免单', reverse: '全额冲正' };
+const evidenceLabels: Record<string, string> = { delivered: '已交付', user_cancelled_visible: '取消时已有可见回复',
+  user_cancelled_empty: '取消时无可见回复', failed: '交付失败' };
+type Totals = { requests: number; charged: string; reversed: string; calculated: string; anomalies: number;
+  costUsd: string | null; costKnown: number; costComplete: boolean };
+type Row = { id: string; requestId?: string; accountId: string; createdAt: string; settledAt?: string; modelId: string; channel: string;
+  phase: string; state: string; charged: string; reversed: string; calculated: string | null; anomaly: boolean; reason?: string };
+type Report = { items: Row[]; summary: Totals; series: (Totals & { key: string })[]; currency: string; nextCursor: string | null; from: string; to: string };
+type Detail = Row & { sourceId: string; upstreamModel: string; modelVersion: string; reserved: string; ledgerId?: string;
+  reversalId?: string; reversedAt?: string; deliveryOutcome?: string; deliveredAt?: string; deliveryDeadline?: string; nextCheck?: string;
+  deliveryReason?: string; startedAt?: string; startBy?: string; usageReceivedAt?: string; usageConflicts?: number; costUsd?: string;
+  platformCovered: string; counts?: number[]; usage?: Record<string, string | number | boolean | null>; price: Record<string, string>;
+  holds: { grantId: string; amount: string }[] };
+const report = ref<Report>();
+const detail = ref<Detail>();
+const detailID = ref('');
+const action = ref<keyof typeof actions>();
+const reason = ref('');
+const busy = ref(false);
+const loading = ref(false);
+const detailLoading = ref(false);
+const error = ref('');
+const detailError = ref('');
+const notice = ref('');
+const filter = ref({ from: '', to: '', channel: '', model: '', state: '', request: '', group: 'day', anomaly: false });
+let filters = new URLSearchParams({ timezone });
+let reportRequest: AbortController | undefined;
+let detailRequest: AbortController | undefined;
+let trigger: HTMLElement | null = null;
+let submission: { input: string; key: string } | undefined;
+const stateLabel = (row: Row) => row.phase === 'shadow' && row.state === 'charged' ? '已试算' : states[row.state] ?? row.state;
+const terminal = computed(() => detail.value && ['waived', 'charged'].includes(detail.value.state));
+const fieldLabels = ['普通输入', '缓存读取', '缓存写入', '输出'];
+const fieldKeys = ['input', 'cacheRead', 'cacheWrite', 'output'];
+
+function applyFilters() {
+  const { from, to, channel, model, state, request, group, anomaly } = filter.value;
+  filters = new URLSearchParams({ timezone, channel, model: model.trim(), state, request: request.trim(), group, anomaly: String(anomaly) });
+  if (from) filters.set('from', new Date(from + 'T00:00:00').toISOString());
+  if (to) {
+    const end = new Date(to + 'T00:00:00');
+    end.setDate(end.getDate() + 1);
+    filters.set('to', end.toISOString());
+  }
+  report.value = undefined;
+  void load();
+}
+
+function reportParams() {
+  const params = new URLSearchParams(filters);
+  if (report.value) {
+    params.set('from', report.value.from);
+    params.set('to', report.value.to);
+  }
+  return params;
+}
+const csvLink = computed(() => {
+  const params = reportParams();
+  params.set('format', 'csv');
+  return path + '?' + params;
+});
+
+async function load(append = false) {
+  if (!enabled.value) return;
+  reportRequest?.abort();
+  const controller = new AbortController();
+  reportRequest = controller;
+  const params = reportParams();
+  if (append && report.value?.nextCursor) params.set('cursor', report.value.nextCursor);
+  loading.value = true;
+  error.value = '';
+  try {
+    const result = await api<Report>(path + '?' + params, { signal: controller.signal });
+    if (!controller.signal.aborted) report.value = append && report.value ? { ...result, items: [...report.value.items, ...result.items] } : result;
+  } catch (failure) {
+    if (!controller.signal.aborted) error.value = errorMessage(failure);
+  } finally {
+    if (!controller.signal.aborted) loading.value = false;
+  }
+}
+
+async function readDetail() {
+  detailRequest?.abort();
+  const controller = new AbortController();
+  detailRequest = controller;
+  detailLoading.value = true;
+  detailError.value = '';
+  try {
+    const result = await api<Detail>(requestPath + detailID.value, { signal: controller.signal });
+    if (!controller.signal.aborted) detail.value = result;
+  } catch (failure) {
+    if (!controller.signal.aborted) detailError.value = errorMessage(failure);
+  } finally {
+    if (!controller.signal.aborted) detailLoading.value = false;
+  }
+}
+
+function open(id: string, event: MouseEvent) {
+  trigger = event.currentTarget as HTMLElement;
+  detailID.value = id;
+  detail.value = undefined;
+  notice.value = '';
+  void readDetail();
+}
+
+function close() {
+  detailRequest?.abort();
+  detailID.value = '';
+  action.value = undefined;
+  void nextTick(() => trigger?.focus());
+}
+
+function choose(choice: keyof typeof actions) {
+  action.value = choice;
+  reason.value = '';
+  detailError.value = '';
+  submission = undefined;
+  void nextTick(() => document.getElementById('billing-resolution-reason')?.focus());
+}
+
+async function resolve() {
+  if (!detail.value || !action.value || !reason.value.trim() || busy.value) return;
+  const operation = action.value;
+  const input = operation === 'reverse' ? { reason: reason.value.trim() } : { action: operation, reason: reason.value.trim() };
+  const key = JSON.stringify(input);
+  if (submission?.input !== key) submission = { input: key, key: crypto.randomUUID() };
+  busy.value = true;
+  detailError.value = '';
+  notice.value = '';
+  try {
+    await api(operation === 'reverse' ? '/v1/admin/billing/ledger/' + detail.value.ledgerId + '/reversal'
+      : requestPath + detailID.value + '/resolution', { ...payload('POST', input), headers: { 'Idempotency-Key': submission.key } });
+    action.value = undefined;
+    notice.value = actions[operation] + '已提交。';
+    await Promise.all([readDetail(), load()]);
+    await nextTick(() => document.getElementById('billing-detail-status')?.focus());
+  } catch (failure) {
+    detailError.value = errorMessage(failure);
+  } finally {
+    busy.value = false;
+  }
+}
+
+onMounted(() => void load());
+onUnmounted(() => { reportRequest?.abort(); detailRequest?.abort(); });
+</script>
+
+<template>
+  <section>
+    <PageHeading title="计费对账"><a v-if="report && !loading" :href="csvLink" download>导出 CSV</a></PageHeading>
+    <p v-if="!enabled" class="muted">此部署尚未启用钱包。</p>
+    <template v-else>
+      <form class="billing-filter" @submit.prevent="applyFilters">
+        <label>开始日期<input v-model="filter.from" type="date" /></label>
+        <label>结束日期<input v-model="filter.to" type="date" /></label>
+        <label>渠道<select v-model="filter.channel"><option value="">全部渠道</option>
+          <option v-for="(label, id) in channels" :key="id" :value="id">{{ label }}</option></select></label>
+        <label>状态<select v-model="filter.state"><option value="">全部状态</option>
+          <option v-for="(label, id) in states" :key="id" :value="id">{{ label }}</option></select></label>
+        <label>模型 ID<input v-model="filter.model" maxlength="257" /></label>
+        <label>账单或请求 ID<input v-model="filter.request" maxlength="200" /></label>
+        <label>汇总维度<select v-model="filter.group"><option value="day">按日</option><option value="model">按模型</option></select></label>
+        <label class="checkbox-row"><input v-model="filter.anomaly" type="checkbox" />仅异常</label>
+        <button class="primary" type="submit" :disabled="loading">查询</button>
+      </form>
+      <ListState :loading="loading" :error="error" :empty="!report?.items.length" empty-text="该时段暂无账单。" @retry="load()" />
+      <template v-if="report">
+        <p>{{ report.summary.requests }} 笔 · {{ report.summary.anomalies }} 笔异常 · 实扣 {{ report.currency }} {{ report.summary.charged }}
+          · 冲正 {{ report.currency }} {{ report.summary.reversed }} · 成本 USD {{ report.summary.costUsd ?? '未知' }}
+          <span v-if="!report.summary.costComplete">（{{ report.summary.costKnown }} / {{ report.summary.requests }} 笔有供应商成本）</span></p>
+        <details v-if="report.series.length"><summary>查看分组汇总</summary>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="对账汇总">
+            <table><thead><tr><th>分组</th><th>笔数</th><th>异常</th><th>理论费用</th><th>实扣</th><th>冲正</th><th>成本 USD</th><th>成本覆盖</th></tr></thead>
+              <tbody><tr v-for="row in report.series" :key="row.key">
+                <td>{{ row.key }}</td><td>{{ row.requests }}</td><td>{{ row.anomalies }}</td><td>{{ row.calculated }}</td>
+                <td>{{ row.charged }}</td><td>{{ row.reversed }}</td><td>{{ row.costUsd ?? '未知' }}</td><td>{{ row.costKnown }} / {{ row.requests }}</td>
+              </tr></tbody>
+            </table>
+          </div>
+        </details>
+        <div v-if="report.items.length" class="table-scroll billing-table" tabindex="0" role="region" aria-label="待对账记录">
+          <table><thead><tr><th>请求时间</th><th>模型 / 账号</th><th>渠道</th><th>状态</th><th>实扣</th><th>结算原因</th><th>操作</th></tr></thead>
+            <tbody><tr v-for="row in report.items" :key="row.id">
+              <td>{{ dateLabel(row.createdAt) }}</td><td>{{ row.modelId }}<small class="muted billing-id">{{ row.accountId }}</small></td>
+              <td>{{ channels[row.channel] }}</td><td>{{ stateLabel(row) }}{{ row.anomaly ? ' · 异常' : '' }}</td>
+              <td>{{ row.charged }}</td><td>{{ row.reason ?? '—' }}</td><td><button type="button" @click="open(row.id, $event)">详情</button></td>
+            </tr></tbody>
+          </table>
+        </div>
+        <button v-if="report.nextCursor" type="button" :disabled="loading" @click="load(true)">更多账单</button>
+      </template>
+    </template>
+    <Modal v-if="detailID" title="账单对账详情" :busy="busy" @close="close">
+      <Feedback :error="detailError" :notice="notice" />
+      <p v-if="detailLoading" role="status" class="muted">正在读取账单…</p>
+      <button v-if="detailError && !detail && !detailLoading" type="button" @click="readDetail">重试加载</button>
+      <template v-if="detail">
+        <p id="billing-detail-status" tabindex="-1">{{ stateLabel(detail) }} · {{ detail.modelId }} · {{ detail.upstreamModel }}</p>
+        <dl class="billing-evidence">
+          <dt>账单 ID</dt><dd>{{ detail.id }}</dd><dt>服务请求 ID</dt><dd>{{ detail.requestId ?? '—' }}</dd>
+          <dt>业务 ID / 账号</dt><dd>{{ detail.sourceId }} / {{ detail.accountId }}</dd><dt>价格版本</dt><dd>{{ detail.modelVersion }}</dd>
+          <dt>开始 / 授权截止</dt><dd>{{ dateLabel(detail.startedAt) }} / {{ dateLabel(detail.startBy) }}</dd>
+          <dt>交付情况</dt><dd>{{ detail.deliveryOutcome ? evidenceLabels[detail.deliveryOutcome] : '待记录' }} · {{ dateLabel(detail.deliveredAt) }} · {{ detail.deliveryReason ?? '—' }}</dd>
+          <dt>交付截止 / 下次核对</dt><dd>{{ dateLabel(detail.deliveryDeadline) }} / {{ dateLabel(detail.nextCheck) }}</dd>
+          <dt>用量接收 / 冲突</dt><dd>{{ dateLabel(detail.usageReceivedAt) }} / {{ detail.usageConflicts ?? 0 }}</dd>
+          <dt>预留 / 理论 / 实扣</dt><dd>{{ detail.reserved }} / {{ detail.calculated ?? '—' }} / {{ detail.charged }} {{ report?.currency }}</dd>
+          <dt>平台承担 / 成本</dt><dd>{{ detail.platformCovered }} {{ report?.currency }} / {{ detail.costUsd ?? '未知' }} USD</dd>
+          <dt>结算原因 / 时间</dt><dd>{{ detail.reason ?? '—' }} / {{ dateLabel(detail.settledAt) }}</dd>
+          <dt>扣费流水</dt><dd>{{ detail.ledgerId ?? '—' }}</dd>
+          <template v-if="detail.reversalId"><dt>冲正流水</dt><dd>{{ detail.reversalId }} · {{ detail.reversed }} · {{ dateLabel(detail.reversedAt) }}</dd></template>
+        </dl>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="实际用量和价格快照">
+          <table><thead><tr><th>类别</th><th>token</th><th>价格 / 百万 token</th></tr></thead>
+            <tbody><tr v-for="(key, index) in fieldKeys" :key="key">
+              <td>{{ fieldLabels[index] }}</td><td>{{ detail.counts?.[index] ?? '—' }}</td><td>{{ detail.price[key] }}</td>
+            </tr></tbody>
+          </table>
+        </div>
+        <details v-if="detail.usage"><summary>用量事件</summary><dl class="billing-evidence">
+          <template v-for="(value, key) in detail.usage" :key="key"><dt>{{ key }}</dt><dd>{{ value ?? '—' }}</dd></template>
+        </dl></details>
+        <details v-if="detail.holds?.length"><summary>预留分摊</summary>
+          <ul><li v-for="hold in detail.holds" :key="hold.grantId">{{ hold.grantId }} · {{ hold.amount }}</li></ul>
+        </details>
+        <form v-if="action" id="billing-resolution" class="stack-form billing-action" @submit.prevent="resolve">
+          <p>{{ actions[action] }}<span v-if="action === 'reverse'"> · {{ report?.currency }} {{ detail.charged }}</span></p>
+          <label>处理原因<textarea id="billing-resolution-reason" v-model="reason" maxlength="500" required :disabled="busy" /></label>
+        </form>
+      </template>
+      <template #footer>
+        <div class="form-actions">
+          <template v-if="action">
+            <button type="button" :disabled="busy" @click="action = undefined">取消</button>
+            <button class="primary" type="submit" form="billing-resolution" :disabled="busy || !reason.trim()">确认{{ actions[action] }}</button>
+          </template>
+          <template v-else>
+            <button type="button" @click="close">关闭</button>
+            <button v-if="detail && !terminal" type="button" @click="choose('retry')">重试结算</button>
+            <button v-if="detail && !terminal" type="button" @click="choose('waive')">人工免单</button>
+            <button v-if="detail?.ledgerId && !detail.reversalId" type="button" @click="choose('reverse')">全额冲正</button>
+          </template>
+        </div>
+      </template>
+    </Modal>
+  </section>
+</template>
+
+<style scoped>
+.billing-filter { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: .65rem; align-items: end; margin-bottom: 1rem; }
+.billing-filter label { display: grid; gap: .25rem; min-inline-size: 0; }
+.billing-filter .checkbox-row { display: flex; align-self: center; }
+.billing-filter :is(input, select) { min-inline-size: 0; }
+.billing-table { margin: 1rem 0; }
+.billing-id { display: block; }
+.billing-evidence { display: grid; grid-template-columns: minmax(5rem, auto) minmax(0, 1fr); gap: .45rem .7rem; }
+.billing-evidence dd { margin: 0; overflow-wrap: anywhere; }
+.billing-evidence dt { color: var(--muted); }
+details { margin-block: .7rem; }
+.billing-action { margin-top: .8rem; }
+</style>
