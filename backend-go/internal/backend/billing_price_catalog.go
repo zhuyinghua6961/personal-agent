@@ -20,10 +20,11 @@ const priceCatalogURL = "https://models.dev/api.json"
 var catalogDecimal = regexp.MustCompile(`^[0-9]{1,16}(\.[0-9]{1,24})?([eE][+-]?[0-9]{1,2})?$`)
 
 type priceSource struct {
-	ProviderID  string `json:"providerId"`
-	ModelID     string `json:"modelId"`
-	UsageFormat string `json:"usageFormat"`
-	Automatic   bool   `json:"automatic"`
+	ProviderID    string `json:"providerId"`
+	ModelID       string `json:"modelId"`
+	UsageFormat   string `json:"usageFormat"`
+	Automatic     bool   `json:"automatic"`
+	UpstreamModel string `json:"upstreamModel"`
 }
 
 type catalogProvider struct {

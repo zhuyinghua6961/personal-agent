@@ -6,7 +6,7 @@ import Modal from '../../components/Modal.vue';
 import Feedback from '../../components/Feedback.vue';
 import { priceFields, priceKeys, pricePattern, root, usageFormats, type BillingPrice, type Draft, type UsageFormat } from './contracts';
 
-type Source = { providerId: string; modelId: string; usageFormat: UsageFormat; automatic: boolean };
+type Source = { providerId: string; modelId: string; usageFormat: UsageFormat; automatic: boolean; upstreamModel?: string };
 type Config = { hours: number; automatic: boolean; usdRate: string; mappings: Record<string, Source> };
 type State = {
   settings: { revision: number; config: Config; rateUpdatedAt: string | null; nextAt: string | null; running: boolean };
@@ -31,6 +31,7 @@ const originalKeys = ['input', 'cache_read', 'cache_write', 'output'];
 const messages: Record<string, string> = {
   PRICE_MISSING: '目录缺少必需价格', EXCHANGE_RATE_REQUIRED: '请设置美元换算汇率', COMPLEX_PRICE: '目录使用了需要人工定价的计价规则',
   PRICE_OUT_OF_RANGE: '换算价格超出范围', DRAFT_MODEL_REMOVED: '草稿中的模型已移除', CATALOG_MODEL_MISSING: '目录中找不到供应商或模型',
+  DRAFT_MODEL_ROUTE_CHANGED: '上游模型已变更，请重新确认目录映射',
   CATALOG_UNAVAILABLE: '暂时无法读取 models.dev 目录', SETTINGS_CHANGED: '同步期间配置已更新', INTERRUPTED: '同步中断',
 };
 const modelIds = new Set(props.models.map((model) => model.id));
@@ -39,6 +40,7 @@ const rows = computed(() => props.models.filter(({ id, name, upstream }) =>
 const persisted = computed(() => state.value?.settings.config.mappings ?? {});
 const candidates = computed(() => new Map((state.value?.candidates ?? []).map((item) => [item.modelId, item])));
 const mapping = computed(() => config.value?.mappings[editing.value]);
+const currentUpstream = computed(() => props.models.find(({ id }) => id === editing.value)?.upstream);
 const selectedCandidates = computed(() => [...selected.value].map((id) => candidates.value.get(id)).filter((item) =>
   item?.details.price && item.draftRevision === props.revision && !item.appliedAt && differs(item.details.previous, item.details.price)));
 const configurationChanged = computed(() => JSON.stringify(config.value) !== JSON.stringify(state.value?.settings.config)
@@ -73,7 +75,7 @@ function load() {
 onMounted(load);
 function addMapping() {
   if (!config.value || !editing.value) return;
-  config.value.mappings[editing.value] = { providerId: '', modelId: props.models.find((model) => model.id === editing.value)?.upstream ?? '',
+  config.value.mappings[editing.value] = { providerId: '', modelId: currentUpstream.value ?? '', upstreamModel: currentUpstream.value,
     usageFormat: 'cache-read', automatic: false };
 }
 function removeMapping() {
@@ -133,6 +135,10 @@ function apply() {
               <option v-for="(label, key) in usageFormats" :key="key" :value="key">{{ label }}</option>
             </select></label>
             <label class="checkbox-row"><input v-model="mapping.automatic" type="checkbox" />定期同步此模型</label>
+            <p v-if="mapping.upstreamModel && mapping.upstreamModel !== currentUpstream" class="muted">
+              上游模型由 {{ mapping.upstreamModel }} 变更为 {{ currentUpstream }}。
+              <button type="button" @click="mapping.upstreamModel = currentUpstream">确认使用当前上游模型</button>
+            </p>
             <button type="button" @click="removeMapping">移除映射</button>
           </template>
           <button v-else-if="editing" type="button" @click="addMapping">添加映射</button>

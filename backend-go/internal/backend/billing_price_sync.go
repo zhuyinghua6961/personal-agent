@@ -166,11 +166,19 @@ func (m *modelConfig) savePriceSync(r *request) error {
 		}
 		models := draftPriceModels(providers)
 		for id, source := range config.Mappings {
-			if models[id] == nil || strings.TrimSpace(source.ProviderID) != source.ProviderID || strings.TrimSpace(source.ModelID) != source.ModelID ||
+			model := models[id]
+			if model == nil || strings.TrimSpace(source.ProviderID) != source.ProviderID || strings.TrimSpace(source.ModelID) != source.ModelID ||
 				source.ProviderID == "" || source.ModelID == "" || len(source.ProviderID) > 200 || len(source.ModelID) > 200 ||
 				!oneOf(source.UsageFormat, "uncached", "cache-read", "cache-read-write") {
 				return modelInvalid
 			}
+			if source.UpstreamModel == "" {
+				source.UpstreamModel = model.UpstreamModel
+			}
+			if source.UpstreamModel != model.UpstreamModel && source != settings.Config.Mappings[id] {
+				return modelRevisionConflict
+			}
+			config.Mappings[id] = source
 		}
 		_, err = tx.Exec(ctx, `UPDATE billing_price_sync_settings SET config=$1, revision=revision+1,
 			updated_at=CASE WHEN config->>'usdRate' IS DISTINCT FROM $2 THEN clock_timestamp() ELSE updated_at END,
@@ -266,13 +274,17 @@ func (m *modelConfig) finishPriceSync(ctx context.Context, job catalogSyncJob, c
 			source := job.Settings.Config.Mappings[id]
 			entry, present := catalog[source.ProviderID].Models[source.ModelID]
 			result := importedPrice(entry.Cost, source, billingCurrency(), job.Settings.Config.USDRate, job.Settings.UpdatedAt)
-			if model := job.Models[id]; model != nil {
-				result.Upstream, result.Previous = model.UpstreamModel, model.BillingPrice
-			} else {
+			model := job.Models[id]
+			switch {
+			case model == nil:
 				result.Price, result.Failure = nil, "DRAFT_MODEL_REMOVED"
-			}
-			if !present && result.Failure != "DRAFT_MODEL_REMOVED" {
+			case source.UpstreamModel != model.UpstreamModel:
+				result.Price, result.Failure = nil, "DRAFT_MODEL_ROUTE_CHANGED"
+			case !present:
 				result.Failure = "CATALOG_MODEL_MISSING"
+			}
+			if model != nil {
+				result.Upstream, result.Previous = model.UpstreamModel, model.BillingPrice
 			}
 			results[id] = result
 		}

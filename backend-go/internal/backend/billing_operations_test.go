@@ -95,6 +95,22 @@ func TestBillingCatalogCandidates(t *testing.T) {
 	if err != nil || revision != 2 || draft[0].Models[0].BillingPrice.Output != "58.000000" {
 		t.Fatalf("applied draft: %d %+v %v", revision, draft, err)
 	}
+	draft[0].Models[0].UpstreamModel = "changed-route"
+	if _, err := replaceDraft(ctx, db, draft); err != nil {
+		t.Fatal(err)
+	}
+	manual, err = m.claimPriceSync(ctx, &actor, []string{modelID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.finishPriceSync(ctx, manual, catalog, "digest", nil); err != nil {
+		t.Fatal(err)
+	}
+	var blockedRoute priceCandidate
+	if err := db.QueryRow(ctx, "SELECT details FROM billing_price_candidates").Scan(&blockedRoute); err != nil ||
+		blockedRoute.Price != nil || blockedRoute.Failure != "DRAFT_MODEL_ROUTE_CHANGED" {
+		t.Fatalf("catalog mapping survived upstream change: %+v %v", blockedRoute, err)
+	}
 	cost := map[string]json.RawMessage{"input": json.RawMessage("0.01"), "output": json.RawMessage("1")}
 	if blocked := importedPrice(cost, candidate.Source, "CNY", "7.25", nil); blocked.Price != nil || blocked.Failure != "PRICE_MISSING" {
 		t.Fatalf("required cache price: %+v", blocked)
