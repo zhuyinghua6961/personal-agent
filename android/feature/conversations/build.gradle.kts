@@ -29,6 +29,7 @@ android {
 dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:designsystem"))
+    implementation(libs.coil.compose)
     implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(libs.junit)

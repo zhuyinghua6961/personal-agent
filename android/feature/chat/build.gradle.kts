@@ -37,6 +37,11 @@ dependencies {
     implementation(project(":feature:conversations"))
     implementation(project(":feature:composer"))
     implementation(project(":feature:documents"))
+    implementation(project(":feature:billing"))
+    implementation(project(":feature:sharing"))
+    implementation(project(":feature:skills"))
+    implementation(project(":feature:tasks"))
+    implementation(project(":feature:profile"))
 
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)

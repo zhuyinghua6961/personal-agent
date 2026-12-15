@@ -6,6 +6,8 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.personalagent.core.model.ApiException
+import com.personalagent.core.model.BillingCapabilities
+import com.personalagent.core.model.BillingUpdateEvent
 import com.personalagent.core.model.ChatModel
 import com.personalagent.core.model.ClarificationAnswer
 import com.personalagent.core.model.ClarificationReply
@@ -16,11 +18,17 @@ import com.personalagent.core.model.ExportRequest
 import com.personalagent.core.model.Message
 import com.personalagent.core.model.Skill
 import com.personalagent.core.model.TransformConfirm
+import com.personalagent.core.model.UserProfile
 import com.personalagent.core.model.readSkillCommand
+import com.personalagent.core.network.BillingRepository
 import com.personalagent.core.network.DocumentRepository
 import com.personalagent.core.network.DownloadedFileResult
 import com.personalagent.core.network.IdempotencyKeyGenerator
 import com.personalagent.core.network.MediaUploadRepository
+import com.personalagent.core.network.ProfileAndImRepository
+import com.personalagent.core.network.ScheduledTasksRepository
+import com.personalagent.core.network.SharingRepository
+import com.personalagent.core.network.SkillMarketRepository
 import com.personalagent.core.network.SyncConnectionState
 import com.personalagent.core.network.WorkspaceRepository
 import com.personalagent.core.storage.AppPreferencesStore
@@ -97,6 +105,8 @@ private data class LocalChatState(
     val workspaceFailure: String? = null,
     val savingSkillTurnIds: Set<String> = emptySet(),
     val savedSkillTurnIds: Set<String> = emptySet(),
+    val profile: UserProfile? = null,
+    val billingCapabilities: BillingCapabilities = BillingCapabilities(),
 )
 
 data class ChatUiState(
@@ -129,6 +139,8 @@ data class ChatUiState(
     val unreadResultMessageId: String? = null,
     val savingSkillTurnIds: Set<String> = emptySet(),
     val savedSkillTurnIds: Set<String> = emptySet(),
+    val profile: UserProfile? = null,
+    val billingCapabilities: BillingCapabilities = BillingCapabilities(),
 ) {
     val generating: Boolean get() = activeTurn != null
     val canSend: Boolean
@@ -156,12 +168,32 @@ class ChatViewModel @Inject constructor(
     private val preferencesStore: AppPreferencesStore,
     private val mediaUploadRepository: MediaUploadRepository,
     val documentRepository: DocumentRepository,
+    val billingRepository: BillingRepository,
+    val sharingRepository: SharingRepository,
+    val skillMarketRepository: SkillMarketRepository,
+    val scheduledTasksRepository: ScheduledTasksRepository,
+    val profileAndImRepository: ProfileAndImRepository,
     private val idempotencyKeyGenerator: IdempotencyKeyGenerator,
 ) : ViewModel() {
+
+    val billingUpdates: SharedFlow<BillingUpdateEvent> = workspaceRepository.billingUpdates
 
     private val localState = MutableStateFlow(LocalChatState())
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
+
+    init {
+        viewModelScope.launch {
+            profileAndImRepository.getProfile().onSuccess { p ->
+                localState.update { it.copy(profile = p) }
+            }
+        }
+        viewModelScope.launch {
+            billingRepository.getCapabilities().onSuccess { caps ->
+                localState.update { it.copy(billingCapabilities = caps) }
+            }
+        }
+    }
 
     private val inFlightReadKeys = mutableSetOf<String>()
     private val uploadJobs = mutableMapOf<String, Job>()
@@ -254,6 +286,8 @@ class ChatViewModel @Inject constructor(
             unreadResultMessageId = unreadResultMessageId,
             savingSkillTurnIds = local.savingSkillTurnIds,
             savedSkillTurnIds = local.savedSkillTurnIds,
+            profile = local.profile,
+            billingCapabilities = local.billingCapabilities,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -804,6 +838,18 @@ class ChatViewModel @Inject constructor(
 
     fun notifyMessage(message: String) {
         _snackbarEvents.tryEmit(message)
+    }
+
+    fun updateProfile(profile: UserProfile) {
+        localState.update { it.copy(profile = profile) }
+    }
+
+    suspend fun refreshSkills() {
+        workspaceRepository.refreshSkills()
+    }
+
+    fun updateUnreadAnnouncements(hasUnread: Boolean) {
+        workspaceRepository.setHasUnreadAnnouncements(hasUnread)
     }
 
     private suspend fun enqueueInternal(

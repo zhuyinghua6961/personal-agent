@@ -34,5 +34,10 @@ include(
     ":feature:conversations",
     ":feature:composer",
     ":feature:documents",
+    ":feature:billing",
+    ":feature:sharing",
+    ":feature:skills",
+    ":feature:tasks",
+    ":feature:profile",
     ":feature:chat",
 )

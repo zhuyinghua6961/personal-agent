@@ -128,6 +128,31 @@ object NetworkModule {
     fun provideDocumentApi(@AuthenticatedRetrofit retrofit: Retrofit): DocumentApi =
         retrofit.create(DocumentApi::class.java)
 
+    @Provides
+    @Singleton
+    fun provideBillingApi(@AuthenticatedRetrofit retrofit: Retrofit): BillingApi =
+        retrofit.create(BillingApi::class.java)
+
+    @Provides
+    @Singleton
+    fun provideSharingApi(@AuthenticatedRetrofit retrofit: Retrofit): SharingApi =
+        retrofit.create(SharingApi::class.java)
+
+    @Provides
+    @Singleton
+    fun provideSkillMarketApi(@AuthenticatedRetrofit retrofit: Retrofit): SkillMarketApi =
+        retrofit.create(SkillMarketApi::class.java)
+
+    @Provides
+    @Singleton
+    fun provideScheduledTasksApi(@AuthenticatedRetrofit retrofit: Retrofit): ScheduledTasksApi =
+        retrofit.create(ScheduledTasksApi::class.java)
+
+    @Provides
+    @Singleton
+    fun provideProfileAndImApi(@AuthenticatedRetrofit retrofit: Retrofit): ProfileAndImApi =
+        retrofit.create(ProfileAndImApi::class.java)
+
     private fun OkHttpClient.Builder.applyDebugLogging(appConfig: AppConfig): OkHttpClient.Builder {
         if (appConfig.isDebug) {
             val logger = HttpLoggingInterceptor().apply {

@@ -219,6 +219,10 @@ class WorkspaceRepository @Inject constructor(
             }
     }
 
+    fun setHasUnreadAnnouncements(hasUnread: Boolean) {
+        _hasUnreadAnnouncements.value = hasUnread
+    }
+
     suspend fun enqueueTurn(
         conversationId: String,
         content: String?,

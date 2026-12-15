@@ -51,6 +51,8 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
@@ -110,14 +112,34 @@ import com.personalagent.core.ui.FileTypeBadge
 import com.personalagent.core.ui.MarkdownContent
 import com.personalagent.core.ui.filePresentation
 import com.personalagent.core.ui.fileSizeLabel
+import com.personalagent.feature.billing.AnswerBillSheet
+import com.personalagent.feature.billing.WalletSheet
 import com.personalagent.feature.composer.ComposerBar
 import com.personalagent.feature.composer.MAX_DRAFT_ATTACHMENTS
 import com.personalagent.feature.conversations.ConversationDrawerContent
 import com.personalagent.feature.documents.ConversationDetailsSheet
 import com.personalagent.feature.documents.TransformDraftCard
 import com.personalagent.feature.documents.WebSnapshotSheet
+import com.personalagent.feature.profile.AnnouncementsScreen
+import com.personalagent.feature.profile.PreferencesSheet
+import com.personalagent.feature.profile.ProfileEditSheet
+import com.personalagent.feature.profile.QqSessionsScreen
+import com.personalagent.feature.profile.QqSettingsSheet
+import com.personalagent.feature.sharing.ConversationShareSheet
+import com.personalagent.feature.skills.SkillMarketScreen
+import com.personalagent.feature.tasks.InConversationTaskContext
+import com.personalagent.feature.tasks.ScheduledTaskFormSheet
+import com.personalagent.feature.tasks.ScheduledTasksScreen
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private enum class WorkspacePage {
+    CHAT,
+    SKILLS,
+    TASKS,
+    QQ,
+    ANNOUNCEMENTS,
+}
 
 private data class StarterPrompt(
     val icon: ImageVector,
@@ -178,9 +200,17 @@ fun ChatWorkspaceScreen(
     val context = LocalContext.current
     val colors = PaTheme.colors
 
+    var workspacePage by remember { mutableStateOf(WorkspacePage.CHAT) }
     var detailsSheetOpen by remember { mutableStateOf(false) }
     var detailsTarget by remember { mutableStateOf<DocumentLocation?>(null) }
     var snapshotTarget by remember { mutableStateOf<WebSnapshotTarget?>(null) }
+    var shareSheetOpen by remember { mutableStateOf(false) }
+    var createTaskInConversation by remember { mutableStateOf(false) }
+    var inspectingBillId by remember { mutableStateOf<String?>(null) }
+    var profileSheetOpen by remember { mutableStateOf(false) }
+    var preferencesSheetOpen by remember { mutableStateOf(false) }
+    var qqSettingsSheetOpen by remember { mutableStateOf(false) }
+    var walletSheetOpen by remember { mutableStateOf(false) }
     var locateRequestId by remember { mutableStateOf<String?>(null) }
     var highlightedMessageId by remember { mutableStateOf<String?>(null) }
 
@@ -259,29 +289,42 @@ fun ChatWorkspaceScreen(
                 disabled = state.sending,
                 scheduledTasksEnabled = state.scheduledTasksEnabled,
                 accountId = accountId,
+                profileNickname = state.profile?.nickname.orEmpty(),
+                profileAvatarUrl = state.profile?.avatarUrl.orEmpty(),
+                walletEnabled = state.billingCapabilities.wallet,
                 selfServiceEnabled = selfServiceEnabled,
                 themePreference = themePreference,
                 signingOut = signingOut,
                 onSelectTheme = onSelectTheme,
                 onNewConversation = {
+                    workspacePage = WorkspacePage.CHAT
                     detailsSheetOpen = false
                     detailsTarget = null
                     snapshotTarget = null
+                    shareSheetOpen = false
+                    createTaskInConversation = false
                     viewModel.startNewConversation()
                 },
                 onSelectConversation = { id ->
+                    workspacePage = WorkspacePage.CHAT
                     detailsSheetOpen = false
                     detailsTarget = null
                     snapshotTarget = null
+                    shareSheetOpen = false
+                    createTaskInConversation = false
                     viewModel.selectConversation(id)
                 },
                 onRenameConversation = viewModel::renameConversation,
                 onSuggestTitle = viewModel::suggestTitle,
                 onTogglePin = viewModel::togglePin,
                 onToggleArchive = viewModel::toggleArchive,
-                onOpenScheduledTasks = { viewModel.notifyComingSoon("定时任务管理") },
-                onOpenSkillMarket = { viewModel.notifyComingSoon("技能市场") },
-                onOpenQqSessions = { viewModel.notifyComingSoon("QQ 会话") },
+                onOpenScheduledTasks = { workspacePage = WorkspacePage.TASKS },
+                onOpenSkillMarket = { workspacePage = WorkspacePage.SKILLS },
+                onOpenQqSessions = { workspacePage = WorkspacePage.QQ },
+                onOpenProfile = { profileSheetOpen = true },
+                onOpenPreferences = { preferencesSheetOpen = true },
+                onOpenQqSettings = { qqSettingsSheetOpen = true },
+                onOpenWallet = { walletSheetOpen = true },
                 onChangePassword = onChangePassword,
                 onSignOut = onSignOut,
                 onCloseDrawer = { scope.launch { drawerState.close() } },
@@ -296,206 +339,263 @@ fun ChatWorkspaceScreen(
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
-            WorkspaceTopBar(
-                title = state.detail?.conversation?.title
-                    ?: if (state.selectedConversationId.isNotBlank()) "云端对话" else "新对话",
-                archived = state.detail?.conversation?.archived == true,
-                showDetailsButton = state.selectedConversationId.isNotBlank(),
-                connectionState = state.connectionState,
-                hasUnreadAnnouncements = state.hasUnreadAnnouncements,
-                onOpenDrawer = { scope.launch { drawerState.open() } },
-                onClickConnection = {
-                    if (state.connectionState != SyncConnectionState.CONNECTED) {
-                        viewModel.requestResync()
-                    }
-                },
-                onOpenDetails = {
-                    detailsTarget = null
-                    detailsSheetOpen = true
-                },
-                onOpenAnnouncements = { viewModel.notifyComingSoon("站内公告") },
-            )
+            when (workspacePage) {
+                WorkspacePage.SKILLS -> {
+                    SkillMarketScreen(
+                        skillMarketRepository = viewModel.skillMarketRepository,
+                        onSkillsChanged = viewModel::refreshSkills,
+                        onToast = viewModel::notifyMessage,
+                        onBack = { workspacePage = WorkspacePage.CHAT },
+                    )
+                }
 
-            HorizontalDivider(color = colors.divider)
+                WorkspacePage.TASKS -> {
+                    ScheduledTasksScreen(
+                        conversations = state.conversations,
+                        models = state.models,
+                        preferredModelId = state.selectedModelId,
+                        tasksRepository = viewModel.scheduledTasksRepository,
+                        onOpenConversation = { convId, msgId ->
+                            workspacePage = WorkspacePage.CHAT
+                            viewModel.selectConversation(convId)
+                            if (!msgId.isNullOrBlank()) {
+                                locateRequestId = msgId
+                                highlightedMessageId = msgId
+                            }
+                        },
+                        onToast = viewModel::notifyMessage,
+                        onBack = { workspacePage = WorkspacePage.CHAT },
+                    )
+                }
 
-            val bannerError = state.workspaceFailure ?: state.syncError
-            if (!bannerError.isNullOrBlank()) {
-                PaBanner(
-                    text = bannerError,
-                    tone = BannerTone.Error,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                )
-            }
+                WorkspacePage.QQ -> {
+                    QqSessionsScreen(
+                        profileRepository = viewModel.profileAndImRepository,
+                        onBack = { workspacePage = WorkspacePage.CHAT },
+                    )
+                }
 
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                when {
-                    state.selectedConversationId.isBlank() -> {
-                        WelcomeView(
-                            onSelectStarter = viewModel::selectStarterPrompt,
+                WorkspacePage.ANNOUNCEMENTS -> {
+                    AnnouncementsScreen(
+                        profileRepository = viewModel.profileAndImRepository,
+                        onUnreadChanged = viewModel::updateUnreadAnnouncements,
+                        onBack = { workspacePage = WorkspacePage.CHAT },
+                    )
+                }
+
+                WorkspacePage.CHAT -> {
+                    WorkspaceTopBar(
+                        title = state.detail?.conversation?.title
+                            ?: if (state.selectedConversationId.isNotBlank()) "云端对话" else "新对话",
+                        archived = state.detail?.conversation?.archived == true,
+                        showDetailsButton = state.selectedConversationId.isNotBlank(),
+                        showShareButton = state.detail != null,
+                        showScheduleButton = state.scheduledTasksEnabled &&
+                            state.detail != null &&
+                            state.detail?.conversation?.archived != true,
+                        connectionState = state.connectionState,
+                        hasUnreadAnnouncements = state.hasUnreadAnnouncements,
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onClickConnection = {
+                            if (state.connectionState != SyncConnectionState.CONNECTED) {
+                                viewModel.requestResync()
+                            }
+                        },
+                        onOpenShare = { shareSheetOpen = true },
+                        onCreateSchedule = { createTaskInConversation = true },
+                        onOpenDetails = {
+                            detailsTarget = null
+                            detailsSheetOpen = true
+                        },
+                        onOpenAnnouncements = { workspacePage = WorkspacePage.ANNOUNCEMENTS },
+                    )
+
+                    HorizontalDivider(color = colors.divider)
+
+                    val bannerError = state.workspaceFailure ?: state.syncError
+                    if (!bannerError.isNullOrBlank()) {
+                        PaBanner(
+                            text = bannerError,
+                            tone = BannerTone.Error,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
                     }
-                    state.detail == null && state.detailLoading -> {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                CircularProgressIndicator(
-                                    color = colors.ink,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(26.dp),
-                                )
-                                Text(
-                                    text = "正在加载对话…",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.secondary,
+
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        when {
+                            state.selectedConversationId.isBlank() -> {
+                                WelcomeView(
+                                    onSelectStarter = viewModel::selectStarterPrompt,
                                 )
                             }
-                        }
-                    }
-                    state.detail == null && !state.detailError.isNullOrBlank() -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Text(
-                                    text = state.detailError!!,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.danger,
-                                )
-                                PaSecondaryButton(
-                                    text = "重试加载",
-                                    onClick = viewModel::retryLoadDetail,
-                                )
-                            }
-                        }
-                    }
-                    else -> {
-                        MessageStreamList(
-                            conversationId = state.selectedConversationId,
-                            messages = state.detail?.messages.orEmpty(),
-                            unreadResultMessageId = state.unreadResultMessageId,
-                            locateRequestId = locateRequestId,
-                            highlightedMessageId = highlightedMessageId,
-                            onLocateConsumed = { locateRequestId = null },
-                            drawerOpen = drawerState.isOpen || detailsSheetOpen || snapshotTarget != null,
-                            canRetry = state.canRetry,
-                            exportFormats = state.activeExportFormats,
-                            savingSkillTurnIds = state.savingSkillTurnIds,
-                            savedSkillTurnIds = state.savedSkillTurnIds,
-                            onMarkResultRead = viewModel::markResultRead,
-                            onRetryTurn = viewModel::retryTurn,
-                            onExportReply = viewModel::exportReply,
-                            onSaveSkillDraft = viewModel::saveSkillDraft,
-                            onConfirmTransform = viewModel::confirmTransform,
-                            onOpenExternalUrl = onOpenExternalUrl,
-                            onOpenWebSnapshot = { message, src ->
-                                snapshotTarget = WebSnapshotTarget(
-                                    conversationId = message.sourceConversationId ?: state.selectedConversationId,
-                                    turnId = message.turnId,
-                                    source = src,
-                                )
-                            },
-                            onOpenDocumentLink = ::handleDocumentLink,
-                            onOpenAttachment = { attachment ->
-                                if (attachment.previewable == true) {
-                                    detailsTarget = DocumentLocation(
-                                        conversationId = state.selectedConversationId,
-                                        attachmentId = attachment.id,
-                                    )
-                                    detailsSheetOpen = true
-                                } else {
-                                    handleDownloadFile(state.selectedConversationId, attachment.id, attachment.name)
+                            state.detail == null && state.detailLoading -> {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = colors.ink,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(26.dp),
+                                        )
+                                        Text(
+                                            text = "正在加载对话…",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.secondary,
+                                        )
+                                    }
                                 }
+                            }
+                            state.detail == null && !state.detailError.isNullOrBlank() -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(24.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Text(
+                                            text = state.detailError!!,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.danger,
+                                        )
+                                        PaSecondaryButton(
+                                            text = "重试加载",
+                                            onClick = viewModel::retryLoadDetail,
+                                        )
+                                    }
+                                }
+                            }
+                            else -> {
+                                MessageStreamList(
+                                    conversationId = state.selectedConversationId,
+                                    messages = state.detail?.messages.orEmpty(),
+                                    unreadResultMessageId = state.unreadResultMessageId,
+                                    locateRequestId = locateRequestId,
+                                    highlightedMessageId = highlightedMessageId,
+                                    onLocateConsumed = { locateRequestId = null },
+                                    drawerOpen = drawerState.isOpen ||
+                                        detailsSheetOpen ||
+                                        snapshotTarget != null ||
+                                        shareSheetOpen ||
+                                        inspectingBillId != null,
+                                    canRetry = state.canRetry,
+                                    exportFormats = state.activeExportFormats,
+                                    savingSkillTurnIds = state.savingSkillTurnIds,
+                                    savedSkillTurnIds = state.savedSkillTurnIds,
+                                    onMarkResultRead = viewModel::markResultRead,
+                                    onRetryTurn = viewModel::retryTurn,
+                                    onExportReply = viewModel::exportReply,
+                                    onSaveSkillDraft = viewModel::saveSkillDraft,
+                                    onConfirmTransform = viewModel::confirmTransform,
+                                    onOpenExternalUrl = onOpenExternalUrl,
+                                    onOpenWebSnapshot = { message, src ->
+                                        snapshotTarget = WebSnapshotTarget(
+                                            conversationId = message.sourceConversationId ?: state.selectedConversationId,
+                                            turnId = message.turnId,
+                                            source = src,
+                                        )
+                                    },
+                                    onOpenDocumentLink = ::handleDocumentLink,
+                                    onOpenAttachment = { attachment ->
+                                        if (attachment.previewable == true) {
+                                            detailsTarget = DocumentLocation(
+                                                conversationId = state.selectedConversationId,
+                                                attachmentId = attachment.id,
+                                            )
+                                            detailsSheetOpen = true
+                                        } else {
+                                            handleDownloadFile(state.selectedConversationId, attachment.id, attachment.name)
+                                        }
+                                    },
+                                    onOpenArtifact = { artifact ->
+                                        handleDownloadFile(state.selectedConversationId, artifact.id, artifact.name)
+                                    },
+                                    onOpenBill = { billId -> inspectingBillId = billId },
+                                    onToast = viewModel::notifyMessage,
+                                )
+                            }
+                        }
+                    }
+
+                    val activeClarification = state.activeClarification
+                    if (activeClarification?.clarification != null) {
+                        ClarificationBarAndSheet(
+                            turnId = activeClarification.turnId,
+                            clarification = activeClarification.clarification!!,
+                            autoOpen = activeClarification == state.latestAssistant &&
+                                !drawerState.isOpen &&
+                                !detailsSheetOpen &&
+                                snapshotTarget == null &&
+                                !shareSheetOpen &&
+                                !createTaskInConversation,
+                            available = state.canRetry,
+                            typingInChat = state.replyToClarificationTurnId == activeClarification.turnId,
+                            onEnterChatReply = { viewModel.enterClarificationChatReply(activeClarification.turnId) },
+                            onExitChatReply = viewModel::exitClarificationChatReply,
+                            onSubmitAnswers = { answers ->
+                                viewModel.submitClarificationAnswers(activeClarification.turnId, answers)
                             },
-                            onOpenArtifact = { artifact ->
-                                handleDownloadFile(state.selectedConversationId, artifact.id, artifact.name)
+                        )
+                    }
+
+                    if (state.detail?.scheduledExecution != true) {
+                        ComposerBar(
+                            prompt = state.prompt,
+                            onPromptChange = viewModel::updatePrompt,
+                            models = state.models,
+                            selectedModelId = state.selectedModelId,
+                            currentModel = state.currentModel,
+                            thinkingMode = state.thinkingMode,
+                            thinkingEffort = state.thinkingEffort,
+                            skills = state.skills,
+                            draftAttachments = state.draftAttachments,
+                            speechState = state.speechState,
+                            sending = state.sending,
+                            canSend = state.canSend,
+                            stopping = state.activeTurn != null && state.stoppingTurnId == state.activeTurn?.turnId,
+                            replyingToClarification = activeClarification != null &&
+                                state.replyToClarificationTurnId == activeClarification.turnId,
+                            onSelectModel = viewModel::selectModel,
+                            onSelectThinkingMode = viewModel::selectThinkingMode,
+                            onSelectThinkingEffort = viewModel::selectThinkingEffort,
+                            onRefreshModels = viewModel::refreshModels,
+                            onSend = viewModel::sendPrompt,
+                            onStop = if (state.activeTurn != null && state.activeTurn?.scheduledRunId.isNullOrBlank()) {
+                                viewModel::stopActiveTurn
+                            } else {
+                                null
                             },
-                            onOpenBill = {
-                                viewModel.notifyComingSoon("账单明细")
+                            onPickFiles = { filePicker.launch(arrayOf("*/*")) },
+                            onPickPhotos = {
+                                photoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                )
                             },
-                            onToast = viewModel::notifyMessage,
+                            onRetryAttachment = viewModel::retryDraftAttachment,
+                            onRemoveAttachment = viewModel::removeDraftAttachment,
+                            onStartVoice = ::requestVoiceStart,
+                            onFinishVoice = viewModel::finishVoiceRecording,
+                            onCancelVoice = { viewModel.cancelVoiceInput(silent = false) },
+                            onDismissVoiceStatus = viewModel::dismissVoiceStatus,
+                            contextUsageButton = {
+                                ContextUsageRingButton(
+                                    model = state.currentModel,
+                                    messages = state.detail?.messages.orEmpty(),
+                                    prompt = state.prompt,
+                                    hasAttachments = state.draftAttachments.isNotEmpty(),
+                                )
+                            },
                         )
                     }
                 }
-            }
-
-            val activeClarification = state.activeClarification
-            if (activeClarification?.clarification != null) {
-                ClarificationBarAndSheet(
-                    turnId = activeClarification.turnId,
-                    clarification = activeClarification.clarification!!,
-                    autoOpen = activeClarification == state.latestAssistant &&
-                        !drawerState.isOpen &&
-                        !detailsSheetOpen &&
-                        snapshotTarget == null,
-                    available = state.canRetry,
-                    typingInChat = state.replyToClarificationTurnId == activeClarification.turnId,
-                    onEnterChatReply = { viewModel.enterClarificationChatReply(activeClarification.turnId) },
-                    onExitChatReply = viewModel::exitClarificationChatReply,
-                    onSubmitAnswers = { answers ->
-                        viewModel.submitClarificationAnswers(activeClarification.turnId, answers)
-                    },
-                )
-            }
-
-            if (state.detail?.scheduledExecution != true) {
-                ComposerBar(
-                    prompt = state.prompt,
-                    onPromptChange = viewModel::updatePrompt,
-                    models = state.models,
-                    selectedModelId = state.selectedModelId,
-                    currentModel = state.currentModel,
-                    thinkingMode = state.thinkingMode,
-                    thinkingEffort = state.thinkingEffort,
-                    skills = state.skills,
-                    draftAttachments = state.draftAttachments,
-                    speechState = state.speechState,
-                    sending = state.sending,
-                    canSend = state.canSend,
-                    stopping = state.activeTurn != null && state.stoppingTurnId == state.activeTurn?.turnId,
-                    replyingToClarification = activeClarification != null &&
-                        state.replyToClarificationTurnId == activeClarification.turnId,
-                    onSelectModel = viewModel::selectModel,
-                    onSelectThinkingMode = viewModel::selectThinkingMode,
-                    onSelectThinkingEffort = viewModel::selectThinkingEffort,
-                    onRefreshModels = viewModel::refreshModels,
-                    onSend = viewModel::sendPrompt,
-                    onStop = if (state.activeTurn != null && state.activeTurn?.scheduledRunId.isNullOrBlank()) {
-                        viewModel::stopActiveTurn
-                    } else {
-                        null
-                    },
-                    onPickFiles = { filePicker.launch(arrayOf("*/*")) },
-                    onPickPhotos = {
-                        photoPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                        )
-                    },
-                    onRetryAttachment = viewModel::retryDraftAttachment,
-                    onRemoveAttachment = viewModel::removeDraftAttachment,
-                    onStartVoice = ::requestVoiceStart,
-                    onFinishVoice = viewModel::finishVoiceRecording,
-                    onCancelVoice = { viewModel.cancelVoiceInput(silent = false) },
-                    onDismissVoiceStatus = viewModel::dismissVoiceStatus,
-                    contextUsageButton = {
-                        ContextUsageRingButton(
-                            model = state.currentModel,
-                            messages = state.detail?.messages.orEmpty(),
-                            prompt = state.prompt,
-                            hasAttachments = state.draftAttachments.isNotEmpty(),
-                        )
-                    },
-                )
             }
         }
     }
@@ -543,6 +643,88 @@ fun ChatWorkspaceScreen(
             onDismiss = { snapshotTarget = null },
         )
     }
+
+    if (shareSheetOpen && state.detail != null) {
+        ConversationShareSheet(
+            conversation = state.detail!!.conversation,
+            messages = state.detail!!.messages,
+            sharingRepository = viewModel.sharingRepository,
+            documentRepository = viewModel.documentRepository,
+            onToast = viewModel::notifyMessage,
+            onDismiss = { shareSheetOpen = false },
+        )
+    }
+
+    if (createTaskInConversation && state.detail != null) {
+        ScheduledTaskFormSheet(
+            editingTask = null,
+            conversationContext = InConversationTaskContext(
+                conversationId = state.detail!!.conversation.id,
+                title = state.detail!!.conversation.title,
+                initialDescription = state.prompt,
+            ),
+            models = state.models,
+            preferredModelId = state.selectedModelId,
+            tasksRepository = viewModel.scheduledTasksRepository,
+            onSaved = {
+                createTaskInConversation = false
+                viewModel.notifyMessage("定时任务已创建")
+            },
+            onDismiss = { createTaskInConversation = false },
+        )
+    }
+
+    inspectingBillId?.let { billId ->
+        AnswerBillSheet(
+            billId = billId,
+            currentConversationId = state.selectedConversationId,
+            billingRepository = viewModel.billingRepository,
+            billingUpdates = viewModel.billingUpdates,
+            onOpenConversation = { id ->
+                workspacePage = WorkspacePage.CHAT
+                viewModel.selectConversation(id)
+            },
+            onDismiss = { inspectingBillId = null },
+        )
+    }
+
+    if (profileSheetOpen) {
+        ProfileEditSheet(
+            initialProfile = state.profile,
+            profileRepository = viewModel.profileAndImRepository,
+            onProfileUpdated = viewModel::updateProfile,
+            onDismiss = { profileSheetOpen = false },
+        )
+    }
+
+    if (preferencesSheetOpen) {
+        PreferencesSheet(
+            profileRepository = viewModel.profileAndImRepository,
+            onDismiss = { preferencesSheetOpen = false },
+        )
+    }
+
+    if (qqSettingsSheetOpen) {
+        QqSettingsSheet(
+            models = state.models,
+            profileRepository = viewModel.profileAndImRepository,
+            onDismiss = { qqSettingsSheetOpen = false },
+        )
+    }
+
+    if (walletSheetOpen) {
+        WalletSheet(
+            redemptionEnabled = state.billingCapabilities.redemption,
+            currentConversationId = state.selectedConversationId,
+            billingRepository = viewModel.billingRepository,
+            billingUpdates = viewModel.billingUpdates,
+            onOpenConversation = { id ->
+                workspacePage = WorkspacePage.CHAT
+                viewModel.selectConversation(id)
+            },
+            onDismiss = { walletSheetOpen = false },
+        )
+    }
 }
 
 private fun openDownloadedFile(context: Context, file: DownloadedFileResult) {
@@ -559,10 +741,14 @@ private fun WorkspaceTopBar(
     title: String,
     archived: Boolean,
     showDetailsButton: Boolean,
+    showShareButton: Boolean,
+    showScheduleButton: Boolean,
     connectionState: SyncConnectionState,
     hasUnreadAnnouncements: Boolean,
     onOpenDrawer: () -> Unit,
     onClickConnection: () -> Unit,
+    onOpenShare: () -> Unit,
+    onCreateSchedule: () -> Unit,
     onOpenDetails: () -> Unit,
     onOpenAnnouncements: () -> Unit,
 ) {
@@ -570,9 +756,9 @@ private fun WorkspaceTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         IconButton(onClick = onOpenDrawer) {
             Icon(
@@ -619,34 +805,56 @@ private fun WorkspaceTopBar(
             modifier = Modifier
                 .clip(PaShapeTokens.xs)
                 .clickable(onClick = onClickConnection)
-                .padding(horizontal = 5.dp, vertical = 4.dp),
+                .padding(horizontal = 4.dp, vertical = 4.dp),
         )
 
+        if (showScheduleButton) {
+            IconButton(onClick = onCreateSchedule, modifier = Modifier.size(38.dp)) {
+                Icon(
+                    imageVector = Icons.Outlined.Schedule,
+                    contentDescription = "在此对话创建定时任务",
+                    tint = colors.ink,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+        }
+
+        if (showShareButton) {
+            IconButton(onClick = onOpenShare, modifier = Modifier.size(38.dp)) {
+                Icon(
+                    imageVector = Icons.Outlined.Share,
+                    contentDescription = "分享会话",
+                    tint = colors.ink,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+        }
+
         if (showDetailsButton) {
-            IconButton(onClick = onOpenDetails) {
+            IconButton(onClick = onOpenDetails, modifier = Modifier.size(38.dp)) {
                 Icon(
                     imageVector = Icons.Outlined.FolderOpen,
                     contentDescription = "对话详情与文件",
                     tint = colors.ink,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(19.dp),
                 )
             }
         }
 
         Box {
-            IconButton(onClick = onOpenAnnouncements) {
+            IconButton(onClick = onOpenAnnouncements, modifier = Modifier.size(38.dp)) {
                 Icon(
                     imageVector = Icons.Outlined.Campaign,
                     contentDescription = "站内公告",
                     tint = colors.ink,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(19.dp),
                 )
             }
             if (hasUnreadAnnouncements) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = 10.dp, end = 10.dp)
+                        .padding(top = 8.dp, end = 8.dp)
                         .size(7.dp)
                         .clip(CircleShape)
                         .background(colors.danger),

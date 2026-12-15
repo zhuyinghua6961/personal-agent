@@ -26,6 +26,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -38,10 +39,13 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Podcasts
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Storefront
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -67,6 +71,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import coil3.compose.AsyncImage
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -93,6 +99,9 @@ fun ConversationDrawerContent(
     disabled: Boolean,
     scheduledTasksEnabled: Boolean,
     accountId: String,
+    profileNickname: String = "",
+    profileAvatarUrl: String = "",
+    walletEnabled: Boolean = false,
     selfServiceEnabled: Boolean,
     themePreference: ThemePreference,
     signingOut: Boolean,
@@ -106,6 +115,10 @@ fun ConversationDrawerContent(
     onOpenScheduledTasks: () -> Unit,
     onOpenSkillMarket: () -> Unit,
     onOpenQqSessions: () -> Unit,
+    onOpenProfile: () -> Unit = {},
+    onOpenPreferences: () -> Unit = {},
+    onOpenQqSettings: () -> Unit = {},
+    onOpenWallet: () -> Unit = {},
     onChangePassword: () -> Unit,
     onSignOut: () -> Unit,
     onCloseDrawer: () -> Unit,
@@ -367,11 +380,29 @@ fun ConversationDrawerContent(
             HorizontalDivider(color = colors.divider)
 
             DrawerFooter(
-                accountId = accountId,
+                displayName = profileNickname.ifBlank { accountId.ifBlank { "当前账号" } },
+                avatarUrl = profileAvatarUrl,
+                walletEnabled = walletEnabled,
                 selfServiceEnabled = selfServiceEnabled,
                 themePreference = themePreference,
                 signingOut = signingOut,
                 onSelectTheme = onSelectTheme,
+                onOpenProfile = {
+                    onCloseDrawer()
+                    onOpenProfile()
+                },
+                onOpenPreferences = {
+                    onCloseDrawer()
+                    onOpenPreferences()
+                },
+                onOpenQqSettings = {
+                    onCloseDrawer()
+                    onOpenQqSettings()
+                },
+                onOpenWallet = {
+                    onCloseDrawer()
+                    onOpenWallet()
+                },
                 onChangePassword = {
                     onCloseDrawer()
                     onChangePassword()
@@ -660,17 +691,24 @@ private fun ActivityIndicator(status: String) {
 
 @Composable
 private fun DrawerFooter(
-    accountId: String,
+    displayName: String,
+    avatarUrl: String,
+    walletEnabled: Boolean,
     selfServiceEnabled: Boolean,
     themePreference: ThemePreference,
     signingOut: Boolean,
     onSelectTheme: (ThemePreference) -> Unit,
+    onOpenProfile: () -> Unit,
+    onOpenPreferences: () -> Unit,
+    onOpenQqSettings: () -> Unit,
+    onOpenWallet: () -> Unit,
     onChangePassword: () -> Unit,
     onRequestSignOut: () -> Unit,
 ) {
     val colors = PaTheme.colors
     var accountMenuOpen by remember { mutableStateOf(false) }
-    val initial = accountId.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "U"
+    var failedAvatar by remember { mutableStateOf("") }
+    val initial = displayName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "U"
 
     Column(
         modifier = Modifier
@@ -711,15 +749,25 @@ private fun DrawerFooter(
                         .background(colors.accent),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = initial,
-                        color = colors.onAccent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    if (avatarUrl.isNotBlank() && failedAvatar != avatarUrl) {
+                        AsyncImage(
+                            model = avatarUrl,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            onError = { failedAvatar = avatarUrl },
+                            modifier = Modifier.size(28.dp).clip(CircleShape),
+                        )
+                    } else {
+                        Text(
+                            text = initial,
+                            color = colors.onAccent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
                 Text(
-                    text = accountId.ifBlank { "当前账号" },
+                    text = displayName,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
                     color = colors.ink,
@@ -740,6 +788,68 @@ private fun DrawerFooter(
                 onDismissRequest = { accountMenuOpen = false },
                 containerColor = colors.surface,
             ) {
+                DropdownMenuItem(
+                    text = { Text("编辑资料", color = colors.ink) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Person,
+                            contentDescription = null,
+                            tint = colors.secondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    onClick = {
+                        accountMenuOpen = false
+                        onOpenProfile()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("个人偏好", color = colors.ink) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Tune,
+                            contentDescription = null,
+                            tint = colors.secondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    onClick = {
+                        accountMenuOpen = false
+                        onOpenPreferences()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("IM 接入", color = colors.ink) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Podcasts,
+                            contentDescription = null,
+                            tint = colors.secondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    onClick = {
+                        accountMenuOpen = false
+                        onOpenQqSettings()
+                    },
+                )
+                if (walletEnabled) {
+                    DropdownMenuItem(
+                        text = { Text("余额与用量", color = colors.ink) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.AccountBalanceWallet,
+                                contentDescription = null,
+                                tint = colors.secondary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        onClick = {
+                            accountMenuOpen = false
+                            onOpenWallet()
+                        },
+                    )
+                }
                 if (selfServiceEnabled) {
                     DropdownMenuItem(
                         text = { Text("修改密码", color = colors.ink) },
