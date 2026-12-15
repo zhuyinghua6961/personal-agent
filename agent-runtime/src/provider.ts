@@ -5,10 +5,10 @@ import type { ConfiguredModel } from './config.js';
 import { apiError, upstreamErrorCode } from './contracts.js';
 import type { ChatMessage, Usage, UpstreamErrorCode } from './contracts.js';
 import type { OutboundPolicy } from './outbound.js';
-import { thinkingParameters, type ThinkingMode, type ThinkingEffort } from './thinking.js';
+import { thinkingParameters, usesLucooFlash, type ThinkingMode, type ThinkingEffort } from './thinking.js';
 import { generateResponsesText, ResponsesError, streamResponses } from './openai-responses.js';
 import { openDeepSeekWebStream } from './deepseek-web.js';
-import { completeUsage, mergeUsage, openAICacheParameters, providerUsage, type ModelMeasurement } from './model-usage.js';
+import { completeUsage, mergeUsage, openAICacheParameters, providerUsage, reportsCacheHit, type ModelMeasurement } from './model-usage.js';
 
 function chatCompletions(model: ConfiguredModel, policy: OutboundPolicy, streaming = false, parameters: object = {}) {
   const { provider } = model;
@@ -162,6 +162,8 @@ export async function openModelStream(options: ModelStreamOptions) {
   let answering = false;
   let rawUsage: Usage | null = null;
   let billingUsage: Usage | null = null;
+  let sawCacheHitField = false;
+  const omitsZeroCacheHits = model.provider.includeUsage !== false && usesLucooFlash(model.provider, model.upstreamModel);
   let reportedReasoning: string | undefined;
 
   async function end(outcome: StreamOutcome) {
@@ -186,7 +188,9 @@ export async function openModelStream(options: ModelStreamOptions) {
           abortSignal.throwIfAborted();
           if (done) throw new Error('Provider stream closed prematurely.');
           if (value.type === 'raw' && value.rawValue && typeof value.rawValue === 'object') {
-            const observed = providerUsage(Reflect.get(value.rawValue, 'usage'), true);
+            const raw = Reflect.get(value.rawValue, 'usage');
+            const observed = providerUsage(raw, true);
+            sawCacheHitField ||= reportsCacheHit(raw);
             rawUsage = mergeUsage(rawUsage, observed);
             const choices: unknown = Reflect.get(value.rawValue, 'choices');
             if (Array.isArray(choices) && (choices.length === 0 ||
@@ -223,6 +227,16 @@ export async function openModelStream(options: ModelStreamOptions) {
             return;
           }
           if (value.type === 'finish' || value.type === 'responses-completed') {
+            const finalUsage = completeUsage(billingUsage);
+            if (!sawCacheHitField && finalUsage?.inputTokens != null && finalUsage.outputTokens != null &&
+                !finalUsage.cacheWriteTokens && (finalUsage.cacheMissTokens === finalUsage.inputTokens ||
+                  (finalUsage.cacheMissTokens == null && omitsZeroCacheHits))) {
+              // Lucoo Flash omits zero hits from final usage. Wait for all frames so a split cache counter wins.
+              billingUsage = completeUsage({ ...finalUsage, cacheHitTokens: 0 });
+              if (rawUsage?.inputTokens === finalUsage.inputTokens && rawUsage.cacheHitTokens == null) {
+                rawUsage = completeUsage({ ...rawUsage, cacheHitTokens: 0 });
+              }
+            }
             const usage = value.type === 'responses-completed' ? value.usage : completeUsage(mergeUsage(sdkUsage(value.usage), rawUsage));
             if (measurement) measurement.usage = usage;
             if (value.type === 'finish' && value.finishReason.unified === 'error') throw new Error('Provider stream failed.');
