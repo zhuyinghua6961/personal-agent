@@ -488,6 +488,7 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 			if err == nil {
 				var draftReply strings.Builder
 				var workbookReply strings.Builder
+				var documentReply strings.Builder
 				err = readTurnStream(body, func(text string) error {
 					if input.exportWorkbook {
 						if workbookReply.Len()+len(text) > maxWorkbookPayload {
@@ -501,6 +502,16 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 							return skillDraftInvalid
 						}
 						draftReply.WriteString(text)
+						return nil
+					}
+					if input.exportDocument {
+						if documentReply.Len()+len(text) > maxReportBytes+exportDescriptionAllowance {
+							return exportTooLarge
+						}
+						if strings.ContainsRune(text, 0) {
+							return exportInvalidContent
+						}
+						documentReply.WriteString(text)
 						return nil
 					}
 					if text == "" {
@@ -529,6 +540,9 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 				})
 				if err == nil && input.exportWorkbook {
 					t.exportPlan.workbook = workbookReply.String()
+				}
+				if err == nil && input.exportDocument {
+					t.exportPlan.document, err = parseGeneratedDocument(documentReply.String())
 				}
 				if err == nil && input.createSkill {
 					var draft *skillDraft
