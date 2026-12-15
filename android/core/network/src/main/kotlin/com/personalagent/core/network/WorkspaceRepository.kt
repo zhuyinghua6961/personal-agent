@@ -1,0 +1,344 @@
+package com.personalagent.core.network
+
+import com.personalagent.core.model.ApiException
+import com.personalagent.core.model.BillingUpdateEvent
+import com.personalagent.core.model.ChatModel
+import com.personalagent.core.model.ClarificationReply
+import com.personalagent.core.model.ConversationDetail
+import com.personalagent.core.model.ConversationSummary
+import com.personalagent.core.model.ConversationSyncReducer
+import com.personalagent.core.model.EnqueueTurnRequest
+import com.personalagent.core.model.ExportRequest
+import com.personalagent.core.model.ParsedSyncEvent
+import com.personalagent.core.model.Skill
+import com.personalagent.core.model.TransformConfirm
+import com.personalagent.core.model.UpdateConversationRequest
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.util.TimeZone
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class WorkspaceRepository @Inject constructor(
+    private val workspaceApi: WorkspaceApi,
+    private val syncEngine: RealtimeSyncEngine,
+    private val idempotencyKeyGenerator: IdempotencyKeyGenerator,
+    private val json: Json,
+) {
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _conversations = MutableStateFlow<List<ConversationSummary>>(emptyList())
+    val conversations: StateFlow<List<ConversationSummary>> = _conversations.asStateFlow()
+
+    private val _selectedConversationId = MutableStateFlow("")
+    val selectedConversationId: StateFlow<String> = _selectedConversationId.asStateFlow()
+
+    private val _detail = MutableStateFlow<ConversationDetail?>(null)
+    val detail: StateFlow<ConversationDetail?> = _detail.asStateFlow()
+
+    private val _detailLoading = MutableStateFlow(false)
+    val detailLoading: StateFlow<Boolean> = _detailLoading.asStateFlow()
+
+    private val _detailError = MutableStateFlow<String?>(null)
+    val detailError: StateFlow<String?> = _detailError.asStateFlow()
+
+    private val _models = MutableStateFlow<List<ChatModel>>(emptyList())
+    val models: StateFlow<List<ChatModel>> = _models.asStateFlow()
+
+    private val _skills = MutableStateFlow<List<Skill>>(emptyList())
+    val skills: StateFlow<List<Skill>> = _skills.asStateFlow()
+
+    private val _scheduledTasksEnabled = MutableStateFlow(false)
+    val scheduledTasksEnabled: StateFlow<Boolean> = _scheduledTasksEnabled.asStateFlow()
+
+    private val _exportFormats = MutableStateFlow<List<String>>(emptyList())
+    val exportFormats: StateFlow<List<String>> = _exportFormats.asStateFlow()
+
+    private val _hasUnreadAnnouncements = MutableStateFlow(false)
+    val hasUnreadAnnouncements: StateFlow<Boolean> = _hasUnreadAnnouncements.asStateFlow()
+
+    private val _billingUpdates = MutableSharedFlow<BillingUpdateEvent>(extraBufferCapacity = 16)
+    val billingUpdates: SharedFlow<BillingUpdateEvent> = _billingUpdates.asSharedFlow()
+
+    val connectionState: StateFlow<SyncConnectionState> = syncEngine.connectionState
+    val syncError: StateFlow<String?> = syncEngine.fatalError
+
+    private var pendingSubmissionBody: String? = null
+    private var pendingSubmissionKey: String? = null
+
+    fun startSync() {
+        syncEngine.start(
+            scope = repoScope,
+            loadSnapshotAndCursor = { loadFullSnapshot() },
+            onEvent = { frame -> handleSyncFrame(frame) },
+        )
+        repoScope.launch { refreshModels() }
+        repoScope.launch { refreshSkills() }
+        repoScope.launch { refreshUnreadAnnouncements() }
+    }
+
+    fun stopAndClear() {
+        syncEngine.stop()
+        _conversations.value = emptyList()
+        _selectedConversationId.value = ""
+        _detail.value = null
+        _detailLoading.value = false
+        _detailError.value = null
+        _models.value = emptyList()
+        _skills.value = emptyList()
+        _scheduledTasksEnabled.value = false
+        _exportFormats.value = emptyList()
+        _hasUnreadAnnouncements.value = false
+        pendingSubmissionBody = null
+        pendingSubmissionKey = null
+    }
+
+    fun setForeground(isForeground: Boolean) {
+        syncEngine.setForeground(isForeground)
+        if (isForeground) {
+            repoScope.launch { refreshSkills() }
+            repoScope.launch { refreshUnreadAnnouncements() }
+        }
+    }
+
+    fun setOnline(isOnline: Boolean) {
+        syncEngine.setOnline(isOnline)
+    }
+
+    fun requestResync() {
+        syncEngine.requestResync()
+    }
+
+    fun retryDetail() {
+        val selected = _selectedConversationId.value
+        if (selected.isBlank()) return
+        _detailError.value = null
+        _detailLoading.value = true
+        repoScope.launch {
+            reloadSelectedDetail(selected)
+        }
+    }
+
+    fun selectConversation(id: String) {
+        val changed = _selectedConversationId.value != id
+        _selectedConversationId.value = id
+        if (changed) {
+            pendingSubmissionBody = null
+            pendingSubmissionKey = null
+        }
+        if (id.isBlank()) {
+            _detail.value = null
+            _detailLoading.value = false
+            _detailError.value = null
+            return
+        }
+        if (_detail.value?.conversation?.id == id) return
+        _detail.value = null
+        _detailError.value = null
+        _detailLoading.value = true
+        repoScope.launch {
+            reloadSelectedDetail(id)
+        }
+    }
+
+    private suspend fun loadFullSnapshot(): String {
+        val snapshot = workspaceApi.listConversations()
+        _conversations.value = ConversationSyncReducer.sortHistory(snapshot.conversations)
+        _scheduledTasksEnabled.value = snapshot.scheduledTasksEnabled == true
+        _exportFormats.value = snapshot.exportFormats.orEmpty()
+        val selected = _selectedConversationId.value
+        if (selected.isNotBlank()) {
+            reloadSelectedDetail(selected)
+        }
+        return snapshot.lastEventId
+    }
+
+    private suspend fun reloadSelectedDetail(conversationId: String) {
+        _detailLoading.value = true
+        runCatching { workspaceApi.conversationDetail(conversationId) }
+            .onSuccess { loaded ->
+                if (_selectedConversationId.value == conversationId) {
+                    _detail.value = loaded
+                    _detailError.value = null
+                }
+            }
+            .onFailure { throwable ->
+                if (_selectedConversationId.value == conversationId) {
+                    val err = ApiErrorParser.fromThrowable(throwable, fallbackMessage = "无法加载对话，请重试。")
+                    _detailError.value = err.message
+                }
+            }
+        if (_selectedConversationId.value == conversationId) {
+            _detailLoading.value = false
+        }
+    }
+
+    private suspend fun handleSyncFrame(frame: SyncedEventFrame) {
+        val event = frame.event
+        if (event is ParsedSyncEvent.BillingUpdated) {
+            _billingUpdates.tryEmit(event.data)
+            _detail.update { current -> ConversationSyncReducer.applyBillingUpdate(current, event.data) }
+            return
+        }
+        _conversations.update { current -> ConversationSyncReducer.applyToList(current, event) }
+        if (event is ParsedSyncEvent.TaskResultAdded && event.data.conversationId == _selectedConversationId.value) {
+            reloadSelectedDetail(event.data.conversationId)
+            return
+        }
+        _detail.update { current -> ConversationSyncReducer.applyToDetail(current, frame.id, event) }
+    }
+
+    suspend fun refreshModels(): Result<List<ChatModel>> = runCatching {
+        val result = workspaceApi.listModels().models
+        _models.value = result
+        result
+    }.recoverCatching { throw ApiErrorParser.fromThrowable(it, fallbackMessage = "无法加载模型目录，请重试。") }
+
+    suspend fun refreshSkills(): Result<List<Skill>> = runCatching {
+        val result = workspaceApi.listSkills().skills
+        _skills.value = result
+        result
+    }.recoverCatching { throw ApiErrorParser.fromThrowable(it, fallbackMessage = "无法加载技能列表。") }
+
+    suspend fun refreshUnreadAnnouncements() {
+        runCatching { workspaceApi.listAnnouncements() }
+            .onSuccess { page ->
+                _hasUnreadAnnouncements.value = page.items.any { it.readAt == null }
+            }
+    }
+
+    suspend fun enqueueTurn(
+        conversationId: String,
+        content: String?,
+        model: ChatModel,
+        thinkingMode: String?,
+        thinkingEffort: String?,
+        attachmentIds: List<String> = emptyList(),
+        retryOf: String? = null,
+        exportRequest: ExportRequest? = null,
+        skillId: String? = null,
+        clarificationReply: ClarificationReply? = null,
+        transformConfirm: TransformConfirm? = null,
+    ): Result<String?> {
+        val request = EnqueueTurnRequest(
+            content = content?.takeIf { it.isNotEmpty() },
+            modelId = model.id,
+            billingQuoteVersion = model.billingQuote?.version,
+            skillId = skillId,
+            export = exportRequest,
+            clarificationReply = clarificationReply,
+            transformConfirm = transformConfirm,
+            thinkingMode = thinkingMode?.takeIf { it != "default" },
+            thinkingEffort = thinkingEffort?.takeIf { it.isNotBlank() },
+            attachmentIds = attachmentIds,
+            retryOf = retryOf,
+            timeZone = TimeZone.getDefault().id,
+        )
+        val encoded = json.encodeToString(request)
+        val key = if (pendingSubmissionBody == encoded && pendingSubmissionKey != null) {
+            pendingSubmissionKey!!
+        } else {
+            idempotencyKeyGenerator.next().also {
+                pendingSubmissionBody = encoded
+                pendingSubmissionKey = it
+            }
+        }
+
+        return runCatching {
+            val response = if (conversationId.isBlank()) {
+                workspaceApi.createConversation(key, request)
+            } else {
+                workspaceApi.enqueueTurn(conversationId, key, request)
+            }
+            pendingSubmissionBody = null
+            pendingSubmissionKey = null
+            val createdId = response.id
+            if (conversationId.isBlank() && !createdId.isNullOrBlank()) {
+                selectConversation(createdId)
+            }
+            createdId
+        }.recoverCatching { throwable ->
+            val err = ApiErrorParser.fromThrowable(
+                throwable = throwable,
+                fallbackMessage = "发送未获确认，请重试。",
+                networkMessage = "发送未获确认，请重试。",
+            )
+            if (err.code == "MODEL_NOT_FOUND" || err.isPriceChanged) {
+                refreshModels()
+            }
+            if (err.code == "SKILL_NOT_INSTALLED" || err.code == "SKILL_DISABLED") {
+                refreshSkills()
+            }
+            throw err
+        }
+    }
+
+    suspend fun cancelTurn(conversationId: String, turnId: String): Result<Unit> = runCatching {
+        val res = workspaceApi.cancelTurn(conversationId, turnId)
+        if (!res.isSuccessful) {
+            throw ApiErrorParser.parseHttpError(
+                status = res.code(),
+                rawBody = runCatching { res.errorBody()?.string() }.getOrNull(),
+                headers = res.headers(),
+                fallbackMessage = "停止请求未获确认，请重试。",
+            )
+        }
+    }.recoverCatching { throw ApiErrorParser.fromThrowable(it, fallbackMessage = "停止请求未获确认，请重试。") }
+
+    suspend fun markResultRead(conversationId: String, messageId: String): Result<Unit> = runCatching {
+        val res = workspaceApi.markResultRead(conversationId, messageId)
+        if (!res.isSuccessful) {
+            throw ApiErrorParser.parseHttpError(res.code(), runCatching { res.errorBody()?.string() }.getOrNull(), res.headers())
+        }
+    }
+
+    suspend fun updateConversation(
+        conversationId: String,
+        title: String? = null,
+        pinned: Boolean? = null,
+        archived: Boolean? = null,
+    ): Result<Unit> = runCatching {
+        val res = workspaceApi.updateConversation(
+            conversationId = conversationId,
+            body = UpdateConversationRequest(title = title, pinned = pinned, archived = archived),
+        )
+        if (!res.isSuccessful) {
+            throw ApiErrorParser.parseHttpError(
+                status = res.code(),
+                rawBody = runCatching { res.errorBody()?.string() }.getOrNull(),
+                headers = res.headers(),
+                fallbackMessage = "无法保存对话，请重试。",
+            )
+        }
+    }.recoverCatching { throw ApiErrorParser.fromThrowable(it, fallbackMessage = "无法保存对话，请重试。") }
+
+    suspend fun suggestTitle(conversationId: String): Result<String> = runCatching {
+        workspaceApi.suggestTitle(conversationId).title
+    }.recoverCatching { throw ApiErrorParser.fromThrowable(it, fallbackMessage = "暂无参考标题") }
+
+    suspend fun saveSkillDraft(turnId: String): Result<Unit> = runCatching {
+        val res = workspaceApi.saveSkillDraft(turnId)
+        if (!res.isSuccessful) {
+            throw ApiErrorParser.parseHttpError(
+                status = res.code(),
+                rawBody = runCatching { res.errorBody()?.string() }.getOrNull(),
+                headers = res.headers(),
+                fallbackMessage = "保存技能失败，请重试。",
+            )
+        }
+        refreshSkills()
+        Unit
+    }.recoverCatching { throw ApiErrorParser.fromThrowable(it, fallbackMessage = "保存技能失败，请重试。") }
+}

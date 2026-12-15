@@ -118,6 +118,11 @@ object NetworkModule {
     fun provideAuthenticatedAuthApi(@AuthenticatedRetrofit retrofit: Retrofit): AuthenticatedAuthApi =
         retrofit.create(AuthenticatedAuthApi::class.java)
 
+    @Provides
+    @Singleton
+    fun provideWorkspaceApi(@AuthenticatedRetrofit retrofit: Retrofit): WorkspaceApi =
+        retrofit.create(WorkspaceApi::class.java)
+
     private fun OkHttpClient.Builder.applyDebugLogging(appConfig: AppConfig): OkHttpClient.Builder {
         if (appConfig.isDebug) {
             val logger = HttpLoggingInterceptor().apply {

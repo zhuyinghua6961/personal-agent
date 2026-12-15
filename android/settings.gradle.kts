@@ -29,5 +29,9 @@ include(
     ":core:storage",
     ":core:auth",
     ":core:network",
+    ":core:ui",
     ":feature:auth",
+    ":feature:conversations",
+    ":feature:composer",
+    ":feature:chat",
 )

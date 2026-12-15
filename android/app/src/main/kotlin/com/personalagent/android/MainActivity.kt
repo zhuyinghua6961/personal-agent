@@ -1,6 +1,10 @@
 package com.personalagent.android
 
+import android.content.Context
 import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -17,6 +21,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -24,6 +29,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -36,6 +44,7 @@ import com.personalagent.core.model.SelfServicePurpose
 import com.personalagent.core.model.SessionState
 import com.personalagent.feature.auth.AccountSelfServiceScreen
 import com.personalagent.feature.auth.LoginScreen
+import com.personalagent.feature.chat.ChatWorkspaceScreen
 import dagger.hilt.android.AndroidEntryPoint
 
 private object AppRoutes {
@@ -65,8 +74,69 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
             }
 
+            ObserveProcessAndNetwork(
+                onForegroundChanged = viewModel::onForegroundChanged,
+                onNetworkChanged = viewModel::onNetworkChanged,
+            )
+
             PersonalAgentTheme(themePreference = themePreference) {
                 PersonalAgentApp(viewModel = viewModel)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ObserveProcessAndNetwork(
+    onForegroundChanged: (Boolean) -> Unit,
+    onNetworkChanged: (Boolean) -> Unit,
+) {
+    val context = LocalContext.current.applicationContext
+
+    DisposableEffect(Unit) {
+        val lifecycle = ProcessLifecycleOwner.get().lifecycle
+        val observer = object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) {
+                onForegroundChanged(true)
+            }
+
+            override fun onStop(owner: LifecycleOwner) {
+                onForegroundChanged(false)
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
+    DisposableEffect(context) {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (cm == null) {
+            onDispose { }
+        } else {
+            fun queryOnline(): Boolean {
+                val network = cm.activeNetwork ?: return false
+                val caps = cm.getNetworkCapabilities(network) ?: return false
+                return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            }
+            onNetworkChanged(queryOnline())
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    onNetworkChanged(true)
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    onNetworkChanged(networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
+                }
+
+                override fun onLost(network: Network) {
+                    onNetworkChanged(queryOnline())
+                }
+            }
+            val registered = runCatching { cm.registerDefaultNetworkCallback(callback) }.isSuccess
+            onDispose {
+                if (registered) {
+                    runCatching { cm.unregisterNetworkCallback(callback) }
+                }
             }
         }
     }
@@ -162,15 +232,16 @@ private fun PersonalAgentApp(viewModel: MainViewModel) {
                         startDestination = AppRoutes.WORKSPACE,
                     ) {
                         composable(AppRoutes.WORKSPACE) {
-                            WorkspaceShellPlaceholder(
+                            ChatWorkspaceScreen(
                                 accountId = current.accountId,
-                                serverOrigin = viewModel.appConfig.normalizedOrigin,
                                 selfServiceEnabled = viewModel.appConfig.selfServiceEnabled,
                                 themePreference = themePreference,
                                 signingOut = signingOut,
                                 onSelectTheme = viewModel::selectTheme,
                                 onChangePassword = { workspaceNav.navigate(AppRoutes.CHANGE_PASSWORD) },
                                 onSignOut = viewModel::signOut,
+                                onOpenExternalUrl = { url -> CustomTabsLauncher.openUrl(context, url) },
+                                onShowSnackbar = viewModel::showSnackbar,
                             )
                         }
                         composable(AppRoutes.CHANGE_PASSWORD) {

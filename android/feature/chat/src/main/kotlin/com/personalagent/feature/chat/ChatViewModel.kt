@@ -1,0 +1,557 @@
+package com.personalagent.feature.chat
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.personalagent.core.model.ApiException
+import com.personalagent.core.model.ChatModel
+import com.personalagent.core.model.ClarificationAnswer
+import com.personalagent.core.model.ClarificationReply
+import com.personalagent.core.model.ConversationDetail
+import com.personalagent.core.model.ConversationSummary
+import com.personalagent.core.model.ExportFormatLabels
+import com.personalagent.core.model.ExportRequest
+import com.personalagent.core.model.Message
+import com.personalagent.core.model.Skill
+import com.personalagent.core.model.TransformConfirm
+import com.personalagent.core.model.readSkillCommand
+import com.personalagent.core.network.SyncConnectionState
+import com.personalagent.core.network.WorkspaceRepository
+import com.personalagent.core.storage.AppPreferencesStore
+import com.personalagent.feature.composer.resolveThinkingEffort
+import com.personalagent.feature.composer.resolveThinkingMode
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+fun findActiveClarification(detail: ConversationDetail?): Message? {
+    if (detail == null || detail.conversation.archived) return null
+    val chatMessages = detail.messages.filter { it.scheduledRunId.isNullOrBlank() }
+    val assistantStatuses = chatMessages
+        .filter { it.role == "assistant" }
+        .associate { it.turnId to it.status }
+    val answeredTurnIds = chatMessages
+        .filter { !it.clarificationReplyTo.isNullOrBlank() && assistantStatuses[it.turnId] != "failed" }
+        .mapNotNull { it.clarificationReplyTo }
+        .toSet()
+    return chatMessages.lastOrNull {
+        it.status == "completed" && it.clarification != null && it.turnId !in answeredTurnIds
+    }
+}
+
+private data class RepoConversationSnapshot(
+    val conversations: List<ConversationSummary>,
+    val selectedConversationId: String,
+    val detail: ConversationDetail?,
+    val detailLoading: Boolean,
+    val detailError: String?,
+)
+
+private data class CatalogSnapshot(
+    val models: List<ChatModel>,
+    val skills: List<Skill>,
+    val scheduledTasksEnabled: Boolean,
+    val exportFormats: List<String>,
+    val hasUnreadAnnouncements: Boolean,
+)
+
+private data class SyncSnapshot(
+    val connectionState: SyncConnectionState,
+    val syncError: String?,
+    val defaultModelId: String?,
+)
+
+private data class LocalChatState(
+    val conversationModels: Map<String, String> = emptyMap(),
+    val prompt: String = "",
+    val thinkingMode: String = "default",
+    val thinkingEffort: String = "",
+    val replyToClarificationTurnId: String = "",
+    val sending: Boolean = false,
+    val stoppingTurnId: String = "",
+    val workspaceFailure: String? = null,
+    val savingSkillTurnIds: Set<String> = emptySet(),
+    val savedSkillTurnIds: Set<String> = emptySet(),
+)
+
+data class ChatUiState(
+    val conversations: List<ConversationSummary> = emptyList(),
+    val selectedConversationId: String = "",
+    val detail: ConversationDetail? = null,
+    val detailLoading: Boolean = false,
+    val detailError: String? = null,
+    val models: List<ChatModel> = emptyList(),
+    val selectedModelId: String = "",
+    val currentModel: ChatModel? = null,
+    val skills: List<Skill> = emptyList(),
+    val scheduledTasksEnabled: Boolean = false,
+    val exportFormats: List<String> = emptyList(),
+    val hasUnreadAnnouncements: Boolean = false,
+    val connectionState: SyncConnectionState = SyncConnectionState.SYNCING,
+    val syncError: String? = null,
+    val prompt: String = "",
+    val thinkingMode: String = "default",
+    val thinkingEffort: String = "",
+    val replyToClarificationTurnId: String = "",
+    val sending: Boolean = false,
+    val stoppingTurnId: String = "",
+    val workspaceFailure: String? = null,
+    val activeTurn: Message? = null,
+    val activeClarification: Message? = null,
+    val latestAssistant: Message? = null,
+    val unreadResultMessageId: String? = null,
+    val savingSkillTurnIds: Set<String> = emptySet(),
+    val savedSkillTurnIds: Set<String> = emptySet(),
+) {
+    val generating: Boolean get() = activeTurn != null
+    val canSend: Boolean
+        get() = prompt.trim().isNotEmpty() &&
+            currentModel != null &&
+            !generating &&
+            !sending &&
+            (selectedConversationId.isBlank() || detail != null)
+    val canRetry: Boolean
+        get() = currentModel != null && !generating && !sending
+    val activeExportFormats: List<String>
+        get() = if (detail?.scheduledExecution == true || detail?.conversation?.archived == true) {
+            emptyList()
+        } else {
+            exportFormats
+        }
+}
+
+@HiltViewModel
+class ChatViewModel @Inject constructor(
+    private val workspaceRepository: WorkspaceRepository,
+    private val preferencesStore: AppPreferencesStore,
+) : ViewModel() {
+
+    private val localState = MutableStateFlow(LocalChatState())
+    private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
+
+    private val inFlightReadKeys = mutableSetOf<String>()
+
+    private val repoSnapshotFlow = combine(
+        workspaceRepository.conversations,
+        workspaceRepository.selectedConversationId,
+        workspaceRepository.detail,
+        workspaceRepository.detailLoading,
+        workspaceRepository.detailError,
+    ) { conversations, selectedId, detail, loading, detailError ->
+        RepoConversationSnapshot(conversations, selectedId, detail, loading, detailError)
+    }
+
+    private val catalogFlow = combine(
+        workspaceRepository.models,
+        workspaceRepository.skills,
+        workspaceRepository.scheduledTasksEnabled,
+        workspaceRepository.exportFormats,
+        workspaceRepository.hasUnreadAnnouncements,
+    ) { models, skills, scheduledEnabled, exportFormats, unreadAnnouncements ->
+        CatalogSnapshot(models, skills, scheduledEnabled, exportFormats, unreadAnnouncements)
+    }
+
+    private val syncFlow = combine(
+        workspaceRepository.connectionState,
+        workspaceRepository.syncError,
+        preferencesStore.defaultModelId,
+    ) { connectionState, syncError, defaultModelId ->
+        SyncSnapshot(connectionState, syncError, defaultModelId)
+    }
+
+    val uiState: StateFlow<ChatUiState> = combine(
+        repoSnapshotFlow,
+        catalogFlow,
+        syncFlow,
+        localState,
+    ) { repo, catalog, sync, local ->
+        val previousModelId = repo.detail?.messages
+            ?.lastOrNull { it.scheduledRunId.isNullOrBlank() && it.role == "assistant" && !it.modelId.isNullOrBlank() }
+            ?.modelId
+        val storedDefault = sync.defaultModelId?.takeIf { id -> catalog.models.any { it.id == id } }
+        val fallbackDefault = storedDefault ?: catalog.models.firstOrNull()?.id.orEmpty()
+        val selectedModelId = if (repo.selectedConversationId.isNotBlank()) {
+            local.conversationModels[repo.selectedConversationId] ?: previousModelId ?: fallbackDefault
+        } else {
+            fallbackDefault
+        }
+        val currentModel = catalog.models.firstOrNull { it.id == selectedModelId }
+        val messages = repo.detail?.messages.orEmpty()
+        val activeTurn = messages.firstOrNull { it.status == "queued" || it.status == "generating" }
+        val activeClarification = findActiveClarification(repo.detail)
+        val latestAssistant = messages
+            .filter { it.scheduledRunId.isNullOrBlank() && it.role == "assistant" }
+            .lastOrNull()
+        val unreadResultMessageId = repo.conversations
+            .firstOrNull { it.id == repo.selectedConversationId }
+            ?.unreadResult
+            ?.messageId
+
+        ChatUiState(
+            conversations = repo.conversations,
+            selectedConversationId = repo.selectedConversationId,
+            detail = repo.detail,
+            detailLoading = repo.detailLoading,
+            detailError = repo.detailError,
+            models = catalog.models,
+            selectedModelId = selectedModelId,
+            currentModel = currentModel,
+            skills = catalog.skills,
+            scheduledTasksEnabled = catalog.scheduledTasksEnabled,
+            exportFormats = catalog.exportFormats,
+            hasUnreadAnnouncements = catalog.hasUnreadAnnouncements,
+            connectionState = sync.connectionState,
+            syncError = sync.syncError,
+            prompt = local.prompt,
+            thinkingMode = local.thinkingMode,
+            thinkingEffort = local.thinkingEffort,
+            replyToClarificationTurnId = local.replyToClarificationTurnId,
+            sending = local.sending,
+            stoppingTurnId = local.stoppingTurnId,
+            workspaceFailure = local.workspaceFailure,
+            activeTurn = activeTurn,
+            activeClarification = activeClarification,
+            latestAssistant = latestAssistant,
+            unreadResultMessageId = unreadResultMessageId,
+            savingSkillTurnIds = local.savingSkillTurnIds,
+            savedSkillTurnIds = local.savedSkillTurnIds,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = ChatUiState(),
+    )
+
+    fun startNewConversation() {
+        if (localState.value.sending) return
+        workspaceRepository.selectConversation("")
+        localState.update {
+            it.copy(
+                prompt = "",
+                replyToClarificationTurnId = "",
+                workspaceFailure = null,
+            )
+        }
+    }
+
+    fun selectConversation(conversationId: String) {
+        if (localState.value.sending) return
+        val changing = uiState.value.selectedConversationId != conversationId
+        workspaceRepository.selectConversation(conversationId)
+        localState.update {
+            it.copy(
+                prompt = if (changing) "" else it.prompt,
+                replyToClarificationTurnId = if (changing) "" else it.replyToClarificationTurnId,
+                workspaceFailure = null,
+            )
+        }
+    }
+
+    fun retryLoadDetail() {
+        workspaceRepository.retryDetail()
+    }
+
+    fun requestResync() {
+        workspaceRepository.requestResync()
+    }
+
+    fun updatePrompt(value: String) {
+        localState.update { it.copy(prompt = value, workspaceFailure = null) }
+    }
+
+    fun selectStarterPrompt(text: String) {
+        localState.update { it.copy(prompt = text, workspaceFailure = null) }
+    }
+
+    fun selectModel(modelId: String) {
+        val selectedConversation = uiState.value.selectedConversationId
+        if (selectedConversation.isNotBlank()) {
+            localState.update {
+                it.copy(
+                    conversationModels = it.conversationModels + (selectedConversation to modelId),
+                    thinkingMode = "default",
+                    thinkingEffort = "",
+                )
+            }
+        } else {
+            localState.update { it.copy(thinkingMode = "default", thinkingEffort = "") }
+            viewModelScope.launch {
+                preferencesStore.setDefaultModelId(modelId)
+            }
+        }
+    }
+
+    fun selectThinkingMode(mode: String) {
+        localState.update { it.copy(thinkingMode = mode, thinkingEffort = "") }
+    }
+
+    fun selectThinkingEffort(effort: String) {
+        localState.update { it.copy(thinkingEffort = effort) }
+    }
+
+    fun refreshModels() {
+        viewModelScope.launch {
+            workspaceRepository.refreshModels()
+                .onSuccess {
+                    localState.update { it.copy(workspaceFailure = null) }
+                    _snackbarEvents.tryEmit("模型目录已更新")
+                }
+                .onFailure { err ->
+                    localState.update { it.copy(workspaceFailure = err.message ?: "无法加载模型目录，请重试。") }
+                }
+        }
+    }
+
+    fun enterClarificationChatReply(turnId: String) {
+        localState.update { it.copy(replyToClarificationTurnId = turnId) }
+    }
+
+    fun exitClarificationChatReply() {
+        localState.update { it.copy(replyToClarificationTurnId = "") }
+    }
+
+    fun sendPrompt() {
+        val state = uiState.value
+        if (!state.canSend) return
+        val activeClarification = state.activeClarification
+        if (activeClarification != null && activeClarification.turnId == state.replyToClarificationTurnId) {
+            viewModelScope.launch {
+                enqueueInternal(
+                    content = state.prompt.trim(),
+                    clarificationReply = ClarificationReply(turnId = activeClarification.turnId),
+                    clearPromptOnSuccess = true,
+                )
+            }
+            return
+        }
+        val command = readSkillCommand(state.prompt, state.skills)
+        if (command != null && (command.skill == null || command.request.isEmpty())) {
+            val message = when {
+                command.ambiguous -> "找到多个同名技能，请从技能列表选择。"
+                command.skill != null -> "请输入要交给该技能的任务。"
+                else -> "请从技能列表选择当前可用的技能。"
+            }
+            localState.update { it.copy(workspaceFailure = message) }
+            return
+        }
+        viewModelScope.launch {
+            enqueueInternal(
+                content = state.prompt.trim(),
+                skillId = command?.skill?.id,
+                clearPromptOnSuccess = true,
+            )
+        }
+    }
+
+    suspend fun submitClarificationAnswers(
+        turnId: String,
+        answers: List<ClarificationAnswer>,
+    ): String? {
+        if (localState.value.sending) return "正在提交，请稍候。"
+        return enqueueInternal(
+            content = null,
+            clarificationReply = ClarificationReply(turnId = turnId, answers = answers),
+            clearPromptOnSuccess = false,
+            reportWorkspaceFailure = false,
+        )
+    }
+
+    fun retryTurn(turnId: String) {
+        val state = uiState.value
+        if (state.selectedConversationId.isBlank() || !state.canRetry) return
+        val userMessage = state.detail?.messages
+            ?.firstOrNull { it.turnId == turnId && it.role == "user" }
+            ?: return
+        if (!userMessage.clarificationReplyTo.isNullOrBlank()) return
+        viewModelScope.launch {
+            enqueueInternal(
+                content = userMessage.content,
+                attachmentIds = userMessage.attachments.orEmpty().map { it.id },
+                retryOf = turnId,
+                clearPromptOnSuccess = false,
+            )
+        }
+    }
+
+    fun exportReply(sourceMessageId: String, format: String) {
+        val state = uiState.value
+        if (state.selectedConversationId.isBlank() || !state.canRetry) return
+        val label = ExportFormatLabels[format] ?: format
+        viewModelScope.launch {
+            enqueueInternal(
+                content = "将这条回复导出为 $label",
+                exportRequest = ExportRequest(format = format, sourceMessageId = sourceMessageId),
+                clearPromptOnSuccess = false,
+            )
+        }
+    }
+
+    fun confirmTransform(draftId: String) {
+        val state = uiState.value
+        if (state.selectedConversationId.isBlank() || !state.canRetry) {
+            _snackbarEvents.tryEmit("当前有任务正在执行，请稍候。")
+            return
+        }
+        viewModelScope.launch {
+            enqueueInternal(
+                content = null,
+                transformConfirm = TransformConfirm(draftId = draftId),
+                clearPromptOnSuccess = false,
+            )
+        }
+    }
+
+    fun stopActiveTurn() {
+        val state = uiState.value
+        val activeTurn = state.activeTurn ?: return
+        if (state.selectedConversationId.isBlank() || !activeTurn.scheduledRunId.isNullOrBlank()) return
+        if (localState.value.stoppingTurnId == activeTurn.turnId) return
+        viewModelScope.launch {
+            localState.update { it.copy(stoppingTurnId = activeTurn.turnId, workspaceFailure = null) }
+            workspaceRepository.cancelTurn(state.selectedConversationId, activeTurn.turnId)
+                .onFailure { err ->
+                    localState.update { it.copy(workspaceFailure = err.message ?: "停止请求未获确认，请重试。") }
+                }
+            localState.update { current ->
+                if (current.stoppingTurnId == activeTurn.turnId) current.copy(stoppingTurnId = "") else current
+            }
+        }
+    }
+
+    suspend fun renameConversation(conversationId: String, newTitle: String): Result<Unit> {
+        return workspaceRepository.updateConversation(conversationId, title = newTitle)
+            .onSuccess { _snackbarEvents.tryEmit("对话标题已更新") }
+    }
+
+    suspend fun suggestTitle(conversationId: String): Result<String> {
+        return workspaceRepository.suggestTitle(conversationId)
+    }
+
+    fun togglePin(item: ConversationSummary) {
+        val nextPinned = !item.pinned
+        viewModelScope.launch {
+            workspaceRepository.updateConversation(item.id, pinned = nextPinned)
+                .onSuccess { _snackbarEvents.tryEmit(if (nextPinned) "已置顶对话" else "已取消置顶") }
+                .onFailure { err -> _snackbarEvents.tryEmit(err.message ?: "无法保存对话，请重试。") }
+        }
+    }
+
+    fun toggleArchive(item: ConversationSummary) {
+        val nextArchived = !item.archived
+        viewModelScope.launch {
+            workspaceRepository.updateConversation(item.id, archived = nextArchived)
+                .onSuccess { _snackbarEvents.tryEmit(if (nextArchived) "已归档对话" else "已取消归档") }
+                .onFailure { err -> _snackbarEvents.tryEmit(err.message ?: "无法保存对话，请重试。") }
+        }
+    }
+
+    fun saveSkillDraft(turnId: String) {
+        if (turnId in localState.value.savingSkillTurnIds) return
+        viewModelScope.launch {
+            localState.update { it.copy(savingSkillTurnIds = it.savingSkillTurnIds + turnId) }
+            workspaceRepository.saveSkillDraft(turnId)
+                .onSuccess {
+                    localState.update {
+                        it.copy(
+                            savingSkillTurnIds = it.savingSkillTurnIds - turnId,
+                            savedSkillTurnIds = it.savedSkillTurnIds + turnId,
+                        )
+                    }
+                    _snackbarEvents.tryEmit("技能已保存")
+                }
+                .onFailure { err ->
+                    localState.update { it.copy(savingSkillTurnIds = it.savingSkillTurnIds - turnId) }
+                    _snackbarEvents.tryEmit(err.message ?: "保存技能失败，请重试。")
+                }
+        }
+    }
+
+    fun markResultRead(conversationId: String, messageId: String) {
+        val key = "$conversationId:$messageId"
+        if (!inFlightReadKeys.add(key)) return
+        viewModelScope.launch {
+            workspaceRepository.markResultRead(conversationId, messageId)
+                .onFailure { inFlightReadKeys.remove(key) }
+                .onSuccess { inFlightReadKeys.remove(key) }
+        }
+    }
+
+    fun notifyComingSoon(featureName: String) {
+        _snackbarEvents.tryEmit("$featureName 将在下一阶段上线")
+    }
+
+    fun notifyMessage(message: String) {
+        _snackbarEvents.tryEmit(message)
+    }
+
+    private suspend fun enqueueInternal(
+        content: String?,
+        attachmentIds: List<String> = emptyList(),
+        retryOf: String? = null,
+        exportRequest: ExportRequest? = null,
+        skillId: String? = null,
+        clarificationReply: ClarificationReply? = null,
+        transformConfirm: TransformConfirm? = null,
+        clearPromptOnSuccess: Boolean,
+        reportWorkspaceFailure: Boolean = true,
+    ): String? {
+        val state = uiState.value
+        val model = state.currentModel ?: return "请先选择可用模型。"
+        val effectiveMode = resolveThinkingMode(model, state.thinkingMode)
+        val effectiveEffort = resolveThinkingEffort(model, effectiveMode, state.thinkingEffort)
+
+        localState.update { it.copy(sending = true, workspaceFailure = null) }
+        val result = workspaceRepository.enqueueTurn(
+            conversationId = state.selectedConversationId,
+            content = content,
+            model = model,
+            thinkingMode = effectiveMode,
+            thinkingEffort = effectiveEffort,
+            attachmentIds = attachmentIds,
+            retryOf = retryOf,
+            exportRequest = exportRequest,
+            skillId = skillId,
+            clarificationReply = clarificationReply,
+            transformConfirm = transformConfirm,
+        )
+        return result.fold(
+            onSuccess = {
+                localState.update {
+                    it.copy(
+                        sending = false,
+                        prompt = if (clearPromptOnSuccess) "" else it.prompt,
+                        replyToClarificationTurnId = "",
+                        workspaceFailure = null,
+                    )
+                }
+                null
+            },
+            onFailure = { err ->
+                val message = if (err is ApiException && err.isPriceChanged) {
+                    err.message.ifBlank { "模型价格已更新，已刷新最新报价，请重新确认后发送。" }
+                } else {
+                    err.message ?: "发送未获确认，请重试。"
+                }
+                localState.update {
+                    it.copy(
+                        sending = false,
+                        workspaceFailure = if (reportWorkspaceFailure) message else it.workspaceFailure,
+                    )
+                }
+                if (err is ApiException && err.isPriceChanged) {
+                    _snackbarEvents.tryEmit("模型报价已刷新，请确认后重发")
+                }
+                message
+            },
+        )
+    }
+}

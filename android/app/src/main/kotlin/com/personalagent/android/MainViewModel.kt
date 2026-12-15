@@ -7,6 +7,7 @@ import com.personalagent.core.model.AppConfig
 import com.personalagent.core.model.SessionState
 import com.personalagent.core.model.ThemePreference
 import com.personalagent.core.network.AuthRepository
+import com.personalagent.core.network.WorkspaceRepository
 import com.personalagent.core.storage.AppPreferencesStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -26,6 +27,7 @@ class MainViewModel @Inject constructor(
     private val preferencesStore: AppPreferencesStore,
     private val authRepository: AuthRepository,
     private val sessionManager: SessionManager,
+    private val workspaceRepository: WorkspaceRepository,
 ) : ViewModel() {
 
     val themePreference: StateFlow<ThemePreference> = preferencesStore.themePreference.stateIn(
@@ -39,13 +41,49 @@ class MainViewModel @Inject constructor(
     private val _signingOut = MutableStateFlow(false)
     val signingOut: StateFlow<Boolean> = _signingOut.asStateFlow()
 
-    private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
+
+    private var syncedAccountId: String? = null
 
     init {
         viewModelScope.launch {
+            sessionManager.state.collect { state ->
+                when (state) {
+                    is SessionState.Authenticated -> {
+                        if (syncedAccountId != state.accountId) {
+                            if (syncedAccountId != null) {
+                                workspaceRepository.stopAndClear()
+                            }
+                            syncedAccountId = state.accountId
+                            workspaceRepository.startSync()
+                        }
+                    }
+                    is SessionState.Unauthenticated -> {
+                        if (syncedAccountId != null) {
+                            syncedAccountId = null
+                            workspaceRepository.stopAndClear()
+                        }
+                    }
+                    SessionState.Loading -> Unit
+                }
+            }
+        }
+        viewModelScope.launch {
             authRepository.bootstrapSession()
         }
+    }
+
+    fun onForegroundChanged(isForeground: Boolean) {
+        workspaceRepository.setForeground(isForeground)
+    }
+
+    fun onNetworkChanged(isOnline: Boolean) {
+        workspaceRepository.setOnline(isOnline)
+    }
+
+    fun showSnackbar(message: String) {
+        _snackbarMessages.tryEmit(message)
     }
 
     fun selectTheme(preference: ThemePreference) {

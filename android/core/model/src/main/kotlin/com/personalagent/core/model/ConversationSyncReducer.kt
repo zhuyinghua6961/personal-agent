@@ -1,0 +1,468 @@
+package com.personalagent.core.model
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.math.BigInteger
+
+@Serializable
+data class ConversationEnvelopeEvent(
+    val conversation: ConversationSummary,
+)
+
+@Serializable
+data class TaskResultAddedEvent(
+    val conversationId: String,
+    val updatedAt: String,
+    val assistantMessageId: String? = null,
+)
+
+@Serializable
+data class ResultReadEvent(
+    val conversationId: String,
+    val messageId: String,
+)
+
+@Serializable
+data class AttachmentRemovedEvent(
+    val conversationId: String,
+    val attachmentId: String,
+)
+
+@Serializable
+data class TurnQueuedEvent(
+    val conversationId: String,
+    val turnId: String,
+    val assistantMessageId: String,
+    val userMessageId: String,
+    val content: String = "",
+    val modelId: String = "",
+    val updatedAt: String,
+    val attachments: List<Attachment>? = null,
+    val scheduledRunId: String? = null,
+    val clarificationReplyTo: String? = null,
+)
+
+@Serializable
+data class TurnStartedEvent(
+    val conversationId: String,
+    val turnId: String,
+    val assistantMessageId: String,
+)
+
+@Serializable
+data class TurnSkillEvent(
+    val conversationId: String,
+    val turnId: String,
+    val assistantMessageId: String,
+    val skill: SkillRun,
+)
+
+@Serializable
+data class TurnContextEvent(
+    val conversationId: String,
+    val turnId: String,
+    val assistantMessageId: String,
+    val contextBudget: ContextBudget,
+)
+
+@Serializable
+data class TurnStepEvent(
+    val conversationId: String,
+    val turnId: String,
+    val assistantMessageId: String,
+    val step: TurnStep,
+)
+
+@Serializable
+data class MessageDeltaEvent(
+    val conversationId: String,
+    val turnId: String,
+    val assistantMessageId: String,
+    val text: String,
+)
+
+@Serializable
+data class MessageWebEvent(
+    val conversationId: String,
+    val turnId: String,
+    val assistantMessageId: String,
+    val web: WebActivity,
+)
+
+@Serializable
+data class TurnCompletedEvent(
+    val conversationId: String,
+    val turnId: String,
+    val assistantMessageId: String,
+    val updatedAt: String,
+    val content: String? = null,
+    val clarification: Clarification? = null,
+    val skill: SkillRun? = null,
+    val artifacts: List<Artifact>? = null,
+    val export: ExportResult? = null,
+    val steps: List<TurnStep>? = null,
+    val executedDraftId: String? = null,
+    val supersededDraftId: String? = null,
+)
+
+@Serializable
+data class TurnFailedEvent(
+    val conversationId: String,
+    val turnId: String,
+    val assistantMessageId: String,
+    val updatedAt: String,
+    val content: String? = null,
+    val skill: SkillRun? = null,
+    val export: ExportResult? = null,
+    val steps: List<TurnStep>? = null,
+    val error: TurnError? = null,
+    val resultUnread: Boolean? = null,
+    val failedDraftId: String? = null,
+)
+
+sealed interface ParsedSyncEvent {
+    data class ConversationCreated(val data: ConversationEnvelopeEvent) : ParsedSyncEvent
+    data class ConversationUpdated(val data: ConversationEnvelopeEvent) : ParsedSyncEvent
+    data class TaskResultAdded(val data: TaskResultAddedEvent) : ParsedSyncEvent
+    data class ResultRead(val data: ResultReadEvent) : ParsedSyncEvent
+    data class AttachmentRemoved(val data: AttachmentRemovedEvent) : ParsedSyncEvent
+    data class TurnQueued(val data: TurnQueuedEvent) : ParsedSyncEvent
+    data class TurnStarted(val data: TurnStartedEvent) : ParsedSyncEvent
+    data class TurnSkill(val data: TurnSkillEvent) : ParsedSyncEvent
+    data class TurnContext(val data: TurnContextEvent) : ParsedSyncEvent
+    data class TurnStepUpdated(val data: TurnStepEvent) : ParsedSyncEvent
+    data class MessageDelta(val data: MessageDeltaEvent) : ParsedSyncEvent
+    data class MessageWeb(val data: MessageWebEvent) : ParsedSyncEvent
+    data class TurnCompleted(val data: TurnCompletedEvent) : ParsedSyncEvent
+    data class TurnFailed(val data: TurnFailedEvent) : ParsedSyncEvent
+    data class BillingUpdated(val data: BillingUpdateEvent) : ParsedSyncEvent
+}
+
+object ConversationSyncReducer {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun compareEventId(left: String, right: String): Int {
+        val a = left.toBigIntegerOrNull() ?: BigInteger.ZERO
+        val b = right.toBigIntegerOrNull() ?: BigInteger.ZERO
+        return a.compareTo(b)
+    }
+
+    fun parse(eventType: SseEventType, rawData: String): ParsedSyncEvent? = runCatching {
+        when (eventType) {
+            SseEventType.CONVERSATION_CREATED -> ParsedSyncEvent.ConversationCreated(json.decodeFromString(rawData))
+            SseEventType.CONVERSATION_UPDATED -> ParsedSyncEvent.ConversationUpdated(json.decodeFromString(rawData))
+            SseEventType.CONVERSATION_TASK_RESULT_ADDED -> ParsedSyncEvent.TaskResultAdded(json.decodeFromString(rawData))
+            SseEventType.CONVERSATION_RESULT_READ -> ParsedSyncEvent.ResultRead(json.decodeFromString(rawData))
+            SseEventType.MESSAGE_ATTACHMENT_REMOVED -> ParsedSyncEvent.AttachmentRemoved(json.decodeFromString(rawData))
+            SseEventType.TURN_QUEUED -> ParsedSyncEvent.TurnQueued(json.decodeFromString(rawData))
+            SseEventType.TURN_STARTED -> ParsedSyncEvent.TurnStarted(json.decodeFromString(rawData))
+            SseEventType.TURN_SKILL -> ParsedSyncEvent.TurnSkill(json.decodeFromString(rawData))
+            SseEventType.TURN_CONTEXT -> ParsedSyncEvent.TurnContext(json.decodeFromString(rawData))
+            SseEventType.TURN_STEP -> ParsedSyncEvent.TurnStepUpdated(json.decodeFromString(rawData))
+            SseEventType.MESSAGE_DELTA -> ParsedSyncEvent.MessageDelta(json.decodeFromString(rawData))
+            SseEventType.MESSAGE_WEB -> ParsedSyncEvent.MessageWeb(json.decodeFromString(rawData))
+            SseEventType.TURN_COMPLETED -> ParsedSyncEvent.TurnCompleted(json.decodeFromString(rawData))
+            SseEventType.TURN_FAILED -> ParsedSyncEvent.TurnFailed(json.decodeFromString(rawData))
+            SseEventType.BILLING_UPDATED -> ParsedSyncEvent.BillingUpdated(json.decodeFromString(rawData))
+            SseEventType.ERROR -> null
+        }
+    }.getOrNull()
+
+    fun sortHistory(list: List<ConversationSummary>): List<ConversationSummary> =
+        list.sortedWith(compareByDescending<ConversationSummary> { it.updatedAt }.thenBy { it.id })
+
+    fun applyToList(list: List<ConversationSummary>, event: ParsedSyncEvent): List<ConversationSummary> {
+        when (event) {
+            is ParsedSyncEvent.ConversationCreated -> {
+                val incoming = event.data.conversation
+                val previous = list.firstOrNull { it.id == incoming.id }
+                val merged = incoming.copy(
+                    activeStatus = incoming.activeStatus ?: previous?.activeStatus,
+                    unreadResult = incoming.unreadResult ?: previous?.unreadResult,
+                )
+                return sortHistory(listOf(merged) + list.filterNot { it.id == incoming.id })
+            }
+
+            is ParsedSyncEvent.ConversationUpdated -> {
+                val incoming = event.data.conversation
+                val previous = list.firstOrNull { it.id == incoming.id }
+                val merged = incoming.copy(
+                    activeStatus = incoming.activeStatus ?: previous?.activeStatus,
+                    unreadResult = incoming.unreadResult ?: previous?.unreadResult,
+                )
+                return sortHistory(listOf(merged) + list.filterNot { it.id == incoming.id })
+            }
+
+            is ParsedSyncEvent.TurnQueued -> {
+                val next = list.map { item ->
+                    if (item.id != event.data.conversationId) item
+                    else item.copy(activeStatus = "queued", updatedAt = event.data.updatedAt)
+                }
+                return sortHistory(next)
+            }
+
+            is ParsedSyncEvent.TurnStarted -> {
+                return list.map { item ->
+                    if (item.id != event.data.conversationId) item
+                    else item.copy(activeStatus = "generating")
+                }
+            }
+
+            is ParsedSyncEvent.TurnCompleted -> {
+                val next = list.map { item ->
+                    if (item.id != event.data.conversationId) item
+                    else item.copy(
+                        activeStatus = null,
+                        updatedAt = event.data.updatedAt,
+                        unreadResult = UnreadResult(event.data.assistantMessageId, "completed"),
+                    )
+                }
+                return sortHistory(next)
+            }
+
+            is ParsedSyncEvent.TurnFailed -> {
+                val resultUnread = event.data.resultUnread ?: (event.data.error?.code != "TURN_CANCELLED")
+                val next = list.map { item ->
+                    if (item.id != event.data.conversationId) item
+                    else item.copy(
+                        activeStatus = null,
+                        updatedAt = event.data.updatedAt,
+                        unreadResult = if (resultUnread) UnreadResult(event.data.assistantMessageId, "failed") else item.unreadResult,
+                    )
+                }
+                return sortHistory(next)
+            }
+
+            is ParsedSyncEvent.TaskResultAdded -> {
+                val next = list.map { item ->
+                    if (item.id != event.data.conversationId) item
+                    else item.copy(
+                        updatedAt = event.data.updatedAt,
+                        unreadResult = event.data.assistantMessageId?.let { UnreadResult(it, "completed") } ?: item.unreadResult,
+                    )
+                }
+                return sortHistory(next)
+            }
+
+            is ParsedSyncEvent.ResultRead -> {
+                return list.map { item ->
+                    if (item.id == event.data.conversationId && item.unreadResult?.messageId == event.data.messageId) {
+                        item.copy(unreadResult = null)
+                    } else {
+                        item
+                    }
+                }
+            }
+
+            else -> return list
+        }
+    }
+
+    fun applyBillingUpdate(detail: ConversationDetail?, update: BillingUpdateEvent): ConversationDetail? {
+        if (detail == null || update.turnId.isNullOrBlank()) return detail
+        return detail.copy(
+            messages = detail.messages.map { msg ->
+                if (msg.role == "assistant" && msg.turnId == update.turnId) {
+                    msg.copy(billingId = update.id)
+                } else {
+                    msg
+                }
+            },
+        )
+    }
+
+    fun applyToDetail(detail: ConversationDetail?, eventId: String, event: ParsedSyncEvent): ConversationDetail? {
+        if (detail == null) return null
+        if (event is ParsedSyncEvent.BillingUpdated) {
+            return applyBillingUpdate(detail, event.data)
+        }
+        if (compareEventId(eventId, detail.lastEventId) <= 0) return detail
+
+        return when (event) {
+            is ParsedSyncEvent.ConversationCreated, is ParsedSyncEvent.ConversationUpdated -> {
+                val conv = when (event) {
+                    is ParsedSyncEvent.ConversationCreated -> event.data.conversation
+                    is ParsedSyncEvent.ConversationUpdated -> event.data.conversation
+                    else -> return detail
+                }
+                if (conv.id == detail.conversation.id) {
+                    detail.copy(conversation = conv, lastEventId = eventId)
+                } else {
+                    detail
+                }
+            }
+
+            is ParsedSyncEvent.AttachmentRemoved -> {
+                if (event.data.conversationId != detail.conversation.id) return detail
+                detail.copy(
+                    lastEventId = eventId,
+                    messages = detail.messages.map { msg ->
+                        msg.copy(
+                            attachments = msg.attachments?.filterNot { it.id == event.data.attachmentId },
+                            artifacts = msg.artifacts?.filterNot { it.id == event.data.attachmentId },
+                        )
+                    },
+                )
+            }
+
+            is ParsedSyncEvent.TaskResultAdded, is ParsedSyncEvent.ResultRead -> detail
+
+            is ParsedSyncEvent.TurnQueued -> {
+                val d = event.data
+                if (d.conversationId != detail.conversation.id) return detail
+                detail.copy(
+                    lastEventId = eventId,
+                    conversation = detail.conversation.copy(updatedAt = d.updatedAt),
+                    messages = detail.messages + listOf(
+                        Message(
+                            id = d.userMessageId,
+                            turnId = d.turnId,
+                            role = "user",
+                            content = d.content,
+                            attachments = d.attachments,
+                            clarificationReplyTo = d.clarificationReplyTo,
+                        ),
+                        Message(
+                            id = d.assistantMessageId,
+                            turnId = d.turnId,
+                            role = "assistant",
+                            content = "",
+                            modelId = d.modelId,
+                            status = "queued",
+                            queuedAt = d.updatedAt,
+                            scheduledRunId = d.scheduledRunId,
+                        ),
+                    ),
+                )
+            }
+
+            is ParsedSyncEvent.TurnStarted -> {
+                if (event.data.conversationId != detail.conversation.id) return detail
+                detail.copy(
+                    lastEventId = eventId,
+                    messages = detail.messages.map { msg ->
+                        if (msg.id == event.data.assistantMessageId) msg.copy(status = "generating", error = null) else msg
+                    },
+                )
+            }
+
+            is ParsedSyncEvent.MessageDelta -> {
+                if (event.data.conversationId != detail.conversation.id) return detail
+                detail.copy(
+                    lastEventId = eventId,
+                    messages = detail.messages.map { msg ->
+                        if (msg.id == event.data.assistantMessageId) msg.copy(content = msg.content + event.data.text) else msg
+                    },
+                )
+            }
+
+            is ParsedSyncEvent.TurnSkill -> {
+                if (event.data.conversationId != detail.conversation.id) return detail
+                detail.copy(
+                    lastEventId = eventId,
+                    messages = detail.messages.map { msg ->
+                        if (msg.id == event.data.assistantMessageId) msg.copy(skill = event.data.skill) else msg
+                    },
+                )
+            }
+
+            is ParsedSyncEvent.TurnContext -> {
+                if (event.data.conversationId != detail.conversation.id) return detail
+                detail.copy(
+                    lastEventId = eventId,
+                    messages = detail.messages.map { msg ->
+                        if (msg.id == event.data.assistantMessageId) msg.copy(contextBudget = event.data.contextBudget) else msg
+                    },
+                )
+            }
+
+            is ParsedSyncEvent.TurnStepUpdated -> {
+                if (event.data.conversationId != detail.conversation.id) return detail
+                val step = event.data.step
+                detail.copy(
+                    lastEventId = eventId,
+                    messages = detail.messages.map { msg ->
+                        if (msg.id != event.data.assistantMessageId) return@map msg
+                        val existing = msg.steps.orEmpty()
+                        val updatedSteps = if (existing.any { it.id == step.id }) {
+                            existing.map { if (it.id == step.id) step else it }
+                        } else {
+                            existing + step
+                        }
+                        msg.copy(steps = updatedSteps)
+                    },
+                )
+            }
+
+            is ParsedSyncEvent.MessageWeb -> {
+                if (event.data.conversationId != detail.conversation.id) return detail
+                detail.copy(
+                    lastEventId = eventId,
+                    messages = detail.messages.map { msg ->
+                        if (msg.id == event.data.assistantMessageId) msg.copy(web = event.data.web) else msg
+                    },
+                )
+            }
+
+            is ParsedSyncEvent.TurnCompleted -> {
+                val d = event.data
+                if (d.conversationId != detail.conversation.id) return detail
+                detail.copy(
+                    lastEventId = eventId,
+                    conversation = detail.conversation.copy(updatedAt = d.updatedAt),
+                    messages = detail.messages.map { msg ->
+                        if (msg.id != d.assistantMessageId) {
+                            val td = msg.skill?.transformDraft
+                            if (td != null && d.executedDraftId != null && td.draftId == d.executedDraftId) {
+                                return@map msg.copy(skill = msg.skill.copy(transformDraft = td.copy(status = "executed")))
+                            }
+                            if (td != null && d.supersededDraftId != null && td.draftId == d.supersededDraftId) {
+                                return@map msg.copy(skill = msg.skill.copy(transformDraft = td.copy(status = "superseded")))
+                            }
+                            return@map msg
+                        }
+                        msg.copy(
+                            status = "completed",
+                            content = d.content ?: msg.content,
+                            clarification = d.clarification ?: msg.clarification,
+                            artifacts = d.artifacts ?: msg.artifacts,
+                            export = d.export ?: msg.export,
+                            skill = d.skill ?: msg.skill,
+                            steps = d.steps ?: msg.steps,
+                            error = null,
+                        )
+                    },
+                )
+            }
+
+            is ParsedSyncEvent.TurnFailed -> {
+                val d = event.data
+                if (d.conversationId != detail.conversation.id) return detail
+                detail.copy(
+                    lastEventId = eventId,
+                    conversation = detail.conversation.copy(updatedAt = d.updatedAt),
+                    messages = detail.messages.map { msg ->
+                        if (msg.id != d.assistantMessageId) {
+                            val td = msg.skill?.transformDraft
+                            if (td != null && d.failedDraftId != null && td.draftId == d.failedDraftId) {
+                                return@map msg.copy(skill = msg.skill.copy(transformDraft = td.copy(status = "failed")))
+                            }
+                            return@map msg
+                        }
+                        msg.copy(
+                            status = "failed",
+                            content = d.content ?: msg.content,
+                            artifacts = msg.artifacts,
+                            export = d.export ?: msg.export,
+                            skill = d.skill ?: msg.skill,
+                            steps = d.steps ?: msg.steps,
+                            error = d.error,
+                        )
+                    },
+                )
+            }
+
+            is ParsedSyncEvent.BillingUpdated -> applyBillingUpdate(detail, event.data)
+        }
+    }
+}
