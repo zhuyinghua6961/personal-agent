@@ -27,7 +27,7 @@ function dialect(provider: Provider): Dialect {
 const modes = explicitModes.options;
 const standard = ['low', 'medium', 'high'] as const;
 
-function usesLucooFlash(provider: Provider, model: string) {
+export function usesLucooFlash(provider: Provider, model: string) {
   return provider.protocol === 'openai-compatible' && new URL(provider.baseUrl).origin === 'https://api.lucoo.net' &&
     model === 'deepseek-v4.1-flash';
 }
