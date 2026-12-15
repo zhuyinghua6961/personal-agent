@@ -6,7 +6,7 @@
   /* Core Neutral Palette (OpenAI Light & Dark) */
   --ink: light-dark(#0d0d0d, #ececec);
   --secondary: light-dark(#5d5d5d, #a1a1aa);
-  --muted-ink: light-dark(#767680, #8e8e98);
+  --muted-ink: light-dark(#696973, #9a9aa3);
   --accent: light-dark(#0d0d0d, #ffffff);
   --accent-hover: light-dark(#262626, #e4e4e7);
   --accent-ink: light-dark(#ffffff, #0d0d0d);
@@ -28,6 +28,7 @@
   --border: var(--divider);
   --line: var(--divider);
   --control-border: light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.15));
+  --field-border: light-dark(#898990, #82828b);
   --control-border-hover: light-dark(rgba(0, 0, 0, 0.25), rgba(255, 255, 255, 0.28));
   --focus-ring: light-dark(#0d0d0d, #e5e5e5);
   --focus-glow: light-dark(rgba(13, 13, 13, 0.12), rgba(255, 255, 255, 0.18));
@@ -36,10 +37,12 @@
   --success-ink: light-dark(#0d7a52, #34d399);
   --success-surface: light-dark(rgba(16, 163, 127, 0.11), rgba(52, 211, 153, 0.14));
   --success-border: light-dark(rgba(16, 163, 127, 0.26), rgba(52, 211, 153, 0.30));
-  --warning-ink: light-dark(#b45309, #fbbf24);
+  --warning-ink: light-dark(#9a4508, #fbbf24);
   --warning-surface: light-dark(rgba(217, 119, 6, 0.11), rgba(251, 191, 36, 0.14));
   --warning-border: light-dark(rgba(217, 119, 6, 0.28), rgba(251, 191, 36, 0.30));
-  --danger-ink: light-dark(#dc2626, #f87171);
+  --danger-ink: light-dark(#b91c1c, #f87171);
+  --danger-solid: light-dark(#b91c1c, #f87171);
+  --danger-solid-ink: light-dark(#ffffff, #171717);
   --danger-surface: light-dark(rgba(220, 38, 38, 0.09), rgba(248, 113, 113, 0.14));
   --danger-border: light-dark(rgba(220, 38, 38, 0.26), rgba(248, 113, 113, 0.32));
   --info-ink: light-dark(#1d4ed8, #60a5fa);
@@ -62,9 +65,9 @@
 
   /* Elevation */
   --backdrop: light-dark(rgba(0, 0, 0, 0.42), rgba(0, 0, 0, 0.64));
-  --shadow-sm: light-dark(0 1px 2px rgba(0, 0, 0, 0.04), 0 0 0 1px rgba(255, 255, 255, 0.06));
-  --overlay-shadow: light-dark(0 8px 28px -4px rgba(0, 0, 0, 0.12), 0 12px 32px rgba(0, 0, 0, 0.48));
-  --shadow-lg: light-dark(0 20px 48px -12px rgba(0, 0, 0, 0.18), 0 24px 56px rgba(0, 0, 0, 0.62));
+  --shadow-sm: 0 1px 2px light-dark(rgb(0 0 0 / 8%), rgb(0 0 0 / 35%));
+  --overlay-shadow: 0 8px 28px -4px light-dark(rgb(0 0 0 / 12%), rgb(0 0 0 / 48%));
+  --shadow-lg: 0 20px 48px -12px light-dark(rgb(0 0 0 / 18%), rgb(0 0 0 / 62%));
 
   /* Motion */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
@@ -180,9 +183,9 @@ h1 { letter-spacing: -0.025em; }
 .select-pill:hover {
   background: var(--surface-active);
 }
-.select-pill:focus-within {
-  border-color: var(--control-border-hover);
-  box-shadow: 0 0 0 2px var(--focus-glow);
+.select-pill:has(> select:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 .select-pill > svg.select-pill-icon {
   flex: none;

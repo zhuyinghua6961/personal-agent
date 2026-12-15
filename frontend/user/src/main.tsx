@@ -25,10 +25,12 @@ import { SidebarResize, useSidebarWidths } from './SidebarResize';
 import { keepDrawerFocus } from './drawerFocus';
 import { useDraftAttachments } from './useDraftAttachments';
 import { initTheme } from '../../theme';
+import { initToast } from '../../toast';
 import '../../workspace.css';
 import './styles.css';
 
 initTheme();
+initToast();
 
 type Model = ModelContext & { name: string; providerName: string; thinking?: { modes?: string[]; efforts: string[] };
   billingQuote?: { version: string; currency: string; input: string; cacheRead: string; cacheWrite: string; output: string };
@@ -36,6 +38,12 @@ type Model = ModelContext & { name: string; providerName: string; thinking?: { m
 const modeLabel: Record<string, string> = { default: '默认', enabled: '开启', disabled: '关闭' };
 const errorText = (error: unknown) => error instanceof Error ? error.message : '请求失败';
 const drawerQuery = '(max-width: 920px)';
+const detailsKey = 'personal-agent:details-open';
+
+function readDesktopDetails() {
+  try { return localStorage.getItem(detailsKey) !== 'false'; }
+  catch { return true; }
+}
 function linkedConversation() {
   const id = new URLSearchParams(location.search).get('conversation') ?? '';
   return /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(id) ? id : '';
@@ -177,11 +185,9 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [narrow, setNarrow] = useState(() => matchMedia(drawerQuery).matches);
   const [historyOpen, setHistoryOpen] = useState(!narrow);
   const [detailsOpen, setDetailsOpen] = useState(() => {
-    if (narrow) return !!documentTarget;
-    try {
-      const saved = localStorage.getItem('personal-agent:details-open');
-      return saved === null ? true : saved === 'true';
-    } catch { return true; }
+    if (documentTarget) return true;
+    if (narrow) return false;
+    return readDesktopDetails();
   });
   const [unreadAnnouncements, setUnreadAnnouncements] = useState(false);
   const [highlighted, setHighlighted] = useState('');
@@ -208,10 +214,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       if (viewport.matches) {
         setDetailsOpen(false);
       } else {
-        try {
-          const saved = localStorage.getItem('personal-agent:details-open');
-          setDetailsOpen(saved === null ? true : saved === 'true');
-        } catch { setDetailsOpen(true); }
+        setDetailsOpen(readDesktopDetails());
       }
     }
     viewport.addEventListener('change', resized);
@@ -265,13 +268,13 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
 
   function closeDetails() {
     setDetailsOpen(false);
-    if (!narrow) { try { localStorage.setItem('personal-agent:details-open', 'false'); } catch { /* ignore */ } }
+    if (!narrow) { try { localStorage.setItem(detailsKey, 'false'); } catch { /* ignore */ } }
     requestAnimationFrame(() => detailsToggle.current?.focus());
   }
   function toggleDetails() {
     const next = !detailsOpen;
     setDetailsOpen(next);
-    if (!narrow) { try { localStorage.setItem('personal-agent:details-open', String(next)); } catch { /* ignore */ } }
+    if (!narrow) { try { localStorage.setItem(detailsKey, String(next)); } catch { /* ignore */ } }
     if (narrow) setHistoryOpen(false);
   }
 

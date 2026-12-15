@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Download, Globe, Package, Power, RotateCw, Search, Sparkles, Trash2, Upload, User } from 'lucide-react';
 import type { Api, Skill } from './conversations';
 import { ConfirmDialog } from './ConfirmDialog';
-import { showToast } from '../../toast';
 import './skills.css';
 
 type MarketSkill = Skill & {
@@ -28,6 +27,13 @@ export function SkillMarket({ api, onChange }: { api: Api; onChange: () => Promi
   const [notice, setNotice] = useState('');
   const [confirmation, setConfirmation] = useState<{ skill: MarketSkill; action: 'remove' | 'publish' } | null>(null);
   const lastTab = useRef<HTMLButtonElement>(null);
+  const confirmationTrigger = useRef<HTMLButtonElement | null>(null);
+  const [confirmationError, setConfirmationError] = useState('');
+
+  function closeConfirmation(destination: HTMLButtonElement | null) {
+    setConfirmation(null);
+    requestAnimationFrame(() => destination?.focus({ preventScroll: true }));
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -45,27 +51,32 @@ export function SkillMarket({ api, onChange }: { api: Api; onChange: () => Promi
     [name, description].some((value) => value.toLowerCase().includes(query.trim().toLowerCase())));
 
   async function executeChange(skill: MarketSkill, action: Change) {
+    if (pending) return;
     setPending(skill.id);
     setError('');
+    setConfirmationError('');
     setNotice('');
     try {
       await api('/v1/skills/' + skill.id, action === 'remove' ? { method: 'DELETE' }
         : { method: 'PATCH', body: JSON.stringify({ action }) });
       const msg = actions[action] + '「' + skill.name + '」成功。';
       setNotice(msg);
-      showToast(msg);
-      if (action === 'remove') lastTab.current?.focus();
+      if (confirmation) closeConfirmation(lastTab.current);
       setReload((current) => current + 1);
-      await onChange();
+      await onChange().catch(() => undefined);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : '操作失败，请重试。');
+      const message = failure instanceof Error ? failure.message : '操作失败，请重试。';
+      if (confirmation) setConfirmationError(message);
+      else setError(message);
     } finally {
       setPending('');
     }
   }
 
-  function requestChange(skill: MarketSkill, action: Change) {
+  function requestChange(skill: MarketSkill, action: Change, trigger?: HTMLButtonElement) {
     if (action === 'remove' || action === 'publish') {
+      confirmationTrigger.current = trigger ?? null;
+      setConfirmationError('');
       setConfirmation({ skill, action });
       return;
     }
@@ -127,11 +138,11 @@ export function SkillMarket({ api, onChange }: { api: Api; onChange: () => Promi
                     <Power size={14} aria-hidden="true" /> {skill.state === 'enabled' ? '禁用' : '启用'}
                   </button>
                   {skill.source === 'personal' && !skill.published && <button type="button" disabled={!!pending}
-                    aria-label={'发布 ' + skill.name} onClick={() => requestChange(skill, 'publish')}>
+                    aria-label={'发布 ' + skill.name} onClick={(event) => requestChange(skill, 'publish', event.currentTarget)}>
                     <Upload size={14} aria-hidden="true" /> 发布
                   </button>}
                   <button className="skill-delete" type="button" disabled={!!pending}
-                    aria-label={'删除 ' + skill.name} onClick={() => requestChange(skill, 'remove')}>
+                    aria-label={'删除 ' + skill.name} onClick={(event) => requestChange(skill, 'remove', event.currentTarget)}>
                     <Trash2 size={14} aria-hidden="true" /> 删除
                   </button>
                 </>}
@@ -149,11 +160,10 @@ export function SkillMarket({ api, onChange }: { api: Api; onChange: () => Promi
       confirmLabel={confirmation?.action === 'remove' ? '确认删除' : '确认发布'}
       danger={confirmation?.action === 'remove'}
       busy={!!pending}
-      onCancel={() => setConfirmation(null)}
+      error={confirmationError}
+      onCancel={() => closeConfirmation(confirmationTrigger.current)}
       onConfirm={() => {
-        const current = confirmation;
-        setConfirmation(null);
-        if (current) void executeChange(current.skill, current.action);
+        if (confirmation) void executeChange(confirmation.skill, confirmation.action);
       }}
     />
   </section>;

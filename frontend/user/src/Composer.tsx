@@ -216,6 +216,7 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
           <textarea ref={composer} id="conversation-message" name="message" autoComplete="off" rows={2} placeholder="向 Personal Agent 提问，输入 / 调用技能，或拖入文件…" value={prompt} readOnly={sending}
             aria-controls={popup === 'slash' ? 'composer-skill-options' : undefined}
             aria-activedescendant={popup === 'slash' ? activeOption : undefined}
+            onFocus={() => { if (prompt === skillCommand + ' ') openPopup('slash'); }}
             onChange={(event) => {
               const { value } = event.target;
               onPromptChange(value);

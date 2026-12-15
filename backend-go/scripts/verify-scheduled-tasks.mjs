@@ -120,7 +120,28 @@ try {
   await row(chatName).getByRole('button', { name: '打开对话' }).click();
   await page.getByRole('heading', { name: chatName, exact: true }).waitFor();
   await page.getByText('定时任务报告', { exact: true }).waitFor();
-  console.log('PASS scheduled tasks from both entry points, calendar preview, RabbitMQ execution, reuse, archive replacement, and conversation links');
+  await showTasks();
+  const deleteTask = row(manualName).getByRole('button', { name: '删除', exact: true });
+  await deleteTask.focus();
+  await deleteTask.press('Enter');
+  const confirmDelete = page.getByRole('dialog', { name: '删除定时任务' });
+  await confirmDelete.getByRole('button', { name: '取消', exact: true }).waitFor();
+  assert.equal(await confirmDelete.getByRole('button', { name: '取消', exact: true }).evaluate(el => document.activeElement === el), true);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.activeElement?.textContent.trim() === '删除');
+  await deleteTask.click();
+  await page.route('**/v1/scheduled-tasks/' + manual.id, async route => {
+    const response = await route.fetch();
+    assert.equal(response.status(), 200);
+    await route.abort('timedout');
+  }, { times: 1 });
+  await confirmDelete.getByRole('button', { name: '确认删除' }).click();
+  await confirmDelete.getByRole('alert').waitFor();
+  await confirmDelete.getByRole('button', { name: '确认删除' }).click();
+  await confirmDelete.waitFor({ state: 'hidden' });
+  await row(manualName).waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => document.activeElement?.textContent.trim() === '新建任务');
+  console.log('PASS scheduled tasks from both entry points, calendar preview, RabbitMQ execution, archive replacement, links and deletion retry');
 } finally {
   await browser.close();
 }

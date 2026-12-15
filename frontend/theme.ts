@@ -1,7 +1,7 @@
 export type ThemePreference = 'system' | 'light' | 'dark';
 
 const STORAGE_KEY = 'personal-agent:color-scheme';
-const THEME_COLORS = { light: '#ffffff', dark: '#212121' } as const;
+let preference: ThemePreference;
 const listeners = new Set<(pref: ThemePreference) => void>();
 
 function readStored(): ThemePreference {
@@ -22,11 +22,12 @@ export function applyThemeMeta(pref: ThemePreference) {
   const schemeMeta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
   if (schemeMeta) schemeMeta.content = pref === 'system' ? 'light dark' : pref;
   const themeColorMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (themeColorMeta) themeColorMeta.content = THEME_COLORS[resolveTheme(pref)];
+  const themeColor = themeColorMeta?.dataset[resolveTheme(pref)];
+  if (themeColor && themeColorMeta) themeColorMeta.content = themeColor;
 }
 
 export function getThemePreference(): ThemePreference {
-  return readStored();
+  return preference ??= readStored();
 }
 
 export function setThemePreference(pref: ThemePreference) {
@@ -36,6 +37,7 @@ export function setThemePreference(pref: ThemePreference) {
   } catch {
     // Storage may be blocked; still apply in-memory.
   }
+  preference = pref;
   applyThemeMeta(pref);
   for (const listener of listeners) listener(pref);
 }
@@ -44,15 +46,15 @@ let initialized = false;
 function ensureSync() {
   if (initialized || typeof window === 'undefined') return;
   initialized = true;
-  applyThemeMeta(readStored());
+  applyThemeMeta(getThemePreference());
   window.addEventListener('storage', (event) => {
     if (event.key !== STORAGE_KEY && event.key !== null) return;
-    const next = readStored();
+    const next = preference = readStored();
     applyThemeMeta(next);
     for (const listener of listeners) listener(next);
   });
   window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener('change', () => {
-    const current = readStored();
+    const current = getThemePreference();
     if (current === 'system') applyThemeMeta(current);
   });
 }

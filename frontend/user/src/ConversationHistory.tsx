@@ -33,6 +33,10 @@ export function ConversationHistory({ list, selected, disabled, api, open }: {
   const [error, setError] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
   const renameInput = useRef<HTMLInputElement>(null);
+  const renameTrigger = useRef<HTMLButtonElement | null>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => () => suggestionRequest.current?.abort(), []);
 
   const term = filter.trim().toLocaleLowerCase();
   const filtered = useMemo(() => (term ? list.filter((item) => item.title.toLocaleLowerCase().includes(term)) : list), [list, term]);
@@ -112,7 +116,8 @@ export function ConversationHistory({ list, selected, disabled, api, open }: {
           setMenu(menuOpen ? '' : item.id);
         }}><Ellipsis size={16} /></button>
       {menuOpen && <div className="history-actions" id={'history-actions-' + item.id} role="group" aria-label="对话操作">
-        <button type="button" disabled={busy} onClick={() => {
+        <button type="button" disabled={busy} onClick={(event) => {
+          renameTrigger.current = event.currentTarget.closest('.history-row')?.querySelector<HTMLButtonElement>('.history-actions-toggle') ?? null;
           setRenaming(item.id);
           setTitle(item.title);
           setError('');
@@ -145,7 +150,7 @@ export function ConversationHistory({ list, selected, disabled, api, open }: {
   return <>
     <div className="history-search">
       <Search size={14} className="history-search-icon" aria-hidden="true" />
-      <input type="search" aria-label="搜索历史会话" placeholder="搜索对话…" value={filter}
+      <input ref={searchInput} type="search" aria-label="搜索历史会话" placeholder="搜索对话…" value={filter}
         onChange={(event) => setFilter(event.target.value)} />
       {filter && <button type="button" className="icon-button history-search-clear" aria-label="清除搜索"
         onClick={() => setFilter('')}><X size={13} aria-hidden="true" /></button>}
@@ -176,7 +181,13 @@ export function ConversationHistory({ list, selected, disabled, api, open }: {
       </nav>
       <dialog ref={dialog} className="profile-dialog" aria-labelledby="rename-title"
         onKeyDown={(event) => event.stopPropagation()} onCancel={(event) => { if (busy) event.preventDefault(); }}
-        onClose={() => { suggestionRequest.current?.abort(); setRenaming(''); setError(''); }}>
+        onClose={() => {
+          suggestionRequest.current?.abort();
+          setRenaming('');
+          setError('');
+          (renameTrigger.current?.isConnected ? renameTrigger.current : searchInput.current)?.focus({ preventScroll: true });
+          renameTrigger.current = null;
+        }}>
         <div className="profile-heading">
           <h2 id="rename-title" className="dialog-title-with-icon"><Pencil size={17} aria-hidden="true" /><span>重命名对话</span></h2>
           <button type="button" className="icon-button" aria-label="关闭" disabled={busy} onClick={() => dialog.current?.close()}><X size={18} /></button>

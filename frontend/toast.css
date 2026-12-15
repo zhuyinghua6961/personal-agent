@@ -1,3 +1,12 @@
+.pa-toast-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+}
+.pa-toast-region[popover]:not(:popover-open) { display: none; }
+
 .pa-toast-region {
   position: fixed;
   inset: auto 20px 20px auto;
@@ -6,7 +15,7 @@
   flex-direction: column;
   align-items: flex-end;
   gap: 8px;
-  max-width: min(360px, calc(100vw - 32px));
+  max-width: min(360px, calc(100vw - 40px));
   pointer-events: none;
   margin: 0;
   padding: 0;
@@ -34,21 +43,21 @@
 }
 
 .pa-toast-item[data-tone="error"] {
-  background: var(--danger-ink);
-  color: #ffffff;
+  background: var(--danger-solid);
+  color: var(--danger-solid-ink);
 }
 
-.pa-toast-item[data-entering="true"] {
-  opacity: 0;
-  transform: translateY(8px) scale(0.97);
+@starting-style {
+  .pa-toast-item {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
 }
 
-.pa-toast-item[data-leaving="true"] {
-  opacity: 0;
-  transform: translateY(4px) scale(0.97);
-}
+.pa-toast-item > span { overflow-wrap: anywhere; }
 
 .pa-toast-close {
+  flex: none;
   display: inline-grid;
   place-items: center;
   width: 22px;
@@ -63,6 +72,7 @@
   opacity: 0.72;
   cursor: pointer;
 }
+.pa-toast-close:focus-visible { outline-color: currentColor; }
 .pa-toast-close:hover {
   opacity: 1;
   background: rgba(127, 127, 127, 0.22);

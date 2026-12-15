@@ -1,7 +1,6 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useId, useRef, useState } from 'react';
 import { Ban, Copy, Eye, Link2, Share2, X } from 'lucide-react';
 import { bindDialogLightDismiss } from '../../dialog';
-import { showToast } from '../../toast';
 import { ApiError, type Api, type Message, type Summary } from './conversations';
 import { SharedConversation, type SharedContent } from './SharedConversation';
 import { fileSizeLabel } from './FileTypeIcon';
@@ -117,13 +116,16 @@ function ConversationShareDialog({ api, conversation, messages, initial, capabil
     .filter(({ matching }) => matching.length > 0);
   const oversized = picked.length > (capabilities?.maxMessages ?? 500) || pickedFiles.length > (capabilities?.maxFiles ?? 20);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = dialog.current;
     if (!element) return;
     element.showModal();
-    const unbind = bindDialogLightDismiss(element, () => { if (!busy) closeDialog(); }, () => !busy);
-    return () => { unbind(); element.close(); };
+    return () => element.close();
   }, []);
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    if (element) return bindDialogLightDismiss(element, closeDialog, () => !busy);
+  }, [busy, close]);
   useEffect(() => { heading.current?.focus(); }, [view]);
 
   function changeView(next: View) {
@@ -173,7 +175,6 @@ function ConversationShareDialog({ api, conversation, messages, initial, capabil
       await navigator.clipboard.writeText(value);
       setFallbackLink('');
       setNotice(label);
-      showToast(label);
     } catch {
       setFallbackLink(value);
     }

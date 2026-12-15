@@ -4,6 +4,7 @@ import { exportLabels, type Api, type ExportFormat, type Message, type SkillDraf
 import { WebSnapshotPreview } from './WebSnapshotPreview';
 import { AnswerBill } from './BillingUsage';
 import { AnswerMarkdown } from './AnswerMarkdown';
+import { skillCommand } from './skillCommand';
 import { TurnProcess } from './TurnProcess';
 import { TransformDraftCard } from './TransformDraftCard';
 import { FileTypeIcon, filePresentation, fileSizeLabel } from './FileTypeIcon';
@@ -13,7 +14,7 @@ import { showToast } from '../../toast';
 const starterPrompts = [
   { icon: FileSpreadsheet, title: '整理与核对表格', description: '上传 Excel 或 CSV，梳理异常并输出标准文件', text: '帮我分析上传表格中的关键指标，并指出可能存在的异常或重复项。' },
   { icon: Globe, title: '联网深度调研', description: '检索公开资料并附带可核验网页快照引用', text: '请帮我联网调研最新动态，整理成结构化要点并附上来源链接。' },
-  { icon: Sparkles, title: '调用或创建技能', description: '复用已有工作流，或把常用步骤沉淀成技能', text: '/skills ' },
+  { icon: Sparkles, title: '调用或创建技能', description: '复用已有工作流，或把常用步骤沉淀成技能', text: skillCommand + ' ' },
   { icon: CalendarClock, title: '规划定期报告', description: '按日历或固定周期自动执行并生成汇报', text: '帮我规划一个每日早报任务，聚焦我关注的技术和行业进展。' },
 ] as const;
 
@@ -36,6 +37,8 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
 }) {
   const [preview, setPreview] = useState<{ selected: string; conversation: string; turn: string; source: WebSource; trigger: HTMLButtonElement }>();
   const [copiedId, setCopiedId] = useState('');
+  const copiedTimer = useRef<number>(0);
+  useEffect(() => () => window.clearTimeout(copiedTimer.current), []);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const resultEnd = useRef<HTMLDivElement>(null);
   const renderedResult = messages?.find(({ id, status }) => id === unreadMessageId && (status === 'completed' || status === 'failed'))?.id;
@@ -82,7 +85,8 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
       await navigator.clipboard.writeText(text);
       setCopiedId(id);
       showToast('回复已复制到剪贴板');
-      window.setTimeout(() => setCopiedId((cur) => cur === id ? '' : cur), 1800);
+      window.clearTimeout(copiedTimer.current);
+      copiedTimer.current = window.setTimeout(() => setCopiedId(''), 1800);
     } catch {
       showToast('复制失败，请手动选中文本复制', 'error');
     }
@@ -133,7 +137,7 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
                   </li>;
                 })}
               </ul>}
-              {content && (role === 'assistant' ? <AnswerMarkdown content={content} webSources={web?.sources} openSource={openSource}
+              {content && (role === 'assistant' ? <AnswerMarkdown content={content} highlightCode={status !== 'queued' && status !== 'generating'} webSources={web?.sources} openSource={openSource}
                 citationUrls={message.skill?.citationUrls} /> : <p>{content}</p>)}
               {role === 'assistant' && message.skill?.draft && <SkillDraftCard api={api} turnId={message.turnId}
                 draft={message.skill.draft} alreadySaved={message.skill.draftSaved === true} onSaved={onSkillSaved} />}
@@ -189,7 +193,10 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
       {selected && showScrollBottom && <button type="button" className="scroll-bottom-button" aria-label="回到底部" title="回到底部"
         onClick={() => {
           following.current = true;
-          messageList.current?.scrollTo({ top: messageList.current.scrollHeight, behavior: 'smooth' });
+          const region = messageList.current;
+          if (!region) return;
+          const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
+          region.scrollTo({ top: region.scrollHeight, behavior });
         }}><ArrowDown size={16} aria-hidden="true" /></button>}
     </div>
   );
