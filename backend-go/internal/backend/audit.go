@@ -20,6 +20,7 @@ var auditFields = map[string][]string{
 	"conversation.share.settings":    {"enabled", "baseUrl", "generation"},
 	"conversation.share.create":      {"conversationId", "messageCount", "fileCount"},
 	"conversation.share.revoke":      {"conversationId"},
+	"billing.price_sync.source":      {"catalogProvider", "catalogModel"},
 	"billing.price_sync.settings":    {"automatic", "hours"},
 	"billing.wallet.adjust":          {"type", "amount", "entryId"},
 	"billing.redemption.create":      {"amount", "quantity"},

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import { RefreshCw, Save } from 'lucide-vue-next';
 import { api, account } from '../../session';
 import { dateLabel, errorMessage, payload } from '../../api';
@@ -7,7 +7,8 @@ import Feedback from '../../components/Feedback.vue';
 import ListState from '../../components/ListState.vue';
 import PageHeading from '../../components/PageHeading.vue';
 import BillingTabs from './BillingTabs.vue';
-import { displayRate, priceFields, priceKeys, priceSyncFailures, type SyncedPrice } from '../models/contracts';
+import PriceSourcePicker from './PriceSourcePicker.vue';
+import { displayRate, priceFields, priceKeys, priceSyncFailures, type CatalogPriceSource, type SyncedPrice } from '../models/contracts';
 
 interface State {
   currency: string;
@@ -18,6 +19,8 @@ interface State {
 const path = '/v1/admin/billing/price-sync';
 const wallet = computed(() => account.value?.billing?.wallet === true);
 const state = ref<State>();
+const sourceRow = ref<SyncedPrice>();
+let sourceTrigger: HTMLElement | undefined;
 const automatic = ref(false);
 const hours = ref(24);
 const error = ref('');
@@ -54,6 +57,22 @@ async function perform(operation: NonNullable<typeof action.value>) {
     action.value = undefined;
   }
 }
+function openSource(row: SyncedPrice, event: MouseEvent) {
+  sourceTrigger = event.currentTarget as HTMLElement;
+  sourceRow.value = row;
+}
+
+function closeSource() {
+  sourceRow.value = undefined;
+  void nextTick(() => sourceTrigger?.focus());
+}
+
+function saveSource(source?: CatalogPriceSource) {
+  if (sourceRow.value) sourceRow.value.selectedSource = source;
+  closeSource();
+  notice.value = source ? '已保存价格来源。立即同步或等待下次定时同步即可更新价格。' : '已恢复自动匹配，将在下次同步时重新匹配。';
+}
+
 onMounted(() => void perform('load'));
 onUnmounted(() => controller.abort());
 </script>
@@ -121,6 +140,12 @@ onUnmounted(() => controller.abort());
                     {{ row.failure ? priceSyncFailures[row.failure] ?? row.failure : row.draftOnly ? '已写入草稿' : row.changed ? '已生效' : '价格一致' }}
                   </span>
                   <small v-if="row.failure">{{ row.price ? '保留原价' : '暂无可用售价' }}</small>
+                  <small v-if="row.selectedSource && (row.selectedSource.providerId !== row.source?.providerId || row.selectedSource.modelId !== row.source?.modelId)">
+                    已选 {{ row.selectedSource.providerId }} / {{ row.selectedSource.modelId }}，待同步
+                  </small>
+                  <small v-if="row.failure === 'CATALOG_MODEL_AMBIGUOUS' && !row.choiceId">重新同步后可选择报价来源。</small>
+                  <button v-if="row.choiceId && (row.options?.length || row.selectedSource)" class="compact pick-source" type="button"
+                    :disabled="!!action || state.settings.running" @click="openSource(row, $event)">{{ row.selectedSource ? '更换价格来源' : '选择价格来源' }}</button>
                 </td>
               </tr></tbody>
             </table>
@@ -129,6 +154,7 @@ onUnmounted(() => controller.abort());
         </section>
       </template>
     </template>
+    <PriceSourcePicker v-if="sourceRow" :row="sourceRow" @close="closeSource" @saved="saveSource" />
   </section>
 </template>
 
@@ -158,6 +184,7 @@ h2 { font-size: 15.5px; }
 .sync-facts dd { font-weight: 600; margin-top: 2px; }
 .sync-table { width: 100%; white-space: nowrap; }
 .sync-table small { display: block; }
+.pick-source { display: flex; margin-top: .35rem; }
 .sync-rate { font-variant-numeric: tabular-nums; }
 .sync-empty, .sync-wait { padding: 12px 18px; }
 .sync-good { color: var(--success-ink); }
