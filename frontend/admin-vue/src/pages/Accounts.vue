@@ -44,7 +44,7 @@ function filter() {
           <option value="">全部状态</option>
           <option v-for="(label, value) in statusLabels" :key="value" :value="value">{{ label }}</option>
         </select>
-        <button class="primary" type="submit">查询</button>
+        <button class="primary" type="submit"><Search :size="15" aria-hidden="true" />查询</button>
       </form>
     </FilterToolbar>
 
@@ -55,7 +55,7 @@ function filter() {
             <tr v-for="item in items" :key="item.id">
               <td><button class="text-button row-title" @click="selected = item.id">{{ item.email ?? item.id }}</button></td>
               <td>{{ roleLabels[item.role] }}</td>
-              <td><span class="badge" :class="item.status === 'active' ? 'green' : 'amber'">{{ statusLabels[item.status] }}</span></td>
+              <td><span class="badge state-dot" :class="item.status === 'active' ? 'green' : 'amber'">{{ statusLabels[item.status] }}</span></td>
               <td class="date-cell">{{ dateLabel(item.lastLoginAt) }}</td>
               <td class="row-action"><button class="icon-button" :aria-label="'查看 ' + (item.email ?? item.id) + ' 详情'" title="账号详情" @click="selected = item.id"><Ellipsis :size="19" aria-hidden="true" /></button></td>
             </tr>

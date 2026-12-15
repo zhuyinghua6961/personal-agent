@@ -38,7 +38,7 @@ server {
     location = /v1/public/conversation-share { return 204; }
     location = /v1/public/conversation-share/files/1 { return 204; }
     location = /v1/me { return 204; }
-    location = /v1/admin/model-config/price-sync/runs { return 204; }
+    location = /v1/admin/billing/price-sync/runs { return 204; }
     location = /v1/attachments/drafts { return 204; }
     location = /v1/conversations/1/files/1 { return 204; }
     location = /v1/events { return 204; }
@@ -46,7 +46,8 @@ server {
 }
 NGINX
 
-mkdir -p "$fixture/user"
+mkdir -p "$fixture/user/assets"
+cp "$deploy_dir/../../frontend/user/public/assets/theme-start.js" "$fixture/user/assets/theme-start.js"
 printf '%s\n' '<!doctype html><title>Share fixture</title>' > "$fixture/user/share.html"
 
 docker network create "$network" >/dev/null
@@ -138,6 +139,9 @@ share_status() {
 for host in localhost share.test; do
     [ "$(share_status "$host" /s)" = 200 ]
     [ "$(share_status "$host" /share.html)" = 404 ]
+    [ "$(share_status "$host" /assets/theme-start.js)" = 200 ]
+    bootstrap_headers=$(curl --noproxy '*' -ksS --max-time 3 -H "Host: $host" -D - -o /dev/null "https://$public/assets/theme-start.js")
+    printf '%s\n' "$bootstrap_headers" | awk 'tolower($0) ~ /^cache-control: no-cache/ { found=1 } END { exit !found }'
     [ "$(share_status "$host" /v1/public/conversation-share)" = 204 ]
     [ "$(share_status "$host" /v1/public/conversation-share/files/1)" = 204 ]
     headers=$(curl --noproxy '*' -ksS --max-time 3 -H "Host: $host" -D - -o /dev/null "https://$public/s")
@@ -147,7 +151,7 @@ done
 [ "$(share_status localhost /v1/me)" = 204 ]
 [ "$(share_status share.test /v1/me)" = 404 ]
 [ "$(share_status share.test /v1/admin/conversation-share-settings)" = 404 ]
-route=/v1/admin/model-config/price-sync/runs
+route=/v1/admin/billing/price-sync/runs
 [ "$(status "$public" POST)" = 204 ]
 [ "$(share_status share.test "$route")" = 404 ]
 [ "$(share_status share.test /v1/public/conversation-share/not-a-route)" = 404 ]
@@ -174,6 +178,6 @@ assert_read_timeout '= /internal/v1/builtin-tools/asr' 320s
 assert_read_timeout '= /v1/speech/transcriptions' 440s
 assert_read_timeout '^/v1/(attachments/drafts|conversations/[^/]+/files)$' 250s
 assert_read_timeout '= /v1/events' 60s
-assert_read_timeout '= /v1/admin/model-config/price-sync/runs' 140s
+assert_read_timeout '= /v1/admin/billing/price-sync/runs' 140s
 assert_read_timeout '^/v1/public/conversation-share/files/[1-9][0-9]?$' 130s
 printf '%s\n' 'PASS rendered model, catalog sync, speech, uploads, SSE and downloads use their route timeouts'

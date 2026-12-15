@@ -108,9 +108,25 @@ async function copy(value: string, label: string) {
 .trace-markdown > :deep(:last-child) { margin-block-end: 0; }
 .trace-markdown :deep(p + p) { margin-block-start: 10px; }
 .trace-markdown :deep(a) { color: var(--accent-hover); text-underline-offset: 2px; }
-.trace-markdown :deep(pre) { overflow: auto; max-width: 100%; padding: 10px; border: 1px solid var(--divider); border-radius: var(--control-radius); background: var(--paper); }
-.trace-markdown :deep(code) { background: var(--rail); }
-.trace-markdown :deep(pre code) { background: transparent; }
+.trace-markdown :deep(pre) {
+  overflow: auto;
+  max-width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--code-border);
+  border-radius: var(--control-radius);
+  background: var(--code-bg);
+  color: var(--code-ink);
+  font-family: var(--mono-font);
+  font-size: 12.5px;
+}
+.trace-markdown :deep(code) {
+  padding: 0.12em 0.36em;
+  border-radius: 4px;
+  background: var(--surface-subtle);
+  font-family: var(--mono-font);
+  font-size: 0.9em;
+}
+.trace-markdown :deep(pre code) { padding: 0; background: transparent; color: inherit; }
 .trace-markdown :deep(h5), .trace-markdown :deep(h6) { margin: 1em 0 .35em; font-size: 1em; }
 .trace-markdown :deep(.markdown-scroll) { overflow-x: auto; max-width: 100%; margin-block: 9px; }
 .trace-markdown :deep(table) { width: auto; }

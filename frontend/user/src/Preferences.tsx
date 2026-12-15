@@ -1,6 +1,7 @@
-import { useRef, useState, type ReactNode } from 'react';
-import { X } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { RotateCcw, Save, SlidersHorizontal, X } from 'lucide-react';
 import type { Api } from './conversations';
+import { bindDialogLightDismiss } from '../../dialog';
 
 const styles = {
   default: '默认',
@@ -72,6 +73,11 @@ export function PreferencesDialog({ api, onClose, trigger }: {
   const dirty = Object.keys(patch).length > 0;
   const canReset = saved && (dirty || Object.keys(changes(defaults, saved)).length > 0);
   const busySaving = busy === 'saving' || busy === 'resetting';
+  useEffect(() => {
+    const el = dialog.current;
+    if (!el) return;
+    return bindDialogLightDismiss(el, () => { if (!busy) el.close(); }, () => !busy);
+  }, [busy]);
   return <>{trigger(() => {
     dialog.current?.showModal();
     void load();
@@ -80,7 +86,7 @@ export function PreferencesDialog({ api, onClose, trigger }: {
     onCancel={(event) => { event.stopPropagation(); if (busy) event.preventDefault(); }}
     onKeyDown={(event) => event.stopPropagation()}>
     <div className="profile-heading">
-      <h2 id="preferences-title">个人偏好</h2>
+      <h2 id="preferences-title" className="dialog-title-with-icon"><SlidersHorizontal size={17} aria-hidden="true" /><span>个人偏好</span></h2>
       <button autoFocus type="button" className="icon-button" aria-label="关闭个人偏好"
         aria-disabled={!!busy} onClick={() => { if (!busy) dialog.current?.close(); }}><X size={18} /></button>
     </div>
@@ -110,8 +116,8 @@ export function PreferencesDialog({ api, onClose, trigger }: {
         {busySaving ? (busy === 'resetting' ? '正在恢复默认偏好…' : '正在保存个人偏好…') : notice}
       </p>
       <div className="preferences-actions">
-        <button type="button" disabled={!!busy || !canReset} onClick={() => void save(defaults, true)}>恢复默认</button>
-        <button className="primary" disabled={!!busy || !dirty}>保存偏好</button>
+        <button type="button" disabled={!!busy || !canReset} onClick={() => void save(defaults, true)}><RotateCcw size={15} aria-hidden="true" /> 恢复默认</button>
+        <button className="primary" disabled={!!busy || !dirty}><Save size={15} aria-hidden="true" /> 保存偏好</button>
       </div>
     </form> : busy ? <p className="muted" role="status">正在读取个人偏好…</p> : error && <>
       <p className="error" role="alert">{error}</p>

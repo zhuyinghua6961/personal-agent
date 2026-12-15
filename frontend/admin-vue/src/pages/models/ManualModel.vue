@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, useId } from 'vue';
+import { Plus } from 'lucide-vue-next';
 import Feedback from '../../components/Feedback.vue';
 import Modal from '../../components/Modal.vue';
 import type { CatalogModel, Provider } from './contracts';
@@ -43,7 +44,7 @@ function add() {
     <template #footer>
       <div class="form-actions">
         <button type="button" @click="emit('close')">取消</button>
-        <button class="primary" :form="formId" :disabled="!upstreamModel.trim() || !!error">添加到草稿</button>
+        <button class="primary" :form="formId" :disabled="!upstreamModel.trim() || !!error"><Plus :size="15" aria-hidden="true" />添加到草稿</button>
       </div>
     </template>
   </Modal>

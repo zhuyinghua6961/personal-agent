@@ -3,7 +3,7 @@ WORKDIR /app/admin-vue
 COPY frontend/admin-vue/package.json frontend/admin-vue/package-lock.json ./
 RUN npm ci
 COPY frontend/admin-vue/ ./
-COPY frontend/workspace.css frontend/session-activity.ts ../
+COPY frontend/workspace.css frontend/session-activity.ts frontend/theme.ts frontend/dialog.ts ../
 ARG ACCOUNT_SELF_SERVICE=true
 RUN VITE_ACCOUNT_SELF_SERVICE="$ACCOUNT_SELF_SERVICE" npm run build
 
@@ -12,7 +12,7 @@ WORKDIR /app/user
 COPY frontend/user/package.json frontend/user/package-lock.json ./
 RUN npm ci
 COPY frontend/user/ ./
-COPY frontend/workspace.css frontend/session-activity.ts ../
+COPY frontend/workspace.css frontend/session-activity.ts frontend/theme.ts frontend/dialog.ts frontend/toast.ts frontend/toast.css ../
 ARG ACCOUNT_SELF_SERVICE=true
 RUN VITE_ACCOUNT_SELF_SERVICE="$ACCOUNT_SELF_SERVICE" npm run build
 

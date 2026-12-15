@@ -80,24 +80,29 @@ onBeforeUnmount(() => controller.abort());
 
 <style scoped>
 .schedule-enabled {
-  border-radius: 999px; padding: 5px 10px;
-  background: var(--rail); color: var(--muted); font-size: 12px; font-weight: 650;
+  border-radius: 999px; padding: 5px 11px;
+  background: var(--surface-hover); color: var(--muted); font-size: 12px; font-weight: 600;
 }
 .schedule-enabled.enabled { background: var(--success-surface); color: var(--success-ink); }
-.schedule-overview { padding: 16px; margin-bottom: 22px; }
-.schedule-states { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
-.schedule-states > div { border-radius: var(--control-radius); padding: 10px 12px; background: var(--canvas); }
+.schedule-overview { padding: 18px; margin-bottom: 22px; }
+.schedule-states { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+.schedule-states > div {
+  border-radius: var(--control-radius);
+  padding: 12px 14px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
 .schedule-states dt { color: var(--muted); font-size: 12px; }
-.schedule-states dd { margin-top: 3px; font-size: 23px; font-weight: 650; line-height: 1.25; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.schedule-states .running { color: var(--accent-hover); }
+.schedule-states dd { margin-top: 4px; font-size: 22px; font-weight: 650; line-height: 1.25; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.schedule-states .running { color: var(--info-ink); }
 .schedule-states .success { color: var(--success-ink); }
 .schedule-states .failed { color: var(--danger-ink); }
-.schedule-queue-heading { margin-bottom: 8px; }
+.schedule-queue-heading { margin-bottom: 10px; }
 .schedule-table { min-width: 345px; }
 .schedule-table td:first-child { overflow-wrap: anywhere; }
 .schedule-table :is(th, td):nth-child(2) { width: 90px; text-align: right; font-variant-numeric: tabular-nums; }
 .schedule-table :is(th, td):last-child { width: 190px; padding-inline-start: 24px; }
-.schedule-table .pending { color: #825008; font-weight: 650; }
+.schedule-table .pending { color: var(--warning-ink); font-weight: 650; }
 .schedule-table tbody tr:last-child td { border-bottom: 0; }
 @media (max-width: 960px) {
   .schedule-states { grid-template-columns: repeat(4, minmax(0, 1fr)); }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { Save } from 'lucide-vue-next';
+import { AlertTriangle, RefreshCw, Save } from 'lucide-vue-next';
 import PageHeading from '../components/PageHeading.vue';
 import Feedback from '../components/Feedback.vue';
 import { errorMessage, payload } from '../api';
@@ -56,7 +56,7 @@ onMounted(() => update());
     <PageHeading title="会话分享" />
     <Feedback :error="error" :notice="notice" />
     <p v-if="!saved && busy" role="status">正在加载分享设置…</p>
-    <button v-if="!saved && !busy" type="button" @click="update()">重新加载</button>
+    <button v-if="!saved && !busy" type="button" @click="update()"><RefreshCw :size="15" aria-hidden="true" />重新加载</button>
     <section v-if="saved" class="surface settings-panel" aria-label="会话分享设置">
       <form class="stack-form" @submit.prevent="update(true)">
         <label>Base URL
@@ -69,10 +69,10 @@ onMounted(() => update());
           启用会话分享
         </label>
         <p v-if="!saved.canEnable" class="muted">请先在部署环境配置会话分享密钥。</p>
-        <p v-if="invalidates" role="status">保存后，现有分享链接将永久失效。</p>
+        <p v-if="invalidates" role="status" class="feedback warning"><AlertTriangle :size="16" aria-hidden="true" /><span>保存后，现有分享链接将永久失效。</span></p>
         <div class="form-actions">
           <button class="primary" :disabled="busy"><Save :size="16" aria-hidden="true" />保存设置</button>
-          <button type="button" :disabled="busy" @click="update()">重新加载</button>
+          <button type="button" :disabled="busy" @click="update()"><RefreshCw :size="15" aria-hidden="true" />重新加载</button>
         </div>
       </form>
     </section>

@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type FormEventHandler, type ReactNode, type RefObject } from 'react';
-import { Mic, Paperclip, Plus, Send, Sparkles, Square, X } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type FormEventHandler, type ReactNode, type RefObject } from 'react';
+import { ArrowUp, Mic, Paperclip, Plus, RotateCw, Sparkles, Square, Upload, X } from 'lucide-react';
 import type { Api, Skill } from './conversations';
 import { readSkillCommand, skillCommand, skillNames } from './skillCommand';
 import { useSpeechInput } from './useSpeechInput';
 import { MAX_DRAFT_ATTACHMENTS, type useDraftAttachments } from './useDraftAttachments';
+import { FileTypeIcon, filePresentation, fileSizeLabel } from './FileTypeIcon';
 import './skills.css';
 
 export function Composer({ composer, prompt, onPromptChange, sending, canSend, onSubmit, drafts, api, onTranscript, usage, skills, onStop, stopping, children }: {
@@ -25,6 +26,8 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
   const [popup, setPopup] = useState<'add' | 'skills' | 'slash'>();
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const dragDepth = useRef(0);
   const form = useRef<HTMLFormElement>(null);
   const add = useRef<HTMLButtonElement>(null);
   const addChoices = useRef<HTMLDivElement>(null);
@@ -118,31 +121,62 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
     return false;
   }
 
+  function onDragEnter(event: DragEvent<HTMLFormElement>) {
+    if (!event.dataTransfer.types.includes('Files') || sending) return;
+    event.preventDefault();
+    dragDepth.current += 1;
+    setDragging(true);
+  }
+  function onDragOver(event: DragEvent<HTMLFormElement>) {
+    if (!event.dataTransfer.types.includes('Files') || sending) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  }
+  function onDragLeave(event: DragEvent<HTMLFormElement>) {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDragging(false);
+  }
+  function onDrop(event: DragEvent<HTMLFormElement>) {
+    if (!event.dataTransfer.files?.length) return;
+    event.preventDefault();
+    dragDepth.current = 0;
+    setDragging(false);
+    if (!sending && drafts.files.length < MAX_DRAFT_ATTACHMENTS) {
+      drafts.add(event.dataTransfer.files);
+    }
+  }
+
   return (
     <div className="composer-area">
-      <form ref={form} className="composer" onSubmit={(event) => {
-        if (busy) event.preventDefault();
-        else { setPopup(undefined); onSubmit(event); }
-      }} onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node)) setPopup(undefined);
-      }} onKeyDown={(event) => {
-        if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.keyCode === 229) return;
-        if (popup) {
-          event.preventDefault();
-          (popup === 'slash' ? composer : add).current?.focus();
-          setPopup(undefined);
-        } else if (busy) {
-          event.preventDefault();
-          voice.cancel();
-        }
-      }}>
+      <form ref={form} className="composer" data-dragging={dragging || undefined}
+        onDragEnter={onDragEnter} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}
+        onSubmit={(event) => {
+          if (busy) event.preventDefault();
+          else { setPopup(undefined); onSubmit(event); }
+        }} onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node)) setPopup(undefined);
+        }} onKeyDown={(event) => {
+          if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (popup) {
+            event.preventDefault();
+            (popup === 'slash' ? composer : add).current?.focus();
+            setPopup(undefined);
+          } else if (busy) {
+            event.preventDefault();
+            voice.cancel();
+          }
+        }}>
+        {dragging && <div className="composer-drop-hint" role="status">
+          <Upload size={16} aria-hidden="true" /><span>松开即可添加附件</span>
+        </div>}
         {popup === 'add' && !sending && <div ref={addChoices} id="composer-add-options" className="composer-popover composer-add-options" role="group" aria-label="添加内容">
           <button type="button" disabled={drafts.files.length >= MAX_DRAFT_ATTACHMENTS} onClick={() => {
             add.current?.focus();
             setPopup(undefined);
             picker.current?.click();
-          }}><Paperclip size={17} aria-hidden="true" /> 添加文件</button>
-          <button type="button" onClick={() => openPopup('skills')}><Sparkles size={17} aria-hidden="true" /> 添加技能</button>
+          }}><Paperclip size={16} aria-hidden="true" /> 添加文件</button>
+          <button type="button" onClick={() => openPopup('skills')}><Sparkles size={16} aria-hidden="true" /> 添加技能</button>
         </div>}
         {skillPopup && !sending && <div className="composer-popover composer-skill-picker">
           {popup === 'skills' && <input ref={search} type="search" role="combobox" aria-label="搜索技能" aria-expanded="true"
@@ -154,16 +188,35 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
               role="option" tabIndex={-1} aria-selected={position === index} onPointerDown={(event) => {
                 if (event.pointerType === 'mouse') event.preventDefault();
               }} onClick={() => chooseSkill(skill)}>
-              <Sparkles size={17} aria-hidden="true" /><span><strong>{skill.name}</strong><small>{skill.description}</small></span>
+              <Sparkles size={16} aria-hidden="true" /><span><strong>{skill.name}</strong><small>{skill.description}</small></span>
             </button>)}
           </div>
           {!matches.length && <p role="status">{query ? '没有匹配的技能' : '暂无可用技能，请到技能市场安装或启用。'}</p>}
         </div>}
+        {drafts.files.length > 0 && <ul className="draft-attachments" aria-label="待发送附件">
+          {drafts.files.map((draft) => {
+            const type = filePresentation(draft.file.name);
+            return <li key={draft.key} className="draft-attachment-chip">
+              <FileTypeIcon type={type} />
+              <div className="draft-attachment-meta">
+                <span className="draft-attachment-name" title={draft.file.name}>{draft.file.name}</span>
+                {draft.error ? <small className="field-error">{draft.error}</small>
+                  : <small className="muted draft-attachment-status"><span>{fileSizeLabel(draft.file.size)}</span><span aria-hidden="true"> · </span><span role="status">{draft.remote ? '待发送' : '上传中…'}</span></small>}
+              </div>
+              {draft.error && <button type="button" className="compact-action" disabled={sending} onClick={() => void drafts.upload(draft)}>
+                <RotateCw size={13} aria-hidden="true" /> 重试上传
+              </button>}
+              <button type="button" className="icon-button" disabled={sending} aria-label={`移除 ${draft.file.name}`}
+                onClick={() => drafts.remove(draft)}><X size={15} aria-hidden="true" /></button>
+            </li>;
+          })}
+        </ul>}
         <div className="input-label">
           <label className="visually-hidden" htmlFor="conversation-message">消息</label>
-          <textarea ref={composer} id="conversation-message" name="message" autoComplete="off" rows={2} placeholder="输入消息…" value={prompt} readOnly={sending}
+          <textarea ref={composer} id="conversation-message" name="message" autoComplete="off" rows={2} placeholder="向 Personal Agent 提问，输入 / 调用技能，或拖入文件…" value={prompt} readOnly={sending}
             aria-controls={popup === 'slash' ? 'composer-skill-options' : undefined}
             aria-activedescendant={popup === 'slash' ? activeOption : undefined}
+            onFocus={() => { if (prompt === skillCommand + ' ') openPopup('slash'); }}
             onChange={(event) => {
               const { value } = event.target;
               onPromptChange(value);
@@ -188,16 +241,6 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
               event.currentTarget.form?.requestSubmit();
             }} />
         </div>
-        {drafts.files.length > 0 && <ul className="draft-attachments" aria-label="待发送附件">
-          {drafts.files.map((draft) => <li key={draft.key}>
-            <Paperclip size={15} aria-hidden="true" /><span title={draft.file.name}>{draft.file.name}</span>
-            {draft.error ? <><small className="field-error">{draft.error}</small>
-              <button type="button" disabled={sending} onClick={() => void drafts.upload(draft)}>重试上传</button></>
-              : <small className="muted" role="status">{draft.remote ? '待发送' : '上传中…'}</small>}
-            <button type="button" className="icon-button" disabled={sending} aria-label={`移除 ${draft.file.name}`}
-              onClick={() => drafts.remove(draft)}><X size={15} aria-hidden="true" /></button>
-          </li>)}
-        </ul>}
         {activeSkill && <div className="composer-skill-selection">
           <span className="skill-pill"><Sparkles size={14} aria-hidden="true" />{activeSkill.name}</span>
           <span>{activeSkill.inputHint}</span>
@@ -212,7 +255,7 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
             <button ref={stop} type="button" hidden={phase !== 'recording'} onClick={voice.finish}>
               <Square size={13} aria-hidden="true" /> 结束
             </button>
-            <button ref={cancel} type="button" onClick={voice.cancel}>取消</button>
+            <button ref={cancel} type="button" onClick={voice.cancel}><X size={13} aria-hidden="true" /> 取消</button>
           </div>
         </div>
         <div className="composer-actions">
@@ -228,11 +271,11 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
           <div className="composer-submit-actions">
             <button ref={mic} type="button" className="icon-button composer-mic" aria-label="语音输入"
               title="语音输入" aria-disabled={busy || sending} data-active={busy}
-              onClick={() => { if (!busy && !sending) void voice.start(); }}><Mic size={18} aria-hidden="true" /></button>
+              onClick={() => { if (!busy && !sending) void voice.start(); }}><Mic size={17} aria-hidden="true" /></button>
             {usage}
             {onStop ? <button type="button" className="primary send" disabled={stopping} aria-label="停止生成" onClick={onStop}>
-              <Square size={16} aria-hidden="true" /><span>{stopping ? '正在停止…' : '停止'}</span>
-            </button> : <button className="primary send" disabled={!canSend || busy} aria-label="发送"><Send size={16} aria-hidden="true" /><span>{sending ? '正在发送…' : '发送'}</span></button>}
+              <Square size={14} aria-hidden="true" /><span>{stopping ? '正在停止…' : '停止'}</span>
+            </button> : <button className="primary send" disabled={!canSend || busy} aria-label="发送"><ArrowUp size={16} aria-hidden="true" /><span>{sending ? '正在发送…' : '发送'}</span></button>}
           </div>
         </div>
       </form>

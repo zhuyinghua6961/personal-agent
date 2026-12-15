@@ -105,7 +105,7 @@ function formatChange(key: string, value: unknown): string {
                 <tr v-for="item in items" :key="item.id" :class="{ selected: selected?.id === item.id }">
                   <td class="date-cell">{{ dateLabel(item.createdAt) }}</td><td>{{ item.actorId }}</td>
                   <td>{{ actions[item.action] ?? item.action }}</td><td class="audit-target" :title="item.targetId">{{ item.targetId }}</td>
-                  <td><span class="badge" :class="item.result === 'success' ? 'green' : 'red'">{{ item.result === 'success' ? '成功' : '失败' }}</span></td>
+                  <td><span class="badge state-dot" :class="item.result === 'success' ? 'green' : 'red'">{{ item.result === 'success' ? '成功' : '失败' }}</span></td>
                   <td><button class="text-button link" @click="selected = item">查看</button></td>
                 </tr>
               </tbody>

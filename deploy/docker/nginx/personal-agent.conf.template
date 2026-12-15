@@ -59,7 +59,7 @@ server {
     location = /internal { return 404; }
     location ^~ /internal/ { return 404; }
     location = /v1 { return 404; }
-    location = /v1/admin/model-config/price-sync/runs {
+    location = /v1/admin/billing/price-sync/runs {
         client_max_body_size 1m;
         proxy_read_timeout ${PROXY_STANDARD_SECONDS}s;
         include /etc/nginx/snippets/proxy.conf;

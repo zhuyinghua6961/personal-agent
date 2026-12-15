@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { Plus, Search } from 'lucide-vue-next';
+import { Check, ChevronLeft, ChevronRight, Plus, Search } from 'lucide-vue-next';
 import Feedback from '../../components/Feedback.vue';
 import Modal from '../../components/Modal.vue';
 import ManualModel from './ManualModel.vue';
@@ -68,17 +68,17 @@ watch(pageCount, (count) => { page.value = Math.min(page.value, Math.max(0, coun
       {{ loading ? '正在获取模型目录…' : catalog.length ? '没有匹配的模型' : '暂无目录模型，可刷新供应商目录或手动添加。' }}
     </p>
     <div v-if="pageCount > 1" class="catalog-pagination">
-      <button type="button" :disabled="page === 0" @click="page--">上一页</button>
-      <span class="muted">{{ page + 1 }} / {{ pageCount }}</span>
-      <button type="button" :disabled="page + 1 >= pageCount" @click="page++">下一页</button>
+      <button type="button" class="compact" :disabled="page === 0" @click="page--"><ChevronLeft :size="15" aria-hidden="true" />上一页</button>
+      <span class="muted mono">{{ page + 1 }} / {{ pageCount }}</span>
+      <button type="button" class="compact" :disabled="page + 1 >= pageCount" @click="page++">下一页<ChevronRight :size="15" aria-hidden="true" /></button>
     </div>
     <template #footer>
       <div class="picker-actions">
-        <button type="button" class="text-button" @click="manual = true"><Plus :size="15" />手动添加</button>
+        <button type="button" class="text-button" @click="manual = true"><Plus :size="15" aria-hidden="true" />手动添加</button>
         <div class="form-actions">
           <span aria-live="polite" class="muted">已选 {{ chosen.length }} 项</span>
           <button type="button" @click="emit('close')">取消</button>
-          <button type="button" class="primary" :disabled="!chosen.length" @click="emit('add', chosen)">添加所选</button>
+          <button type="button" class="primary" :disabled="!chosen.length" @click="emit('add', chosen)"><Check :size="15" aria-hidden="true" />添加所选</button>
         </div>
       </div>
     </template>

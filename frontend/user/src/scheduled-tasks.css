@@ -1,41 +1,109 @@
 .schedule-area {
   width: min(100%, 54rem);
   margin-inline: auto;
-  padding: 1.5rem clamp(1rem, 4vw, 2.5rem);
+  padding: 24px clamp(16px, 4vw, 36px);
   overflow-y: auto;
 }
 .schedule-bar, .schedule-run, .schedule-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: .65rem;
+  gap: 8px;
 }
 .schedule-bar, .schedule-run { justify-content: space-between; }
-.schedule-bar h2, .schedule-bar h3, .schedule-form h3 { margin: 0; }
-.schedule-item, .schedule-form { border-top: 1px solid var(--line, #d9dde2); padding-block: 1rem; margin-top: 1rem; }
-.schedule-item p, .schedule-run p { margin: .4rem 0; overflow-wrap: anywhere; }
-.schedule-form, .schedule-form label { display: grid; gap: .55rem; }
-.schedule-form label { min-width: 0; }
-.schedule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .8rem; }
-.schedule-form input, .schedule-form select, .schedule-form textarea { width: 100%; }
-.schedule-form textarea { resize: vertical; }
-.schedule-in-conversation {
-  max-height: min(38rem, 68%);
-  flex: 0 0 auto;
-  padding-block: .75rem 1rem;
-  border-block-start: 1px solid var(--line);
-  background: var(--canvas);
+.schedule-heading h2 { margin: 0; font-size: 20px; }
+.schedule-heading p { margin-top: 3px; }
+.schedule-bar h3, .schedule-form h3 { margin: 0; }
+
+.schedule-list { display: grid; gap: 12px; margin-top: 16px; }
+.schedule-item, .schedule-form {
+  border: 1px solid var(--divider);
+  border-radius: var(--panel-radius);
+  background: var(--paper);
+  padding: 16px 18px;
+  box-shadow: var(--shadow-sm);
 }
-.schedule-in-conversation .schedule-form { margin: 0; padding: 0; border: 0; }
-.schedule-notice { margin: 0 auto .35rem; color: var(--success-ink); }
+.schedule-form { margin-top: 16px; }
+.profile-dialog.schedule-modal {
+  width: min(580px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 0;
+  overflow: hidden;
+}
+.profile-dialog.schedule-modal[open] {
+  display: flex;
+  flex-direction: column;
+}
+.schedule-modal-head {
+  flex: none;
+  margin: 0;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--divider);
+}
+.schedule-modal-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px 18px;
+}
+.schedule-modal-footer {
+  flex: none;
+  padding: 12px 18px;
+  border-top: 1px solid var(--divider);
+  background: var(--paper);
+}
+.schedule-modal-footer .schedule-actions { justify-content: flex-end; }
+.schedule-modal .schedule-form { margin: 0; padding: 0; border: 0; box-shadow: none; background: transparent; }
+
+.schedule-item-head { display: flex; align-items: flex-start; gap: 11px; min-width: 0; }
+.schedule-item-icon {
+  display: grid; place-items: center; width: 36px; height: 36px; flex: none;
+  border-radius: 10px; background: var(--surface-hover); color: var(--ink);
+}
+.schedule-meta { display: inline-flex; align-items: center; gap: 5px; margin-top: 3px; font-variant-numeric: tabular-nums; }
+.schedule-instruction { margin: 12px 0 6px; font-size: 13.5px; color: var(--ink); line-height: 1.55; }
+.schedule-conv { margin: 0 0 10px; }
+.schedule-item .schedule-actions { padding-top: 10px; border-top: 1px solid var(--divider); }
+.schedule-item .schedule-actions button { min-height: 32px; padding: 4px 10px; font-size: 12.5px; }
+.schedule-item .schedule-actions .danger-button { margin-inline-start: auto; }
+
+.schedule-form, .schedule-form label { display: grid; gap: 8px; }
+.schedule-form label { min-width: 0; font-size: 13px; font-weight: 550; }
+.schedule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: 10px; }
+.schedule-form input, .schedule-form select, .schedule-form textarea { width: 100%; font-weight: 400; }
+.schedule-form textarea { resize: vertical; }
+.schedule-notice {
+  margin: 0 auto 6px;
+  padding: 6px 12px;
+  border-radius: var(--pill-radius);
+  background: var(--success-surface);
+  color: var(--success-ink);
+  font-size: 13px;
+  font-weight: 550;
+}
 .schedule-target { margin: 0; }
-.schedule-calendar { display: grid; gap: .65rem; min-width: 0; margin: 0; padding: .65rem; border: 1px solid var(--line); }
+.schedule-calendar {
+  display: grid; gap: 10px; min-width: 0; margin: 0; padding: 12px;
+  border: 1px solid var(--divider); border-radius: var(--control-radius); background: var(--rail);
+}
+.schedule-calendar legend { font-size: 12.5px; font-weight: 600; color: var(--secondary); padding-inline: 4px; }
 .schedule-frequency { width: min(100%, 14rem); }
-.schedule-calendar-row { display: flex; gap: .65rem; flex-wrap: wrap; align-items: end; }
+.schedule-calendar-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
 .schedule-calendar-row label { flex: 1 1 7.5rem; max-width: 14rem; }
 .schedule-calendar > button { justify-self: start; }
-.schedule-actions { margin-top: .5rem; }
-.schedule-runs { border-top: 1px solid var(--line, #d9dde2); margin-top: 1rem; }
-.schedule-run { align-items: flex-start; padding-block: .75rem; border-bottom: 1px solid var(--line, #d9dde2); }
-.schedule-draft { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: .65rem; }
+.schedule-preview-list {
+  list-style: none; margin: 0; padding: 10px 12px; border-radius: var(--control-radius);
+  background: var(--rail); border: 1px solid var(--divider); display: grid; gap: 5px;
+  font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.schedule-preview-list li { display: flex; align-items: center; gap: 6px; }
+.schedule-runs { border-top: 1px solid var(--divider); margin-top: 12px; padding-top: 6px; }
+.schedule-run { align-items: flex-start; padding-block: 10px; border-bottom: 1px solid var(--divider); }
+.schedule-run:last-child { border-bottom: 0; }
+.schedule-draft { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
 .schedule-draft p { grid-column: 1 / -1; margin: 0; }
+.empty-state-card {
+  display: grid; place-items: center; gap: 8px; padding: 36px 20px; margin-top: 16px;
+  border: 1px dashed var(--control-border); border-radius: var(--panel-radius); color: var(--muted-ink);
+}

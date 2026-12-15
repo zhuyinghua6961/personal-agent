@@ -1,5 +1,9 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import type { Api, Summary } from './conversations';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { CalendarClock, Clock, Eye, History, MessagesSquare, Pause, Pencil, Play, Plus, RotateCcw, Save, Sparkles, Trash2, X, Zap } from 'lucide-react';
+import { ApiError, type Api, type Summary } from './conversations';
+import { ConfirmDialog } from './ConfirmDialog';
+import { bindDialogLightDismiss } from '../../dialog';
+import { showToast } from '../../toast';
 import './scheduled-tasks.css';
 
 const endpoint = '/v1/scheduled-tasks';
@@ -8,6 +12,9 @@ const states: Record<string, string> = {
   running: '执行中', succeeded: '成功', failed: '失败', skipped: '已跳过', cancelled: '已取消',
   pending: '待交付', delivered: '已交付',
 };
+const stateTone = (state: string) => state === 'active' || state === 'succeeded' || state === 'delivered' ? 'success'
+  : state === 'paused' || state === 'pending' || state === 'queued' || state === 'ready' ? 'warning'
+  : state === 'failed' ? 'danger' : 'neutral';
 const triggers: Record<string, string> = { scheduled: '定时', manual: '手动', retry: '重跑' };
 
 type Frequency = 'daily' | 'weekly' | 'monthly';
@@ -89,10 +96,30 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
   const [creationKey, setCreationKey] = useState(() => crypto.randomUUID());
   const [description, setDescription] = useState(inConversation?.description ?? '');
   const [clarification, setClarification] = useState('');
+  const [deletingTask, setDeletingTask] = useState<Task | null>(null);
+  const [deleteError, setDeleteError] = useState('');
+  const deleteTrigger = useRef<HTMLButtonElement | null>(null);
+  const createTrigger = useRef<HTMLButtonElement>(null);
+  const modalRef = useRef<HTMLDialogElement>(null);
+  const closeRef = useRef(inConversation?.close);
+  closeRef.current = inConversation?.close;
   const contextID = inConversation?.id;
 
+  useLayoutEffect(() => {
+    const el = modalRef.current;
+    if (!contextID || !el) return;
+    el.showModal();
+    return () => el.close();
+  }, [contextID]);
+
+  useLayoutEffect(() => {
+    const el = modalRef.current;
+    if (!contextID || !el) return;
+    return bindDialogLightDismiss(el, () => { if (!working) closeRef.current?.(false); }, () => !working);
+  }, [contextID, working]);
+
   useEffect(() => {
-    if (contextID) return;
+    if (contextID || working) return;
     const controller = new AbortController();
     const refresh = async () => {
       try {
@@ -112,7 +139,7 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
     void refresh();
     const interval = setInterval(() => void refresh(), 5000);
     return () => { controller.abort(); clearInterval(interval); };
-  }, [api, contextID, inspecting, olderRuns.length]);
+  }, [api, contextID, inspecting, olderRuns.length, working]);
 
   function edit(task?: Task) {
     setEditing(task ?? null);
@@ -147,7 +174,7 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!draft) return;
+    if (!draft || working) return;
     void execute(async () => {
       const target = editing ? `${endpoint}/${editing.id}` : contextID ? `/v1/conversations/${contextID}/scheduled-tasks` : endpoint;
       await api(target, {
@@ -157,127 +184,167 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
       });
       if (inConversation) { inConversation.close(true); return; }
       setDraft(undefined);
+      showToast(editing ? '任务已更新' : '定时任务已创建');
       await reload();
     });
   }
 
-  function command(task: string, suffix: string, method = 'POST') {
+  function command(task: string, suffix: string, method = 'POST', feedback?: string) {
     void execute(async () => {
       await api(`${endpoint}/${task}${suffix}`, { method, headers: { 'Idempotency-Key': crypto.randomUUID() } });
+      if (feedback) showToast(feedback);
       await reload();
     });
   }
 
-  return <div className={contextID ? 'schedule-area schedule-in-conversation' : 'schedule-area'}>
-    {!contextID && <div className="schedule-bar"><h2>任务计划</h2>
-      <button type="button" className="primary" onClick={() => edit()} disabled={working}>新建任务</button>
+  const formId = contextID ? 'schedule-modal-form' : undefined;
+  const actionButtons = <div className="schedule-actions">
+    <button type="button" disabled={working} onClick={() => void execute(async () => {
+      if (!draft) return;
+      const result = await api<{ times: string[] }>(`${endpoint}/preview`, { method: 'POST', body: JSON.stringify(scheduleFrom(draft)) });
+      setPreview(result.times);
+    })}><Eye size={14} aria-hidden="true" /> 预览执行时间</button>
+    <button type="button" disabled={working} onClick={() => inConversation ? inConversation.close(false) : setDraft(undefined)}>取消</button>
+    <button type="submit" form={formId} className="primary" disabled={working}><Save size={15} aria-hidden="true" /> 保存任务</button>
+  </div>;
+
+  const formContent = draft && <form id={formId} className="schedule-form" onSubmit={save}>
+    {!contextID && <h3 className="dialog-title-with-icon"><CalendarClock size={17} aria-hidden="true" /><span>{editing ? '编辑任务' : '新建定时任务'}</span></h3>}
+    {!editing && <p className="muted schedule-target">{inConversation ? `执行对话 · ${inConversation.title}` : '首次运行时创建对话。'}</p>}
+    {!editing && <div className="schedule-draft">
+      <label>用一句话起草<input maxLength={8000} placeholder="每天早上 8 点，整理 AI 新闻" value={description} onChange={(e) => { setDescription(e.target.value); setClarification(''); }} /></label>
+      <button type="button" disabled={working || !description.trim()} onClick={() => void execute(async () => {
+        const result = await api<{ name?: string; instruction?: string; schedule?: Schedule; clarification?: string }>(`${endpoint}/draft`, {
+          method: 'POST', body: JSON.stringify({ description, timeZone: draft.timeZone }),
+        });
+        if (result.clarification) { setClarification(result.clarification); return; }
+        const spec = result.schedule;
+        if (!spec) return;
+        setDraft((current) => current && taskDraft(current.model, {
+          name: result.name ?? current.name, instruction: result.instruction ?? current.instruction,
+          modelId: current.model, schedule: spec,
+        }));
+        setPreview(undefined);
+      })}><Sparkles size={15} aria-hidden="true" /> 生成草稿</button>
+      {clarification && <p role="status">{clarification}</p>}
     </div>}
+    <label>任务名称<input required maxLength={120} value={draft.name} onChange={(e) => update('name', e.target.value)} /></label>
+    <label>任务说明<textarea required rows={3} maxLength={16384} value={draft.instruction} onChange={(e) => update('instruction', e.target.value)} /></label>
+    <div className="schedule-grid">
+      <label>执行周期<select value={draft.type} onChange={(e) => update('type', e.target.value as Schedule['type'])}>
+        <option value="calendar">日历周期</option><option value="interval">固定间隔</option>
+        <option value="once">一次</option><option value="cron">Cron 表达式</option>
+      </select></label>
+      <label>时区<input required value={draft.timeZone} onChange={(e) => update('timeZone', e.target.value)} /></label>
+      {draft.type === 'once' && <label>执行时间<input required type="datetime-local" value={draft.runAt} onChange={(e) => update('runAt', e.target.value)} /></label>}
+      {draft.type === 'cron' && <label>五段 Cron 表达式<input required value={draft.expression} onChange={(e) => update('expression', e.target.value)} /></label>}
+      {draft.type === 'interval' && <>
+        <label>开始时间<input required type="datetime-local" value={draft.anchorAt} onChange={(e) => update('anchorAt', e.target.value)} /></label>
+        <label>间隔（分钟）<input required type="number" min={5} max={527040} value={draft.minutes} onChange={(e) => update('minutes', Number(e.target.value))} /></label>
+      </>}
+      <label>模型<select required value={draft.model || preferredModel} onChange={(e) => update('model', e.target.value)}>
+        {models.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+      </select></label>
+    </div>
+    {draft.type === 'calendar' && <fieldset className="schedule-calendar">
+      <legend>执行时间</legend>
+      <label className="schedule-frequency">重复周期<select value={draft.frequency} onChange={(e) => {
+        const frequency = e.target.value as Frequency;
+        setDraft({ ...draft, frequency, times: draft.times.map((slot) => ({ ...slot, day: frequency === 'weekly' ? Math.min(slot.day ?? 1, 7) : slot.day ?? 1 })) });
+        setPreview(undefined);
+      }}><option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option></select></label>
+      {draft.times.map((slot, index) => <div className="schedule-calendar-row" key={index}>
+        {draft.frequency !== 'daily' && <label>{draft.frequency === 'weekly' ? '星期' : '每月日期'}<select
+          aria-label={draft.frequency === 'weekly' ? '星期' : '每月日期'} value={slot.day} onChange={(e) =>
+          update('times', draft.times.map((item, i) => i === index ? { ...item, day: Number(e.target.value) } : item))}>
+          {draft.frequency === 'weekly' ? weekdays.map((day, i) => <option key={day} value={i + 1}>{day}</option>) :
+            Array.from({ length: 31 }, (_, i) => <option key={i} value={i + 1}>{i + 1} 日</option>)}
+        </select></label>}
+        <label>时间<input type="time" required value={slot.time} onChange={(e) =>
+          update('times', draft.times.map((item, i) => i === index ? { ...item, time: e.target.value } : item))} /></label>
+        {draft.times.length > 1 && <button type="button" aria-label={`移除第 ${index + 1} 个时间点`}
+          onClick={() => update('times', draft.times.filter((_, i) => i !== index))}><X size={14} aria-hidden="true" /> 移除</button>}
+      </div>)}
+      {draft.frequency === 'monthly' && draft.times.some(({ day }) => (day ?? 0) > 28) &&
+        <small className="muted">当月没有所选日期时，跳过该时间点。</small>}
+      <button type="button" disabled={draft.times.length >= 48} onClick={() =>
+        update('times', [...draft.times, { day: draft.times.at(-1)?.day ?? 1, time: '' }])}><Plus size={14} aria-hidden="true" /> 添加时间点</button>
+    </fieldset>}
+    {preview && <ul className="schedule-preview-list" aria-label="未来执行时间">{preview.map((time) => <li key={time}><Clock size={13} aria-hidden="true" /> {dateLabel(time, draft.timeZone)}</li>)}
+      {!preview.length && <li>没有未来的执行时间。</li>}</ul>}
+    {!contextID && actionButtons}
+  </form>;
+
+  if (contextID && inConversation) {
+    return <dialog ref={modalRef} className="profile-dialog schedule-modal" aria-labelledby="schedule-modal-title"
+      onCancel={(event) => { event.preventDefault(); if (!working) inConversation.close(false); }}
+      onKeyDown={(event) => event.stopPropagation()}>
+      <div className="profile-heading schedule-modal-head">
+        <h2 id="schedule-modal-title" className="dialog-title-with-icon"><CalendarClock size={18} aria-hidden="true" /><span>新建定时任务</span></h2>
+        <button type="button" className="icon-button" aria-label="关闭" disabled={working} onClick={() => inConversation.close(false)}><X size={18} /></button>
+      </div>
+      <div className="schedule-modal-body">
+        {error && <p role="alert" className="error">{error}</p>}
+        {formContent}
+      </div>
+      <div className="schedule-modal-footer">{actionButtons}</div>
+    </dialog>;
+  }
+
+  return <div className="schedule-area">
+    <div className="schedule-bar">
+      <div className="schedule-heading">
+        <h2>任务计划</h2>
+        <p className="muted">按计划自动唤醒助手执行任务并投递报告</p>
+      </div>
+      <button type="button" ref={createTrigger} className="primary" onClick={() => edit()} disabled={working}><Plus size={16} aria-hidden="true" /> 新建任务</button>
+    </div>
     {error && <p role="alert" className="error">{error}</p>}
-    {draft && <form className="schedule-form" onSubmit={save}>
-      <h3>{editing ? '编辑任务' : '新建定时任务'}</h3>
-      {!editing && <p className="muted schedule-target">{inConversation ? `执行对话 · ${inConversation.title}` : '首次运行时创建对话。'}</p>}
-      {!editing && <div className="schedule-draft">
-        <label>用一句话起草<input maxLength={8000} placeholder="每天早上 8 点，整理 AI 新闻" value={description} onChange={(e) => { setDescription(e.target.value); setClarification(''); }} /></label>
-        <button type="button" disabled={working || !description.trim()} onClick={() => void execute(async () => {
-          const result = await api<{ name?: string; instruction?: string; schedule?: Schedule; clarification?: string }>(`${endpoint}/draft`, {
-            method: 'POST', body: JSON.stringify({ description, timeZone: draft.timeZone }),
-          });
-          if (result.clarification) { setClarification(result.clarification); return; }
-          const spec = result.schedule;
-          if (!spec) return;
-          setDraft((current) => current && taskDraft(current.model, {
-            name: result.name ?? current.name, instruction: result.instruction ?? current.instruction,
-            modelId: current.model, schedule: spec,
-          }));
-          setPreview(undefined);
-        })}>生成草稿</button>
-        {clarification && <p role="status">{clarification}</p>}
-      </div>}
-      <label>任务名称<input required maxLength={120} value={draft.name} onChange={(e) => update('name', e.target.value)} /></label>
-      <label>任务说明<textarea required rows={3} maxLength={16384} value={draft.instruction} onChange={(e) => update('instruction', e.target.value)} /></label>
-      <div className="schedule-grid">
-        <label>执行周期<select value={draft.type} onChange={(e) => update('type', e.target.value as Schedule['type'])}>
-          <option value="calendar">日历周期</option><option value="interval">固定间隔</option>
-          <option value="once">一次</option><option value="cron">Cron 表达式</option>
-        </select></label>
-        <label>时区<input required value={draft.timeZone} onChange={(e) => update('timeZone', e.target.value)} /></label>
-        {draft.type === 'once' && <label>执行时间<input required type="datetime-local" value={draft.runAt} onChange={(e) => update('runAt', e.target.value)} /></label>}
-        {draft.type === 'cron' && <label>五段 Cron 表达式<input required value={draft.expression} onChange={(e) => update('expression', e.target.value)} /></label>}
-        {draft.type === 'interval' && <>
-          <label>开始时间<input required type="datetime-local" value={draft.anchorAt} onChange={(e) => update('anchorAt', e.target.value)} /></label>
-          <label>间隔（分钟）<input required type="number" min={5} max={527040} value={draft.minutes} onChange={(e) => update('minutes', Number(e.target.value))} /></label>
-        </>}
-        <label>模型<select required value={draft.model || preferredModel} onChange={(e) => update('model', e.target.value)}>
-          {models.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-        </select></label>
-      </div>
-      {draft.type === 'calendar' && <fieldset className="schedule-calendar">
-        <legend>执行时间</legend>
-        <label className="schedule-frequency">重复周期<select value={draft.frequency} onChange={(e) => {
-          const frequency = e.target.value as Frequency;
-          setDraft({ ...draft, frequency, times: draft.times.map((slot) => ({ ...slot, day: frequency === 'weekly' ? Math.min(slot.day ?? 1, 7) : slot.day ?? 1 })) });
-          setPreview(undefined);
-        }}><option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option></select></label>
-        {draft.times.map((slot, index) => <div className="schedule-calendar-row" key={index}>
-          {draft.frequency !== 'daily' && <label>{draft.frequency === 'weekly' ? '星期' : '每月日期'}<select
-            aria-label={draft.frequency === 'weekly' ? '星期' : '每月日期'} value={slot.day} onChange={(e) =>
-            update('times', draft.times.map((item, i) => i === index ? { ...item, day: Number(e.target.value) } : item))}>
-            {draft.frequency === 'weekly' ? weekdays.map((day, i) => <option key={day} value={i + 1}>{day}</option>) :
-              Array.from({ length: 31 }, (_, i) => <option key={i} value={i + 1}>{i + 1} 日</option>)}
-          </select></label>}
-          <label>时间<input type="time" required value={slot.time} onChange={(e) =>
-            update('times', draft.times.map((item, i) => i === index ? { ...item, time: e.target.value } : item))} /></label>
-          {draft.times.length > 1 && <button type="button" aria-label={`移除第 ${index + 1} 个时间点`}
-            onClick={() => update('times', draft.times.filter((_, i) => i !== index))}>移除</button>}
-        </div>)}
-        {draft.frequency === 'monthly' && draft.times.some(({ day }) => (day ?? 0) > 28) &&
-          <small className="muted">当月没有所选日期时，跳过该时间点。</small>}
-        <button type="button" disabled={draft.times.length >= 48} onClick={() =>
-          update('times', [...draft.times, { day: draft.times.at(-1)?.day ?? 1, time: '' }])}>添加时间点</button>
-      </fieldset>}
-      {preview && <ul aria-label="未来执行时间">{preview.map((time) => <li key={time}>{dateLabel(time, draft.timeZone)}</li>)}
-        {!preview.length && <li>没有未来的执行时间。</li>}</ul>}
-      <div className="schedule-actions">
-        <button type="button" disabled={working} onClick={() => void execute(async () => {
-          const result = await api<{ times: string[] }>(`${endpoint}/preview`, { method: 'POST', body: JSON.stringify(scheduleFrom(draft)) });
-          setPreview(result.times);
-        })}>预览执行时间</button>
-        <button type="button" disabled={working} onClick={() => inConversation ? inConversation.close(false) : setDraft(undefined)}>取消</button>
-        <button type="submit" className="primary" disabled={working}>保存任务</button>
-      </div>
-    </form>}
-    {!contextID && loading && <p role="status">正在加载任务…</p>}
-    {!contextID && !loading && !tasks.length && <p className="muted">还没有定时任务。</p>}
-    {!contextID && <div className="schedule-list">{tasks.map((task) => {
+    {formContent}
+    {loading && <p role="status" className="muted">正在加载任务…</p>}
+    {!loading && !tasks.length && <div className="empty-state-card"><CalendarClock size={24} aria-hidden="true" /><p className="muted">还没有定时任务。</p></div>}
+    <div className="schedule-list">{tasks.map((task) => {
       const conversation = conversations.find(({ id }) => id === task.conversationId);
       return <article key={task.id} className="schedule-item">
-      <div className="schedule-bar"><h3>{task.name}</h3><span>{states[task.state]}</span></div>
-      <p>{task.instruction}</p>
-      <p className="muted">{task.state === 'active' && task.nextAt ? `下次 ${dateLabel(task.nextAt, task.schedule.timeZone)}` : '没有待执行的计划'} · {task.schedule.timeZone}</p>
-      <p className="muted">{conversation ? `${conversation.title}${conversation.archived ? '（已归档）' : ''}` :
+      <div className="schedule-bar">
+        <div className="schedule-item-head">
+          <span className="schedule-item-icon" aria-hidden="true"><CalendarClock size={17} /></span>
+          <div>
+            <h3>{task.name}</h3>
+            <p className="muted schedule-meta"><Clock size={13} aria-hidden="true" /> {task.state === 'active' && task.nextAt ? `下次 ${dateLabel(task.nextAt, task.schedule.timeZone)}` : '没有待执行的计划'} · {task.schedule.timeZone}</p>
+          </div>
+        </div>
+        <span className="status-pill state-dot" data-tone={stateTone(task.state)}>{states[task.state]}</span>
+      </div>
+      <p className="schedule-instruction">{task.instruction}</p>
+      <p className="muted schedule-conv">{conversation ? `${conversation.title}${conversation.archived ? '（已归档）' : ''}` :
         task.conversationId ? '已关联对话' : '首次运行时创建对话'}</p>
       <div className="schedule-actions">
-        {task.conversationId && <button type="button" onClick={() => openConversation(task.conversationId!)}>打开对话</button>}
-        {['active', 'paused'].includes(task.state) && <button type="button" disabled={working} onClick={() => edit(task)}>编辑</button>}
-        {task.state === 'active' && <button type="button" disabled={working} onClick={() => command(task.id, '/pause')}>暂停</button>}
-        {task.state === 'paused' && <button type="button" disabled={working} onClick={() => command(task.id, '/resume')}>恢复</button>}
-        <button type="button" disabled={working} onClick={() => { setInspecting(task.id); setRuns([]); setOlderRuns([]); setRunCursor(null); command(task.id, '/runs'); }}>立即运行</button>
-        <button type="button" aria-expanded={inspecting === task.id} onClick={() => { setRuns([]); setOlderRuns([]); setRunCursor(null); setInspecting(inspecting === task.id ? '' : task.id); }}>运行历史</button>
-        <button type="button" disabled={working} onClick={() => { if (window.confirm(`删除任务「${task.name}」？`)) command(task.id, '', 'DELETE'); }}>删除</button>
+        {task.conversationId && <button type="button" onClick={() => openConversation(task.conversationId!)}><MessagesSquare size={14} aria-hidden="true" /> 打开对话</button>}
+        {['active', 'paused'].includes(task.state) && <button type="button" disabled={working} onClick={() => edit(task)}><Pencil size={14} aria-hidden="true" /> 编辑</button>}
+        {task.state === 'active' && <button type="button" disabled={working} onClick={() => command(task.id, '/pause', 'POST', '任务已暂停')}><Pause size={14} aria-hidden="true" /> 暂停</button>}
+        {task.state === 'paused' && <button type="button" disabled={working} onClick={() => command(task.id, '/resume', 'POST', '任务已恢复')}><Play size={14} aria-hidden="true" /> 恢复</button>}
+        <button type="button" disabled={working} onClick={() => { setInspecting(task.id); setRuns([]); setOlderRuns([]); setRunCursor(null); command(task.id, '/runs', 'POST', '已触发立即运行'); }}><Zap size={14} aria-hidden="true" /> 立即运行</button>
+        <button type="button" aria-expanded={inspecting === task.id} onClick={() => { setRuns([]); setOlderRuns([]); setRunCursor(null); setInspecting(inspecting === task.id ? '' : task.id); }}><History size={14} aria-hidden="true" /> 运行历史</button>
+        <button type="button" className="danger-button" disabled={working} onClick={(event) => {
+          deleteTrigger.current = event.currentTarget;
+          setDeleteError('');
+          setDeletingTask(task);
+        }}><Trash2 size={14} aria-hidden="true" /> 删除</button>
       </div>
       {inspecting === task.id && <div className="schedule-runs">
         {!runs.length && <p className="muted">暂无运行记录。</p>}
         {[...runs, ...olderRuns.filter((run) => !runs.some(({ id }) => id === run.id))].map((run) => <div className="schedule-run" key={run.id}>
           <div><time dateTime={run.scheduledAt ?? run.requestedAt}>{dateLabel(run.scheduledAt ?? run.requestedAt, task.schedule.timeZone)}</time>
-            <p>{triggers[run.trigger]} · {states[run.status]}{run.deliveryStatus && ` · ${states[run.deliveryStatus]}`}</p>
+            <p><span className="status-pill state-dot" data-tone={stateTone(run.status)}>{triggers[run.trigger]} · {states[run.status]}{run.deliveryStatus && ` · ${states[run.deliveryStatus]}`}</span></p>
             {(run.errorCode || run.deliveryErrorCode) && <small>{run.errorCode === 'BILLING_INSUFFICIENT_FUNDS' ? '余额不足，已跳过' : run.errorCode || run.deliveryErrorCode}</small>}
           </div>
           <div className="schedule-actions">
-            {run.executionConversationId && <button type="button" onClick={() => openConversation(run.executionConversationId!, run.assistantMessageId)}>查看执行</button>}
-            {run.deliveryStatus === 'delivered' && run.destinationConversationId && <button type="button" onClick={() => openConversation(run.destinationConversationId!, run.assistantMessageId)}>查看报告</button>}
-            {['queued', 'ready', 'running'].includes(run.status) && <button type="button" disabled={working} onClick={() => command(task.id, `/runs/${run.id}/cancel`)}>取消运行</button>}
-            {['failed', 'skipped', 'cancelled'].includes(run.status) && <button type="button" disabled={working} onClick={() => command(task.id, `/runs/${run.id}/retry`)}>重跑</button>}
-            {run.deliveryStatus === 'failed' && <button type="button" disabled={working} onClick={() => command(task.id, `/runs/${run.id}/redeliver`)}>重试交付</button>}
+            {run.executionConversationId && <button type="button" onClick={() => openConversation(run.executionConversationId!, run.assistantMessageId)}><Eye size={14} aria-hidden="true" /> 查看执行</button>}
+            {run.deliveryStatus === 'delivered' && run.destinationConversationId && <button type="button" onClick={() => openConversation(run.destinationConversationId!, run.assistantMessageId)}><MessagesSquare size={14} aria-hidden="true" /> 查看报告</button>}
+            {['queued', 'ready', 'running'].includes(run.status) && <button type="button" disabled={working} onClick={() => command(task.id, `/runs/${run.id}/cancel`)}><X size={14} aria-hidden="true" /> 取消运行</button>}
+            {['failed', 'skipped', 'cancelled'].includes(run.status) && <button type="button" disabled={working} onClick={() => command(task.id, `/runs/${run.id}/retry`)}><RotateCcw size={14} aria-hidden="true" /> 重跑</button>}
+            {run.deliveryStatus === 'failed' && <button type="button" disabled={working} onClick={() => command(task.id, `/runs/${run.id}/redeliver`)}><RotateCcw size={14} aria-hidden="true" /> 重试交付</button>}
           </div>
         </div>)}
         {runCursor && <button type="button" disabled={working} onClick={() => void execute(async () => {
@@ -286,6 +353,47 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
           setRunCursor(result.nextCursor);
         })}>加载更早的记录</button>}
       </div>}
-    </article>; })}</div>}
+    </article>; })}</div>
+    <ConfirmDialog
+      open={!!deletingTask}
+      title="删除定时任务"
+      message={deletingTask ? `确定删除任务「${deletingTask.name}」？删除后将停止后续计划执行。` : ''}
+      confirmLabel="确认删除"
+      danger
+      busy={working}
+      error={deleteError}
+      onCancel={() => {
+        setDeletingTask(null);
+        requestAnimationFrame(() => {
+          const trigger = deleteTrigger.current?.isConnected ? deleteTrigger.current : createTrigger.current;
+          trigger?.focus({ preventScroll: true });
+        });
+      }}
+      onConfirm={async () => {
+        if (!deletingTask || working) return;
+        setWorking(true);
+        setDeleteError('');
+        try {
+          await api(`${endpoint}/${deletingTask.id}`, { method: 'DELETE' }).catch((failure: unknown) => {
+            if (!(failure instanceof ApiError && failure.status === 404 && failure.code === 'SCHEDULED_TASK_NOT_FOUND')) throw failure;
+          });
+          setTasks((current) => current.filter(({ id }) => id !== deletingTask.id));
+          if (inspecting === deletingTask.id) setInspecting('');
+          if (editing?.id === deletingTask.id) {
+            setEditing(undefined);
+            setDraft(undefined);
+          }
+          setDeletingTask(null);
+          requestAnimationFrame(() => {
+            createTrigger.current?.focus({ preventScroll: true });
+            showToast('任务已删除');
+          });
+        } catch (failure) {
+          setDeleteError(failure instanceof Error ? failure.message : '删除失败，请重试。');
+        } finally {
+          setWorking(false);
+        }
+      }}
+    />
   </div>;
 }

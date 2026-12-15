@@ -1,6 +1,17 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue';
-import { Search } from 'lucide-vue-next';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  Coins,
+  ExternalLink,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Timer,
+  Zap,
+} from 'lucide-vue-next';
 import { adminRequest, dateLabel, errorMessage } from '../api';
 import ListState from '../components/ListState.vue';
 import FilterToolbar from '../components/FilterToolbar.vue';
@@ -51,9 +62,58 @@ const purposes: Record<string, string> = { answer: '主回答', intent: '意图�
 const statuses: Record<string, string> = { completed: '成功', failed: '失败', cancelled: '已取消', timeout: '超时' };
 const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const localDate = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit' });
-const weekAgo = new Date();
-weekAgo.setDate(weekAgo.getDate() - 6);
-const form = ref({ from: localDate.format(weekAgo), to: localDate.format(new Date()), provider: '', model: '', purpose: '', channel: '', status: '', accountId: '', conversationId: '' });
+
+function dateDaysAgo(daysAgo: number) {
+  const value = new Date();
+  value.setDate(value.getDate() - daysAgo);
+  return localDate.format(value);
+}
+
+const quickRanges = [
+  { id: '1d', label: '今天', daysAgo: 0 },
+  { id: '7d', label: '近 7 天', daysAgo: 6 },
+  { id: '30d', label: '近 30 天', daysAgo: 29 },
+] as const;
+
+const form = ref({
+  from: dateDaysAgo(6),
+  to: dateDaysAgo(0),
+  provider: '',
+  model: '',
+  purpose: '',
+  channel: '',
+  status: '',
+  accountId: '',
+  conversationId: '',
+});
+
+const activeRange = computed(() => {
+  const today = dateDaysAgo(0);
+  if (form.value.to !== today) return '';
+  return quickRanges.find((range) => form.value.from === dateDaysAgo(range.daysAgo))?.id ?? '';
+});
+
+function selectQuickRange(daysAgo: number) {
+  form.value.from = dateDaysAgo(daysAgo);
+  form.value.to = dateDaysAgo(0);
+  filter();
+}
+
+function resetFilters() {
+  form.value = {
+    from: dateDaysAgo(6),
+    to: dateDaysAgo(0),
+    provider: '',
+    model: '',
+    purpose: '',
+    channel: '',
+    status: '',
+    accountId: '',
+    conversationId: '',
+  };
+  filter();
+}
+
 const report = ref<Report>();
 const routeOptions = ref<Report['routes']>([]);
 const providers = computed(() => [...new Set(routeOptions.value.map(({ provider }) => provider))]);
@@ -73,6 +133,21 @@ const latency = (value: number | null) => value == null ? '—' : number.format(
 
 const trendMetrics = { requests: '请求数', successRate: '成功率', hitRate: '缓存命中率' };
 const trendMetric = ref<keyof typeof trendMetrics>('requests');
+const hoveredDay = ref<string | null>(null);
+const focusedDay = ref<number>();
+const tabStop = ref(0);
+const chart = ref<HTMLElement>();
+const availableWidth = ref(0);
+
+watch(chart, (element, _, onCleanup) => {
+  if (!element) return;
+  const observer = new ResizeObserver(([entry]) => {
+    availableWidth.value = entry.contentRect.width;
+  });
+  observer.observe(element);
+  onCleanup(() => observer.disconnect());
+});
+
 const trend = computed(() => {
   const data = report.value?.days ?? [];
   if (!data.length) return [];
@@ -88,9 +163,53 @@ const trend = computed(() => {
   }
   return days;
 });
+
 const trendMax = computed(() => trendMetric.value === 'requests'
   ? Math.max(1, ...trend.value.map(({ value }) => value ?? 0))
   : 1);
+
+const chartHeight = 168;
+const chartPadTop = 18;
+const chartPadBottom = 26;
+const plotHeight = chartHeight - chartPadTop - chartPadBottom;
+const chartWidth = computed(() => Math.max(availableWidth.value, trend.value.length * 46 + 64));
+const barSlot = computed(() => (chartWidth.value - 64) / Math.max(1, trend.value.length));
+const barWidth = computed(() => Math.min(44, Math.max(14, barSlot.value * 0.52)));
+const chartTicks = computed(() => [1, 0.66, 0.33, 0].map((fraction) => ({
+  y: chartPadTop + (1 - fraction) * plotHeight,
+  label: trendMetric.value === 'requests'
+    ? number.format(Math.round(trendMax.value * fraction))
+    : percent.format(fraction),
+})));
+
+const activeDay = computed(() => trend.value.find(({ key }) => key === hoveredDay.value)
+  ?? (focusedDay.value == null ? undefined : trend.value[focusedDay.value]));
+
+function navigateTrend(event: KeyboardEvent, index: number) {
+  const last = trend.value.length - 1;
+  const destinations: Record<string, number> = {
+    ArrowLeft: Math.max(0, index - 1),
+    ArrowRight: Math.min(last, index + 1),
+    Home: 0,
+    End: last,
+  };
+  if (!Object.hasOwn(destinations, event.key)) return;
+  event.preventDefault();
+  hoveredDay.value = null;
+  chart.value?.querySelector<SVGGElement>(`[data-day-index="${destinations[event.key]}"]`)?.focus();
+}
+
+watch(trend, (days, previous) => {
+  if (days.length === previous.length && days[0]?.key === previous[0]?.key) return;
+  tabStop.value = 0;
+  focusedDay.value = undefined;
+  hoveredDay.value = null;
+  if (chart.value) chart.value.scrollLeft = 0;
+});
+
+function formatTrendValue(value: number | null) {
+  return trendMetric.value === 'requests' ? quantity(value) : ratio(value);
+}
 
 async function load(target: number) {
   active?.abort();
@@ -129,7 +248,22 @@ onBeforeUnmount(() => active?.abort());
 
 <template>
   <section>
-    <PageHeading title="模型监测" />
+    <PageHeading title="模型监测">
+      <div class="quick-ranges" role="group" aria-label="快捷日期范围">
+        <button
+          v-for="range in quickRanges"
+          :key="range.id"
+          type="button"
+          class="compact"
+          :aria-pressed="activeRange === range.id"
+          :disabled="loading"
+          @click="selectQuickRange(range.daysAgo)"
+        >{{ range.label }}</button>
+      </div>
+      <button type="button" class="compact" :disabled="loading" @click="load(page)">
+        <RefreshCw :size="14" :class="{ spin: loading }" aria-hidden="true" />刷新
+      </button>
+    </PageHeading>
     <FilterToolbar collapsible>
       <form class="filters surface monitoring-filters" autocomplete="off" @submit.prevent="filter">
         <label>开始日期<input v-model="form.from" name="from" type="date" :max="form.to" required /></label>
@@ -150,52 +284,145 @@ onBeforeUnmount(() => active?.abort());
         </select></label>
         <label>结果<select v-model="form.status" name="status"><option value="">全部结果</option><option v-for="(label, value) in statuses" :key="value" :value="value">{{ label }}</option></select></label>
         <label>渠道<select v-model="form.channel" name="channel"><option value="">全部渠道</option><option value="web">网页</option><option value="qq">QQ</option><option value="unknown">历史未标记</option></select></label>
-        <label>用户 ID<input v-model.trim="form.accountId" name="accountId" spellcheck="false" maxlength="256" /></label>
-        <label>会话 ID<input v-model.trim="form.conversationId" name="conversationId" spellcheck="false" maxlength="36" /></label>
-        <button class="primary" type="submit" :disabled="loading"><Search :size="16" aria-hidden="true" />查询</button>
+        <label>用户 ID<input v-model.trim="form.accountId" name="accountId" spellcheck="false" maxlength="256" placeholder="按用户筛选" /></label>
+        <label>会话 ID<input v-model.trim="form.conversationId" name="conversationId" spellcheck="false" maxlength="36" placeholder="按会话筛选" /></label>
+        <div class="monitoring-filter-actions">
+          <button type="button" :disabled="loading" @click="resetFilters"><RotateCcw :size="15" aria-hidden="true" />重置</button>
+          <button class="primary" type="submit" :disabled="loading"><Search :size="15" aria-hidden="true" />查询</button>
+        </div>
       </form>
     </FilterToolbar>
     <template v-if="report">
-      <section class="surface monitoring-overview" aria-labelledby="monitor-overview-title">
-        <h2 id="monitor-overview-title">请求概览</h2>
-        <dl class="monitoring-metrics">
-          <div><dt>请求数</dt><dd>{{ quantity(report.summary.requests) }}</dd></div>
-          <div><dt>成功数</dt><dd class="successful">{{ quantity(report.summary.completed) }}</dd></div>
-          <div><dt>失败数</dt><dd :class="{ failed: report.summary.failed > 0 }">{{ quantity(report.summary.failed) }}</dd></div>
-          <div><dt>超时数</dt><dd :class="{ failed: report.summary.timeouts > 0 }">{{ quantity(report.summary.timeouts) }}</dd></div>
-          <div><dt>取消数</dt><dd>{{ quantity(report.summary.cancelled) }}</dd></div>
-          <div><dt>成功率</dt><dd>{{ ratio(report.summary.successRate) }}</dd></div>
-          <div><dt>缓存命中率</dt><dd>{{ ratio(report.summary.hitRate) }}</dd></div>
-        </dl>
-        <p class="monitoring-note">成功率按全部请求计算。缓存命中率按有缓存数据的输入 Token 计算，覆盖 {{ quantity(report.summary.cacheReported) }} / {{ quantity(report.summary.requests) }} 次请求<span v-if="report.summary.cacheKnownInputTokens != null">、{{ quantity(report.summary.cacheKnownInputTokens) }} 个输入 Token</span>。</p>
-        <dl v-if="report.summary.requests" class="monitoring-metrics monitoring-secondary">
-          <div><dt>平均总耗时</dt><dd>{{ latency(report.summary.durationMs) }}</dd></div>
-          <div><dt>平均首字延迟</dt><dd>{{ latency(report.summary.firstTokenMs) }}</dd></div>
-          <div><dt>会话数</dt><dd>{{ quantity(report.summary.sessions) }}</dd></div>
-          <div><dt>输入 Token</dt><dd>{{ quantity(report.summary.inputTokens) }}</dd></div>
-          <div><dt>输出 Token</dt><dd>{{ quantity(report.summary.outputTokens) }}</dd></div>
-          <div><dt>缓存命中 Token</dt><dd>{{ quantity(report.summary.cacheHitTokens) }}</dd></div>
-          <div><dt>估算费用</dt><dd>{{ money(report.summary.costUsd) }}</dd></div>
-          <div><dt>估算缓存节省</dt><dd>{{ money(report.summary.savingsUsd) }}</dd></div>
-        </dl>
-        <p v-if="report.summary.priceReported" class="monitoring-note">缓存节省按有费率数据的 {{ quantity(report.summary.priceReported) }} 次请求估算。</p>
-      </section>
-      <section v-if="trend.length" class="surface monitoring-trend" aria-labelledby="monitor-trend-title">
-        <header>
-          <h2 id="monitor-trend-title">每日趋势</h2>
-          <div class="trend-metrics" role="group" aria-label="趋势指标">
-            <button v-for="(label, metric) in trendMetrics" :key="metric" type="button"
-              :aria-pressed="trendMetric === metric" @click="trendMetric = metric">{{ label }}</button>
-          </div>
-        </header>
-        <div class="monitoring-chart" role="region" tabindex="0" :aria-label="'每日' + trendMetrics[trendMetric]">
-          <div v-for="day in trend" :key="day.key" class="chart-column">
-            <span>{{ trendMetric === 'requests' ? quantity(day.value) : ratio(day.value) }}</span>
-            <span class="chart-track" aria-hidden="true"><span v-if="day.value" :style="{ height: day.value / trendMax * 100 + '%' }" /></span>
-            <time :datetime="day.key">{{ day.key.slice(5) }}</time>
-          </div>
+      <section class="monitoring-overview" aria-labelledby="monitor-overview-title">
+        <h2 id="monitor-overview-title" class="visually-hidden">请求概览</h2>
+        <div class="kpi-grid">
+          <article class="surface kpi-card">
+            <span class="kpi-label"><Activity :size="14" aria-hidden="true" />请求总数</span>
+            <strong class="kpi-value">{{ quantity(report.summary.requests) }}</strong>
+            <span class="kpi-sub">成功 {{ quantity(report.summary.completed) }} · 取消 {{ quantity(report.summary.cancelled) }}</span>
+          </article>
+          <article class="surface kpi-card">
+            <span class="kpi-label"><CheckCircle2 :size="14" aria-hidden="true" />成功率</span>
+            <strong class="kpi-value successful">{{ ratio(report.summary.successRate) }}</strong>
+            <span class="kpi-sub">会话数 {{ quantity(report.summary.sessions) }}</span>
+          </article>
+          <article class="surface kpi-card">
+            <span class="kpi-label"><AlertTriangle :size="14" aria-hidden="true" />失败 / 超时</span>
+            <strong class="kpi-value" :class="{ failed: report.summary.failed + report.summary.timeouts > 0 }">
+              {{ quantity(report.summary.failed) }} / {{ quantity(report.summary.timeouts) }}
+            </strong>
+            <span class="kpi-sub">失败 {{ quantity(report.summary.failed) }} · 超时 {{ quantity(report.summary.timeouts) }}</span>
+          </article>
+          <article class="surface kpi-card">
+            <span class="kpi-label"><Zap :size="14" aria-hidden="true" />缓存命中率</span>
+            <strong class="kpi-value">{{ ratio(report.summary.hitRate) }}</strong>
+            <span class="kpi-sub">命中 {{ quantity(report.summary.cacheHitTokens) }} Token</span>
+          </article>
+          <article class="surface kpi-card">
+            <span class="kpi-label"><Timer :size="14" aria-hidden="true" />平均耗时</span>
+            <strong class="kpi-value">{{ latency(report.summary.durationMs) }}</strong>
+            <span class="kpi-sub">首字延迟 {{ latency(report.summary.firstTokenMs) }}</span>
+          </article>
+          <article class="surface kpi-card">
+            <span class="kpi-label"><Coins :size="14" aria-hidden="true" />估算费用</span>
+            <strong class="kpi-value">{{ money(report.summary.costUsd) }}</strong>
+            <span class="kpi-sub">缓存节省 {{ money(report.summary.savingsUsd) }}</span>
+          </article>
+        </div>
+        <div class="surface monitoring-detail-strip">
+          <dl v-if="report.summary.requests" class="monitoring-metrics">
+            <div><dt>输入 Token</dt><dd>{{ quantity(report.summary.inputTokens) }}</dd></div>
+            <div><dt>输出 Token</dt><dd>{{ quantity(report.summary.outputTokens) }}</dd></div>
+            <div><dt>缓存命中 Token</dt><dd>{{ quantity(report.summary.cacheHitTokens) }}</dd></div>
+            <div><dt>缓存覆盖请求</dt><dd>{{ quantity(report.summary.cacheReported) }} / {{ quantity(report.summary.requests) }}</dd></div>
+          </dl>
+          <p class="monitoring-note">
+            成功率按全部请求计算。缓存命中率按有缓存数据的输入 Token 计算，覆盖 {{ quantity(report.summary.cacheReported) }} / {{ quantity(report.summary.requests) }} 次请求<span v-if="report.summary.cacheKnownInputTokens != null">、{{ quantity(report.summary.cacheKnownInputTokens) }} 个输入 Token</span>。<span v-if="report.summary.priceReported"> 缓存节省按有费率数据的 {{ quantity(report.summary.priceReported) }} 次请求估算。</span>
+          </p>
         </div>
       </section>
+
+      <section v-if="trend.length" class="surface monitoring-trend" aria-labelledby="monitor-trend-title">
+        <header>
+          <div class="trend-title-row">
+            <h2 id="monitor-trend-title">每日趋势</h2>
+            <span v-if="activeDay" class="trend-tooltip-pill" aria-live="polite">
+              {{ activeDay.key }} · {{ trendMetrics[trendMetric] }}：<strong>{{ activeDay.value == null ? '无数据' : formatTrendValue(activeDay.value) }}</strong>
+            </span>
+          </div>
+          <div class="trend-metrics segmented" role="group" aria-label="趋势指标">
+            <button
+              v-for="(label, metric) in trendMetrics"
+              :key="metric"
+              type="button"
+              :aria-pressed="trendMetric === metric"
+              @click="trendMetric = metric"
+            >{{ label }}</button>
+          </div>
+        </header>
+        <div ref="chart" class="monitoring-chart" role="region" :aria-label="'每日' + trendMetrics[trendMetric]">
+          <svg
+            :viewBox="`0 0 ${chartWidth} ${chartHeight}`"
+            :style="{ minWidth: chartWidth + 'px' }"
+            class="trend-svg"
+            role="group"
+            :aria-label="'每日' + trendMetrics[trendMetric] + '柱状图'"
+            @mouseleave="hoveredDay = null"
+          >
+            <g v-for="(tick, idx) in chartTicks" :key="idx">
+              <line
+                :x1="44"
+                :x2="chartWidth - 10"
+                :y1="tick.y"
+                :y2="tick.y"
+                class="chart-grid-line"
+              />
+              <text x="38" :y="tick.y + 4" text-anchor="end" class="chart-axis-text">{{ tick.label }}</text>
+            </g>
+            <g
+              v-for="(day, index) in trend"
+              :key="day.key"
+              class="chart-bar-group"
+              :class="{ active: activeDay?.key === day.key }"
+              :data-day-index="index"
+              :tabindex="index === tabStop ? 0 : -1"
+              role="group"
+              :aria-label="`${day.key} ${trendMetrics[trendMetric]} ${day.value == null ? '无数据' : formatTrendValue(day.value)}`"
+              @mouseenter="hoveredDay = day.key"
+              @focus="tabStop = index; focusedDay = index"
+              @blur="focusedDay = undefined"
+              @keydown="navigateTrend($event, index)"
+            >
+              <title>{{ day.key }}：{{ formatTrendValue(day.value) }}</title>
+              <rect
+                :x="50 + index * barSlot + 2"
+                :y="chartPadTop"
+                :width="Math.max(16, barSlot - 4)"
+                :height="plotHeight"
+                rx="4"
+                class="chart-hit-area"
+              />
+              <rect
+                v-if="day.value != null && day.value > 0"
+                :x="50 + index * barSlot + (barSlot - barWidth) / 2"
+                :y="chartPadTop + plotHeight - Math.max(3, (day.value / trendMax) * plotHeight)"
+                :width="barWidth"
+                :height="Math.max(3, (day.value / trendMax) * plotHeight)"
+                rx="4"
+                class="chart-bar"
+              />
+              <text
+                v-if="trend.length <= 16 || index % 2 === 0 || index === trend.length - 1"
+                :x="50 + index * barSlot + barSlot / 2"
+                :y="chartHeight - 6"
+                text-anchor="middle"
+                class="chart-axis-text"
+              >{{ day.key.slice(5) }}</text>
+            </g>
+          </svg>
+        </div>
+      </section>
+
       <section v-if="report.models.length" class="monitoring-section" aria-labelledby="monitor-models-title">
         <h2 id="monitor-models-title">按模型统计</h2>
         <RecordTable label="按供应商和模型统计">
@@ -225,13 +452,22 @@ onBeforeUnmount(() => active?.abort());
           <th scope="col">输出</th><th scope="col">首字 / 总耗时</th><th scope="col">节省（USD）</th>
         </tr></thead>
         <tbody><tr v-for="call in report?.items ?? []" :key="call.id">
-          <td>{{ dateLabel(call.startedAt) }}<small :title="call.requestId">{{ call.requestId }}</small></td>
+          <td>{{ dateLabel(call.startedAt) }}<small class="mono" :title="call.requestId">{{ call.requestId }}</small></td>
           <td>{{ call.provider }}<small>{{ call.model }}</small></td>
-          <td>{{ purposes[call.purpose] }}<small class="badge" :class="{
-            green: call.status === 'completed', red: call.status === 'failed' || call.status === 'timeout',
-          }">{{ statuses[call.status] }}</small></td>
+          <td>
+            <div>{{ purposes[call.purpose] }}</div>
+            <span class="badge state-dot" :class="{
+              green: call.status === 'completed',
+              red: call.status === 'failed' || call.status === 'timeout',
+              gray: call.status === 'cancelled',
+            }">{{ statuses[call.status] }}</span>
+          </td>
           <td>{{ call.channel === 'qq' ? 'QQ' : call.channel === 'web' ? '网页' : '历史未标记' }}
-            <small v-if="call.traceId"><RouterLink class="link" :to="{ path: '/conversation-traces', query: { turn: call.traceId } }">查看轨迹</RouterLink></small>
+            <small v-if="call.traceId">
+              <RouterLink class="link trace-link" :to="{ path: '/conversation-traces', query: { turn: call.traceId } }">
+                查看轨迹 <ExternalLink :size="11" aria-hidden="true" />
+              </RouterLink>
+            </small>
           </td>
           <td>{{ quantity(call.inputTokens) }}</td><td>{{ quantity(call.cacheHitTokens) }}</td>
           <td>{{ quantity(call.cacheMissTokens) }}</td><td>{{ quantity(call.cacheWriteTokens) }}</td>
@@ -249,47 +485,124 @@ onBeforeUnmount(() => active?.abort());
 </template>
 
 <style scoped>
-.monitoring-filters { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 13px 14px; }
-.monitoring-filters button { justify-self: end; }
-.monitoring-overview, .monitoring-trend { padding: 16px; margin-top: 16px; }
-.monitoring-overview, .monitoring-chart, .monitoring-records { font-variant-numeric: tabular-nums; }
-.monitoring-overview h2, .monitoring-trend h2, .monitoring-section { font-size: 1rem; margin: 0; }
+.quick-ranges {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius);
+  background: var(--surface-subtle);
+}
+.quick-ranges button {
+  border: 0;
+  background: transparent;
+  color: var(--secondary);
+}
+.quick-ranges button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+.monitoring-filters { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 14px 16px; }
+.monitoring-filter-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.monitoring-overview { display: grid; gap: 12px; margin-top: 14px; font-variant-numeric: tabular-nums; }
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+}
+.kpi-card {
+  display: grid;
+  gap: 6px;
+  padding: 15px 16px;
+  align-content: start;
+}
+.kpi-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--secondary);
+  font-size: 12.5px;
+  font-weight: 550;
+}
+.kpi-value {
+  font-size: 22px;
+  line-height: 1.2;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+.kpi-sub { font-size: 12px; color: var(--muted); }
+.monitoring-detail-strip { padding: 14px 16px; }
 .monitoring-metrics {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 108px), 1fr));
-  gap: 12px 16px;
-  margin: 12px 0 0;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  gap: 10px 16px;
+  margin-bottom: 10px;
 }
-.monitoring-metrics dt, .monitoring-note { color: var(--secondary); font-size: .8125rem; }
-.monitoring-metrics dd { margin: 3px 0 0; font-size: 1.375rem; font-weight: 650; overflow-wrap: anywhere; }
-.monitoring-metrics .successful { color: var(--success-ink); }
+.monitoring-metrics dt, .monitoring-note { color: var(--secondary); font-size: 12.5px; }
+.monitoring-metrics dd { margin: 2px 0 0; font-size: 15px; font-weight: 600; }
+.successful { color: var(--success-ink); }
 .failed { color: var(--danger-ink); }
-.monitoring-note { margin: 12px 0 0; }
-.monitoring-secondary { border-top: 1px solid var(--divider); padding-top: 12px; }
-.monitoring-secondary dd { font-size: 1rem; }
-.monitoring-trend header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
-.trend-metrics { display: flex; flex-wrap: wrap; gap: 6px; }
-.trend-metrics button { font-size: .8125rem; }
-.trend-metrics button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-hover); border-color: var(--accent); }
-.monitoring-chart { display: flex; gap: 6px; overflow-x: auto; margin-top: 12px; padding-bottom: 4px; }
-.chart-column { flex: 1 0 44px; display: grid; gap: 5px; text-align: center; color: var(--secondary); font-size: .75rem; }
-.chart-track { height: 76px; width: 100%; max-width: 54px; justify-self: center; background: var(--rail); display: flex; align-items: flex-end; overflow: hidden; }
-.chart-track span { background: var(--accent); width: 100%; min-height: 1px; }
-.monitoring-section { margin-top: 20px; }
-.monitoring-section h2 { font-size: inherit; margin: 0 0 8px; }
-h2.monitoring-section { margin-bottom: 8px; }
+.monitoring-note { margin: 0; line-height: 1.5; }
+
+.monitoring-trend { padding: 16px 18px; margin-top: 14px; font-variant-numeric: tabular-nums; }
+.monitoring-trend header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; margin-bottom: 10px; }
+.trend-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.trend-tooltip-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: var(--pill-radius);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--secondary);
+}
+.trend-tooltip-pill strong { color: var(--text); }
+.trend-metrics { margin-bottom: 0; }
+.monitoring-chart { overflow-x: auto; padding-bottom: 4px; }
+.trend-svg { display: block; width: 100%; height: 168px; }
+.chart-grid-line { stroke: var(--divider); stroke-dasharray: 3 3; stroke-width: 1; }
+.chart-axis-text { fill: var(--muted-ink); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chart-hit-area { fill: transparent; cursor: pointer; transition: fill 120ms ease; }
+.chart-bar-group:hover .chart-hit-area,
+.chart-bar-group.active .chart-hit-area,
+.chart-bar-group:focus-visible .chart-hit-area { fill: var(--surface-hover); }
+.chart-bar { fill: var(--accent); opacity: 0.78; transition: opacity 120ms ease; }
+.chart-bar-group:hover .chart-bar,
+.chart-bar-group.active .chart-bar,
+.chart-bar-group:focus-visible .chart-bar { opacity: 1; }
+.chart-bar-group:focus-visible { outline: none; }
+.chart-bar-group:focus-visible .chart-hit-area {
+  stroke: var(--focus-ring);
+  stroke-width: 2;
+}
+
+.monitoring-section { margin-top: 22px; font-variant-numeric: tabular-nums; }
+.monitoring-section h2, h2.monitoring-section { font-size: 15px; margin: 0 0 10px; }
+.monitoring-records { font-variant-numeric: tabular-nums; }
 .monitoring-records td { white-space: nowrap; }
 .monitoring-records small { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
 .monitoring-records td:first-child small { max-width: 200px; }
+.trace-link { display: inline-flex; align-items: center; gap: 3px; }
 .model-breakdown td:first-child { white-space: normal; overflow-wrap: anywhere; min-width: 12rem; }
 .model-breakdown tbody tr:last-child td { border-bottom: 0; }
 .model-breakdown :is(th, td):not(:first-child),
 .request-details :is(th, td):nth-child(n+5) { text-align: right; }
+
+@media (max-width: 1240px) {
+  .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 @media (max-width: 1030px) {
   .monitoring-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 600px) {
-  .monitoring-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 10px; }
-  .monitoring-overview, .monitoring-trend { padding: 12px; }
+  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .monitoring-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 12px; }
+  .monitoring-filter-actions { grid-column: 1 / -1; }
+  .monitoring-trend { padding: 14px; }
 }
 </style>

@@ -79,6 +79,9 @@ jobs:
       - name: Verify internal Docker gateway routing
         run: sh deploy/docker/verify-gateway.sh
 
+      - name: Build the production gateway
+        run: docker build -f deploy/docker/gateway.Dockerfile -t personal-agent-gateway:test .
+
       - name: Verify Go, frontend builds, login and model administration
         run: npm run local:verify
 
@@ -127,6 +130,7 @@ jobs:
           npm run verify:billing --prefix agent-runtime
           npm run verify:builtin-tools --prefix agent-runtime
           npm exec --prefix agent-runtime -- tsx agent-runtime/scripts/cache-eval.ts
+          node backend-go/scripts/verify-ui-review.mjs
           node backend-go/scripts/verify-workspace-storage.mjs
           node backend-go/scripts/verify-attachment-documents.mjs
           node backend-go/scripts/verify-attachment-qa.mjs

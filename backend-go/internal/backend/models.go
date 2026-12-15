@@ -301,8 +301,8 @@ func (s *Service) modelRoutes(handle func(string, string, endpoint)) {
 	handle("GET", "/internal/v1/model-config/versions/{id}", m.internalVersion)
 	handle("POST", "/internal/v1/model-calls", m.recordModelCall)
 	m.builtinRoutes(handle)
-	if s.billing != nil {
-		m.priceSyncRoutes(handle, root)
+	if s.billing != nil && s.billing.currency == catalogCurrency {
+		m.priceSyncRoutes(handle)
 	}
 }
 
@@ -362,8 +362,16 @@ func (m *modelConfig) state(r *request) error {
 	if err != nil {
 		return err
 	}
-	return r.json(200, object{"billingCurrency": billingCurrency(), "activeVersionId": id, "activeConfig": object{"providers": publicProviders(active)},
-		"draft": object{"revision": rev, "providers": publicProviders(draft)}})
+	out := object{"billingCurrency": billingCurrency(), "activeVersionId": id, "activeConfig": object{"providers": publicProviders(active)},
+		"draft": object{"revision": rev, "providers": publicProviders(draft)}}
+	if billingCurrency() == catalogCurrency {
+		prices, err := readSyncedModelPrices(ctx, m.db, active, draft)
+		if err != nil {
+			return err
+		}
+		out["syncedPrices"] = prices
+	}
+	return r.json(200, out)
 }
 
 func (m *modelConfig) listVersions(r *request) error {
@@ -475,6 +483,9 @@ func (m *modelConfig) saveDraft(r *request) error {
 					return 0, err
 				}
 			}
+		}
+		if billingCurrency() == catalogCurrency {
+			retainConfiguredPrices(providers, old, false)
 		}
 		applyDefaultOutputReserves(providers, old)
 		m.identifyReasoning(ctx, providers, old)
@@ -721,6 +732,13 @@ func (m *modelConfig) publish(rollback bool) endpoint {
 				providers, err = modelVersion(ctx, tx, target)
 				if err != nil {
 					return nil, err
+				}
+				if billingCurrency() == catalogCurrency {
+					active, err := modelVersion(ctx, tx, *current)
+					if err != nil {
+						return nil, err
+					}
+					retainConfiguredPrices(providers, active, true)
 				}
 				rollbackOf = &target
 			}

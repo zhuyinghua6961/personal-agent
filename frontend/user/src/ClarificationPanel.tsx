@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { MessageCircleQuestion, X } from 'lucide-react';
+import { MessageCircleQuestion, MessageSquare, Send, X } from 'lucide-react';
+import { bindDialogLightDismiss } from '../../dialog';
 import type { Clarification, ClarificationAnswer } from './conversations';
 import './clarifications.css';
 
@@ -35,6 +36,12 @@ export function ClarificationPanel({ turnId, request, autoOpen, available, typin
       title.current?.focus();
     }
   }
+
+  useEffect(() => {
+    const el = dialog.current;
+    if (!el) return;
+    return bindDialogLightDismiss(el, () => el.close(), () => !saving);
+  }, [saving]);
 
   useEffect(() => {
     if (autoOpen && available && !request.deferred && !opened.current) {
@@ -117,8 +124,9 @@ export function ClarificationPanel({ turnId, request, autoOpen, available, typin
               restoreFocus.current = false;
               dialog.current?.close();
               onType();
-            }}>在聊天中回答</button>
+            }}><MessageSquare size={15} aria-hidden="true" />在聊天中回答</button>
             <button type="submit" className="primary" disabled={!available || saving || !answers.length}>
+              <Send size={15} aria-hidden="true" />
               {saving ? '正在提交…' : '提交回答'}
             </button>
           </div>

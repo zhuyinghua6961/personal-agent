@@ -17,6 +17,10 @@
 !frontend/
 !frontend/session-activity.ts
 !frontend/workspace.css
+!frontend/theme.ts
+!frontend/dialog.ts
+!frontend/toast.ts
+!frontend/toast.css
 !frontend/admin-vue/
 !frontend/admin-vue/package.json
 !frontend/admin-vue/package-lock.json
@@ -33,6 +37,8 @@
 !frontend/user/vite.config.ts
 !frontend/user/src/
 !frontend/user/src/**
+!frontend/user/public/
+!frontend/user/public/**
 !deploy/
 !deploy/docker/
 !deploy/docker/nginx/

@@ -1,79 +1,156 @@
 :root {
-  --workspace-font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-  --ink: #242940;
-  --secondary: #555f76;
-  --accent: #414b93;
-  --accent-hover: #303975;
-  --accent-soft: #e7eafa;
-  --paper: #fff;
-  --canvas: #f8f9fc;
-  --rail: #eef0f8;
-  --divider: #dce0ec;
-  --control-border: #afb7cc;
-  --focus-ring: #505db0;
-  --control-radius: 7px;
-  --panel-radius: 13px;
-  --danger-ink: #912e43;
-  --danger-surface: #fff1f3;
-  --success-ink: #286549;
-  --success-surface: #edf7f0;
-  --backdrop: #20274565;
-  --overlay-shadow: 0 12px 36px #222b4d25;
-  --top-height: 56px;
-  color-scheme: light;
+  color-scheme: light dark;
+  --workspace-font: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --mono-font: "JetBrains Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
+
+  /* Core Neutral Palette (OpenAI Light & Dark) */
+  --ink: light-dark(#0d0d0d, #ececec);
+  --secondary: light-dark(#5d5d5d, #a1a1aa);
+  --muted-ink: light-dark(#696973, #9a9aa3);
+  --accent: light-dark(#0d0d0d, #ffffff);
+  --accent-hover: light-dark(#262626, #e4e4e7);
+  --accent-ink: light-dark(#ffffff, #0d0d0d);
+  --accent-soft: light-dark(rgba(0, 0, 0, 0.065), rgba(255, 255, 255, 0.10));
+
+  /* Surfaces */
+  --paper: light-dark(#ffffff, #2a2a2a);
+  --surface: light-dark(#ffffff, #1c1c1f);
+  --canvas: light-dark(#ffffff, #212121);
+  --admin-canvas: light-dark(#fafafa, #121214);
+  --rail: light-dark(#f9f9f9, #171717);
+  --admin-rail: light-dark(#f4f4f5, #18181b);
+  --surface-subtle: light-dark(#f4f4f4, #2f2f2f);
+  --surface-hover: light-dark(rgba(0, 0, 0, 0.045), rgba(255, 255, 255, 0.065));
+  --surface-active: light-dark(rgba(0, 0, 0, 0.075), rgba(255, 255, 255, 0.11));
+
+  /* Borders & Focus */
+  --divider: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.09));
+  --border: var(--divider);
+  --line: var(--divider);
+  --control-border: light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.15));
+  --field-border: light-dark(#898990, #82828b);
+  --control-border-hover: light-dark(rgba(0, 0, 0, 0.25), rgba(255, 255, 255, 0.28));
+  --focus-ring: light-dark(#0d0d0d, #e5e5e5);
+  --focus-glow: light-dark(rgba(13, 13, 13, 0.12), rgba(255, 255, 255, 0.18));
+
+  /* Semantic Status Colors */
+  --success-ink: light-dark(#0d7a52, #34d399);
+  --success-surface: light-dark(rgba(16, 163, 127, 0.11), rgba(52, 211, 153, 0.14));
+  --success-border: light-dark(rgba(16, 163, 127, 0.26), rgba(52, 211, 153, 0.30));
+  --warning-ink: light-dark(#9a4508, #fbbf24);
+  --warning-surface: light-dark(rgba(217, 119, 6, 0.11), rgba(251, 191, 36, 0.14));
+  --warning-border: light-dark(rgba(217, 119, 6, 0.28), rgba(251, 191, 36, 0.30));
+  --danger-ink: light-dark(#b91c1c, #f87171);
+  --danger-solid: light-dark(#b91c1c, #f87171);
+  --danger-solid-ink: light-dark(#ffffff, #171717);
+  --danger-surface: light-dark(rgba(220, 38, 38, 0.09), rgba(248, 113, 113, 0.14));
+  --danger-border: light-dark(rgba(220, 38, 38, 0.26), rgba(248, 113, 113, 0.32));
+  --info-ink: light-dark(#1d4ed8, #60a5fa);
+  --info-surface: light-dark(rgba(37, 99, 235, 0.10), rgba(96, 165, 250, 0.14));
+
+  /* Code Surfaces (High-contrast dark code card across both modes) */
+  --code-bg: light-dark(#171717, #111113);
+  --code-head: light-dark(#222222, #1b1b1e);
+  --code-ink: #e5e7eb;
+  --code-muted: #9ca3af;
+  --code-border: light-dark(rgba(0, 0, 0, 0.12), rgba(255, 255, 255, 0.10));
+
+  /* Radii (4px Concentric Scale) */
+  --radius-xs: 6px;
+  --control-radius: 8px;
+  --panel-radius: 12px;
+  --dialog-radius: 16px;
+  --composer-radius: 24px;
+  --pill-radius: 9999px;
+
+  /* Elevation */
+  --backdrop: light-dark(rgba(0, 0, 0, 0.42), rgba(0, 0, 0, 0.64));
+  --shadow-sm: 0 1px 2px light-dark(rgb(0 0 0 / 8%), rgb(0 0 0 / 35%));
+  --overlay-shadow: 0 8px 28px -4px light-dark(rgb(0 0 0 / 12%), rgb(0 0 0 / 48%));
+  --shadow-lg: 0 20px 48px -12px light-dark(rgb(0 0 0 / 18%), rgb(0 0 0 / 62%));
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --top-height: 54px;
+
   accent-color: var(--accent);
+  scrollbar-color: light-dark(rgba(0, 0, 0, 0.22), rgba(255, 255, 255, 0.22)) transparent;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-::selection { background: var(--accent-soft); color: var(--accent-hover); }
-button, a, input, select, textarea { -webkit-tap-highlight-color: #414b9329; }
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+}
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: light-dark(rgba(13, 13, 13, 0.14), rgba(255, 255, 255, 0.22));
+  color: var(--ink);
+}
+
+button, a, input, select, textarea {
+  -webkit-tap-highlight-color: transparent;
+}
 button, a { touch-action: manipulation; }
-input, textarea { caret-color: var(--accent); }
-h1, h2, h3 { text-wrap: pretty; }
+input, textarea { caret-color: var(--ink); }
+h1, h2, h3 { text-wrap: pretty; letter-spacing: -0.015em; }
+h1 { letter-spacing: -0.025em; }
 [hidden] { display: none !important; }
 
 .skip-link {
   position: fixed;
   inset: 8px auto auto 8px;
-  z-index: 20;
+  z-index: 30;
   padding: 8px 14px;
+  border: 1px solid var(--control-border);
   border-radius: var(--control-radius);
   background: var(--paper);
-  color: var(--accent-hover);
-  transform: translateY(calc(-100% - 12px));
+  color: var(--ink);
+  box-shadow: var(--overlay-shadow);
+  transform: translateY(calc(-100% - 16px));
+  transition: transform 150ms var(--ease-out);
 }
 .skip-link:focus { transform: none; }
 
+/* Brand Lockup + Crisp Vector Mark */
 .brand {
   display: flex;
   align-items: center;
   gap: 9px;
   min-width: 0;
   color: var(--ink);
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 650;
+  letter-spacing: -0.02em;
   white-space: nowrap;
 }
 
 .workspace-mark {
   display: inline-grid;
   flex: none;
-  inline-size: 31px;
-  block-size: 31px;
+  inline-size: 28px;
+  block-size: 28px;
   place-items: center;
-  border-radius: 9px 9px 9px 3px;
-  color: white;
+  border-radius: 8px;
+  color: var(--accent-ink);
   background: var(--accent);
 }
-.workspace-mark::before {
-  content: "";
-  width: 13px;
-  height: 10px;
-  border: 1.5px solid currentColor;
-  border-radius: 3px 3px 3px 0;
-  box-shadow: 3px 4px 0 -2px currentColor;
+.workspace-mark svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 2;
 }
 
+/* Status Dots */
 .connection-dot, .state-dot {
   display: inline-flex;
   align-items: center;
@@ -86,6 +163,209 @@ h1, h2, h3 { text-wrap: pretty; }
   height: 6px;
   border-radius: 50%;
   background: currentColor;
+}
+
+/* Modern Icon-Prefixed Select Pill (Preserves native <select> + <option> DOM) */
+.select-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  border-radius: var(--pill-radius);
+  background: var(--surface-hover);
+  color: var(--ink);
+  border: 1px solid transparent;
+  padding-inline: 10px 6px;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+.select-pill:hover {
+  background: var(--surface-active);
+}
+.select-pill:has(> select:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.select-pill > svg.select-pill-icon {
+  flex: none;
+  color: var(--secondary);
+  pointer-events: none;
+}
+.select-pill > select {
+  appearance: none;
+  min-height: 32px;
+  height: 32px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 22px 0 2px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.select-pill > select:focus-visible {
+  outline: none;
+}
+.select-pill > svg.select-pill-chevron {
+  position: absolute;
+  inset-inline-end: 8px;
+  pointer-events: none;
+  color: var(--secondary);
+}
+
+@supports (appearance: base-select) {
+  .select-pill > select,
+  .select-pill > select::picker(select) {
+    appearance: base-select;
+  }
+  .select-pill > select {
+    display: inline-flex;
+    align-items: center;
+    padding-inline-end: 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .select-pill > select::picker-icon {
+    flex: none;
+    color: var(--secondary);
+    font-size: 11px;
+    margin-inline-start: 4px;
+  }
+  .select-pill > svg.select-pill-chevron {
+    display: none;
+  }
+  .select-pill > select::picker(select) {
+    background: var(--paper);
+    color: var(--ink);
+    border: 1px solid var(--control-border);
+    border-radius: var(--panel-radius);
+    padding: 4px;
+    box-shadow: var(--overlay-shadow);
+    margin-block: 4px;
+  }
+  .select-pill > select option {
+    padding: 7px 10px;
+    border-radius: var(--radius-xs);
+    font-size: 13px;
+    color: var(--ink);
+    cursor: pointer;
+    transition: background-color 120ms ease;
+  }
+  .select-pill > select option:hover,
+  .select-pill > select option:focus {
+    background: var(--surface-hover);
+  }
+  .select-pill > select option:checked {
+    background: var(--accent-soft);
+    font-weight: 600;
+  }
+}
+
+/* Native Top-Layer <dialog> Entrance / Exit Motion */
+dialog {
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 180ms;
+  transition-timing-function: var(--ease-out);
+  transition-behavior: allow-discrete;
+}
+dialog::backdrop {
+  background: transparent;
+  transition-property: background-color, display, overlay;
+  transition-duration: 180ms;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+dialog[open]:where(:not([data-closing])) {
+  opacity: 1;
+  @starting-style {
+    opacity: 0;
+  }
+}
+dialog[open]:where(:not([data-closing]))::backdrop {
+  background: var(--backdrop);
+  @starting-style {
+    background: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog:not(.editor-drawer):not(.navigation-drawer) {
+    transform: scale(0.96);
+  }
+  dialog:not(.editor-drawer):not(.navigation-drawer)[open]:where(:not([data-closing])) {
+    transform: scale(1);
+    @starting-style {
+      transform: scale(0.96);
+    }
+  }
+  dialog.editor-drawer {
+    transform: translateX(24px);
+    transition-timing-function: var(--ease-drawer);
+    transition-duration: 220ms;
+  }
+  dialog.editor-drawer[open]:where(:not([data-closing])) {
+    transform: translateX(0);
+    @starting-style {
+      transform: translateX(24px);
+    }
+  }
+  dialog.navigation-drawer {
+    transform: translateX(-24px);
+    transition-timing-function: var(--ease-drawer);
+    transition-duration: 220ms;
+  }
+  dialog.navigation-drawer[open]:where(:not([data-closing])) {
+    transform: translateX(0);
+    @starting-style {
+      transform: translateX(-24px);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog, dialog::backdrop {
+    transition-duration: 80ms;
+  }
+}
+
+/* Theme Segmented Switcher (Shared across User & Admin) */
+.theme-switcher {
+  display: inline-grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--control-radius);
+  background: var(--surface-hover);
+}
+.theme-switcher button {
+  min-height: 28px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--secondary);
+  font-size: 12px;
+  font-weight: 500;
+  gap: 4px;
+}
+.theme-switcher button:hover:enabled {
+  color: var(--ink);
+  background: transparent;
+}
+.theme-switcher button[aria-pressed="true"] {
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: var(--shadow-sm);
 }
 
 @media (pointer: coarse) {

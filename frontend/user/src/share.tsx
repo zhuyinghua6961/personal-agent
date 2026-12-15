@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { initTheme } from '../../theme';
 import { Brand } from './Brand';
 import { SharedConversation, type SharedContent, type SharedFile } from './SharedConversation';
 import '../../workspace.css';
 import './conversation-share.css';
+
+initTheme();
 
 const shareAPI = '/v1/public/conversation-share';
 

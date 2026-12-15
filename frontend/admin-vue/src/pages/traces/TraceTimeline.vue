@@ -113,7 +113,7 @@ const eventLabel = (event: TraceEvent) => [event.label, event.status && statusLa
 </template>
 
 <style scoped>
-.timeline { background: var(--paper); border-block-end: 1px solid var(--divider); }
+.timeline { background: var(--surface); border-block-end: 1px solid var(--divider); }
 .timeline-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 16px; padding: 12px 20px 8px; }
 .timeline-heading p { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .timeline-scroll {

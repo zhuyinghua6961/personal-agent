@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { reactive, ref, useId } from 'vue';
+import { Check, Trash2 } from 'lucide-vue-next';
 import Modal from '../../components/Modal.vue';
 import Feedback from '../../components/Feedback.vue';
 import { providerOrigin, stableIdPattern, type Provider } from './contracts';
@@ -52,9 +53,9 @@ function save() {
     <template #footer>
       <div class="form-actions provider-editor-actions">
         <button v-if="props.provider && editable" type="button" class="text-button danger-text"
-          @click="emit('remove')">移除供应商</button>
+          @click="emit('remove')"><Trash2 :size="14" aria-hidden="true" />移除供应商</button>
         <button type="button" @click="emit('close')">{{ editable ? '取消' : '关闭' }}</button>
-        <button v-if="editable" class="primary" :form="formId" :disabled="!provider.name.trim()">{{ props.provider ? '应用到草稿' : '保存并获取模型' }}</button>
+        <button v-if="editable" class="primary" :form="formId" :disabled="!provider.name.trim()"><Check :size="15" aria-hidden="true" />{{ props.provider ? '应用到草稿' : '保存并获取模型' }}</button>
       </div>
     </template>
   </Modal>

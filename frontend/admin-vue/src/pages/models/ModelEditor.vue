@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { reactive, ref, useId } from 'vue';
+import { Check } from 'lucide-vue-next';
 import Modal from '../../components/Modal.vue';
-import BillingPriceEditor from './BillingPriceEditor.vue';
 import Feedback from '../../components/Feedback.vue';
 import { stableIdPattern, type Provider, type Model } from './contracts';
 
 import type { Purpose } from './purposes';
 
-const props = defineProps<{ provider: Provider; model: Model; purpose: Purpose; currency: string; canSync: boolean }>();
-const emit = defineEmits<{ close: []; sync: []; save: [providerId: string, model: Model] }>();
+const props = defineProps<{ provider: Provider; model: Model; purpose: Purpose }>();
+const emit = defineEmits<{ close: []; save: [providerId: string, model: Model] }>();
 const responses = props.provider.protocol === 'openai-responses';
 const model = reactive<Model>({ ...props.model });
 const manualEfforts = ref([...(props.model.reasoningEfforts ?? [])]);
@@ -81,14 +81,11 @@ function save() {
       <label v-if="purpose.key === 'visionPriority'">图片理解优先级<input v-model="model.visionPriority" type="number" required min="1" max="1000" /></label>
       <label v-if="purpose.key === 'ocrPriority'">OCR 优先级<input v-model="model.ocrPriority" type="number" required min="1" max="1000" /></label>
       <label v-if="purpose.key === 'intentPriority'">意图识别优先级<input v-model="model.intentPriority" type="number" required min="1" max="1000" /></label>
-      <BillingPriceEditor v-if="currency && (purpose.key === 'chatEnabled' || model.billingPrice)" :currency="currency"
-        :price="model.billingPrice" :can-sync="canSync && model.upstreamModel === props.model.upstreamModel"
-        @change="model.billingPrice = $event" @sync="emit('sync')" />
       <label class="checkbox-row"><input v-model="model.enabled" type="checkbox" />启用模型</label>
     </form>
     <template #footer>
       <div class="form-actions"><button type="button" @click="emit('close')">取消</button>
-        <button class="primary" :form="formId" :disabled="!model.name.trim() || !model.upstreamModel.trim()">应用到草稿</button>
+        <button class="primary" :form="formId" :disabled="!model.name.trim() || !model.upstreamModel.trim()"><Check :size="15" aria-hidden="true" />应用到草稿</button>
       </div>
     </template>
   </Modal>

@@ -17,7 +17,7 @@ export default defineConfig(({ mode }) => {
     server: {
       port: 5181,
       strictPort: true,
-      fs: { allow: [searchForWorkspaceRoot(process.cwd()), resolve('..', 'workspace.css'), resolve('..', 'session-activity.ts')] },
+      fs: { allow: [searchForWorkspaceRoot(process.cwd()), resolve('..')] },
       proxy: {
         '/v1': { target: env.USER_BACKEND_URL || 'http://127.0.0.1:3000', changeOrigin: false },
         '/admin/': { target: env.LOCAL_ADMIN_UI || 'http://127.0.0.1:16480', ws: true },

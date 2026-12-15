@@ -9,8 +9,10 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"net/url"
 	"regexp"
-	"time"
+	"slices"
+	"strings"
 
 	"personal-agent/backend-go/internal/timeouts"
 )
@@ -31,29 +33,34 @@ func newPriceCatalogClient() *http.Client {
 
 var catalogDecimal = regexp.MustCompile(`^[0-9]{1,16}(\.[0-9]{1,24})?([eE][+-]?[0-9]{1,2})?$`)
 
-type priceSource struct {
-	ProviderID    string `json:"providerId"`
-	ModelID       string `json:"modelId"`
-	UsageFormat   string `json:"usageFormat"`
-	Automatic     bool   `json:"automatic"`
-	UpstreamModel string `json:"upstreamModel"`
+const catalogCurrency = "CNY"
+const catalogUSDRate = 6
+
+type catalogModel struct {
+	Cost        map[string]json.RawMessage `json:"cost"`
+	CanonicalID string                     `json:"canonical_model_id"`
 }
 
 type catalogProvider struct {
-	Models map[string]struct {
-		Cost map[string]json.RawMessage `json:"cost"`
-	} `json:"models"`
+	API    string                  `json:"api"`
+	Models map[string]catalogModel `json:"models"`
 }
 
-type priceCandidate struct {
-	Source        priceSource       `json:"source"`
-	Original      map[string]string `json:"original"`
-	Price         *billingPrice     `json:"price"`
-	Previous      *billingPrice     `json:"previous"`
-	USDRate       string            `json:"usdRate"`
-	RateUpdatedAt *time.Time        `json:"rateUpdatedAt"`
-	Upstream      string            `json:"upstreamModel"`
-	Failure       string            `json:"failure,omitempty"`
+type catalogEntry struct {
+	ProviderID string `json:"providerId"`
+	ModelID    string `json:"modelId"`
+}
+
+type syncedPrice struct {
+	ModelID       string        `json:"modelId"`
+	Name          string        `json:"name"`
+	UpstreamModel string        `json:"upstreamModel"`
+	DraftOnly     bool          `json:"draftOnly,omitempty"`
+	Source        *catalogEntry `json:"source,omitempty"`
+	Price         *billingPrice `json:"price"`
+	Failure       string        `json:"failure,omitempty"`
+	Changed       bool          `json:"changed"`
+	SyncedAt      string        `json:"syncedAt"`
 }
 
 func loadPriceCatalog(ctx context.Context) (map[string]catalogProvider, string, error) {
@@ -83,55 +90,98 @@ func loadPriceCatalog(ctx context.Context) (map[string]catalogProvider, string, 
 	return catalog, fmt.Sprintf("%x", sha256.Sum256(raw)), nil
 }
 
-func importedPrice(cost map[string]json.RawMessage, source priceSource, currency, usdRate string, updated *time.Time) priceCandidate {
-	result := priceCandidate{Source: source, Original: make(map[string]string), USDRate: usdRate, RateUpdatedAt: updated}
-	if currency == "USD" {
-		result.USDRate, result.RateUpdatedAt = "1", nil
+// Matching uses exact upstream IDs. A gateway can use a canonical lab entry
+// when the directory identifies that exact model and the lab lists its price.
+func matchCatalogPrice(catalog map[string]catalogProvider, p provider, model string) (*catalogEntry, string) {
+	if _, found := catalog[strings.ToLower(p.ID)].Models[model]; found {
+		return &catalogEntry{strings.ToLower(p.ID), model}, ""
 	}
-	keys := [4]string{"input", "cache_read", "cache_write", "output"}
-	for _, key := range keys {
-		if value := string(cost[key]); catalogDecimal.MatchString(value) {
-			result.Original[key] = value
+	configURL, _ := url.Parse(p.BaseURL)
+	var exactHost, exactID []catalogEntry
+	for id, source := range catalog {
+		entry, found := source.Models[model]
+		if !found {
+			continue
+		}
+		ref := catalogEntry{id, model}
+		catalogURL, _ := url.Parse(source.API)
+		if configURL != nil && catalogURL != nil && configURL.Host != "" && strings.EqualFold(configURL.Host, catalogURL.Host) {
+			exactHost = append(exactHost, ref)
+		}
+		if entry.CanonicalID != "" {
+			lab, name, _ := strings.Cut(entry.CanonicalID, "/")
+			if _, present := catalog[lab].Models[name]; present {
+				ref = catalogEntry{lab, name}
+			}
+		}
+		if !slices.Contains(exactID, ref) {
+			exactID = append(exactID, ref)
 		}
 	}
+	if len(exactHost) == 1 {
+		return &exactHost[0], ""
+	}
+	if len(exactID) == 1 && len(exactHost) == 0 {
+		return &exactID[0], ""
+	}
+	if len(exactID) == 0 {
+		return nil, "CATALOG_MODEL_MISSING"
+	}
+	return nil, "CATALOG_MODEL_AMBIGUOUS"
+}
+
+func importedPrice(cost map[string]json.RawMessage) (*billingPrice, string) {
 	if cost == nil {
-		result.Failure = "PRICE_MISSING"
-		return result
+		return nil, "PRICE_MISSING"
 	}
 	for key := range cost {
-		if !oneOf(key, "input", "cache_read", "cache_write", "output") {
-			result.Failure = "COMPLEX_PRICE"
-			return result
+		if !oneOf(key, "input", "cache_read", "cache_write", "output", "reasoning", "input_audio", "output_audio") {
+			return nil, "COMPLEX_PRICE"
 		}
 	}
-	rate, ok := new(big.Rat).SetString(result.USDRate)
-	if !ok || rate.Sign() <= 0 {
-		result.Failure = "EXCHANGE_RATE_REQUIRED"
-		return result
+	// Provider output totals include reasoning. A distinct reasoning price
+	// cannot be represented by the current token counters.
+	if raw, found := cost["reasoning"]; found {
+		reasoning, reasonOK := new(big.Rat).SetString(string(raw))
+		output, outputOK := new(big.Rat).SetString(string(cost["output"]))
+		if !reasonOK || !outputOK || reasoning.Cmp(output) != 0 {
+			return nil, "COMPLEX_PRICE"
+		}
 	}
+	keys := [4]string{"input", "cache_read", "cache_write", "output"}
 	values := [4]string{}
+	format := "uncached"
 	for index, key := range keys {
-		if index == 1 && source.UsageFormat == "uncached" || index == 2 && source.UsageFormat != "cache-read-write" {
+		raw, found := cost[key]
+		if !found && (index == 1 || index == 2) {
 			values[index] = "0.000000"
 			continue
 		}
-		amount, ok := new(big.Rat).SetString(result.Original[key])
-		if !ok {
-			result.Failure = "PRICE_MISSING"
-			return result
+		if !catalogDecimal.Match(raw) {
+			return nil, "PRICE_MISSING"
 		}
-		amount.Mul(amount, rate)
+		amount, ok := new(big.Rat).SetString(string(raw))
+		if !ok {
+			return nil, "PRICE_MISSING"
+		}
+		amount.Mul(amount, big.NewRat(catalogUSDRate, 1))
 		values[index] = amount.FloatString(6)
 		if amount.Sign() > 0 && values[index] == "0.000000" {
-			result.Failure = "PRICE_OUT_OF_RANGE"
-			return result
+			return nil, "PRICE_OUT_OF_RANGE"
+		}
+		if index == 1 {
+			format = "cache-read"
+		}
+		if index == 2 {
+			if format != "cache-read" {
+				return nil, "PRICE_MISSING"
+			}
+			format = "cache-read-write"
 		}
 	}
-	price := billingPrice{currency, source.UsageFormat, values[0], values[1], values[2], values[3]}
+	price := billingPrice{catalogCurrency, format, values[0], values[1], values[2], values[3]}
 	if _, ok := price.amounts(); !ok {
-		result.Failure = "PRICE_OUT_OF_RANGE"
-		return result
+		return nil, "PRICE_OUT_OF_RANGE"
 	}
-	result.Price = &price
-	return result
+	return &price, ""
 }
