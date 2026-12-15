@@ -138,6 +138,10 @@ app.post('/:provider/v1/chat/completions', async (c) => {
       return JSON.stringify({ web: 'none', attachment: false, clarify: false, links: [], topic: '',
         export: { format, target: 'current' } });
     }
+    if (intent.exportFormats?.length && question === '生成 10000 字的小说') {
+      return JSON.stringify({ web: 'none', attachment: false, clarify: false, links: [], topic: '',
+        export: { format: 'unspecified', target: 'current' } });
+    }
     const snapshot = snapshotIntent(question, linkCandidates);
     if (snapshot) return JSON.stringify({ attachment: false, clarify: false, links: [], topic: '', ...snapshot });
     const read = webAllowed && linkCandidates.length > 0 && /读取|请读|fetch/.test(question);
@@ -291,6 +295,18 @@ app.post('/:provider/v1/chat/completions', async (c) => {
       parts.splice(0, parts.length, preface + '# 中文经营简报\n\n| 商品 | 销量 |\n| --- | ---: |\n| 茶叶 | 42 |');
       if (latest.includes('export-invalid-content')) {
         parts.push('\n\n<span>保留这段已完成的正文</span>');
+      }
+      if (latest === '生成 10000 字的小说') {
+        const paragraph = '她在旧车站等到天亮，手里仍攥着一张写错了日期的车票。'.repeat(5);
+        parts.splice(0, parts.length,
+          '# 旧车站\n\n' + (paragraph + '\n\n').repeat(40),
+          (paragraph + '\n\n').repeat(40) + '天亮后，她终于等到了第一班列车。');
+      }
+      if (system.includes('File description: ') && latest !== 'export without description') {
+        const description = latest === '生成 10000 字的小说'
+          ? '《旧车站》从一张写错日期的车票讲起。一名旅人在空荡的车站等待天亮，试图弄清这张车票会把她带往何处。'
+          : '简报汇总了茶叶销量，包含商品和销量明细表。';
+        parts[0] = 'File description: ' + description + '\n\n' + parts[0];
       }
     }
   }

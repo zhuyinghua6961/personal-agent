@@ -29,6 +29,9 @@ import (
 const exportAllowance = 75 * time.Second
 const maxExportBytes = 50 << 20
 const maxWorkbookPayload = 2 << 20
+const exportDescriptionPrefix = "File description: "
+const maxExportDescriptionLength = 240
+const exportDescriptionAllowance = len(exportDescriptionPrefix) + maxExportDescriptionLength*4 + len("\r\n\r\n")
 
 var (
 	exportUnavailable       = problem(422, "EXPORT_FORMAT_UNAVAILABLE", "当前无法生成这种文件格式。")
@@ -44,6 +47,12 @@ type documentExport struct {
 	Table           *exportTableRange `json:"table,omitempty"`
 	TableFileID     string            `json:"tableFileId,omitempty"`
 	workbook        string
+	document        *generatedDocument
+}
+
+type generatedDocument struct {
+	body        string
+	description string
 }
 
 type exportTableRange struct {
@@ -191,7 +200,7 @@ func readExportSource(ctx context.Context, db database, conversationID, accountI
 	var content, turnID string
 	var draft *skillDraft
 	var position int64
-	err := db.QueryRow(ctx, `SELECT m.content,m.position,t.id,t.skill->'draft'
+	err := db.QueryRow(ctx, `SELECT COALESCE(t.export_body,m.content),m.position,t.id,t.skill->'draft'
 		FROM conversation_messages m JOIN conversation_turns t ON t.assistant_message_id=m.id AND t.id=m.turn_id AND t.conversation_id=m.conversation_id
 		JOIN conversations c ON c.id=m.conversation_id
 		WHERE m.id=$1 AND c.id=$2 AND c.account_id=$3 AND m.role='assistant' AND t.status='completed'
@@ -238,6 +247,9 @@ func exportBody(ctx context.Context, db database, t *turn) (body, skillStatus st
 	if err != nil || skillStatus == "needs_input" {
 		return
 	}
+	if t.exportPlan.document != nil {
+		body = t.exportPlan.document.body
+	}
 	if skillID == skills.CreatorID {
 		if t.skillDraft == nil {
 			return "", "needs_input", nil
@@ -259,15 +271,50 @@ func configureExportAnswer(t *turn, input *chatInput) {
 		return
 	}
 	input.SkillInstructions += "\nThe user requested a downloadable file. The application will render your response and attach the downloadable file in " +
-		strings.ToUpper(t.exportPlan.Format) + " format after you finish. Your response is the file content. Start directly with the document content. " +
+		strings.ToUpper(t.exportPlan.Format) + " format after you finish. " +
 		"When the user has not provided a title and the format supports headings, start with a concise title that identifies the document. " +
 		"Omit comments about whether you can create files, manual export instructions, download links, and claims that the file is already available."
 	if t.exportPlan.Format == "xlsx" && t.exportFromAnswer {
-		input.SkillInstructions += "\nPresent the final results in Markdown tables with clear column names. Put relevant source links in the table cells. If information is missing, ask for it as usual."
+		input.SkillInstructions += "\nStart directly with the document content. Present the final results in Markdown tables with clear column names. Put relevant source links in the table cells. If information is missing, ask for it as usual."
 	} else if t.exportPlan.Format == "xlsx" {
 		input.exportWorkbook = true
 		input.SkillInstructions += ` Emit only JSON: {"title":"Descriptive workbook title","sheets":[{"name":"Sheet1","headers":["Name"],"rows":[[{"text":"Example"}]]}]}. Each cell is null or an object with exactly one key: text (string), number (JSON number), boolean (boolean), or date (YYYY-MM-DD). No formulas. No Markdown fences.`
+	} else if t.exportFromAnswer {
+		input.SkillInstructions += "\nStart directly with the document content."
+	} else {
+		input.exportDocument = true
+		input.SkillInstructions += "\nEmit one plain-text line starting with exactly \"" + exportDescriptionPrefix + "\". " +
+			"After the prefix, describe the document in one or two short sentences in the user's language, at most 240 characters, without links, Markdown, or file delivery claims. " +
+			"For fiction, introduce the premise without spoilers. For other documents, give the scope or the main topics. " +
+			"Leave a blank line after the description. Start directly with the document content after that blank line and write the complete document. " +
+			"The first line is shown beside the download and excluded from the file."
 	}
+}
+
+var exportDescriptionMarkup = regexp.MustCompile("[[:punct:]]")
+
+func parseGeneratedDocument(reply string) (*generatedDocument, error) {
+	document := &generatedDocument{body: reply}
+	firstLine, rest, hasBody := strings.Cut(strings.TrimLeftFunc(reply, unicode.IsSpace), "\n")
+	description, hasDescription := strings.CutPrefix(strings.TrimRight(firstLine, "\r"), strings.TrimSpace(exportDescriptionPrefix))
+	if hasDescription {
+		if !hasBody {
+			return nil, exportInvalidContent
+		}
+		document.body = strings.TrimLeft(rest, "\r\n")
+		if description = strings.TrimSpace(description); validText(description, maxExportDescriptionLength) {
+			document.description = exportDescriptionMarkup.ReplaceAllStringFunc(description, func(mark string) string {
+				return "\\" + mark
+			})
+		}
+	}
+	if len(document.body) > maxReportBytes {
+		return nil, exportTooLarge
+	}
+	if strings.TrimSpace(document.body) == "" {
+		return nil, exportInvalidContent
+	}
+	return document, nil
 }
 
 func failExport(t *turn, cause error) *apiError {
@@ -536,7 +583,22 @@ func finishExport(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError, pa
 		return nil
 	}
 	payload["export"] = t.exportResult
-	_, err := tx.Exec(ctx, "UPDATE conversation_turns SET export_result=$2 WHERE id=$1", t.TurnID, t.exportResult)
+	var body *string
+	if document := t.exportPlan.document; failure == nil && document != nil && oneOf(t.exportResult.Status, "completed", "failed") {
+		body = &document.body
+		content := "文档正文已生成。"
+		if t.exportResult.Status == "completed" {
+			content = "文档已生成，可下载查看。"
+			if document.description != "" {
+				content = document.description
+			}
+		}
+		if _, err := tx.Exec(ctx, "UPDATE conversation_messages SET content=$2 WHERE id=$1", t.AssistantID, content); err != nil {
+			return err
+		}
+		payload["content"] = content
+	}
+	_, err := tx.Exec(ctx, "UPDATE conversation_turns SET export_result=$2,export_body=$3 WHERE id=$1", t.TurnID, t.exportResult, body)
 	return err
 }
 

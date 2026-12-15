@@ -94,6 +94,7 @@ type chatInput struct {
 	BillingAttempt              string `json:"billingAttempt,omitempty"`
 	billingInput, billingOutput int
 	exportWorkbook              bool
+	exportDocument              bool
 	webSubmissions              []webSubmission
 	turnMessages                []message
 	skillCoverage               object
