@@ -99,7 +99,7 @@ export type ClarificationQuestion = {
 export type Clarification = { rootTurnId: string; round: number; questions: ClarificationQuestion[]; deferred?: boolean };
 export type ClarificationAnswer = { questionId: string; optionId?: string; text?: string; skipped?: boolean };
 export type ClarificationReply = { turnId: string; answers?: ClarificationAnswer[] };
-export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; billingId?: string; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; artifacts?: Artifact[]; export?: ExportResult; steps?: readonly TurnStep[]; contextBudget?: ContextBudget; queuedAt?: string; skill?: SkillRun; scheduledRunId?: string; sourceConversationId?: string; clarification?: Clarification; clarificationReplyTo?: string };
+export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; billingId?: string; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; artifacts?: Artifact[]; export?: ExportResult; steps?: readonly TurnStep[]; contextBudget?: ContextBudget; queuedAt?: string; skill?: SkillRun; scheduledRunId?: string; sourceConversationId?: string; clarification?: Clarification; clarificationReplyTo?: string; followUpQuestions?: string[] };
 type Detail = { conversation: Summary; messages: Message[]; lastEventId: string; scheduledExecution?: boolean };
 type List = { conversations: Summary[]; lastEventId: string; scheduledTasksEnabled?: boolean; exportFormats?: ExportFormat[] };
 type TurnEvent = { conversationId: string; turnId: string; assistantMessageId: string };
@@ -115,6 +115,7 @@ type Event =
   | { type: 'turn.context'; data: TurnEvent & { contextBudget: ContextBudget } }
   | { type: 'turn.step'; data: TurnEvent & { step: TurnStep } }
   | { type: 'message.delta'; data: TurnEvent & { text: string } }
+  | { type: 'message.follow_up_questions'; data: TurnEvent & { followUpQuestions: string[] } }
   | { type: 'message.web'; data: TurnEvent & { web: WebActivity } }
   | { type: 'turn.completed'; data: TurnEvent & { clarification?: Clarification; updatedAt: string; content?: string; skill?: SkillRun; artifacts?: Artifact[]; export?: ExportResult; steps?: TurnStep[]; executedDraftId?: string; supersededDraftId?: string } }
   | { type: 'turn.failed'; data: TurnEvent & { updatedAt: string; content?: string; skill?: SkillRun; export?: ExportResult; steps?: TurnStep[]; error?: TurnError; resultUnread?: boolean; failedDraftId?: string } };
@@ -167,6 +168,13 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
     })) };
   }
   if (event.type === 'conversation.task_result_added' || event.type === 'conversation.result_read') return detail;
+  if (event.type === 'message.follow_up_questions') {
+    return { ...detail, lastEventId: id, messages: detail.messages.map((message) =>
+      message.role === 'assistant' && message.status === 'completed' &&
+        message.id === event.data.assistantMessageId && message.turnId === event.data.turnId
+        ? { ...message, followUpQuestions: event.data.followUpQuestions }
+        : message) };
+  }
   if (event.type === 'turn.queued') {
     const { userMessageId, assistantMessageId, turnId, content, modelId, scheduledRunId } = event.data;
     return { ...detail, lastEventId: id, conversation: { ...detail.conversation, updatedAt: event.data.updatedAt }, messages: [...detail.messages,
@@ -210,7 +218,7 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
   }) };
 }
 
-const knownEvents = new Set(['conversation.created', 'conversation.updated', 'conversation.task_result_added', 'conversation.result_read', 'turn.queued', 'turn.started', 'turn.step', 'turn.skill', 'turn.context', 'message.delta', 'message.web', 'message.attachment_removed', 'turn.completed', 'turn.failed']);
+const knownEvents = new Set(['conversation.created', 'conversation.updated', 'conversation.task_result_added', 'conversation.result_read', 'turn.queued', 'turn.started', 'turn.step', 'turn.skill', 'turn.context', 'message.delta', 'message.web', 'message.follow_up_questions', 'message.attachment_removed', 'turn.completed', 'turn.failed']);
 
 export function useConversations(api: Api, request: Request, selected: string) {
   const [exportFormats, setExportFormats] = useState<ExportFormat[]>([]);
@@ -220,13 +228,15 @@ export function useConversations(api: Api, request: Request, selected: string) {
   const [connection, setConnection] = useState('正在同步…');
   const [error, setError] = useState('');
   const [detailError, setDetailError] = useState('');
+  const [syncRevision, setSyncRevision] = useState(0);
+  const resync = () => setSyncRevision((revision) => revision + 1);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     const options = { signal };
     let cursor: string | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
-    setDetail(null);
+    setDetail((current) => current?.conversation.id === selected ? current : null);
     setError('');
     setDetailError('');
 
@@ -292,7 +302,7 @@ export function useConversations(api: Api, request: Request, selected: string) {
 
     void connect();
     return () => { controller.abort(); clearTimeout(retry); };
-  }, [api, request, selected]);
+  }, [api, request, selected, syncRevision]);
 
-  return { list, scheduledTasksEnabled, exportFormats, detail: detail?.conversation.id === selected ? detail : null, detailError, connection, error };
+  return { list, scheduledTasksEnabled, exportFormats, detail: detail?.conversation.id === selected ? detail : null, detailError, connection, error, resync };
 }

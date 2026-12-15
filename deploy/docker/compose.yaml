@@ -218,6 +218,7 @@ services:
     environment:
       <<: [*database-env, *runtime-client-env, *minio-app-env]
       CONVERSATION_WORKER_CONCURRENCY:
+      CHAT_FOLLOW_UP_QUESTIONS_ENABLED: ${CHAT_FOLLOW_UP_QUESTIONS_ENABLED:-false}
       NODE_ENV: production
       DOCUMENT_EXPORTS_ENABLED: ${DOCUMENT_EXPORTS_ENABLED:-false}
       DOCUMENT_RENDER_SOCKET: ${DOCUMENT_RENDER_SOCKET:-/run/document-renderer/render.sock}

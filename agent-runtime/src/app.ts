@@ -7,7 +7,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { compileModelCatalog, responsesMinimumOutput } from './config.js';
 import { ModelMeasurement, modelCallReporter, type ModelCall, type ModelPurpose } from './model-usage.js';
 import type { ModelCatalog, ConfiguredModel } from './config.js';
-import { configVersionId, contextRequest, errorResponse, streamRequest, summaryRequest, titleRequest, upstreamErrorCode } from './contracts.js';
+import { configVersionId, contextRequest, errorResponse, followUpRequest, streamRequest, summaryRequest, titleRequest, upstreamErrorCode } from './contracts.js';
 import type { OutboundPolicy } from './outbound.js';
 import { createModelProbe, generateAuxiliary, generateVision, generateSummary, openModelStream } from './provider.js';
 import { mainSystemPrompt } from './profile-preferences.js';
@@ -283,6 +283,36 @@ export function createRuntimeApp(options: RuntimeOptions) {
       const title = await measured(c, model, 'title', deadline, (measurement) =>
         generateSummary(model, options.outbound, prompt, content, Math.min(96, model.budget.outputReserve), signal, measurement));
       return c.json({ title }, 200, { 'Cache-Control': 'no-store' });
+    } catch (error) {
+      return errorResponse(upstreamErrorCode(error, deadline), id);
+    }
+  });
+
+  const followUpOutput = z.strictObject({ questions: z.array(z.string()).max(24) });
+  internal.post('/llm/follow-up-questions', limit, async (c) => {
+    const id = c.get('requestId');
+    const input = followUpRequest.safeParse(await c.req.json().catch(() => undefined));
+    if (!input.success) return errorResponse('INVALID_REQUEST', id);
+    const deadline = deadlineFor(c, auxLimit);
+    const signal = AbortSignal.any([c.req.raw.signal, deadline]);
+    try {
+      const { modelId, configVersionId: version, promptVersion, defaultPromptVersion, question, answer } = input.data;
+      const model = (await catalogFor(version, signal, modelId)).get(modelId);
+      if (!model || model.summary.chatEnabled === false) return errorResponse('MODEL_NOT_FOUND', id);
+      const prompt = (await promptsFor(promptVersion, signal))['follow-up-questions.txt'] ??
+        (await promptsFor(defaultPromptVersion, signal))['follow-up-questions.txt'];
+      if (!prompt) return errorResponse('UPSTREAM_ERROR', id);
+      const content = JSON.stringify({ question, answer });
+      // Bytes bound the input size for the supported tokenizers. Allow for message framing.
+      const inputBound = Buffer.byteLength(prompt) + Buffer.byteLength(content) + 11;
+      const maxOutput = Math.min(512, model.budget.outputReserve, model.budget.contextWindow - inputBound);
+      const minOutput = model.provider.protocol === 'openai-responses' ? responsesMinimumOutput : 1;
+      if (maxOutput < minOutput) return errorResponse('CONTEXT_LIMIT', id);
+      const output = await measured(c, model, 'follow_up', deadline, async (measurement) => {
+        const text = await generateSummary(model, options.outbound, prompt, content, maxOutput, signal, measurement);
+        return followUpOutput.parse(JSON.parse(text));
+      });
+      return c.json(output, 200, { 'Cache-Control': 'no-store' });
     } catch (error) {
       return errorResponse(upstreamErrorCode(error, deadline), id);
     }

@@ -153,7 +153,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [models, setModels] = useState<Model[]>([]);
   const [defaultModel, setDefaultModel] = useState('');
   const [conversationModels, setConversationModels] = useState<Record<string, string>>({});
-  const { list, scheduledTasksEnabled, exportFormats, detail, detailError, connection, error } = useConversations(api, request, selected);
+  const { list, scheduledTasksEnabled, exportFormats, detail, detailError, connection, error, resync } = useConversations(api, request, selected);
   const previousModel = [...(detail?.messages ?? [])].reverse().find(({ role, modelId, scheduledRunId }) => !scheduledRunId && role === 'assistant' && !!modelId)?.modelId;
   const modelId = (selected && (conversationModels[selected] || previousModel)) || defaultModel;
   const currentModel = models.find(({ id }) => id === modelId);
@@ -173,6 +173,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [sending, setSending] = useState(false);
   const [stoppingTurn, setStoppingTurn] = useState('');
   const inFlight = useRef(false);
+  const [dismissedFollowUp, setDismissedFollowUp] = useState<{ conversationId: string; messageId: string }>();
   const pendingSubmission = useRef<{ body: string; key: string } | null>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const [failure, setFailure] = useState('');
@@ -245,6 +246,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     }
     if (id !== selected || !id) {
       pendingSubmission.current = null;
+      setDismissedFollowUp(undefined);
       if (!id) setNewDraft((draft) => draft + 1);
       setPrompt('');
       setReplyToClarification('');
@@ -352,6 +354,27 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const activeClarification = detail?.conversation.archived ? undefined : chatMessages.filter((message) =>
     message.status === 'completed' && message.clarification && !answered.has(message.turnId)).at(-1);
   const latestAssistant = chatMessages.filter((message) => message.role === 'assistant').at(-1);
+  const followUpMessage = !detail?.conversation.archived && !detail?.scheduledExecution &&
+    latestAssistant?.status === 'completed' && latestAssistant.followUpQuestions?.length &&
+    !(dismissedFollowUp?.conversationId === selected && dismissedFollowUp.messageId === latestAssistant.id)
+    ? latestAssistant : undefined;
+  const canSendFollowUp = !!currentModel && !generating && !sending && !replyToClarification;
+
+  async function sendFollowUp(question: string, group: HTMLElement) {
+    if (!selected || !followUpMessage || !canSendFollowUp || inFlight.current) return;
+    const messageId = followUpMessage.id;
+    const hadFocus = group.contains(document.activeElement);
+    await enqueue(question, [], undefined, undefined, undefined, undefined, undefined, {
+      messageId,
+      dismiss: () => {
+        if (group.contains(document.activeElement) || (hadFocus && document.activeElement === document.body)) {
+          composer.current?.focus({ preventScroll: true });
+        }
+        setDismissedFollowUp({ conversationId: selected, messageId });
+      },
+    });
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     if ((selected && !detail) || !canSend || inFlight.current) return;
@@ -398,8 +421,9 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     return enqueue('', [], undefined, undefined, undefined, undefined, { draftId });
   }
 
-  async function enqueue(content: string, attachmentIds: string[], retryOf?: string, exportRequest?: ExportRequest, skillId?: string, clarificationReply?: ClarificationReply, transformConfirm?: TransformConfirm) {
-    const body = JSON.stringify({ content: content || undefined, modelId, billingQuoteVersion: currentModel?.billingQuote?.version, skillId, export: exportRequest, clarificationReply, transformConfirm,
+  async function enqueue(content: string, attachmentIds: string[], retryOf?: string, exportRequest?: ExportRequest, skillId?: string, clarificationReply?: ClarificationReply, transformConfirm?: TransformConfirm,
+    followUp?: { messageId: string; dismiss: () => void }) {
+    const body = JSON.stringify({ content: content || undefined, modelId, billingQuoteVersion: currentModel?.billingQuote?.version, skillId, export: exportRequest, clarificationReply, transformConfirm, followUpFromMessageId: followUp?.messageId,
       thinkingMode: mode !== 'default' ? mode : undefined, thinkingEffort: effort || undefined, attachmentIds, retryOf, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
     const prior = pendingSubmission.current;
     const key = prior?.body === body ? prior.key : crypto.randomUUID();
@@ -414,15 +438,22 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       });
       if (!selected && result.id) select(result.id);
       pendingSubmission.current = null;
-      if (!retryOf && !exportRequest?.sourceMessageId && !clarificationReply?.answers?.length && !transformConfirm) {
+      followUp?.dismiss();
+      if (!followUp && !retryOf && !exportRequest?.sourceMessageId && !clarificationReply?.answers?.length && !transformConfirm) {
         setPrompt('');
         drafts.clear(false);
       }
-      setReplyToClarification('');
+      if (!followUp) setReplyToClarification('');
       return;
     } catch (error) {
       if (!clarificationReply?.answers?.length && !transformConfirm) setFailure(error instanceof ApiError ? error.message : '发送未获确认，请重试。');
       if (error instanceof ApiError) {
+        if (followUp && (['FOLLOW_UP_STALE', 'TURN_IN_PROGRESS'].includes(error.code) ||
+            (error.status === 400 && error.code === 'INVALID_REQUEST'))) {
+          followUp.dismiss();
+          pendingSubmission.current = null;
+          resync();
+        }
         if (['MODEL_NOT_FOUND', 'BILLING_PRICE_CHANGED'].includes(error.code)) await refreshModels().catch(() => undefined);
         if (['SKILL_NOT_INSTALLED', 'SKILL_DISABLED'].includes(error.code)) await refreshSkills().catch(() => undefined);
       }
@@ -521,6 +552,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
             canRetry={!!currentModel && !generating && !sending} retryTurn={retryTurn}
             exportFormats={detail?.scheduledExecution || detail?.conversation.archived ? [] : exportFormats} exportReply={exportReply}
             onConfirmTransform={confirmTransform}
+            followUp={followUpMessage && { messageId: followUpMessage.id, available: canSendFollowUp, send: sendFollowUp }}
             onSelectStarter={(text) => { setPrompt(text); requestAnimationFrame(() => composer.current?.focus()); }}
             scrollRegion={messageList} following={following} />
           {activeClarification?.clarification && <ClarificationPanel

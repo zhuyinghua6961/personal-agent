@@ -76,7 +76,7 @@ func (m *modelConfig) recordModelCall(r *request) error {
 		(call.IMJobID != "" && (call.TurnID != "" || !uuidPattern.MatchString(call.IMJobID))) ||
 		(call.TurnID != "" && !uuidPattern.MatchString(call.TurnID)) || !validText(call.RequestID, 128) ||
 		!modelIDPattern.MatchString(call.ModelID) || !validText(call.Provider, 128) || !validText(call.Model, 512) ||
-		!oneOf(call.Purpose, "answer", "intent", "summary", "vision", "ocr", "title", "skill_analysis") ||
+		!oneOf(call.Purpose, "answer", "intent", "summary", "vision", "ocr", "title", "skill_analysis", "follow_up") ||
 		!oneOf(call.Status, "completed", "failed", "cancelled", "timeout") || call.StartedAt.IsZero() ||
 		call.DurationMs < 0 || call.DurationMs > 86_400_000 ||
 		(call.FirstTokenMs != nil && (*call.FirstTokenMs < 0 || *call.FirstTokenMs > call.DurationMs)) {
@@ -145,7 +145,7 @@ func (s *Service) modelCache(r *request) error {
 		loc = time.UTC
 	}
 	if err != nil || to.Before(from) || to.Sub(from) > 92*24*time.Hour || len(provider) > 128 || len(model) > 512 ||
-		!oneOf(purpose, "", "answer", "intent", "summary", "vision", "ocr", "title", "skill_analysis") {
+		!oneOf(purpose, "", "answer", "intent", "summary", "vision", "ocr", "title", "skill_analysis", "follow_up") {
 		return modelInvalid
 	}
 	from = time.Date(from.Year(), from.Month(), from.Day(), 0, 0, 0, 0, loc)

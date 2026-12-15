@@ -134,9 +134,14 @@ try {
   await input.fill('responses second turn');
   await send.click();
   await replies.getByText('Responses remembered both earlier messages', { exact: true }).waitFor();
-  const process = replies.locator('.turn-process').last().and(chat.locator('[data-state="completed"]'));
-  await process.locator('summary').click();
-  await process.locator('.turn-stage').filter({ hasText: '采用网页资料' }).getByRole('button', { name: '模拟联网来源' }).waitFor();
+  const turnProcess = replies.locator('.turn-process').last().and(chat.locator('[data-state="completed"]'));
+  await turnProcess.locator('summary').click();
+  await turnProcess.locator('.turn-stage').filter({ hasText: '采用网页资料' }).getByRole('button', { name: '模拟联网来源' }).waitFor();
+
+  const followUpsEnabled = process.env.CHAT_FOLLOW_UP_QUESTIONS_ENABLED === 'true';
+  if (followUpsEnabled) {
+    await replies.getByRole('group', { name: '推荐追问' }).getByRole('button').first().waitFor();
+  }
 
   const response = await fetch(mock + '/responses-fixture-calls', { headers: { Authorization: 'Bearer local-mock-key' } });
   assert.equal(response.status, 200);
@@ -152,6 +157,16 @@ try {
   assert.deepEqual(first.reasoning, { effort: 'low' });
   assert.ok(second.instructions.trim());
   assert.ok(calls.some(({ path, stream }) => path === '/vendor/manual/v1/responses' && !stream));
+  if (followUpsEnabled) {
+    const followUp = calls.find(({ stream, instructions, input }) => !stream &&
+      typeof instructions === 'string' && instructions.startsWith('Suggest three or four short follow-up messages') &&
+      JSON.parse(input.at(-1).content).question === 'responses second turn');
+    assert.ok(followUp);
+    assert.equal(followUp.tools, undefined);
+    assert.equal(followUp.store, false);
+    assert.equal(JSON.parse(followUp.input.at(-1).content).answer, 'Responses remembered both earlier messages');
+    console.log('PASS non-streaming Responses follow-up questions without tools.');
+  }
   console.log('PASS Chromium Responses discovery, manual entry, stored key, model probes, publishing alongside Chat Completions, model selection, two-turn chat and Web Search citations.');
 } finally {
   try {

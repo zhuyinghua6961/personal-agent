@@ -712,6 +712,28 @@ details[open] > summary .disclosure-chevron { transform: rotate(180deg); }
 .answer-export-pill > select { min-height: 28px; height: 28px; font-size: 12.5px; }
 .bill-trigger, .retry-turn { min-height: 30px; padding: 4px 10px; font-size: 12.5px; border-radius: var(--pill-radius); }
 
+.answer-follow-ups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block-start: 12px;
+}
+.answer-follow-ups button {
+  min-height: 36px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 12px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--pill-radius);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 13px;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.answer-follow-ups button[aria-disabled="true"] { opacity: 0.65; cursor: default; }
+
 .message-status { color: var(--secondary); font-size: 12.5px; font-weight: 450; }
 .message-status[data-status="failed"] { color: var(--danger-ink); }
 .messages p, .announcement p { white-space: pre-wrap; overflow-wrap: anywhere; }
