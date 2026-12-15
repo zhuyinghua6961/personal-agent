@@ -63,7 +63,7 @@ func readHistoryTurns(ctx context.Context, db database, conversationID string, a
 			COALESCE(t.submitted_message_bytes,octet_length(u.content) + COALESCE((
 				SELECT sum(octet_length(s.content)+octet_length(s.url)+octet_length(s.title)+octet_length(w.passages::text)+256)
 				FROM conversation_web_submissions w JOIN conversation_web_snapshots s ON s.id=w.snapshot_id
-				WHERE w.turn_id=t.id),0)) + octet_length(a.content) + 128 AS bytes
+				WHERE w.turn_id=t.id),0)) + octet_length(COALESCE(t.export_body,a.content)) + 128 AS bytes
 		FROM conversation_messages u
 		JOIN conversation_turns t ON t.id=u.turn_id AND t.status='completed'
 		JOIN conversation_messages a ON a.id=t.assistant_message_id
@@ -85,7 +85,7 @@ func readHistoryTurns(ctx context.Context, db database, conversationID string, a
 		FROM recent
 	)
 	SELECT r.position,CASE WHEN r.report THEN r.position ELSE a.position END,a.id,COALESCE(u.content,''),
-		CASE WHEN t.skill_evidence_invalid THEN '' ELSE a.content END,
+		CASE WHEN t.skill_evidence_invalid THEN '' ELSE COALESCE(t.export_body,a.content) END,
 		CASE WHEN r.report THEN '[]'::jsonb ELSE t.submitted_messages END,
 		CASE WHEN r.report OR t.submitted_messages IS NOT NULL THEN '[]'::jsonb ELSE COALESCE((
 			SELECT jsonb_agg(jsonb_build_object('id',s.id,'ranges',w.passages,'source',jsonb_build_object(

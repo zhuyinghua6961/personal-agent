@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { api, clearLoginLimits, login } from './app-login-fixture.mjs';
-import { localConfig } from './local-config.mjs';
+import { localConfig, pgBin } from './local-config.mjs';
 
 const target = localConfig('auth-test');
 const { user } = target.origins;
@@ -10,6 +12,7 @@ const root = '/v1/conversations';
 const browser = await chromium.launch({ executablePath: process.env.LOCAL_BROWSER_EXECUTABLE || undefined });
 const device = () => browser.newContext({ ignoreHTTPSErrors: true });
 const expected = { markdown: /^# 中文经营简报/u, docx: /^PK\x03\x04/, pdf: /^%PDF-/, xlsx: /^PK\x03\x04/ };
+const sql = (command) => execFileSync(join(pgBin(), 'psql'), [target.dsn, '-v', 'ON_ERROR_STOP=1', '-Atc', command], { encoding: 'utf8' }).trim();
 
 try {
   clearLoginLimits(target);
@@ -28,7 +31,7 @@ try {
   const base = root + '/' + id;
   const assistant = (messageId) => page.locator('#message-' + messageId);
   const getDetail = async () => (await api(context, user, base)).json();
-  async function verifyArtifact(messageId, expectedFormat, expectedName) {
+  async function verifyArtifact(messageId, expectedFormat, expectedName, contentPattern = expected[expectedFormat]) {
     const card = assistant(messageId).getByRole('list', { name: '生成的文件' });
     await card.waitFor({ timeout: 45000 });
     const link = card.getByRole('link');
@@ -36,7 +39,7 @@ try {
     assert.ok(href.startsWith(base + '/files/'));
     const response = await api(context, user, href);
     assert.match(response.headers()['content-disposition'], /^attachment/);
-    assert.match((await response.body()).toString(expectedFormat === 'markdown' ? 'utf8' : 'latin1'), expected[expectedFormat]);
+    assert.match((await response.body()).toString(expectedFormat === 'markdown' ? 'utf8' : 'latin1'), contentPattern);
     const message = (await getDetail()).messages.find(({ id }) => id === messageId);
     assert.equal(message.export.status, 'completed');
     assert.doesNotMatch(message.content, /我不能直接生成可下载的文件/u);
@@ -111,6 +114,28 @@ try {
   }
   const dialog = page.getByRole('dialog', { name: '补充信息' });
   const formatQuestion = dialog.getByRole('group', { name: '你希望生成哪种文件格式？' });
+  const novelFormat = exportFormats.includes('pdf') ? 'pdf' : 'markdown';
+  const novelQuestion = await (await send('生成 10000 字的小说')).json();
+  await formatQuestion.getByRole('radio', { name: novelFormat === 'pdf' ? 'PDF' : 'Markdown', exact: true }).check();
+  const novelPost = waitForTurn();
+  await dialog.getByRole('button', { name: '提交回答' }).click();
+  const novelResponse = await novelPost;
+  assert.equal(novelResponse.request().postDataJSON().clarificationReply.turnId, novelQuestion.turnId);
+  const novel = await novelResponse.json();
+  const novelHref = await verifyArtifact(novel.assistantMessageId, novelFormat, '旧车站.' + (novelFormat === 'pdf' ? 'pdf' : 'md'),
+    novelFormat === 'pdf' ? expected.pdf : /^# 旧车站/u);
+  const novelBytes = await (await api(context, user, novelHref)).body();
+  const novelText = novelFormat === 'pdf'
+    ? execFileSync('pdftotext', ['-', '-'], { input: novelBytes, encoding: 'utf8' }) : novelBytes.toString('utf8');
+  assert.ok(novelText.replace(/\s/g, '').length >= 10000);
+  assert.match(novelText.trim(), /天亮后，她终于等到了第一班列车。$/u);
+  const novelDescription = '《旧车站》从一张写错日期的车票讲起。一名旅人在空荡的车站等待天亮，试图弄清这张车票会把她带往何处。';
+  assert.doesNotMatch(novelText, /File description|试图弄清这张车票会把她带往何处/u);
+  await assistant(novel.assistantMessageId).getByText(novelDescription, { exact: true }).waitFor();
+  assert.equal((await getDetail()).messages.find(({ id }) => id === novel.assistantMessageId)?.content, novelDescription);
+  assert.equal(sql(`SELECT count(*) FROM conversation_account_events
+    WHERE event_type='message.delta' AND payload->>'turnId'='${novel.turnId}'`), '0');
+
   const commandWithoutFormat = await send('/skills 文档生成 写一份经营简报');
   assert.equal(commandWithoutFormat.request().postDataJSON().skillId, 'generate-file');
   assert.equal(commandWithoutFormat.request().postDataJSON().export, undefined);
@@ -122,7 +147,17 @@ try {
   await dialog.getByRole('button', { name: '提交回答' }).click();
   const answerResponse = await answerPost;
   assert.equal(answerResponse.request().postDataJSON().clarificationReply.turnId, pendingFormat.turnId);
-  await verifyArtifact((await answerResponse.json()).assistantMessageId, 'markdown', '中文经营简报.md');
+  const answered = await answerResponse.json();
+  await verifyArtifact(answered.assistantMessageId, 'markdown', '中文经营简报.md');
+  assert.equal((await getDetail()).messages.find(({ id }) => id === answered.assistantMessageId)?.content,
+    '简报汇总了茶叶销量，包含商品和销量明细表。');
+
+  const noDescription = await (await api(context, user, base + '/turns', {
+    method: 'POST', status: 202, headers: { 'Idempotency-Key': randomUUID() },
+    data: { modelId: 'mock-a/chat', content: 'export without description', export: { format: 'markdown' } },
+  })).json();
+  await verifyArtifact(noDescription.assistantMessageId, 'markdown', '中文经营简报.md');
+  await assistant(noDescription.assistantMessageId).getByText('文档已生成，可下载查看。', { exact: true }).waitFor();
 
   const requestWithoutFormat = await (await send('请生成一份可下载的经营简报')).json();
   await formatQuestion.waitFor();
@@ -175,6 +210,19 @@ try {
   const retriedMessage = (await getDetail()).messages.find(({ id }) => id === retried);
   assert.equal(retriedMessage.steps?.some(({ kind }) => kind === 'model') ?? false, false);
   assert.equal(retriedMessage.error?.code, 'EXPORT_INVALID_CONTENT');
+  const invalidFile = await (await send('/skills 文档生成 export-fixture markdown export-invalid-content')).json();
+  await assistant(invalidFile.assistantMessageId).getByRole('button', { name: '重试导出' }).waitFor();
+  const invalidMessage = (await getDetail()).messages.find(({ id }) => id === invalidFile.assistantMessageId);
+  assert.equal(invalidMessage.content, '文档正文已生成。');
+  assert.equal(invalidMessage.export?.error?.code, 'EXPORT_INVALID_CONTENT');
+  assert.ok(!invalidMessage.artifacts?.length);
+  const invalidRetry = waitForTurn();
+  await assistant(invalidFile.assistantMessageId).getByRole('button', { name: '重试导出' }).click();
+  const fileRetry = await (await invalidRetry).json();
+  await assistant(fileRetry.assistantMessageId).locator('.turn-overview[data-status="failed"]').waitFor();
+  const fileRetryMessage = (await getDetail()).messages.find(({ id }) => id === fileRetry.assistantMessageId);
+  assert.equal(fileRetryMessage.error?.code, 'EXPORT_INVALID_CONTENT');
+  assert.equal(fileRetryMessage.steps?.some(({ kind }) => kind === 'model') ?? false, false);
   if (exportFormats.includes('xlsx')) {
     const draft = await (await api(context, user, base + '/turns', {
       method: 'POST', status: 202, headers: { 'Idempotency-Key': randomUUID() },
