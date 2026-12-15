@@ -1,0 +1,9 @@
+# Copy this file to local.properties (gitignored) and fill in your environment.
+# Android SDK location (auto-filled by Android Studio if opened in IDE)
+# sdk.dir=/Users/your-name/Library/Android/sdk
+
+# Personal Agent backend origin (HTTPS, no trailing slash)
+API_BASE_URL=https://agent.example.com
+
+# Match server ACCOUNT_SELF_SERVICE flag (true/false)
+SELF_SERVICE_ENABLED=true

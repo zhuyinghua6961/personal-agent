@@ -1,0 +1,88 @@
+import java.util.Properties
+
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.ksp)
+    alias(libs.plugins.hilt)
+}
+
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.isFile) {
+        file.inputStream().use(::load)
+    }
+}
+
+fun configString(key: String, default: String): String {
+    val fromGradle = providers.gradleProperty(key).orNull
+    val fromLocal = localProperties.getProperty(key)
+    val raw = (fromGradle ?: fromLocal ?: default).trim()
+    return raw.ifEmpty { default }
+}
+
+val apiBaseUrl = configString("API_BASE_URL", "https://127.0.0.1:16481")
+val selfServiceEnabled = configString("SELF_SERVICE_ENABLED", "true").equals("true", ignoreCase = true)
+
+android {
+    namespace = "com.personalagent.android"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "com.personalagent.android"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 1
+        versionName = "0.1.0-dev"
+
+        buildConfigField("String", "API_BASE_URL", "\"${apiBaseUrl.replace("\"", "\\\"")}\"")
+        buildConfigField("boolean", "SELF_SERVICE_ENABLED", selfServiceEnabled.toString())
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+}
+
+dependencies {
+    implementation(project(":core:model"))
+    implementation(project(":core:designsystem"))
+    implementation(project(":core:storage"))
+    implementation(project(":core:auth"))
+    implementation(project(":core:network"))
+    implementation(project(":feature:auth"))
+
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.navigation.compose)
+    implementation(libs.androidx.hilt.navigation.compose)
+    implementation(libs.androidx.browser)
+    implementation(libs.hilt.android)
+    ksp(libs.hilt.compiler)
+
+    testImplementation(libs.junit)
+}
