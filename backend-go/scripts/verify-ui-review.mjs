@@ -32,6 +32,26 @@ try {
     }));
     await route.fulfill({ response, json: payload });
   });
+  await userPage.goto(target.origins.user);
+  const username = userPage.getByLabel('用户名', { exact: true });
+  await username.waitFor();
+  for (const scheme of ['light', 'dark']) {
+    await userPage.emulateMedia({ colorScheme: scheme });
+    const contrast = await username.evaluate(el => {
+      function luminance(color) {
+        const [r, g, b] = color.match(/\d+/g).slice(0, 3).map(value => {
+          const channel = Number(value) / 255;
+          return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      }
+      const { borderTopColor, backgroundColor } = getComputedStyle(el);
+      const edge = luminance(borderTopColor);
+      const fill = luminance(backgroundColor);
+      return (Math.max(edge, fill) + 0.05) / (Math.min(edge, fill) + 0.05);
+    });
+    assert.ok(contrast >= 3, scheme + ' user login field boundary contrast');
+  }
   await login(userPage, target, 'user');
   await userPage.getByRole('button', { name: /调用或创建技能/ }).click();
   await userPage.getByRole('listbox', { name: '可用技能' }).waitFor();
@@ -137,7 +157,7 @@ try {
   });
   await share.goto(shareHost + '/s');
   assert.equal(await share.locator('meta[name="color-scheme"]').getAttribute('content'), 'dark');
-  console.log('Passed billed mobile Composer, named mobile navigation, billing retry, narrow trend, and early share theme under production CSP.');
+  console.log('Passed billed mobile Composer, named mobile navigation, billing retry, narrow trend, field contrast, share dialog fallback, and early share theme under production CSP.');
 } finally {
   await browser.close();
 }

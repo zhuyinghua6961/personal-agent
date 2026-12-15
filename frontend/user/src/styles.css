@@ -36,7 +36,7 @@ button {
 button:active:enabled { transform: scale(0.97); }
 svg { flex: none; stroke-width: 1.75; }
 input::placeholder, textarea::placeholder { color: var(--muted-ink); opacity: 1; }
-input:hover:enabled, select:hover:enabled, textarea:hover:enabled { border-color: var(--control-border-hover); }
+:where(input:not([type="checkbox"]):not([type="radio"]), select, textarea) { border-color: var(--field-border); }
 input:focus-visible, select:focus-visible, textarea:focus-visible { border-color: var(--focus-ring); }
 button:hover:enabled { background: var(--surface-hover); border-color: var(--control-border-hover); }
 button:disabled { opacity: 0.48; cursor: default; }
