@@ -22,7 +22,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const selfRoot = "/v1/account/"
+const (
+	selfRoot       = "/v1/account/"
+	mobileSelfRoot = "/v1/mobile/account/"
+)
 
 var (
 	usernameRule     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{2,63}$`)
@@ -64,10 +67,19 @@ func publicAccountRoute(path, method string) bool {
 		selfRoot+"reset/code", selfRoot+"reset/confirm")
 }
 
+func mobilePublicAccountRoute(path, method string) bool {
+	return method == "POST" && oneOf(path, mobileSelfRoot+"register/code", mobileSelfRoot+"register/confirm",
+		mobileSelfRoot+"reset/code", mobileSelfRoot+"reset/confirm")
+}
+
 func (s *selfService) routes(handle func(string, string, endpoint)) {
 	for _, purpose := range []string{"register", "reset", "change"} {
 		handle("POST", selfRoot+purpose+"/code", s.issue(purpose))
 		handle("POST", selfRoot+purpose+"/confirm", s.confirm(purpose))
+	}
+	for _, purpose := range []string{"register", "reset"} {
+		handle("POST", mobileSelfRoot+purpose+"/code", s.issue(purpose))
+		handle("POST", mobileSelfRoot+purpose+"/confirm", s.confirm(purpose))
 	}
 	handle("GET", selfRoot+"change/email", func(r *request) error {
 		email, _, err := s.recipient(r, "change", nil)
@@ -311,7 +323,7 @@ func (s *selfService) confirm(purpose string) endpoint {
 		if tag.RowsAffected() != 1 {
 			return invalidCode
 		}
-		if purpose == "change" {
+		if purpose == "change" && r.sessionKey != "" {
 			writeSessionCookie(r, "", -1)
 		}
 		return r.json(200, object{"updated": true})

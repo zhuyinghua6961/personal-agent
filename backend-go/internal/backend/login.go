@@ -97,35 +97,31 @@ var consumeChallenge = redis.NewScript(`
 	return 0
 `)
 
-func (a *authenticator) login(r *request) error {
-	body, err := selfBody(r, "username", "password", "code", "challengeId", "adminPath")
-	if err != nil {
-		return err
-	}
+func (a *authenticator) verifyLogin(r *request, body object) (deviceSession, string, error) {
 	ip := clientIP(r, a.proxy)
 	if err := a.limit(r, "attempt-ip", ip, 60, 40); err != nil {
-		return err
+		return deviceSession{}, "", err
 	}
 	id, code := textValue(body["challengeId"]), textValue(body["code"])
 	if !validToken(id) {
-		return loginCodeInvalid
+		return deviceSession{}, "", loginCodeInvalid
 	}
 	ok, err := consumeChallenge.Run(r.Context(), a.redis, []string{redisKey("challenge", ip+":"+id)}, redisKey(id, code)).Int()
 	if err != nil {
-		return authUnavailable
+		return deviceSession{}, "", authUnavailable
 	}
 	if ok != 1 {
-		return loginCodeInvalid
+		return deviceSession{}, "", loginCodeInvalid
 	}
 	username, password := strings.ToLower(trim(textValue(body["username"]))), textValue(body["password"])
 	if !validText(username, 255) || password == "" || len(password) > 1024 || !wellFormedField(r.rawBody, "password") {
-		return loginDenied
+		return deviceSession{}, "", loginDenied
 	}
 	if err := a.limit(r, "password-ip", ip, 300, 25); err != nil {
-		return err
+		return deviceSession{}, "", err
 	}
 	if err := a.limit(r, "password-name", username, 300, 10); err != nil {
-		return err
+		return deviceSession{}, "", err
 	}
 	var current deviceSession
 	var credential []byte
@@ -134,29 +130,41 @@ func (a *authenticator) login(r *request) error {
 	err = a.db.QueryRow(ctx, `SELECT id, role, status, session_epoch, password_credential
 		FROM accounts WHERE login_name=$1`, username).Scan(&current.Account, &role, &status, &current.Epoch, &credential)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return err
+		return deviceSession{}, "", err
 	}
 	p, valid, err := verifyPassword(credential, password)
 	if err != nil {
-		return err
+		return deviceSession{}, "", err
 	}
 	if !valid || status != "active" {
-		return loginDenied
+		return deviceSession{}, "", loginDenied
 	}
 	next := credential
 	if p.needsUpgrade() {
 		next, err = newPassword(password)
 		if err != nil {
-			return err
+			return deviceSession{}, "", err
 		}
 	}
 	tag, err := a.db.Exec(ctx, `UPDATE accounts SET last_login_at=now(), password_credential=$3
 		WHERE id=$1 AND session_epoch=$2 AND status='active'`, current.Account, current.Epoch, next)
 	if err != nil {
-		return err
+		return deviceSession{}, "", err
 	}
 	if tag.RowsAffected() != 1 {
-		return loginDenied
+		return deviceSession{}, "", loginDenied
+	}
+	return current, role, nil
+}
+
+func (a *authenticator) login(r *request) error {
+	body, err := selfBody(r, "username", "password", "code", "challengeId", "adminPath")
+	if err != nil {
+		return err
+	}
+	current, role, err := a.verifyLogin(r, body)
+	if err != nil {
+		return err
 	}
 	if err := a.createSession(r, current); err != nil {
 		return err
