@@ -10,11 +10,25 @@ function tokens(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 100_000_000 ? value : undefined;
 }
 
+function cacheHitFields(usage: Record<string, unknown>) {
+  return [
+    usage.prompt_cache_hit_tokens,
+    record(usage.input_tokens_details).cached_tokens,
+    record(usage.prompt_tokens_details).cached_tokens,
+    usage.cache_read_input_tokens,
+    usage.cached_tokens,
+  ];
+}
+
+export function reportsCacheHit(raw: unknown) {
+  return cacheHitFields(record(raw)).some(value => value !== undefined);
+}
+
 export function providerUsage(raw: unknown, partial = false): Usage | null {
   const usage = record(raw);
   const details = record(usage.input_tokens_details ?? usage.prompt_tokens_details);
   const miss = tokens(usage.prompt_cache_miss_tokens);
-  const hit = tokens(usage.prompt_cache_hit_tokens) ?? tokens(details.cached_tokens) ?? tokens(usage.cache_read_input_tokens);
+  const hit = cacheHitFields(usage).map(tokens).find(value => value !== undefined);
   const input = tokens(usage.input_tokens ?? usage.prompt_tokens) ?? (hit != null && miss != null ? tokens(hit + miss) : undefined);
   const output = tokens(usage.output_tokens ?? usage.completion_tokens);
   const write = tokens(usage.prompt_cache_write_tokens ?? usage.prompt_cache_creation_tokens ??
