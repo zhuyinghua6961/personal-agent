@@ -32,5 +32,5 @@ abstract class StorageBindsModule {
 
     @Binds
     @Singleton
-    abstract fun bindConversationCache(impl: NoOpConversationCache): ConversationCache
+    abstract fun bindConversationCache(impl: EncryptedFileConversationCache): ConversationCache
 }

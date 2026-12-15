@@ -125,6 +125,149 @@ fun ConversationDrawerContent(
     modifier: Modifier = Modifier,
 ) {
     val colors = PaTheme.colors
+    ModalDrawerSheet(
+        modifier = modifier.widthIn(max = 316.dp),
+        drawerContainerColor = colors.rail,
+        drawerContentColor = colors.ink,
+    ) {
+        ConversationSidebarBody(
+            conversations = conversations,
+            selectedConversationId = selectedConversationId,
+            disabled = disabled,
+            scheduledTasksEnabled = scheduledTasksEnabled,
+            accountId = accountId,
+            profileNickname = profileNickname,
+            profileAvatarUrl = profileAvatarUrl,
+            walletEnabled = walletEnabled,
+            selfServiceEnabled = selfServiceEnabled,
+            themePreference = themePreference,
+            signingOut = signingOut,
+            showCloseButton = true,
+            onSelectTheme = onSelectTheme,
+            onNewConversation = onNewConversation,
+            onSelectConversation = onSelectConversation,
+            onRenameConversation = onRenameConversation,
+            onSuggestTitle = onSuggestTitle,
+            onTogglePin = onTogglePin,
+            onToggleArchive = onToggleArchive,
+            onOpenScheduledTasks = onOpenScheduledTasks,
+            onOpenSkillMarket = onOpenSkillMarket,
+            onOpenQqSessions = onOpenQqSessions,
+            onOpenProfile = onOpenProfile,
+            onOpenPreferences = onOpenPreferences,
+            onOpenQqSettings = onOpenQqSettings,
+            onOpenWallet = onOpenWallet,
+            onChangePassword = onChangePassword,
+            onSignOut = onSignOut,
+            onCloseDrawer = onCloseDrawer,
+        )
+    }
+}
+
+@Composable
+fun ConversationPermanentSidebar(
+    conversations: List<ConversationSummary>,
+    selectedConversationId: String,
+    disabled: Boolean,
+    scheduledTasksEnabled: Boolean,
+    accountId: String,
+    profileNickname: String = "",
+    profileAvatarUrl: String = "",
+    walletEnabled: Boolean = false,
+    selfServiceEnabled: Boolean,
+    themePreference: ThemePreference,
+    signingOut: Boolean,
+    onSelectTheme: (ThemePreference) -> Unit,
+    onNewConversation: () -> Unit,
+    onSelectConversation: (String) -> Unit,
+    onRenameConversation: suspend (String, String) -> Result<Unit>,
+    onSuggestTitle: suspend (String) -> Result<String>,
+    onTogglePin: (ConversationSummary) -> Unit,
+    onToggleArchive: (ConversationSummary) -> Unit,
+    onOpenScheduledTasks: () -> Unit,
+    onOpenSkillMarket: () -> Unit,
+    onOpenQqSessions: () -> Unit,
+    onOpenProfile: () -> Unit = {},
+    onOpenPreferences: () -> Unit = {},
+    onOpenQqSettings: () -> Unit = {},
+    onOpenWallet: () -> Unit = {},
+    onChangePassword: () -> Unit,
+    onSignOut: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .width(300.dp)
+            .fillMaxHeight()
+            .background(PaTheme.colors.rail),
+    ) {
+        ConversationSidebarBody(
+            conversations = conversations,
+            selectedConversationId = selectedConversationId,
+            disabled = disabled,
+            scheduledTasksEnabled = scheduledTasksEnabled,
+            accountId = accountId,
+            profileNickname = profileNickname,
+            profileAvatarUrl = profileAvatarUrl,
+            walletEnabled = walletEnabled,
+            selfServiceEnabled = selfServiceEnabled,
+            themePreference = themePreference,
+            signingOut = signingOut,
+            showCloseButton = false,
+            onSelectTheme = onSelectTheme,
+            onNewConversation = onNewConversation,
+            onSelectConversation = onSelectConversation,
+            onRenameConversation = onRenameConversation,
+            onSuggestTitle = onSuggestTitle,
+            onTogglePin = onTogglePin,
+            onToggleArchive = onToggleArchive,
+            onOpenScheduledTasks = onOpenScheduledTasks,
+            onOpenSkillMarket = onOpenSkillMarket,
+            onOpenQqSessions = onOpenQqSessions,
+            onOpenProfile = onOpenProfile,
+            onOpenPreferences = onOpenPreferences,
+            onOpenQqSettings = onOpenQqSettings,
+            onOpenWallet = onOpenWallet,
+            onChangePassword = onChangePassword,
+            onSignOut = onSignOut,
+            onCloseDrawer = {},
+        )
+    }
+}
+
+@Composable
+private fun ConversationSidebarBody(
+    conversations: List<ConversationSummary>,
+    selectedConversationId: String,
+    disabled: Boolean,
+    scheduledTasksEnabled: Boolean,
+    accountId: String,
+    profileNickname: String,
+    profileAvatarUrl: String,
+    walletEnabled: Boolean,
+    selfServiceEnabled: Boolean,
+    themePreference: ThemePreference,
+    signingOut: Boolean,
+    showCloseButton: Boolean,
+    onSelectTheme: (ThemePreference) -> Unit,
+    onNewConversation: () -> Unit,
+    onSelectConversation: (String) -> Unit,
+    onRenameConversation: suspend (String, String) -> Result<Unit>,
+    onSuggestTitle: suspend (String) -> Result<String>,
+    onTogglePin: (ConversationSummary) -> Unit,
+    onToggleArchive: (ConversationSummary) -> Unit,
+    onOpenScheduledTasks: () -> Unit,
+    onOpenSkillMarket: () -> Unit,
+    onOpenQqSessions: () -> Unit,
+    onOpenProfile: () -> Unit,
+    onOpenPreferences: () -> Unit,
+    onOpenQqSettings: () -> Unit,
+    onOpenWallet: () -> Unit,
+    onChangePassword: () -> Unit,
+    onSignOut: () -> Unit,
+    onCloseDrawer: () -> Unit,
+) {
+    val colors = PaTheme.colors
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showArchived by rememberSaveable { mutableStateOf(false) }
     var renamingItem by remember { mutableStateOf<ConversationSummary?>(null) }
@@ -135,25 +278,21 @@ fun ConversationDrawerContent(
     }
     val archivedExpanded = showArchived || (searchQuery.isNotBlank() && grouped.archived.isNotEmpty())
 
-    ModalDrawerSheet(
-        modifier = modifier.widthIn(max = 316.dp),
-        drawerContainerColor = colors.rail,
-        drawerContentColor = colors.ink,
+    Column(
+        modifier = Modifier
+            .fillMaxHeight()
+            .statusBarsPadding()
+            .navigationBarsPadding(),
     ) {
-        Column(
+        Row(
             modifier = Modifier
-                .fillMaxHeight()
-                .statusBarsPadding()
-                .navigationBarsPadding(),
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                BrandHeader(markSize = 26.dp)
+            BrandHeader(markSize = 26.dp)
+            if (showCloseButton) {
                 IconButton(onClick = onCloseDrawer) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
@@ -163,6 +302,7 @@ fun ConversationDrawerContent(
                     )
                 }
             }
+        }
 
             Column(
                 modifier = Modifier
@@ -409,7 +549,6 @@ fun ConversationDrawerContent(
                 },
                 onRequestSignOut = { confirmSignOut = true },
             )
-        }
     }
 
     renamingItem?.let { target ->

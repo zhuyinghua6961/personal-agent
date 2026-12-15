@@ -13,6 +13,7 @@ import com.personalagent.core.model.ParsedSyncEvent
 import com.personalagent.core.model.Skill
 import com.personalagent.core.model.TransformConfirm
 import com.personalagent.core.model.UpdateConversationRequest
+import com.personalagent.core.storage.ConversationCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,6 +36,7 @@ class WorkspaceRepository @Inject constructor(
     private val workspaceApi: WorkspaceApi,
     private val syncEngine: RealtimeSyncEngine,
     private val idempotencyKeyGenerator: IdempotencyKeyGenerator,
+    private val conversationCache: ConversationCache,
     private val json: Json,
 ) {
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -79,6 +81,12 @@ class WorkspaceRepository @Inject constructor(
     private var pendingSubmissionKey: String? = null
 
     fun startSync() {
+        repoScope.launch {
+            val cached = conversationCache.readSummaries()
+            if (cached.isNotEmpty() && _conversations.value.isEmpty()) {
+                _conversations.value = ConversationSyncReducer.sortHistory(cached)
+            }
+        }
         syncEngine.start(
             scope = repoScope,
             loadSnapshotAndCursor = { loadFullSnapshot() },
@@ -103,6 +111,7 @@ class WorkspaceRepository @Inject constructor(
         _hasUnreadAnnouncements.value = false
         pendingSubmissionBody = null
         pendingSubmissionKey = null
+        repoScope.launch { conversationCache.clear() }
     }
 
     fun setForeground(isForeground: Boolean) {
@@ -155,7 +164,9 @@ class WorkspaceRepository @Inject constructor(
 
     private suspend fun loadFullSnapshot(): String {
         val snapshot = workspaceApi.listConversations()
-        _conversations.value = ConversationSyncReducer.sortHistory(snapshot.conversations)
+        val sorted = ConversationSyncReducer.sortHistory(snapshot.conversations)
+        _conversations.value = sorted
+        conversationCache.saveSummaries(sorted)
         _scheduledTasksEnabled.value = snapshot.scheduledTasksEnabled == true
         _exportFormats.value = snapshot.exportFormats.orEmpty()
         val selected = _selectedConversationId.value
@@ -192,7 +203,13 @@ class WorkspaceRepository @Inject constructor(
             _detail.update { current -> ConversationSyncReducer.applyBillingUpdate(current, event.data) }
             return
         }
-        _conversations.update { current -> ConversationSyncReducer.applyToList(current, event) }
+        var updatedList: List<ConversationSummary>? = null
+        _conversations.update { current ->
+            val next = ConversationSyncReducer.applyToList(current, event)
+            if (next !== current) updatedList = next
+            next
+        }
+        updatedList?.let { conversationCache.saveSummaries(it) }
         if (event is ParsedSyncEvent.TaskResultAdded && event.data.conversationId == _selectedConversationId.value) {
             reloadSelectedDetail(event.data.conversationId)
             return

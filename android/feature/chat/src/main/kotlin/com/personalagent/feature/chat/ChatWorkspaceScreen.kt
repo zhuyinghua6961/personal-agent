@@ -15,10 +15,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -65,6 +67,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -96,6 +99,7 @@ import com.personalagent.core.designsystem.components.PaPrimaryButton
 import com.personalagent.core.designsystem.components.PaSecondaryButton
 import com.personalagent.core.designsystem.theme.PaShapeTokens
 import com.personalagent.core.designsystem.theme.PaTheme
+import com.personalagent.core.model.AppDeepLink
 import com.personalagent.core.model.Artifact
 import com.personalagent.core.model.Attachment
 import com.personalagent.core.model.DocumentLocation
@@ -117,6 +121,7 @@ import com.personalagent.feature.billing.WalletSheet
 import com.personalagent.feature.composer.ComposerBar
 import com.personalagent.feature.composer.MAX_DRAFT_ATTACHMENTS
 import com.personalagent.feature.conversations.ConversationDrawerContent
+import com.personalagent.feature.conversations.ConversationPermanentSidebar
 import com.personalagent.feature.documents.ConversationDetailsSheet
 import com.personalagent.feature.documents.TransformDraftCard
 import com.personalagent.feature.documents.WebSnapshotSheet
@@ -192,6 +197,8 @@ fun ChatWorkspaceScreen(
     onSignOut: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     onShowSnackbar: (String) -> Unit,
+    pendingDeepLink: AppDeepLink? = null,
+    onConsumeDeepLink: () -> Unit = {},
     viewModel: ChatViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -249,6 +256,26 @@ fun ChatWorkspaceScreen(
         }
     }
 
+    LaunchedEffect(pendingDeepLink) {
+        val link = pendingDeepLink ?: return@LaunchedEffect
+        workspacePage = WorkspacePage.CHAT
+        shareSheetOpen = false
+        createTaskInConversation = false
+        when (link) {
+            is AppDeepLink.Conversation -> {
+                detailsSheetOpen = false
+                detailsTarget = null
+                viewModel.selectConversation(link.conversationId)
+            }
+            is AppDeepLink.DocumentTarget -> {
+                viewModel.selectConversation(link.location.conversationId)
+                detailsTarget = link.location
+                detailsSheetOpen = true
+            }
+        }
+        onConsumeDeepLink()
+    }
+
     fun requestVoiceStart() {
         val granted = ContextCompat.checkSelfPermission(
             context,
@@ -280,57 +307,27 @@ fun ChatWorkspaceScreen(
         }
     }
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        drawerContent = {
-            ConversationDrawerContent(
-                conversations = state.conversations,
-                selectedConversationId = state.selectedConversationId,
-                disabled = state.sending,
-                scheduledTasksEnabled = state.scheduledTasksEnabled,
-                accountId = accountId,
-                profileNickname = state.profile?.nickname.orEmpty(),
-                profileAvatarUrl = state.profile?.avatarUrl.orEmpty(),
-                walletEnabled = state.billingCapabilities.wallet,
-                selfServiceEnabled = selfServiceEnabled,
-                themePreference = themePreference,
-                signingOut = signingOut,
-                onSelectTheme = onSelectTheme,
-                onNewConversation = {
-                    workspacePage = WorkspacePage.CHAT
-                    detailsSheetOpen = false
-                    detailsTarget = null
-                    snapshotTarget = null
-                    shareSheetOpen = false
-                    createTaskInConversation = false
-                    viewModel.startNewConversation()
-                },
-                onSelectConversation = { id ->
-                    workspacePage = WorkspacePage.CHAT
-                    detailsSheetOpen = false
-                    detailsTarget = null
-                    snapshotTarget = null
-                    shareSheetOpen = false
-                    createTaskInConversation = false
-                    viewModel.selectConversation(id)
-                },
-                onRenameConversation = viewModel::renameConversation,
-                onSuggestTitle = viewModel::suggestTitle,
-                onTogglePin = viewModel::togglePin,
-                onToggleArchive = viewModel::toggleArchive,
-                onOpenScheduledTasks = { workspacePage = WorkspacePage.TASKS },
-                onOpenSkillMarket = { workspacePage = WorkspacePage.SKILLS },
-                onOpenQqSessions = { workspacePage = WorkspacePage.QQ },
-                onOpenProfile = { profileSheetOpen = true },
-                onOpenPreferences = { preferencesSheetOpen = true },
-                onOpenQqSettings = { qqSettingsSheetOpen = true },
-                onOpenWallet = { walletSheetOpen = true },
-                onChangePassword = onChangePassword,
-                onSignOut = onSignOut,
-                onCloseDrawer = { scope.launch { drawerState.close() } },
-            )
-        },
-    ) {
+    val onNewConversationAction: () -> Unit = {
+        workspacePage = WorkspacePage.CHAT
+        detailsSheetOpen = false
+        detailsTarget = null
+        snapshotTarget = null
+        shareSheetOpen = false
+        createTaskInConversation = false
+        viewModel.startNewConversation()
+    }
+    val onSelectConversationAction: (String) -> Unit = { id ->
+        workspacePage = WorkspacePage.CHAT
+        detailsSheetOpen = false
+        detailsTarget = null
+        snapshotTarget = null
+        shareSheetOpen = false
+        createTaskInConversation = false
+        viewModel.selectConversation(id)
+    }
+
+    @Composable
+    fun WorkspaceMainPane(showDrawerButton: Boolean, isWide: Boolean) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -388,6 +385,7 @@ fun ChatWorkspaceScreen(
                         title = state.detail?.conversation?.title
                             ?: if (state.selectedConversationId.isNotBlank()) "云端对话" else "新对话",
                         archived = state.detail?.conversation?.archived == true,
+                        showDrawerButton = showDrawerButton,
                         showDetailsButton = state.selectedConversationId.isNotBlank(),
                         showShareButton = state.detail != null,
                         showScheduleButton = state.scheduledTasksEnabled &&
@@ -412,16 +410,25 @@ fun ChatWorkspaceScreen(
 
                     HorizontalDivider(color = colors.divider)
 
+                    val contentModifier = if (isWide) {
+                        Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 860.dp)
+                            .align(Alignment.CenterHorizontally)
+                    } else {
+                        Modifier.fillMaxWidth()
+                    }
+
                     val bannerError = state.workspaceFailure ?: state.syncError
                     if (!bannerError.isNullOrBlank()) {
                         PaBanner(
                             text = bannerError,
                             tone = BannerTone.Error,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = contentModifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
                     }
 
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    Box(modifier = Modifier.weight(1f).then(contentModifier)) {
                         when {
                             state.selectedConversationId.isBlank() -> {
                                 WelcomeView(
@@ -481,7 +488,7 @@ fun ChatWorkspaceScreen(
                                     locateRequestId = locateRequestId,
                                     highlightedMessageId = highlightedMessageId,
                                     onLocateConsumed = { locateRequestId = null },
-                                    drawerOpen = drawerState.isOpen ||
+                                    drawerOpen = (!isWide && drawerState.isOpen) ||
                                         detailsSheetOpen ||
                                         snapshotTarget != null ||
                                         shareSheetOpen ||
@@ -531,7 +538,7 @@ fun ChatWorkspaceScreen(
                             turnId = activeClarification.turnId,
                             clarification = activeClarification.clarification!!,
                             autoOpen = activeClarification == state.latestAssistant &&
-                                !drawerState.isOpen &&
+                                (isWide || !drawerState.isOpen) &&
                                 !detailsSheetOpen &&
                                 snapshotTarget == null &&
                                 !shareSheetOpen &&
@@ -543,6 +550,7 @@ fun ChatWorkspaceScreen(
                             onSubmitAnswers = { answers ->
                                 viewModel.submitClarificationAnswers(activeClarification.turnId, answers)
                             },
+                            modifier = contentModifier,
                         )
                     }
 
@@ -593,9 +601,89 @@ fun ChatWorkspaceScreen(
                                     hasAttachments = state.draftAttachments.isNotEmpty(),
                                 )
                             },
+                            modifier = contentModifier,
                         )
                     }
                 }
+            }
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isWideLayout = maxWidth >= 840.dp
+        if (isWideLayout) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                ConversationPermanentSidebar(
+                    conversations = state.conversations,
+                    selectedConversationId = state.selectedConversationId,
+                    disabled = state.sending,
+                    scheduledTasksEnabled = state.scheduledTasksEnabled,
+                    accountId = accountId,
+                    profileNickname = state.profile?.nickname.orEmpty(),
+                    profileAvatarUrl = state.profile?.avatarUrl.orEmpty(),
+                    walletEnabled = state.billingCapabilities.wallet,
+                    selfServiceEnabled = selfServiceEnabled,
+                    themePreference = themePreference,
+                    signingOut = signingOut,
+                    onSelectTheme = onSelectTheme,
+                    onNewConversation = onNewConversationAction,
+                    onSelectConversation = onSelectConversationAction,
+                    onRenameConversation = viewModel::renameConversation,
+                    onSuggestTitle = viewModel::suggestTitle,
+                    onTogglePin = viewModel::togglePin,
+                    onToggleArchive = viewModel::toggleArchive,
+                    onOpenScheduledTasks = { workspacePage = WorkspacePage.TASKS },
+                    onOpenSkillMarket = { workspacePage = WorkspacePage.SKILLS },
+                    onOpenQqSessions = { workspacePage = WorkspacePage.QQ },
+                    onOpenProfile = { profileSheetOpen = true },
+                    onOpenPreferences = { preferencesSheetOpen = true },
+                    onOpenQqSettings = { qqSettingsSheetOpen = true },
+                    onOpenWallet = { walletSheetOpen = true },
+                    onChangePassword = onChangePassword,
+                    onSignOut = onSignOut,
+                )
+                VerticalDivider(color = colors.divider)
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    WorkspaceMainPane(showDrawerButton = false, isWide = true)
+                }
+            }
+        } else {
+            ModalNavigationDrawer(
+                drawerState = drawerState,
+                drawerContent = {
+                    ConversationDrawerContent(
+                        conversations = state.conversations,
+                        selectedConversationId = state.selectedConversationId,
+                        disabled = state.sending,
+                        scheduledTasksEnabled = state.scheduledTasksEnabled,
+                        accountId = accountId,
+                        profileNickname = state.profile?.nickname.orEmpty(),
+                        profileAvatarUrl = state.profile?.avatarUrl.orEmpty(),
+                        walletEnabled = state.billingCapabilities.wallet,
+                        selfServiceEnabled = selfServiceEnabled,
+                        themePreference = themePreference,
+                        signingOut = signingOut,
+                        onSelectTheme = onSelectTheme,
+                        onNewConversation = onNewConversationAction,
+                        onSelectConversation = onSelectConversationAction,
+                        onRenameConversation = viewModel::renameConversation,
+                        onSuggestTitle = viewModel::suggestTitle,
+                        onTogglePin = viewModel::togglePin,
+                        onToggleArchive = viewModel::toggleArchive,
+                        onOpenScheduledTasks = { workspacePage = WorkspacePage.TASKS },
+                        onOpenSkillMarket = { workspacePage = WorkspacePage.SKILLS },
+                        onOpenQqSessions = { workspacePage = WorkspacePage.QQ },
+                        onOpenProfile = { profileSheetOpen = true },
+                        onOpenPreferences = { preferencesSheetOpen = true },
+                        onOpenQqSettings = { qqSettingsSheetOpen = true },
+                        onOpenWallet = { walletSheetOpen = true },
+                        onChangePassword = onChangePassword,
+                        onSignOut = onSignOut,
+                        onCloseDrawer = { scope.launch { drawerState.close() } },
+                    )
+                },
+            ) {
+                WorkspaceMainPane(showDrawerButton = true, isWide = false)
             }
         }
     }
@@ -740,6 +828,7 @@ private fun openDownloadedFile(context: Context, file: DownloadedFileResult) {
 private fun WorkspaceTopBar(
     title: String,
     archived: Boolean,
+    showDrawerButton: Boolean,
     showDetailsButton: Boolean,
     showShareButton: Boolean,
     showScheduleButton: Boolean,
@@ -756,17 +845,19 @@ private fun WorkspaceTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 6.dp, vertical = 6.dp),
+            .padding(horizontal = if (showDrawerButton) 6.dp else 14.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        IconButton(onClick = onOpenDrawer) {
-            Icon(
-                imageVector = Icons.Outlined.Menu,
-                contentDescription = "打开会话列表",
-                tint = colors.ink,
-                modifier = Modifier.size(21.dp),
-            )
+        if (showDrawerButton) {
+            IconButton(onClick = onOpenDrawer) {
+                Icon(
+                    imageVector = Icons.Outlined.Menu,
+                    contentDescription = "打开会话列表",
+                    tint = colors.ink,
+                    modifier = Modifier.size(21.dp),
+                )
+            }
         }
 
         Row(

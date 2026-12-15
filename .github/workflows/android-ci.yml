@@ -1,0 +1,43 @@
+name: Android CI
+
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'android/**'
+      - '.github/workflows/android-ci.yml'
+  push:
+    branches: [dev, mobile-dev]
+    paths:
+      - 'android/**'
+      - '.github/workflows/android-ci.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android-build-and-test:
+    name: Android unit tests and APK builds
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@9c5145a3d76d0996e621f452d2a0c8d7710a630c # v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Run Android unit tests and build Debug & Release APKs
+        working-directory: android
+        run: ./gradlew :core:model:test testDebugUnitTest assembleDebug assembleRelease --no-daemon

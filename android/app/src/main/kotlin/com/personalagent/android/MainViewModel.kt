@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.personalagent.core.auth.SessionManager
 import com.personalagent.core.model.AppConfig
+import com.personalagent.core.model.AppDeepLink
+import com.personalagent.core.model.DeepLinkParser
 import com.personalagent.core.model.SessionState
 import com.personalagent.core.model.ThemePreference
 import com.personalagent.core.network.AuthRepository
@@ -40,6 +42,9 @@ class MainViewModel @Inject constructor(
 
     private val _signingOut = MutableStateFlow(false)
     val signingOut: StateFlow<Boolean> = _signingOut.asStateFlow()
+
+    private val _pendingDeepLink = MutableStateFlow<AppDeepLink?>(null)
+    val pendingDeepLink: StateFlow<AppDeepLink?> = _pendingDeepLink.asStateFlow()
 
     private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
@@ -84,6 +89,16 @@ class MainViewModel @Inject constructor(
 
     fun showSnackbar(message: String) {
         _snackbarMessages.tryEmit(message)
+    }
+
+    fun handleIncomingUrl(rawUrl: String?) {
+        DeepLinkParser.parse(rawUrl)?.let { parsed ->
+            _pendingDeepLink.value = parsed
+        }
+    }
+
+    fun consumeDeepLink() {
+        _pendingDeepLink.value = null
     }
 
     fun selectTheme(preference: ThemePreference) {

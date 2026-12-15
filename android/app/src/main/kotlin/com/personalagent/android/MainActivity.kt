@@ -1,6 +1,7 @@
 package com.personalagent.android
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.Network
@@ -10,6 +11,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,7 +30,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -57,11 +58,14 @@ private object AppRoutes {
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+    private val mainViewModel: MainViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        mainViewModel.handleIncomingUrl(intent?.dataString)
         setContent {
-            val viewModel: MainViewModel = hiltViewModel()
+            val viewModel = mainViewModel
             val themePreference by viewModel.themePreference.collectAsStateWithLifecycle()
             val isDark = resolveDarkTheme(themePreference)
 
@@ -83,6 +87,12 @@ class MainActivity : ComponentActivity() {
                 PersonalAgentApp(viewModel = viewModel)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        mainViewModel.handleIncomingUrl(intent.dataString)
     }
 }
 
@@ -147,6 +157,7 @@ private fun PersonalAgentApp(viewModel: MainViewModel) {
     val sessionState by viewModel.sessionState.collectAsStateWithLifecycle()
     val themePreference by viewModel.themePreference.collectAsStateWithLifecycle()
     val signingOut by viewModel.signingOut.collectAsStateWithLifecycle()
+    val pendingDeepLink by viewModel.pendingDeepLink.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
 
@@ -242,6 +253,8 @@ private fun PersonalAgentApp(viewModel: MainViewModel) {
                                 onSignOut = viewModel::signOut,
                                 onOpenExternalUrl = { url -> CustomTabsLauncher.openUrl(context, url) },
                                 onShowSnackbar = viewModel::showSnackbar,
+                                pendingDeepLink = pendingDeepLink,
+                                onConsumeDeepLink = viewModel::consumeDeepLink,
                             )
                         }
                         composable(AppRoutes.CHANGE_PASSWORD) {

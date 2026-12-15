@@ -25,6 +25,20 @@ fun configString(key: String, default: String): String {
 val apiBaseUrl = configString("API_BASE_URL", "https://127.0.0.1:16481")
 val selfServiceEnabled = configString("SELF_SERVICE_ENABLED", "true").equals("true", ignoreCase = true)
 
+fun signingConfigValue(key: String): String? =
+    System.getenv(key)?.takeIf { it.isNotBlank() }
+        ?: providers.gradleProperty(key).orNull?.takeIf { it.isNotBlank() }
+        ?: localProperties.getProperty(key)?.takeIf { it.isNotBlank() }
+
+val releaseStoreFile = signingConfigValue("RELEASE_STORE_FILE")
+val releaseStorePassword = signingConfigValue("RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = signingConfigValue("RELEASE_KEY_ALIAS")
+val releaseKeyPassword = signingConfigValue("RELEASE_KEY_PASSWORD")
+val hasReleaseSigning = !releaseStoreFile.isNullOrBlank() &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
+
 android {
     namespace = "com.personalagent.android"
     compileSdk = 35
@@ -40,10 +54,24 @@ android {
         buildConfigField("boolean", "SELF_SERVICE_ENABLED", selfServiceEnabled.toString())
     }
 
+    if (hasReleaseSigning) {
+        signingConfigs {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFile!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
