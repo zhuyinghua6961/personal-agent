@@ -552,6 +552,9 @@ function shortVersion(id: string) {
         <div><dt>价格单位</dt><dd>{{ data?.billingCurrency }} / 百万 token</dd></div>
         <div><dt>同步状态</dt><dd>{{ priceStatus(priceDetails) }}</dd></div>
         <div><dt>目录模型</dt><dd>{{ syncStatus(priceDetails)?.source ? syncStatus(priceDetails)?.source?.providerId + '/' + syncStatus(priceDetails)?.source?.modelId : '—' }}</dd></div>
+        <div v-if="owner && (syncStatus(priceDetails)?.failure === 'CATALOG_MODEL_AMBIGUOUS' || syncStatus(priceDetails)?.selectedSource)">
+          <dt>报价选择</dt><dd><RouterLink to="/billing">前往计费选择价格来源</RouterLink></dd>
+        </div>
         <div><dt>最近同步</dt><dd>{{ dateLabel(syncStatus(priceDetails)?.syncedAt) }}</dd></div>
       </dl>
       <template #footer><button type="button" @click="closePrice">关闭</button></template>

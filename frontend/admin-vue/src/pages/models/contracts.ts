@@ -81,12 +81,18 @@ export function usesPrice(key: PriceKey, format: UsageFormat) {
   return key === 'cacheRead' ? format !== 'uncached' : key === 'cacheWrite' ? format === 'cache-read-write' : true;
 }
 
+export type CatalogPriceSource = { providerId: string; modelId: string };
+export type CatalogPriceOption = CatalogPriceSource & { price: BillingPrice };
+
 export interface SyncedPrice {
+  choiceId?: string;
+  options?: CatalogPriceOption[];
+  selectedSource?: CatalogPriceSource;
   modelId: string;
   name: string;
   upstreamModel: string;
   draftOnly?: boolean;
-  source?: { providerId: string; modelId: string };
+  source?: CatalogPriceSource;
   price: BillingPrice | null;
   failure?: string;
   changed: boolean;
@@ -96,6 +102,7 @@ export interface SyncedPrice {
 export const priceSyncFailures: Record<string, string> = {
   CATALOG_MODEL_MISSING: '目录未匹配',
   CATALOG_MODEL_AMBIGUOUS: '目录有多个匹配',
+  CATALOG_SOURCE_MISSING: '所选目录条目已下架',
   PRICE_MISSING: '目录缺少完整报价',
   COMPLEX_PRICE: '目录报价规则暂不支持',
   PRICE_OUT_OF_RANGE: '报价超出支持范围',

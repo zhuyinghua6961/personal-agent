@@ -39,6 +39,7 @@ func (m *modelConfig) priceSyncRoutes(handle func(string, string, endpoint)) {
 	handle("GET", path, ownerOnly(m.getPriceSync))
 	handle("PUT", path, ownerOnly(m.savePriceSync))
 	handle("POST", path+"/runs", ownerOnly(m.runPriceSync))
+	handle("PUT", path+"/source", ownerOnly(m.selectPriceSource))
 }
 
 func readPriceSync(ctx context.Context, db database, lock bool) (priceSyncSettings, error) {
@@ -60,7 +61,11 @@ func (m *modelConfig) getPriceSync(r *request) error {
 			return nil, err
 		}
 		var latest priceSyncRun
-		err = tx.QueryRow(ctx, `SELECT id,actor_id IS NOT NULL,finished_at,failure,result
+		err = tx.QueryRow(ctx, `SELECT id,actor_id IS NOT NULL,finished_at,failure,
+				(SELECT coalesce(jsonb_agg(coalesce(s.status, item.value) ORDER BY item.ordinality), '[]')
+				 FROM jsonb_array_elements(result) WITH ORDINALITY item
+				 LEFT JOIN billing_synced_model_prices s
+				   ON s.status ? 'choiceId' AND s.status->>'choiceId'=item.value->>'choiceId')
 			FROM billing_price_sync_runs WHERE automatic_pricing AND finished_at IS NOT NULL
 			ORDER BY started_at DESC,id DESC LIMIT 1`).
 			Scan(&latest.ID, &latest.Manual, &latest.FinishedAt, &latest.Failure, &latest.Models)
@@ -200,6 +205,23 @@ func (m *modelConfig) syncConfiguredPrices(ctx context.Context, tx pgx.Tx, runID
 		id, upstream, url string
 		usageSupported    bool
 	}
+	type selection struct {
+		route
+		source catalogEntry
+	}
+	selections, err := queryRows(ctx, tx, `SELECT model_id, upstream_model, provider_url, usage_supported, selected_source
+		FROM billing_synced_model_prices WHERE selected_source IS NOT NULL`, func(row rowScanner) (selection, error) {
+		var item selection
+		err := row.Scan(&item.id, &item.upstream, &item.url, &item.usageSupported, &item.source)
+		return item, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	selected := make(map[route]*catalogEntry, len(selections))
+	for _, item := range selections {
+		selected[item.route] = &item.source
+	}
 	results := make([]syncedPrice, 0)
 	seen := make(map[route]syncedPrice)
 	at := isoTime(time.Now())
@@ -211,7 +233,7 @@ func (m *modelConfig) syncConfiguredPrices(ctx context.Context, tx pgx.Tx, runID
 				key := route{p.ID + "/" + model.ID, model.UpstreamModel, p.BaseURL, supportsBillingUsage(p.Protocol, p.IncludeUsage)}
 				entry, exists := seen[key]
 				if !exists {
-					entry = resolveSyncedPrice(p, *model, catalog, at, index == 1)
+					entry = resolveSyncedPrice(p, *model, catalog, selected[key], at, index == 1)
 				}
 				if entry.Failure == "" && (model.BillingPrice == nil || *model.BillingPrice != *entry.Price) {
 					model.BillingPrice = entry.Price
@@ -263,14 +285,26 @@ func (m *modelConfig) syncConfiguredPrices(ctx context.Context, tx pgx.Tx, runID
 	return results, nil
 }
 
-func resolveSyncedPrice(p provider, m providerModel, catalog map[string]catalogProvider, at string, draftOnly bool) syncedPrice {
+func resolveSyncedPrice(p provider, m providerModel, catalog map[string]catalogProvider, selected *catalogEntry, at string, draftOnly bool) syncedPrice {
 	result := syncedPrice{ModelID: p.ID + "/" + m.ID, Name: m.Name, UpstreamModel: m.UpstreamModel, DraftOnly: draftOnly, Price: m.BillingPrice, SyncedAt: at}
-	result.Source, result.Failure = matchCatalogPrice(catalog, p, m.UpstreamModel)
-	if result.Failure != "" {
-		return result
-	}
 	if !supportsBillingUsage(p.Protocol, p.IncludeUsage) {
 		result.Failure = "METERING_UNSUPPORTED"
+		return result
+	}
+	result.SelectedSource = selected
+	if selected != nil {
+		result.Source = selected
+		if _, found := catalog[selected.ProviderID].Models[selected.ModelID]; !found {
+			result.Failure = "CATALOG_SOURCE_MISSING"
+		}
+	} else {
+		result.Source, result.Failure = matchCatalogPrice(catalog, p, m.UpstreamModel)
+	}
+	if selected != nil || result.Failure == "CATALOG_MODEL_AMBIGUOUS" {
+		result.Options = catalogPriceOptions(catalog, m.UpstreamModel)
+		result.ChoiceID = uuid.NewString()
+	}
+	if result.Failure != "" {
 		return result
 	}
 	price, failure := importedPrice(catalog[result.Source.ProviderID].Models[result.Source.ModelID].Cost)
@@ -362,7 +396,7 @@ func readSyncedModelPrices(ctx context.Context, db database, active, draft []pro
 			}
 		}
 		var prices map[string]syncedPrice
-		err := db.QueryRow(ctx, `SELECT coalesce(jsonb_object_agg(p.model_id,p.status),'{}')
+		err := db.QueryRow(ctx, `SELECT coalesce(jsonb_object_agg(p.model_id,p.status - 'options'),'{}')
 			FROM unnest($1::text[],$2::text[],$3::text[],$4::boolean[]) r(id,model,url,usage)
 			JOIN billing_synced_model_prices p ON (p.model_id,p.upstream_model,p.provider_url,p.usage_supported)=(r.id,r.model,r.url,r.usage)`,
 			ids, upstreams, urls, support).Scan(&prices)

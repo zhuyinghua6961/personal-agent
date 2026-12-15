@@ -51,16 +51,24 @@ type catalogEntry struct {
 	ModelID    string `json:"modelId"`
 }
 
+type catalogPriceOption struct {
+	catalogEntry
+	Price *billingPrice `json:"price"`
+}
+
 type syncedPrice struct {
-	ModelID       string        `json:"modelId"`
-	Name          string        `json:"name"`
-	UpstreamModel string        `json:"upstreamModel"`
-	DraftOnly     bool          `json:"draftOnly,omitempty"`
-	Source        *catalogEntry `json:"source,omitempty"`
-	Price         *billingPrice `json:"price"`
-	Failure       string        `json:"failure,omitempty"`
-	Changed       bool          `json:"changed"`
-	SyncedAt      string        `json:"syncedAt"`
+	ChoiceID       string               `json:"choiceId,omitempty"`
+	Options        []catalogPriceOption `json:"options,omitempty"`
+	SelectedSource *catalogEntry        `json:"selectedSource,omitempty"`
+	ModelID        string               `json:"modelId"`
+	Name           string               `json:"name"`
+	UpstreamModel  string               `json:"upstreamModel"`
+	DraftOnly      bool                 `json:"draftOnly,omitempty"`
+	Source         *catalogEntry        `json:"source,omitempty"`
+	Price          *billingPrice        `json:"price"`
+	Failure        string               `json:"failure,omitempty"`
+	Changed        bool                 `json:"changed"`
+	SyncedAt       string               `json:"syncedAt"`
 }
 
 func loadPriceCatalog(ctx context.Context) (map[string]catalogProvider, string, error) {
@@ -128,6 +136,28 @@ func matchCatalogPrice(catalog map[string]catalogProvider, p provider, model str
 		return nil, "CATALOG_MODEL_MISSING"
 	}
 	return nil, "CATALOG_MODEL_AMBIGUOUS"
+}
+
+func catalogPriceOptions(catalog map[string]catalogProvider, upstream string) []catalogPriceOption {
+	options := make([]catalogPriceOption, 0)
+	for providerID, provider := range catalog {
+		for _, modelID := range []string{upstream, providerID + "/" + upstream} {
+			model, found := provider.Models[modelID]
+			if !found {
+				continue
+			}
+			if price, failure := importedPrice(model.Cost); failure == "" {
+				options = append(options, catalogPriceOption{catalogEntry{providerID, modelID}, price})
+			}
+		}
+	}
+	slices.SortFunc(options, func(a, b catalogPriceOption) int {
+		if cmp := strings.Compare(a.ProviderID, b.ProviderID); cmp != 0 {
+			return cmp
+		}
+		return strings.Compare(a.ModelID, b.ModelID)
+	})
+	return options
 }
 
 func importedPrice(cost map[string]json.RawMessage) (*billingPrice, string) {
