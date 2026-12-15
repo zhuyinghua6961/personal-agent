@@ -90,7 +90,7 @@ VITE_ACCOUNT_SELF_SERVICE=true npm run build --prefix frontend/user
 
 迁移 `0130_profile_preferences.sql` 扩展账号资料，并为每个新轮次保存提交时的偏好。旧轮次与全默认偏好省略渲染。主对话的上下文预算和模型请求共同使用生效的 `profile-*.txt` 文件。发布自定义文案时，把这些文件整组放入现有提示词目录。历史版本缺少整组文件时，Runtime 使用本轮固定的内置偏好文案版本。
 
-在已启动的 `auth-test` 环境运行 `node backend-go/scripts/verify-profile-preferences.mjs`，验证浏览器设置、跨会话同步和模拟供应商收到的主对话请求。
+用 `CONVERSATION_WORKER_CONCURRENCY=1 node backend-go/scripts/stack.mjs start auth-test` 启动测试环境，再运行 `node backend-go/scripts/verify-profile-preferences.mjs`。单槽位让测试可以挂起第一个请求，确认排队中的第二轮仍使用提交时的偏好和提示词版本。
 
 ## 提示词和模型上下文
 

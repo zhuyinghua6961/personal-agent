@@ -142,9 +142,16 @@ jobs:
           node backend-go/scripts/verify-web-snapshots.mjs
           node backend-go/scripts/verify-agent-execution.mjs
           node backend-go/scripts/verify-multi-provider.mjs
-          node backend-go/scripts/verify-profile-preferences.mjs
           node backend-go/scripts/verify-qq-settings.mjs
           node backend-go/scripts/verify-adaptive-reasoning.mjs
+
+      - name: Verify profile preferences and queued prompt snapshots
+        env:
+          CONVERSATION_WORKER_CONCURRENCY: '1'
+        run: |
+          trap 'node backend-go/scripts/stack.mjs stop auth-test' EXIT
+          node backend-go/scripts/stack.mjs start auth-test
+          node backend-go/scripts/verify-profile-preferences.mjs
 
       - name: Verify follow-up questions from Web chat
         env:
