@@ -30,6 +30,8 @@ const exportAllowance = 75 * time.Second
 const maxExportBytes = 50 << 20
 const maxWorkbookPayload = 2 << 20
 const exportDescriptionPrefix = "File description: "
+const exportFileReady = "文件已生成。"
+const exportDocumentReady = "文档已生成，可下载查看。"
 const maxExportDescriptionLength = 240
 const exportDescriptionAllowance = len(exportDescriptionPrefix) + maxExportDescriptionLength*4 + len("\r\n\r\n")
 
@@ -570,7 +572,7 @@ func finishExport(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError, pa
 			return errors.New("generated file has no matching assistant message")
 		}
 		if t.exportPlan.SourceMessageID != "" || t.exportPlan.Format == "xlsx" && !t.exportFromAnswer {
-			content := "文件已生成。"
+			content := exportFileReady
 			if _, err := tx.Exec(ctx, "UPDATE conversation_messages SET content=$2 WHERE id=$1", t.AssistantID, content); err != nil {
 				return err
 			}
@@ -588,7 +590,7 @@ func finishExport(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError, pa
 		body = &document.body
 		content := "文档正文已生成。"
 		if t.exportResult.Status == "completed" {
-			content = "文档已生成，可下载查看。"
+			content = exportDocumentReady
 			if document.description != "" {
 				content = document.description
 			}

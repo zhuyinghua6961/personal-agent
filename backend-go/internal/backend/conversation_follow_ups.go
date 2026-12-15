@@ -155,7 +155,7 @@ func nextFollowUp(ctx context.Context, db *pgxpool.Pool, client *runtimeClient, 
 			return false, err
 		}
 		answer = strings.TrimSpace(answer)
-		eligible = eligible && answer != "" && answer != "文件已生成。" && job.promptVersion != "" &&
+		eligible = eligible && !oneOf(answer, "", exportFileReady, exportDocumentReady) && job.promptVersion != "" &&
 			time.Now().Before(job.deadline.Add(-settings.Control-settings.Grace))
 		state := "running"
 		if !eligible {
