@@ -156,10 +156,10 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
     {source && !loading && !error && !files.some(({ id }) => id === preview) &&
       <p className="error" role="alert">来源附件已删除或无法访问。</p>}
     {busy && <p className="muted" role="status">正在处理文件…</p>}
-    {!loading && !error && uploads.length === 0 && <p className="sidebar-empty muted"><FolderOpen size={15} aria-hidden="true" /> 此对话暂无上传文件</p>}
+    {!loading && !error && uploads.length === 0 && <p className="sidebar-empty muted"><FolderOpen size={15} aria-hidden="true" /> 此对话暂无上传文件。</p>}
     {list(uploads)}
     <h2 className="generated-files-heading">生成的文件</h2>
-    {!loading && !error && generated.length === 0 && <p className="sidebar-empty muted"><FileText size={15} aria-hidden="true" /> 此对话暂无生成文件</p>}
+    {!loading && !error && generated.length === 0 && <p className="sidebar-empty muted"><FileText size={15} aria-hidden="true" /> 此对话暂无生成文件。</p>}
     {list(generated)}
   </>;
 }
@@ -213,7 +213,7 @@ export function ConversationSidebar({ selected, api, messages, error, close, loc
         {questions.map(({ id, content }) => <li key={id}>
           <button type="button" title={content} onClick={() => locate(id)}>{content}</button>
         </li>)}
-      </ol> : <p className="sidebar-empty muted"><MessageSquare size={15} aria-hidden="true" /> 此对话暂无问题</p>}
+      </ol> : <p className="sidebar-empty muted"><MessageSquare size={15} aria-hidden="true" /> 此对话暂无问题。</p>}
     </div>
   </aside>;
 }
