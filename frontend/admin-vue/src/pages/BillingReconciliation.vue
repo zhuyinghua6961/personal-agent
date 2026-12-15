@@ -257,9 +257,9 @@ onUnmounted(() => { reportRequest?.abort(); detailRequest?.abort(); pilotControl
     <BillingTabs current="reconciliation" />
     <div class="surface pilot-status">
       <Feedback :error="pilotError" :notice="liveNotice" />
-      <p v-if="pilotLoading && !pilot" role="status" class="muted">正在读取计费状态…</p>
-      <div v-if="pilot" class="pilot-top">
-        <div class="pilot-summary">
+      <div class="pilot-top">
+        <p v-if="pilotLoading && !pilot" role="status" class="muted">正在读取计费状态…</p>
+        <div v-if="pilot" class="pilot-summary">
           <span class="pilot-title"><ShieldCheck :size="16" aria-hidden="true" /><strong>新请求计费</strong></span>
           <span class="badge state-dot" :class="pilot.mode === 'live' ? 'green' : pilot.mode === 'shadow' ? 'amber' : 'gray'">
             {{ phases[pilot.mode] ?? pilot.mode }}

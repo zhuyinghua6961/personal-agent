@@ -103,6 +103,13 @@ try {
   await pdfPreview.getByText('来源链接已复制。').waitFor();
   const deepLink = await page.evaluate(() => navigator.clipboard.readText());
   assert.equal(new URL(deepLink).searchParams.get('source'), 'p3-1');
+  await page.getByRole('button', { name: '收起对话侧栏' }).click();
+  const desktopLink = await owner.newPage();
+  await desktopLink.goto(deepLink);
+  await desktopLink.locator('article[data-source-id="p3-1"][data-targeted="true"]').getByText('Third page: Harbor checkpoint').waitFor();
+  assert.equal(await desktopLink.evaluate(() => localStorage.getItem('personal-agent:details-open')), 'false');
+  await desktopLink.close();
+  await page.getByRole('button', { name: '对话侧栏', exact: true }).click();
   const mobile = await device(390);
   const linked = await mobile.newPage();
   await login(linked, target, 'user', { entry: new URL(deepLink).search });

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import {
   Activity,
   AlertTriangle,
@@ -125,7 +125,7 @@ let active: AbortController | undefined;
 let query = new URLSearchParams();
 const number = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 });
 const percent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 2 });
-const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 6 });
+const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 8 });
 const quantity = (value: number | null) => value == null ? '未知' : number.format(value);
 const ratio = (value: number | null) => value == null ? '—' : percent.format(value);
 const money = (value: number | null) => value == null ? '未知' : dollars.format(value);
@@ -134,6 +134,19 @@ const latency = (value: number | null) => value == null ? '—' : number.format(
 const trendMetrics = { requests: '请求数', successRate: '成功率', hitRate: '缓存命中率' };
 const trendMetric = ref<keyof typeof trendMetrics>('requests');
 const hoveredDay = ref<string | null>(null);
+const focusedDay = ref<number>();
+const tabStop = ref(0);
+const chart = ref<HTMLElement>();
+const availableWidth = ref(0);
+
+watch(chart, (element, _, onCleanup) => {
+  if (!element) return;
+  const observer = new ResizeObserver(([entry]) => {
+    availableWidth.value = entry.contentRect.width;
+  });
+  observer.observe(element);
+  onCleanup(() => observer.disconnect());
+});
 
 const trend = computed(() => {
   const data = report.value?.days ?? [];
@@ -159,7 +172,7 @@ const chartHeight = 168;
 const chartPadTop = 18;
 const chartPadBottom = 26;
 const plotHeight = chartHeight - chartPadTop - chartPadBottom;
-const chartWidth = computed(() => Math.max(880, trend.value.length * 46 + 64));
+const chartWidth = computed(() => Math.max(availableWidth.value, trend.value.length * 46 + 64));
 const barSlot = computed(() => (chartWidth.value - 64) / Math.max(1, trend.value.length));
 const barWidth = computed(() => Math.min(44, Math.max(14, barSlot.value * 0.52)));
 const chartTicks = computed(() => [1, 0.66, 0.33, 0].map((fraction) => ({
@@ -169,9 +182,29 @@ const chartTicks = computed(() => [1, 0.66, 0.33, 0].map((fraction) => ({
     : percent.format(fraction),
 })));
 
-const activeDay = computed(() => {
-  if (!hoveredDay.value) return undefined;
-  return trend.value.find((item) => item.key === hoveredDay.value);
+const activeDay = computed(() => trend.value.find(({ key }) => key === hoveredDay.value)
+  ?? (focusedDay.value == null ? undefined : trend.value[focusedDay.value]));
+
+function navigateTrend(event: KeyboardEvent, index: number) {
+  const last = trend.value.length - 1;
+  const destinations: Record<string, number> = {
+    ArrowLeft: Math.max(0, index - 1),
+    ArrowRight: Math.min(last, index + 1),
+    Home: 0,
+    End: last,
+  };
+  if (!Object.hasOwn(destinations, event.key)) return;
+  event.preventDefault();
+  hoveredDay.value = null;
+  chart.value?.querySelector<SVGGElement>(`[data-day-index="${destinations[event.key]}"]`)?.focus();
+}
+
+watch(trend, (days, previous) => {
+  if (days.length === previous.length && days[0]?.key === previous[0]?.key) return;
+  tabStop.value = 0;
+  focusedDay.value = undefined;
+  hoveredDay.value = null;
+  if (chart.value) chart.value.scrollLeft = 0;
 });
 
 function formatTrendValue(value: number | null) {
@@ -314,7 +347,7 @@ onBeforeUnmount(() => active?.abort());
           <div class="trend-title-row">
             <h2 id="monitor-trend-title">每日趋势</h2>
             <span v-if="activeDay" class="trend-tooltip-pill" aria-live="polite">
-              {{ activeDay.key }} · {{ trendMetrics[trendMetric] }}：<strong>{{ formatTrendValue(activeDay.value) }}</strong>
+              {{ activeDay.key }} · {{ trendMetrics[trendMetric] }}：<strong>{{ activeDay.value == null ? '无数据' : formatTrendValue(activeDay.value) }}</strong>
             </span>
           </div>
           <div class="trend-metrics segmented" role="group" aria-label="趋势指标">
@@ -327,12 +360,12 @@ onBeforeUnmount(() => active?.abort());
             >{{ label }}</button>
           </div>
         </header>
-        <div class="monitoring-chart" role="region" tabindex="0" :aria-label="'每日' + trendMetrics[trendMetric]">
+        <div ref="chart" class="monitoring-chart" role="region" :aria-label="'每日' + trendMetrics[trendMetric]">
           <svg
             :viewBox="`0 0 ${chartWidth} ${chartHeight}`"
             :style="{ minWidth: chartWidth + 'px' }"
             class="trend-svg"
-            role="img"
+            role="group"
             :aria-label="'每日' + trendMetrics[trendMetric] + '柱状图'"
             @mouseleave="hoveredDay = null"
           >
@@ -350,12 +383,15 @@ onBeforeUnmount(() => active?.abort());
               v-for="(day, index) in trend"
               :key="day.key"
               class="chart-bar-group"
-              :class="{ active: hoveredDay === day.key }"
-              tabindex="0"
-              :aria-label="`${day.key} ${trendMetrics[trendMetric]} ${formatTrendValue(day.value)}`"
+              :class="{ active: activeDay?.key === day.key }"
+              :data-day-index="index"
+              :tabindex="index === tabStop ? 0 : -1"
+              role="group"
+              :aria-label="`${day.key} ${trendMetrics[trendMetric]} ${day.value == null ? '无数据' : formatTrendValue(day.value)}`"
               @mouseenter="hoveredDay = day.key"
-              @focus="hoveredDay = day.key"
-              @blur="hoveredDay = null"
+              @focus="tabStop = index; focusedDay = index"
+              @blur="focusedDay = undefined"
+              @keydown="navigateTrend($event, index)"
             >
               <title>{{ day.key }}：{{ formatTrendValue(day.value) }}</title>
               <rect
@@ -540,6 +576,10 @@ onBeforeUnmount(() => active?.abort());
 .chart-bar-group.active .chart-bar,
 .chart-bar-group:focus-visible .chart-bar { opacity: 1; }
 .chart-bar-group:focus-visible { outline: none; }
+.chart-bar-group:focus-visible .chart-hit-area {
+  stroke: var(--focus-ring);
+  stroke-width: 2;
+}
 
 .monitoring-section { margin-top: 22px; font-variant-numeric: tabular-nums; }
 .monitoring-section h2, h2.monitoring-section { font-size: 15px; margin: 0 0 10px; }

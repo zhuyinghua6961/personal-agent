@@ -187,6 +187,7 @@ watch([editable, data, loading], () => {
 
 type Operation = { kind: 'publish' | 'rollback' | 'remove-provider' | 'discard'; id?: string };
 const operation = shallowRef<Operation>();
+const draftStatus = ref<HTMLElement>();
 const operationError = ref('');
 const reason = ref('');
 type ModelRow = typeof allModels.value[number];
@@ -359,6 +360,7 @@ function submitOperation() {
   if (next.kind === 'discard') {
     adopt(current);
     operation.value = undefined;
+    void nextTick(() => draftStatus.value?.focus({ preventScroll: true }));
     return;
   }
   if (next.kind === 'remove-provider') {
@@ -505,7 +507,7 @@ function shortVersion(id: string) {
       </section>
       <Teleport v-if="editable" to="#admin-actions">
         <footer class="draft-toolbar">
-          <div class="draft-status" aria-live="polite">草稿修订 {{ data.draft.revision }}<span v-if="dirty" class="status state-dot pending">未保存</span></div>
+          <div ref="draftStatus" class="draft-status" tabindex="-1" aria-live="polite">草稿修订 {{ data.draft.revision }}<span v-if="dirty" class="status state-dot pending">未保存</span></div>
           <div class="heading-actions">
             <button v-if="dirty" type="button" class="danger" :disabled="locked" @click="open({ kind: 'discard' })"><RotateCcw :size="15" aria-hidden="true" />放弃更改</button>
             <button type="button" :disabled="locked || !dirty" :class="{ primary: dirty }" @click="saveDraft"><Save :size="15" aria-hidden="true" />保存草稿</button>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { CalendarClock, Clock, Eye, History, MessagesSquare, Pause, Pencil, Play, Plus, RotateCcw, Save, Sparkles, Trash2, X, Zap } from 'lucide-react';
 import type { Api, Summary } from './conversations';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -97,20 +97,29 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
   const [description, setDescription] = useState(inConversation?.description ?? '');
   const [clarification, setClarification] = useState('');
   const [deletingTask, setDeletingTask] = useState<Task | null>(null);
+  const [deleteError, setDeleteError] = useState('');
+  const deleteTrigger = useRef<HTMLButtonElement | null>(null);
+  const createTrigger = useRef<HTMLButtonElement>(null);
   const modalRef = useRef<HTMLDialogElement>(null);
   const closeRef = useRef(inConversation?.close);
   closeRef.current = inConversation?.close;
   const contextID = inConversation?.id;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = modalRef.current;
     if (!contextID || !el) return;
-    if (!el.open) el.showModal();
+    el.showModal();
+    return () => el.close();
+  }, [contextID]);
+
+  useLayoutEffect(() => {
+    const el = modalRef.current;
+    if (!contextID || !el) return;
     return bindDialogLightDismiss(el, () => { if (!working) closeRef.current?.(false); }, () => !working);
   }, [contextID, working]);
 
   useEffect(() => {
-    if (contextID) return;
+    if (contextID || working) return;
     const controller = new AbortController();
     const refresh = async () => {
       try {
@@ -130,7 +139,7 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
     void refresh();
     const interval = setInterval(() => void refresh(), 5000);
     return () => { controller.abort(); clearInterval(interval); };
-  }, [api, contextID, inspecting, olderRuns.length]);
+  }, [api, contextID, inspecting, olderRuns.length, working]);
 
   function edit(task?: Task) {
     setEditing(task ?? null);
@@ -165,7 +174,7 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!draft) return;
+    if (!draft || working) return;
     void execute(async () => {
       const target = editing ? `${endpoint}/${editing.id}` : contextID ? `/v1/conversations/${contextID}/scheduled-tasks` : endpoint;
       await api(target, {
@@ -288,7 +297,7 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
         <h2>任务计划</h2>
         <p className="muted">按计划自动唤醒助手执行任务并投递报告</p>
       </div>
-      <button type="button" className="primary" onClick={() => edit()} disabled={working}><Plus size={16} aria-hidden="true" /> 新建任务</button>
+      <button type="button" ref={createTrigger} className="primary" onClick={() => edit()} disabled={working}><Plus size={16} aria-hidden="true" /> 新建任务</button>
     </div>
     {error && <p role="alert" className="error">{error}</p>}
     {formContent}
@@ -317,7 +326,11 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
         {task.state === 'paused' && <button type="button" disabled={working} onClick={() => command(task.id, '/resume', 'POST', '任务已恢复')}><Play size={14} aria-hidden="true" /> 恢复</button>}
         <button type="button" disabled={working} onClick={() => { setInspecting(task.id); setRuns([]); setOlderRuns([]); setRunCursor(null); command(task.id, '/runs', 'POST', '已触发立即运行'); }}><Zap size={14} aria-hidden="true" /> 立即运行</button>
         <button type="button" aria-expanded={inspecting === task.id} onClick={() => { setRuns([]); setOlderRuns([]); setRunCursor(null); setInspecting(inspecting === task.id ? '' : task.id); }}><History size={14} aria-hidden="true" /> 运行历史</button>
-        <button type="button" className="danger-button" disabled={working} onClick={() => setDeletingTask(task)}><Trash2 size={14} aria-hidden="true" /> 删除</button>
+        <button type="button" className="danger-button" disabled={working} onClick={(event) => {
+          deleteTrigger.current = event.currentTarget;
+          setDeleteError('');
+          setDeletingTask(task);
+        }}><Trash2 size={14} aria-hidden="true" /> 删除</button>
       </div>
       {inspecting === task.id && <div className="schedule-runs">
         {!runs.length && <p className="muted">暂无运行记录。</p>}
@@ -348,11 +361,33 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
       confirmLabel="确认删除"
       danger
       busy={working}
-      onCancel={() => setDeletingTask(null)}
-      onConfirm={() => {
-        const target = deletingTask;
+      error={deleteError}
+      onCancel={() => {
         setDeletingTask(null);
-        if (target) command(target.id, '', 'DELETE', '任务已删除');
+        requestAnimationFrame(() => deleteTrigger.current?.focus({ preventScroll: true }));
+      }}
+      onConfirm={async () => {
+        if (!deletingTask || working) return;
+        setWorking(true);
+        setDeleteError('');
+        try {
+          await api(`${endpoint}/${deletingTask.id}`, { method: 'DELETE' });
+          setTasks((current) => current.filter(({ id }) => id !== deletingTask.id));
+          if (inspecting === deletingTask.id) setInspecting('');
+          if (editing?.id === deletingTask.id) {
+            setEditing(undefined);
+            setDraft(undefined);
+          }
+          setDeletingTask(null);
+          requestAnimationFrame(() => {
+            createTrigger.current?.focus({ preventScroll: true });
+            showToast('任务已删除');
+          });
+        } catch (failure) {
+          setDeleteError(failure instanceof Error ? failure.message : '删除失败，请重试。');
+        } finally {
+          setWorking(false);
+        }
       }}
     />
   </div>;

@@ -1,4 +1,4 @@
-import { createContext, isValidElement, useContext, useState, type ReactNode } from 'react';
+import { createContext, isValidElement, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Check, Copy } from 'lucide-react';
@@ -21,32 +21,28 @@ import type { WebSource } from './conversations';
 import { showToast } from '../../toast';
 
 hljs.registerLanguage('javascript', javascript);
-hljs.registerLanguage('js', javascript);
-hljs.registerLanguage('jsx', javascript);
+hljs.registerAliases(['js', 'jsx'], { languageName: 'javascript' });
 hljs.registerLanguage('typescript', typescript);
-hljs.registerLanguage('ts', typescript);
-hljs.registerLanguage('tsx', typescript);
+hljs.registerAliases(['ts', 'tsx'], { languageName: 'typescript' });
 hljs.registerLanguage('python', python);
-hljs.registerLanguage('py', python);
+hljs.registerAliases(['py'], { languageName: 'python' });
 hljs.registerLanguage('go', go);
-hljs.registerLanguage('golang', go);
+hljs.registerAliases(['golang'], { languageName: 'go' });
 hljs.registerLanguage('bash', bash);
-hljs.registerLanguage('sh', bash);
-hljs.registerLanguage('shell', bash);
-hljs.registerLanguage('zsh', bash);
+hljs.registerAliases(['sh', 'shell', 'zsh'], { languageName: 'bash' });
 hljs.registerLanguage('json', json);
 hljs.registerLanguage('sql', sql);
 hljs.registerLanguage('css', css);
-hljs.registerLanguage('html', xml);
 hljs.registerLanguage('xml', xml);
+hljs.registerAliases(['html'], { languageName: 'xml' });
 hljs.registerLanguage('yaml', yaml);
-hljs.registerLanguage('yml', yaml);
+hljs.registerAliases(['yml'], { languageName: 'yaml' });
 hljs.registerLanguage('markdown', markdown);
-hljs.registerLanguage('md', markdown);
+hljs.registerAliases(['md'], { languageName: 'markdown' });
 hljs.registerLanguage('diff', diff);
 
 type OpenSource = (source: WebSource, trigger: HTMLButtonElement) => void;
-const webCitations = createContext<{ sources?: readonly WebSource[]; open?: OpenSource }>({});
+const webCitations = createContext<{ sources?: readonly WebSource[]; open?: OpenSource; highlightCode: boolean }>({ highlightCode: true });
 
 function snapshotForLink(href: string, sources: readonly WebSource[]) {
   const safe = safeExternalLink(href);
@@ -67,26 +63,31 @@ function extractText(node: ReactNode): string {
 
 function CodeBlock({ children }: { children?: ReactNode }) {
   const [copied, setCopied] = useState(false);
+  const copiedTimer = useRef<number>(0);
+  useEffect(() => () => window.clearTimeout(copiedTimer.current), []);
+  const { highlightCode } = useContext(webCitations);
   const child = isValidElement<{ className?: string; children?: ReactNode }>(children) ? children : undefined;
   const match = /language-([\w-]+)/i.exec(child?.props.className ?? '');
   const language = match?.[1]?.toLowerCase() ?? '';
   const raw = extractText(child ? child.props.children : children).replace(/\n$/, '');
 
-  let highlighted: string | undefined;
-  if (language && hljs.getLanguage(language) && raw.length <= 50_000) {
-    try {
-      highlighted = hljs.highlight(raw, { language, ignoreIllegals: true }).value;
-    } catch {
-      highlighted = undefined;
+  const highlighted = useMemo(() => {
+    if (highlightCode && language && hljs.getLanguage(language) && raw.length <= 50_000) {
+      try {
+        return hljs.highlight(raw, { language, ignoreIllegals: true }).value;
+      } catch {
+        // A grammar failure still leaves the original code available.
+      }
     }
-  }
+  }, [highlightCode, language, raw]);
 
   async function copy() {
     try {
       await navigator.clipboard.writeText(raw);
       setCopied(true);
       showToast('代码已复制');
-      window.setTimeout(() => setCopied(false), 1800);
+      window.clearTimeout(copiedTimer.current);
+      copiedTimer.current = window.setTimeout(() => setCopied(false), 1800);
     } catch {
       showToast('复制失败，请手动选中复制', 'error');
     }
@@ -119,15 +120,16 @@ const components: Components = {
   pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
 };
 
-export function AnswerMarkdown({ content, webSources, openSource, externalOnly = false, citationUrls }: {
+export function AnswerMarkdown({ content, webSources, openSource, externalOnly = false, citationUrls, highlightCode = true }: {
   content: string;
   webSources?: readonly WebSource[];
   openSource?: OpenSource;
   externalOnly?: boolean;
   citationUrls?: readonly string[];
+  highlightCode?: boolean;
 }) {
   return <div className="answer-markdown">
-    <webCitations.Provider value={{ sources: webSources, open: openSource }}>
+    <webCitations.Provider value={{ sources: webSources, open: openSource, highlightCode }}>
       <Markdown skipHtml remarkPlugins={[remarkGfm]}
         disallowedElements={['img']}
         urlTransform={(value) => {

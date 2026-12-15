@@ -51,8 +51,8 @@ button:disabled { opacity: 0.48; cursor: default; }
 
 .danger-button { color: var(--danger-ink); border-color: var(--danger-border); background: transparent; }
 .danger-button:hover:enabled { background: var(--danger-surface); border-color: var(--danger-ink); }
-.danger-solid { color: #ffffff; background: var(--danger-ink); border-color: transparent; font-weight: 550; }
-.danger-solid:hover:enabled { opacity: 0.9; background: var(--danger-ink); border-color: transparent; }
+.danger-solid { color: var(--danger-solid-ink); background: var(--danger-solid); border-color: transparent; font-weight: 550; }
+.danger-solid:hover:enabled { background: var(--danger-solid); border-color: transparent; }
 .danger-icon { color: var(--danger-ink); }
 
 .icon-button {
@@ -722,6 +722,7 @@ details[open] > summary .disclosure-chevron { transform: rotate(180deg); }
 .composer {
   position: relative;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   border: 1px solid var(--control-border);
   border-radius: var(--composer-radius);
   background: var(--paper);
@@ -766,9 +767,9 @@ details[open] > summary .disclosure-chevron { transform: rotate(180deg); }
   line-height: 1.55;
   field-sizing: content;
 }
-.composer textarea:focus-visible { outline: none; }
+.composer textarea:focus-visible { outline-offset: -2px; }
 
-.composer-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 4px 2px 0; }
+.composer-actions { display: flex; flex-wrap: wrap; min-width: 0; gap: 6px; align-items: center; padding: 4px 2px 0; }
 .model-select-pill { max-width: min(250px, 100%); }
 #conversation-model { max-width: 100%; }
 .composer-actions .add-attachment {
@@ -881,6 +882,7 @@ details[open] > summary .disclosure-chevron { transform: rotate(180deg); }
   color: var(--code-muted);
   font-size: 12px;
 }
+.code-card :is(button, pre):focus-visible { outline-color: var(--code-ink); outline-offset: -2px; }
 .code-card-lang { font-family: var(--mono-font); text-transform: lowercase; }
 .code-card-copy {
   min-height: 26px;
