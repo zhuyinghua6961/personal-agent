@@ -33,5 +33,6 @@ include(
     ":feature:auth",
     ":feature:conversations",
     ":feature:composer",
+    ":feature:documents",
     ":feature:chat",
 )

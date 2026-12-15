@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -33,7 +32,9 @@ import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SmartToy
@@ -57,7 +58,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -70,6 +70,7 @@ import com.personalagent.core.designsystem.theme.PaTheme
 import com.personalagent.core.model.ChatModel
 import com.personalagent.core.model.Skill
 import com.personalagent.core.model.readSkillCommand
+import java.util.Locale
 
 private enum class SkillPopupMode { NONE, SLASH, MANUAL }
 
@@ -84,6 +85,8 @@ fun ComposerBar(
     thinkingMode: String,
     thinkingEffort: String,
     skills: List<Skill>,
+    draftAttachments: List<DraftAttachmentItem>,
+    speechState: SpeechUiState,
     sending: Boolean,
     canSend: Boolean,
     stopping: Boolean,
@@ -94,7 +97,14 @@ fun ComposerBar(
     onRefreshModels: () -> Unit,
     onSend: () -> Unit,
     onStop: (() -> Unit)?,
-    onPickAttachment: () -> Unit,
+    onPickFiles: () -> Unit,
+    onPickPhotos: () -> Unit,
+    onRetryAttachment: (String) -> Unit,
+    onRemoveAttachment: (String) -> Unit,
+    onStartVoice: () -> Unit,
+    onFinishVoice: () -> Unit,
+    onCancelVoice: () -> Unit,
+    onDismissVoiceStatus: () -> Unit,
     contextUsageButton: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -110,6 +120,8 @@ fun ComposerBar(
     val availableEfforts = resolveAvailableEfforts(currentModel, effectiveMode)
     val effectiveEffort = resolveThinkingEffort(currentModel, effectiveMode, thinkingEffort)
     val filteredSkills = remember(skills, skillSearchQuery) { filterSkills(skills, skillSearchQuery) }
+    val voiceBusy = speechState.phase != SpeechPhase.IDLE
+    val canAddMoreFiles = draftAttachments.size < MAX_DRAFT_ATTACHMENTS
 
     Column(
         modifier = modifier
@@ -153,6 +165,15 @@ fun ComposerBar(
                     .padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (draftAttachments.isNotEmpty()) {
+                    DraftAttachmentStrip(
+                        items = draftAttachments,
+                        disabled = sending,
+                        onRetry = onRetryAttachment,
+                        onRemove = onRemoveAttachment,
+                    )
+                }
+
                 if (activeSkill != null) {
                     Row(
                         modifier = Modifier
@@ -205,6 +226,15 @@ fun ComposerBar(
                                 },
                         )
                     }
+                }
+
+                if (voiceBusy || !speechState.statusMessage.isNullOrBlank()) {
+                    VoiceStatusStrip(
+                        speechState = speechState,
+                        onFinish = onFinishVoice,
+                        onCancel = onCancelVoice,
+                        onDismiss = onDismissVoiceStatus,
+                    )
                 }
 
                 Box(
@@ -280,6 +310,7 @@ fun ComposerBar(
                             ) {
                                 DropdownMenuItem(
                                     text = { Text("添加文件", color = colors.ink) },
+                                    enabled = canAddMoreFiles,
                                     leadingIcon = {
                                         Icon(
                                             imageVector = Icons.Outlined.AttachFile,
@@ -290,7 +321,23 @@ fun ComposerBar(
                                     },
                                     onClick = {
                                         addMenuExpanded = false
-                                        onPickAttachment()
+                                        onPickFiles()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("从相册选择图片", color = colors.ink) },
+                                    enabled = canAddMoreFiles,
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Image,
+                                            contentDescription = null,
+                                            tint = colors.secondary,
+                                            modifier = Modifier.size(17.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        addMenuExpanded = false
+                                        onPickPhotos()
                                     },
                                 )
                                 DropdownMenuItem(
@@ -360,6 +407,26 @@ fun ComposerBar(
                     ) {
                         contextUsageButton()
 
+                        if (!voiceBusy) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.rail)
+                                    .border(1.dp, colors.divider, CircleShape)
+                                    .clickable(enabled = !sending, onClick = onStartVoice)
+                                    .semantics { contentDescription = "语音输入" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Mic,
+                                    contentDescription = null,
+                                    tint = if (sending) colors.secondary.copy(alpha = 0.4f) else colors.ink,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                        }
+
                         if (onStop != null) {
                             Box(
                                 modifier = Modifier
@@ -386,7 +453,7 @@ fun ComposerBar(
                                 }
                             }
                         } else {
-                            val activeSend = canSend && !sending
+                            val activeSend = canSend && !sending && !voiceBusy
                             Box(
                                 modifier = Modifier
                                     .size(36.dp)
@@ -435,6 +502,118 @@ fun ComposerBar(
             onRefreshModels = onRefreshModels,
             onDismiss = { showModelSheet = false },
         )
+    }
+}
+
+@Composable
+private fun VoiceStatusStrip(
+    speechState: SpeechUiState,
+    onFinish: () -> Unit,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = PaTheme.colors
+    val minutes = speechState.elapsedSeconds / 60
+    val seconds = speechState.elapsedSeconds % 60
+    val formattedTime = String.format(Locale.US, "%02d:%02d", minutes, seconds)
+
+    val containerBg = if (speechState.isError) colors.dangerSurface else colors.rail
+    val borderColor = if (speechState.isError) colors.danger.copy(alpha = 0.35f) else colors.divider
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(PaShapeTokens.panel)
+            .background(containerBg)
+            .border(1.dp, borderColor, PaShapeTokens.panel)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        when (speechState.phase) {
+            SpeechPhase.RECORDING -> {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(colors.danger),
+                )
+                Text(
+                    text = "正在录音",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.ink,
+                )
+                Text(
+                    text = formattedTime,
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    color = colors.secondary,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(PaShapeTokens.control)
+                        .background(colors.accent)
+                        .clickable(onClick = onFinish)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "结束",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onAccent,
+                    )
+                }
+                Text(
+                    text = "取消",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.secondary,
+                    modifier = Modifier
+                        .clip(PaShapeTokens.xs)
+                        .clickable(onClick = onCancel)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                )
+            }
+            SpeechPhase.TRANSCRIBING -> {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(13.dp),
+                    strokeWidth = 1.8.dp,
+                    color = colors.ink,
+                )
+                Text(
+                    text = "正在转写…",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.ink,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "取消",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.secondary,
+                    modifier = Modifier
+                        .clip(PaShapeTokens.xs)
+                        .clickable(onClick = onCancel)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                )
+            }
+            SpeechPhase.IDLE -> {
+                Text(
+                    text = speechState.statusMessage.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (speechState.isError) colors.danger else colors.secondary,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "关闭提示",
+                    tint = colors.secondary,
+                    modifier = Modifier
+                        .size(15.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onDismiss),
+                )
+            }
+        }
     }
 }
 

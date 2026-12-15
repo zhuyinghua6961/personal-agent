@@ -1,5 +1,12 @@
 package com.personalagent.feature.chat
 
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -30,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarMonth
@@ -39,9 +47,9 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Public
-import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material3.CircularProgressIndicator
@@ -57,6 +65,7 @@ import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -69,10 +78,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personalagent.core.designsystem.components.BannerTone
@@ -84,20 +95,27 @@ import com.personalagent.core.designsystem.components.PaSecondaryButton
 import com.personalagent.core.designsystem.theme.PaShapeTokens
 import com.personalagent.core.designsystem.theme.PaTheme
 import com.personalagent.core.model.Artifact
+import com.personalagent.core.model.Attachment
+import com.personalagent.core.model.DocumentLocation
+import com.personalagent.core.model.DocumentLocationParser
 import com.personalagent.core.model.ExportFormatLabels
 import com.personalagent.core.model.Message
 import com.personalagent.core.model.SKILL_COMMAND_PREFIX
 import com.personalagent.core.model.SkillDraft
 import com.personalagent.core.model.ThemePreference
-import com.personalagent.core.model.TransformDraft
 import com.personalagent.core.model.WebSource
+import com.personalagent.core.network.DownloadedFileResult
 import com.personalagent.core.network.SyncConnectionState
 import com.personalagent.core.ui.FileTypeBadge
 import com.personalagent.core.ui.MarkdownContent
 import com.personalagent.core.ui.filePresentation
 import com.personalagent.core.ui.fileSizeLabel
 import com.personalagent.feature.composer.ComposerBar
+import com.personalagent.feature.composer.MAX_DRAFT_ATTACHMENTS
 import com.personalagent.feature.conversations.ConversationDrawerContent
+import com.personalagent.feature.documents.ConversationDetailsSheet
+import com.personalagent.feature.documents.TransformDraftCard
+import com.personalagent.feature.documents.WebSnapshotSheet
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -106,6 +124,12 @@ private data class StarterPrompt(
     val title: String,
     val description: String,
     val text: String,
+)
+
+private data class WebSnapshotTarget(
+    val conversationId: String,
+    val turnId: String,
+    val source: WebSource,
 )
 
 private val STARTER_PROMPTS = listOf(
@@ -151,11 +175,78 @@ fun ChatWorkspaceScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val colors = PaTheme.colors
+
+    var detailsSheetOpen by remember { mutableStateOf(false) }
+    var detailsTarget by remember { mutableStateOf<DocumentLocation?>(null) }
+    var snapshotTarget by remember { mutableStateOf<WebSnapshotTarget?>(null) }
+    var locateRequestId by remember { mutableStateOf<String?>(null) }
+    var highlightedMessageId by remember { mutableStateOf<String?>(null) }
+
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.addDraftAttachments(uris)
+    }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(MAX_DRAFT_ATTACHMENTS),
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.addDraftAttachments(uris)
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) viewModel.startVoiceRecording() else viewModel.onVoicePermissionDenied()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { viewModel.cancelVoiceInput(silent = true) }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.snackbarEvents.collect { msg ->
             onShowSnackbar(msg)
+        }
+    }
+
+    LaunchedEffect(highlightedMessageId) {
+        if (highlightedMessageId != null) {
+            delay(1_800L)
+            highlightedMessageId = null
+        }
+    }
+
+    fun requestVoiceStart() {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            viewModel.startVoiceRecording()
+        } else {
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    fun handleDocumentLink(rawUrl: String) {
+        val parsed = DocumentLocationParser.parseUrl(rawUrl)
+        if (parsed == null) {
+            viewModel.notifyMessage("无法解析文档位置链接。")
+            return
+        }
+        if (parsed.conversationId != state.selectedConversationId) {
+            viewModel.selectConversation(parsed.conversationId)
+        }
+        detailsTarget = parsed
+        detailsSheetOpen = true
+    }
+
+    fun handleDownloadFile(conversationId: String, fileId: String, fileName: String) {
+        viewModel.downloadConversationFile(conversationId, fileId, fileName) { downloaded ->
+            openDownloadedFile(context, downloaded)
         }
     }
 
@@ -172,8 +263,18 @@ fun ChatWorkspaceScreen(
                 themePreference = themePreference,
                 signingOut = signingOut,
                 onSelectTheme = onSelectTheme,
-                onNewConversation = viewModel::startNewConversation,
-                onSelectConversation = viewModel::selectConversation,
+                onNewConversation = {
+                    detailsSheetOpen = false
+                    detailsTarget = null
+                    snapshotTarget = null
+                    viewModel.startNewConversation()
+                },
+                onSelectConversation = { id ->
+                    detailsSheetOpen = false
+                    detailsTarget = null
+                    snapshotTarget = null
+                    viewModel.selectConversation(id)
+                },
                 onRenameConversation = viewModel::renameConversation,
                 onSuggestTitle = viewModel::suggestTitle,
                 onTogglePin = viewModel::togglePin,
@@ -199,6 +300,7 @@ fun ChatWorkspaceScreen(
                 title = state.detail?.conversation?.title
                     ?: if (state.selectedConversationId.isNotBlank()) "云端对话" else "新对话",
                 archived = state.detail?.conversation?.archived == true,
+                showDetailsButton = state.selectedConversationId.isNotBlank(),
                 connectionState = state.connectionState,
                 hasUnreadAnnouncements = state.hasUnreadAnnouncements,
                 onOpenDrawer = { scope.launch { drawerState.open() } },
@@ -206,6 +308,10 @@ fun ChatWorkspaceScreen(
                     if (state.connectionState != SyncConnectionState.CONNECTED) {
                         viewModel.requestResync()
                     }
+                },
+                onOpenDetails = {
+                    detailsTarget = null
+                    detailsSheetOpen = true
                 },
                 onOpenAnnouncements = { viewModel.notifyComingSoon("站内公告") },
             )
@@ -278,7 +384,10 @@ fun ChatWorkspaceScreen(
                             conversationId = state.selectedConversationId,
                             messages = state.detail?.messages.orEmpty(),
                             unreadResultMessageId = state.unreadResultMessageId,
-                            drawerOpen = drawerState.isOpen,
+                            locateRequestId = locateRequestId,
+                            highlightedMessageId = highlightedMessageId,
+                            onLocateConsumed = { locateRequestId = null },
+                            drawerOpen = drawerState.isOpen || detailsSheetOpen || snapshotTarget != null,
                             canRetry = state.canRetry,
                             exportFormats = state.activeExportFormats,
                             savingSkillTurnIds = state.savingSkillTurnIds,
@@ -289,14 +398,27 @@ fun ChatWorkspaceScreen(
                             onSaveSkillDraft = viewModel::saveSkillDraft,
                             onConfirmTransform = viewModel::confirmTransform,
                             onOpenExternalUrl = onOpenExternalUrl,
-                            onOpenWebSnapshot = { src ->
-                                viewModel.notifyComingSoon("网页快照预览（${src.title.ifBlank { "网页" }}）")
+                            onOpenWebSnapshot = { message, src ->
+                                snapshotTarget = WebSnapshotTarget(
+                                    conversationId = message.sourceConversationId ?: state.selectedConversationId,
+                                    turnId = message.turnId,
+                                    source = src,
+                                )
                             },
-                            onOpenDocumentLink = {
-                                viewModel.notifyComingSoon("文档定位预览")
+                            onOpenDocumentLink = ::handleDocumentLink,
+                            onOpenAttachment = { attachment ->
+                                if (attachment.previewable == true) {
+                                    detailsTarget = DocumentLocation(
+                                        conversationId = state.selectedConversationId,
+                                        attachmentId = attachment.id,
+                                    )
+                                    detailsSheetOpen = true
+                                } else {
+                                    handleDownloadFile(state.selectedConversationId, attachment.id, attachment.name)
+                                }
                             },
                             onOpenArtifact = { artifact ->
-                                viewModel.notifyComingSoon("文件下载（${artifact.name}）")
+                                handleDownloadFile(state.selectedConversationId, artifact.id, artifact.name)
                             },
                             onOpenBill = {
                                 viewModel.notifyComingSoon("账单明细")
@@ -312,7 +434,10 @@ fun ChatWorkspaceScreen(
                 ClarificationBarAndSheet(
                     turnId = activeClarification.turnId,
                     clarification = activeClarification.clarification!!,
-                    autoOpen = activeClarification == state.latestAssistant && !drawerState.isOpen,
+                    autoOpen = activeClarification == state.latestAssistant &&
+                        !drawerState.isOpen &&
+                        !detailsSheetOpen &&
+                        snapshotTarget == null,
                     available = state.canRetry,
                     typingInChat = state.replyToClarificationTurnId == activeClarification.turnId,
                     onEnterChatReply = { viewModel.enterClarificationChatReply(activeClarification.turnId) },
@@ -333,6 +458,8 @@ fun ChatWorkspaceScreen(
                     thinkingMode = state.thinkingMode,
                     thinkingEffort = state.thinkingEffort,
                     skills = state.skills,
+                    draftAttachments = state.draftAttachments,
+                    speechState = state.speechState,
                     sending = state.sending,
                     canSend = state.canSend,
                     stopping = state.activeTurn != null && state.stoppingTurnId == state.activeTurn?.turnId,
@@ -348,29 +475,95 @@ fun ChatWorkspaceScreen(
                     } else {
                         null
                     },
-                    onPickAttachment = { viewModel.notifyComingSoon("文件附件与语音输入") },
+                    onPickFiles = { filePicker.launch(arrayOf("*/*")) },
+                    onPickPhotos = {
+                        photoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
+                    onRetryAttachment = viewModel::retryDraftAttachment,
+                    onRemoveAttachment = viewModel::removeDraftAttachment,
+                    onStartVoice = ::requestVoiceStart,
+                    onFinishVoice = viewModel::finishVoiceRecording,
+                    onCancelVoice = { viewModel.cancelVoiceInput(silent = false) },
+                    onDismissVoiceStatus = viewModel::dismissVoiceStatus,
                     contextUsageButton = {
                         ContextUsageRingButton(
                             model = state.currentModel,
                             messages = state.detail?.messages.orEmpty(),
                             prompt = state.prompt,
-                            hasAttachments = false,
+                            hasAttachments = state.draftAttachments.isNotEmpty(),
                         )
                     },
                 )
             }
         }
     }
+
+    if (detailsSheetOpen && state.selectedConversationId.isNotBlank()) {
+        val messages = state.detail?.messages.orEmpty()
+        val messageRevision = remember(messages) {
+            messages.flatMap { msg ->
+                msg.attachments.orEmpty().map { it.id } +
+                    msg.artifacts.orEmpty().map { it.id } +
+                    msg.steps.orEmpty()
+                        .filter { it.kind == "ocr" && (it.status == "completed" || it.errorCode == "OCR_OUTPUT_TRUNCATED") }
+                        .map { it.id }
+            }.joinToString(",")
+        }
+        ConversationDetailsSheet(
+            conversationId = state.selectedConversationId,
+            messages = messages,
+            messageRevision = messageRevision,
+            initialTarget = detailsTarget?.takeIf { it.conversationId == state.selectedConversationId },
+            documentRepository = viewModel.documentRepository,
+            onLocateMessage = { msgId ->
+                locateRequestId = msgId
+                highlightedMessageId = msgId
+            },
+            onDownloadFile = { file ->
+                handleDownloadFile(state.selectedConversationId, file.id, file.name)
+            },
+            onToast = viewModel::notifyMessage,
+            onDismiss = {
+                detailsSheetOpen = false
+                detailsTarget = null
+            },
+        )
+    }
+
+    snapshotTarget?.let { target ->
+        WebSnapshotSheet(
+            conversationId = target.conversationId,
+            turnId = target.turnId,
+            source = target.source,
+            documentRepository = viewModel.documentRepository,
+            onOpenExternalUrl = onOpenExternalUrl,
+            onToast = viewModel::notifyMessage,
+            onDismiss = { snapshotTarget = null },
+        )
+    }
+}
+
+private fun openDownloadedFile(context: Context, file: DownloadedFileResult) {
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(file.uri, file.mimeType)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(intent) }
 }
 
 @Composable
 private fun WorkspaceTopBar(
     title: String,
     archived: Boolean,
+    showDetailsButton: Boolean,
     connectionState: SyncConnectionState,
     hasUnreadAnnouncements: Boolean,
     onOpenDrawer: () -> Unit,
     onClickConnection: () -> Unit,
+    onOpenDetails: () -> Unit,
     onOpenAnnouncements: () -> Unit,
 ) {
     val colors = PaTheme.colors
@@ -379,7 +572,7 @@ private fun WorkspaceTopBar(
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         IconButton(onClick = onOpenDrawer) {
             Icon(
@@ -426,8 +619,19 @@ private fun WorkspaceTopBar(
             modifier = Modifier
                 .clip(PaShapeTokens.xs)
                 .clickable(onClick = onClickConnection)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
+                .padding(horizontal = 5.dp, vertical = 4.dp),
         )
+
+        if (showDetailsButton) {
+            IconButton(onClick = onOpenDetails) {
+                Icon(
+                    imageVector = Icons.Outlined.FolderOpen,
+                    contentDescription = "对话详情与文件",
+                    tint = colors.ink,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
 
         Box {
             IconButton(onClick = onOpenAnnouncements) {
@@ -531,6 +735,9 @@ private fun MessageStreamList(
     conversationId: String,
     messages: List<Message>,
     unreadResultMessageId: String?,
+    locateRequestId: String?,
+    highlightedMessageId: String?,
+    onLocateConsumed: () -> Unit,
     drawerOpen: Boolean,
     canRetry: Boolean,
     exportFormats: List<String>,
@@ -540,10 +747,11 @@ private fun MessageStreamList(
     onRetryTurn: (String) -> Unit,
     onExportReply: (String, String) -> Unit,
     onSaveSkillDraft: (String) -> Unit,
-    onConfirmTransform: (String) -> Unit,
+    onConfirmTransform: suspend (String) -> String?,
     onOpenExternalUrl: (String) -> Unit,
-    onOpenWebSnapshot: (WebSource) -> Unit,
+    onOpenWebSnapshot: (Message, WebSource) -> Unit,
     onOpenDocumentLink: (String) -> Unit,
+    onOpenAttachment: (Attachment) -> Unit,
     onOpenArtifact: (Artifact) -> Unit,
     onOpenBill: (String) -> Unit,
     onToast: (String) -> Unit,
@@ -570,10 +778,20 @@ private fun MessageStreamList(
         }
     }
 
+    LaunchedEffect(locateRequestId, messages.size) {
+        val targetId = locateRequestId ?: return@LaunchedEffect
+        val idx = messages.indexOfFirst { it.id == targetId }
+        if (idx >= 0) {
+            autoFollow = false
+            listState.animateScrollToItem(idx)
+            onLocateConsumed()
+        }
+    }
+
     val lastMessage = messages.lastOrNull()
     val scrollSignal = Triple(messages.size, lastMessage?.content?.length ?: 0, lastMessage?.steps?.size ?: 0)
     LaunchedEffect(conversationId, scrollSignal) {
-        if (autoFollow && messages.isNotEmpty()) {
+        if (autoFollow && messages.isNotEmpty() && locateRequestId == null) {
             listState.scrollToItem(messages.lastIndex)
         }
     }
@@ -608,30 +826,46 @@ private fun MessageStreamList(
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             items(messages, key = { it.id }) { message ->
-                if (message.role == "user") {
-                    UserMessageBubble(message = message)
+                val isHighlighted = highlightedMessageId == message.id
+                val highlightModifier = if (isHighlighted) {
+                    Modifier
+                        .clip(PaShapeTokens.panel)
+                        .background(colors.accentSoft)
+                        .border(1.dp, colors.controlBorderStrong, PaShapeTokens.panel)
+                        .padding(8.dp)
                 } else {
-                    val hasClarificationReply = messages.any {
-                        it.turnId == message.turnId && !it.clarificationReplyTo.isNullOrBlank()
+                    Modifier
+                }
+
+                Box(modifier = Modifier.fillMaxWidth().then(highlightModifier)) {
+                    if (message.role == "user") {
+                        UserMessageBubble(
+                            message = message,
+                            onOpenAttachment = onOpenAttachment,
+                        )
+                    } else {
+                        val hasClarificationReply = messages.any {
+                            it.turnId == message.turnId && !it.clarificationReplyTo.isNullOrBlank()
+                        }
+                        AssistantMessageBlock(
+                            message = message,
+                            canRetry = canRetry,
+                            hasClarificationReply = hasClarificationReply,
+                            exportFormats = exportFormats,
+                            savingSkill = message.turnId in savingSkillTurnIds,
+                            savedSkill = message.skill?.draftSaved == true || message.turnId in savedSkillTurnIds,
+                            onRetryTurn = { onRetryTurn(message.turnId) },
+                            onExportReply = { format -> onExportReply(message.id, format) },
+                            onSaveSkillDraft = { onSaveSkillDraft(message.turnId) },
+                            onConfirmTransform = onConfirmTransform,
+                            onOpenExternalUrl = onOpenExternalUrl,
+                            onOpenWebSnapshot = { src -> onOpenWebSnapshot(message, src) },
+                            onOpenDocumentLink = onOpenDocumentLink,
+                            onOpenArtifact = onOpenArtifact,
+                            onOpenBill = onOpenBill,
+                            onToast = onToast,
+                        )
                     }
-                    AssistantMessageBlock(
-                        message = message,
-                        canRetry = canRetry,
-                        hasClarificationReply = hasClarificationReply,
-                        exportFormats = exportFormats,
-                        savingSkill = message.turnId in savingSkillTurnIds,
-                        savedSkill = message.skill?.draftSaved == true || message.turnId in savedSkillTurnIds,
-                        onRetryTurn = { onRetryTurn(message.turnId) },
-                        onExportReply = { format -> onExportReply(message.id, format) },
-                        onSaveSkillDraft = { onSaveSkillDraft(message.turnId) },
-                        onConfirmTransform = onConfirmTransform,
-                        onOpenExternalUrl = onOpenExternalUrl,
-                        onOpenWebSnapshot = onOpenWebSnapshot,
-                        onOpenDocumentLink = onOpenDocumentLink,
-                        onOpenArtifact = onOpenArtifact,
-                        onOpenBill = onOpenBill,
-                        onToast = onToast,
-                    )
                 }
             }
         }
@@ -669,7 +903,10 @@ private fun MessageStreamList(
 }
 
 @Composable
-private fun UserMessageBubble(message: Message) {
+private fun UserMessageBubble(
+    message: Message,
+    onOpenAttachment: (Attachment) -> Unit,
+) {
     val colors = PaTheme.colors
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -688,6 +925,7 @@ private fun UserMessageBubble(message: Message) {
                             .clip(PaShapeTokens.panel)
                             .background(colors.rail)
                             .border(1.dp, colors.divider, PaShapeTokens.panel)
+                            .clickable { onOpenAttachment(file) }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -738,7 +976,7 @@ private fun AssistantMessageBlock(
     onRetryTurn: () -> Unit,
     onExportReply: (String) -> Unit,
     onSaveSkillDraft: () -> Unit,
-    onConfirmTransform: (String) -> Unit,
+    onConfirmTransform: suspend (String) -> String?,
     onOpenExternalUrl: (String) -> Unit,
     onOpenWebSnapshot: (WebSource) -> Unit,
     onOpenDocumentLink: (String) -> Unit,
@@ -819,10 +1057,10 @@ private fun AssistantMessageBlock(
         }
 
         message.skill?.transformDraft?.let { draft ->
-            TransformDraftSummaryCard(
+            TransformDraftCard(
                 draft = draft,
                 canConfirm = canRetry,
-                onConfirm = { onConfirmTransform(draft.draftId) },
+                onConfirm = onConfirmTransform,
             )
         }
 
@@ -1087,58 +1325,6 @@ private fun SkillDraftCard(
                 text = if (saving) "正在保存…" else "保存技能",
                 onClick = onSave,
                 loading = saving,
-            )
-        }
-    }
-}
-
-@Composable
-private fun TransformDraftSummaryCard(
-    draft: TransformDraft,
-    canConfirm: Boolean,
-    onConfirm: () -> Unit,
-) {
-    val colors = PaTheme.colors
-    val statusText = when (draft.status) {
-        "executed" -> "已执行生成"
-        "superseded" -> "已被新方案替代"
-        "failed" -> "执行失败"
-        else -> "待确认执行"
-    }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(PaShapeTokens.panel)
-            .background(colors.rail)
-            .border(1.dp, colors.controlBorder, PaShapeTokens.panel)
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = draft.outputFilename.ifBlank { "表格转换方案" },
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.ink,
-            )
-            Text(
-                text = statusText,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (draft.status == "executed") colors.success else colors.secondary,
-            )
-        }
-        draft.summary?.takeIf { it.isNotBlank() }?.let {
-            Text(text = it, style = MaterialTheme.typography.bodySmall, color = colors.secondary)
-        }
-        if (draft.status == "pending") {
-            PaPrimaryButton(
-                text = "确认生成文件",
-                onClick = onConfirm,
-                enabled = canConfirm,
             )
         }
     }

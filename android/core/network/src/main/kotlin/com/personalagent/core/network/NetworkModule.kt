@@ -123,6 +123,11 @@ object NetworkModule {
     fun provideWorkspaceApi(@AuthenticatedRetrofit retrofit: Retrofit): WorkspaceApi =
         retrofit.create(WorkspaceApi::class.java)
 
+    @Provides
+    @Singleton
+    fun provideDocumentApi(@AuthenticatedRetrofit retrofit: Retrofit): DocumentApi =
+        retrofit.create(DocumentApi::class.java)
+
     private fun OkHttpClient.Builder.applyDebugLogging(appConfig: AppConfig): OkHttpClient.Builder {
         if (appConfig.isDebug) {
             val logger = HttpLoggingInterceptor().apply {

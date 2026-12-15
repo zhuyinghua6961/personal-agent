@@ -27,6 +27,7 @@ android {
 dependencies {
     api(project(":core:model"))
     api(project(":core:auth"))
+    implementation(libs.androidx.core.ktx)
     api(libs.okhttp)
     api(libs.okhttp.sse)
     implementation(libs.okhttp.logging)

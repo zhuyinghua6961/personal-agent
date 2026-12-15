@@ -36,7 +36,9 @@ dependencies {
     implementation(project(":core:network"))
     implementation(project(":feature:conversations"))
     implementation(project(":feature:composer"))
+    implementation(project(":feature:documents"))
 
+    implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.hilt.navigation.compose)

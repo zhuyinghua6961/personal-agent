@@ -1,5 +1,8 @@
 package com.personalagent.feature.chat
 
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.personalagent.core.model.ApiException
@@ -14,12 +17,24 @@ import com.personalagent.core.model.Message
 import com.personalagent.core.model.Skill
 import com.personalagent.core.model.TransformConfirm
 import com.personalagent.core.model.readSkillCommand
+import com.personalagent.core.network.DocumentRepository
+import com.personalagent.core.network.DownloadedFileResult
+import com.personalagent.core.network.IdempotencyKeyGenerator
+import com.personalagent.core.network.MediaUploadRepository
 import com.personalagent.core.network.SyncConnectionState
 import com.personalagent.core.network.WorkspaceRepository
 import com.personalagent.core.storage.AppPreferencesStore
+import com.personalagent.feature.composer.DraftAttachmentItem
+import com.personalagent.feature.composer.MAX_DRAFT_ATTACHMENTS
+import com.personalagent.feature.composer.SpeechPhase
+import com.personalagent.feature.composer.SpeechRecorder
+import com.personalagent.feature.composer.SpeechUiState
 import com.personalagent.feature.composer.resolveThinkingEffort
 import com.personalagent.feature.composer.resolveThinkingMode
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -75,6 +90,8 @@ private data class LocalChatState(
     val thinkingMode: String = "default",
     val thinkingEffort: String = "",
     val replyToClarificationTurnId: String = "",
+    val draftAttachments: List<DraftAttachmentItem> = emptyList(),
+    val speechState: SpeechUiState = SpeechUiState(),
     val sending: Boolean = false,
     val stoppingTurnId: String = "",
     val workspaceFailure: String? = null,
@@ -101,6 +118,8 @@ data class ChatUiState(
     val thinkingMode: String = "default",
     val thinkingEffort: String = "",
     val replyToClarificationTurnId: String = "",
+    val draftAttachments: List<DraftAttachmentItem> = emptyList(),
+    val speechState: SpeechUiState = SpeechUiState(),
     val sending: Boolean = false,
     val stoppingTurnId: String = "",
     val workspaceFailure: String? = null,
@@ -117,6 +136,8 @@ data class ChatUiState(
             currentModel != null &&
             !generating &&
             !sending &&
+            speechState.phase == SpeechPhase.IDLE &&
+            draftAttachments.all { it.isReady } &&
             (selectedConversationId.isBlank() || detail != null)
     val canRetry: Boolean
         get() = currentModel != null && !generating && !sending
@@ -130,8 +151,12 @@ data class ChatUiState(
 
 @HiltViewModel
 class ChatViewModel @Inject constructor(
+    @ApplicationContext private val appContext: Context,
     private val workspaceRepository: WorkspaceRepository,
     private val preferencesStore: AppPreferencesStore,
+    private val mediaUploadRepository: MediaUploadRepository,
+    val documentRepository: DocumentRepository,
+    private val idempotencyKeyGenerator: IdempotencyKeyGenerator,
 ) : ViewModel() {
 
     private val localState = MutableStateFlow(LocalChatState())
@@ -139,6 +164,9 @@ class ChatViewModel @Inject constructor(
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
 
     private val inFlightReadKeys = mutableSetOf<String>()
+    private val uploadJobs = mutableMapOf<String, Job>()
+    private val speechRecorder = SpeechRecorder()
+    private var transcribeJob: Job? = null
 
     private val repoSnapshotFlow = combine(
         workspaceRepository.conversations,
@@ -215,6 +243,8 @@ class ChatViewModel @Inject constructor(
             thinkingMode = local.thinkingMode,
             thinkingEffort = local.thinkingEffort,
             replyToClarificationTurnId = local.replyToClarificationTurnId,
+            draftAttachments = local.draftAttachments,
+            speechState = local.speechState,
             sending = local.sending,
             stoppingTurnId = local.stoppingTurnId,
             workspaceFailure = local.workspaceFailure,
@@ -231,8 +261,18 @@ class ChatViewModel @Inject constructor(
         initialValue = ChatUiState(),
     )
 
+    override fun onCleared() {
+        super.onCleared()
+        speechRecorder.cancel()
+        transcribeJob?.cancel()
+        uploadJobs.values.forEach { it.cancel() }
+        uploadJobs.clear()
+    }
+
     fun startNewConversation() {
         if (localState.value.sending) return
+        clearDraftAttachments(discardRemote = true)
+        cancelVoiceInput(silent = true)
         workspaceRepository.selectConversation("")
         localState.update {
             it.copy(
@@ -246,6 +286,10 @@ class ChatViewModel @Inject constructor(
     fun selectConversation(conversationId: String) {
         if (localState.value.sending) return
         val changing = uiState.value.selectedConversationId != conversationId
+        if (changing) {
+            clearDraftAttachments(discardRemote = true)
+            cancelVoiceInput(silent = true)
+        }
         workspaceRepository.selectConversation(conversationId)
         localState.update {
             it.copy(
@@ -311,6 +355,274 @@ class ChatViewModel @Inject constructor(
         }
     }
 
+    fun addDraftAttachments(uris: List<Uri>) {
+        if (uris.isEmpty() || localState.value.sending) return
+        val currentCount = localState.value.draftAttachments.size
+        val remaining = (MAX_DRAFT_ATTACHMENTS - currentCount).coerceAtLeast(0)
+        if (remaining == 0) {
+            _snackbarEvents.tryEmit("单轮最多添加 $MAX_DRAFT_ATTACHMENTS 个附件")
+            return
+        }
+        val toAdd = uris.take(remaining).map { uri ->
+            val meta = queryUriMetadata(uri)
+            DraftAttachmentItem(
+                key = idempotencyKeyGenerator.next(),
+                uriString = uri.toString(),
+                name = meta.name,
+                sizeBytes = meta.sizeBytes,
+                mimeType = meta.mimeType,
+                uploading = true,
+            )
+        }
+        localState.update { it.copy(draftAttachments = it.draftAttachments + toAdd) }
+        toAdd.forEach { startUpload(it) }
+    }
+
+    fun retryDraftAttachment(key: String) {
+        val item = localState.value.draftAttachments.firstOrNull { it.key == key } ?: return
+        if (item.uploading || localState.value.sending) return
+        startUpload(item)
+    }
+
+    fun removeDraftAttachment(key: String) {
+        uploadJobs.remove(key)?.cancel()
+        localState.update { state ->
+            state.copy(draftAttachments = state.draftAttachments.filterNot { it.key == key })
+        }
+        viewModelScope.launch {
+            mediaUploadRepository.discardDraftAttachment(key)
+        }
+    }
+
+    private fun clearDraftAttachments(discardRemote: Boolean) {
+        val existing = localState.value.draftAttachments
+        uploadJobs.values.forEach { it.cancel() }
+        uploadJobs.clear()
+        localState.update { it.copy(draftAttachments = emptyList()) }
+        if (discardRemote && existing.isNotEmpty()) {
+            viewModelScope.launch {
+                existing.forEach { mediaUploadRepository.discardDraftAttachment(it.key) }
+            }
+        }
+    }
+
+    private fun startUpload(item: DraftAttachmentItem) {
+        if (uploadJobs.containsKey(item.key)) return
+        updateDraft(item.key) { it.copy(uploading = true, error = null, remoteId = null) }
+        val uri = Uri.parse(item.uriString)
+        val job = viewModelScope.launch {
+            try {
+                val result = mediaUploadRepository.uploadDraftAttachment(
+                    uploadKey = item.key,
+                    fileName = item.name,
+                    contentType = item.mimeType,
+                    contentLength = if (item.sizeBytes > 0) item.sizeBytes else -1L,
+                    openStream = { appContext.contentResolver.openInputStream(uri) },
+                )
+                result
+                    .onSuccess { remoteId ->
+                        updateDraft(item.key) { it.copy(remoteId = remoteId, uploading = false, error = null) }
+                    }
+                    .onFailure { err ->
+                        updateDraft(item.key) {
+                            it.copy(remoteId = null, uploading = false, error = err.message ?: "上传失败")
+                        }
+                    }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                uploadJobs.remove(item.key)
+            }
+        }
+        uploadJobs[item.key] = job
+    }
+
+    private fun updateDraft(key: String, transform: (DraftAttachmentItem) -> DraftAttachmentItem) {
+        localState.update { state ->
+            state.copy(
+                draftAttachments = state.draftAttachments.map { item ->
+                    if (item.key == key) transform(item) else item
+                },
+            )
+        }
+    }
+
+    private data class UriMetadata(val name: String, val sizeBytes: Long, val mimeType: String?)
+
+    private fun queryUriMetadata(uri: Uri): UriMetadata {
+        val resolver = appContext.contentResolver
+        val mimeType = resolver.getType(uri)
+        var name = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "attachment"
+        var size = 0L
+        runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                        val queried = cursor.getString(nameIdx)
+                        if (!queried.isNullOrBlank()) name = queried
+                    }
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        size = cursor.getLong(sizeIdx).coerceAtLeast(0L)
+                    }
+                }
+            }
+        }
+        return UriMetadata(name = name, sizeBytes = size, mimeType = mimeType)
+    }
+
+    fun startVoiceRecording() {
+        if (localState.value.sending || localState.value.speechState.phase != SpeechPhase.IDLE) return
+        val started = speechRecorder.start(
+            scope = viewModelScope,
+            onElapsedSeconds = { sec ->
+                localState.update { current ->
+                    if (current.speechState.phase == SpeechPhase.RECORDING) {
+                        current.copy(speechState = current.speechState.copy(elapsedSeconds = sec))
+                    } else {
+                        current
+                    }
+                }
+            },
+            onLimitReached = {
+                finishVoiceRecording()
+            },
+            onInterrupted = { msg ->
+                localState.update {
+                    it.copy(speechState = SpeechUiState(phase = SpeechPhase.IDLE, statusMessage = msg, isError = true))
+                }
+            },
+        )
+        if (started) {
+            localState.update {
+                it.copy(speechState = SpeechUiState(phase = SpeechPhase.RECORDING, elapsedSeconds = 0))
+            }
+        }
+    }
+
+    fun onVoicePermissionDenied() {
+        localState.update {
+            it.copy(
+                speechState = SpeechUiState(
+                    phase = SpeechPhase.IDLE,
+                    statusMessage = "麦克风权限未开启。请在系统设置中允许访问麦克风后重试。",
+                    isError = true,
+                ),
+            )
+        }
+    }
+
+    fun finishVoiceRecording() {
+        if (localState.value.speechState.phase != SpeechPhase.RECORDING) return
+        localState.update {
+            it.copy(speechState = SpeechUiState(phase = SpeechPhase.TRANSCRIBING))
+        }
+        transcribeJob?.cancel()
+        transcribeJob = viewModelScope.launch {
+            val wavBytes = speechRecorder.finishAndEncodeWav()
+            if (wavBytes == null) {
+                localState.update {
+                    it.copy(
+                        speechState = SpeechUiState(
+                            phase = SpeechPhase.IDLE,
+                            statusMessage = "没有录到语音。请重新录音。",
+                            isError = true,
+                        ),
+                    )
+                }
+                return@launch
+            }
+            mediaUploadRepository.transcribeSpeech(wavBytes)
+                .onSuccess { text ->
+                    val trimmed = text.trim()
+                    if (trimmed.isEmpty()) {
+                        localState.update {
+                            it.copy(
+                                speechState = SpeechUiState(
+                                    phase = SpeechPhase.IDLE,
+                                    statusMessage = "没有识别到文字。请靠近麦克风再试一次。",
+                                    isError = true,
+                                ),
+                            )
+                        }
+                    } else {
+                        localState.update { state ->
+                            val sep = if (state.prompt.isNotEmpty() && !state.prompt.last().isWhitespace()) "\n" else ""
+                            state.copy(
+                                prompt = state.prompt + sep + trimmed,
+                                speechState = SpeechUiState(
+                                    phase = SpeechPhase.IDLE,
+                                    statusMessage = "转写已加入草稿。",
+                                    isError = false,
+                                ),
+                            )
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    localState.update {
+                        it.copy(
+                            speechState = SpeechUiState(
+                                phase = SpeechPhase.IDLE,
+                                statusMessage = err.message ?: "语音识别失败，请稍后再试。",
+                                isError = true,
+                            ),
+                        )
+                    }
+                }
+        }
+    }
+
+    fun cancelVoiceInput(silent: Boolean = false) {
+        val wasBusy = localState.value.speechState.phase != SpeechPhase.IDLE
+        speechRecorder.cancel()
+        transcribeJob?.cancel()
+        transcribeJob = null
+        if (wasBusy) {
+            localState.update {
+                it.copy(
+                    speechState = SpeechUiState(
+                        phase = SpeechPhase.IDLE,
+                        statusMessage = if (silent) null else "已取消语音输入。",
+                        isError = false,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun dismissVoiceStatus() {
+        localState.update { it.copy(speechState = it.speechState.copy(statusMessage = null, isError = false)) }
+    }
+
+    fun downloadConversationFile(
+        conversationId: String,
+        fileId: String,
+        fileName: String,
+        onDownloaded: (DownloadedFileResult) -> Unit,
+    ) {
+        viewModelScope.launch {
+            _snackbarEvents.tryEmit("正在下载 $fileName…")
+            mediaUploadRepository.downloadConversationFile(
+                context = appContext,
+                conversationId = conversationId,
+                fileId = fileId,
+                fileName = fileName,
+            ).onSuccess { result ->
+                val msg = if (result.savedToDownloads) {
+                    "已保存到下载目录：${result.displayName}"
+                } else {
+                    "文件已下载：${result.displayName}"
+                }
+                _snackbarEvents.tryEmit(msg)
+                onDownloaded(result)
+            }.onFailure { err ->
+                _snackbarEvents.tryEmit(err.message ?: "文件下载失败，请重试。")
+            }
+        }
+    }
+
     fun enterClarificationChatReply(turnId: String) {
         localState.update { it.copy(replyToClarificationTurnId = turnId) }
     }
@@ -322,11 +634,13 @@ class ChatViewModel @Inject constructor(
     fun sendPrompt() {
         val state = uiState.value
         if (!state.canSend) return
+        val attachmentIds = state.draftAttachments.mapNotNull { it.remoteId }
         val activeClarification = state.activeClarification
         if (activeClarification != null && activeClarification.turnId == state.replyToClarificationTurnId) {
             viewModelScope.launch {
                 enqueueInternal(
                     content = state.prompt.trim(),
+                    attachmentIds = attachmentIds,
                     clarificationReply = ClarificationReply(turnId = activeClarification.turnId),
                     clearPromptOnSuccess = true,
                 )
@@ -346,6 +660,7 @@ class ChatViewModel @Inject constructor(
         viewModelScope.launch {
             enqueueInternal(
                 content = state.prompt.trim(),
+                attachmentIds = attachmentIds,
                 skillId = command?.skill?.id,
                 clearPromptOnSuccess = true,
             )
@@ -395,19 +710,17 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    fun confirmTransform(draftId: String) {
+    suspend fun confirmTransform(draftId: String): String? {
         val state = uiState.value
         if (state.selectedConversationId.isBlank() || !state.canRetry) {
-            _snackbarEvents.tryEmit("当前有任务正在执行，请稍候。")
-            return
+            return "当前有任务正在执行，请稍候。"
         }
-        viewModelScope.launch {
-            enqueueInternal(
-                content = null,
-                transformConfirm = TransformConfirm(draftId = draftId),
-                clearPromptOnSuccess = false,
-            )
-        }
+        return enqueueInternal(
+            content = null,
+            transformConfirm = TransformConfirm(draftId = draftId),
+            clearPromptOnSuccess = false,
+            reportWorkspaceFailure = false,
+        )
     }
 
     fun stopActiveTurn() {
@@ -509,6 +822,7 @@ class ChatViewModel @Inject constructor(
         val effectiveMode = resolveThinkingMode(model, state.thinkingMode)
         val effectiveEffort = resolveThinkingEffort(model, effectiveMode, state.thinkingEffort)
 
+        cancelVoiceInput(silent = true)
         localState.update { it.copy(sending = true, workspaceFailure = null) }
         val result = workspaceRepository.enqueueTurn(
             conversationId = state.selectedConversationId,
@@ -525,6 +839,9 @@ class ChatViewModel @Inject constructor(
         )
         return result.fold(
             onSuccess = {
+                if (clearPromptOnSuccess) {
+                    clearDraftAttachments(discardRemote = false)
+                }
                 localState.update {
                     it.copy(
                         sending = false,
