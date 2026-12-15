@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, useId } from 'vue';
-import { Eye, Pencil, Save, Send } from 'lucide-vue-next';
+import { Eye, Pencil, RotateCcw, Save, Send } from 'lucide-vue-next';
 import Feedback from '../../components/Feedback.vue';
 import Modal from '../../components/Modal.vue';
 import type { Announcement } from './contracts';
@@ -101,7 +101,7 @@ function withdraw() {
       </div>
       <div v-else-if="item.status === 'published'" class="form-actions">
         <button type="button" :disabled="busy" @click="emit('close')">取消</button>
-        <button class="danger" :form="formId + '-withdraw'" :disabled="busy || !reason.trim()">确认撤回</button>
+        <button class="danger" :form="formId + '-withdraw'" :disabled="busy || !reason.trim()"><RotateCcw :size="15" aria-hidden="true" />确认撤回</button>
       </div>
     </template>
   </Modal>

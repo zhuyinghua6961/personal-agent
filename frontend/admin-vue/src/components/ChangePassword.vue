@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue';
-import { ArrowLeft, Eye, EyeOff } from 'lucide-vue-next';
+import { ArrowLeft, Check, Eye, EyeOff, Mail } from 'lucide-vue-next';
 import Feedback from './Feedback.vue';
 import { expireSession, returnAfterPasswordChange } from '../session';
 
@@ -63,6 +63,7 @@ async function submit(send: boolean) {
         <label>邮箱验证码<input v-model="code" name="code" spellcheck="false" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}"
           maxlength="6" required /></label>
         <button type="button" :disabled="busy || !email || remaining > 0" @click="submit(true)">
+          <Mail :size="15" aria-hidden="true" />
           {{ remaining ? `重新发送（${remaining} 秒）` : '发送验证码' }}
         </button>
       </div>
@@ -81,7 +82,7 @@ async function submit(send: boolean) {
       <Feedback :error="error" :notice="notice" />
       <div class="form-actions separated">
         <button type="button" @click="$emit('close')"><ArrowLeft :size="16" aria-hidden="true" />返回</button>
-        <button class="primary" :disabled="busy || !email">更新密码</button>
+        <button class="primary" :disabled="busy || !email"><Check :size="15" aria-hidden="true" />更新密码</button>
       </div>
     </form>
   </section>

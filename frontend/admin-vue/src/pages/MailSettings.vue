@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import PageHeading from '../components/PageHeading.vue';
 import { computed, onMounted, ref } from 'vue';
-import { Save, Send } from 'lucide-vue-next';
+import { RefreshCw, Save, Send } from 'lucide-vue-next';
 import { ApiError, errorMessage, payload } from '../api';
 import { api } from '../session';
 import Feedback from '../components/Feedback.vue';
@@ -55,7 +55,7 @@ onMounted(load);
     <PageHeading title="发件邮箱" />
     <Feedback :error="error" :notice="notice" />
     <p v-if="!loaded && busy" role="status" class="list-state">正在加载发件邮箱…</p>
-    <button v-if="!loaded && !busy" type="button" @click="load">重新加载</button>
+    <button v-if="!loaded && !busy" type="button" @click="load"><RefreshCw :size="15" aria-hidden="true" />重新加载</button>
     <div v-if="loaded" class="mail-settings">
       <section class="surface settings-panel" aria-labelledby="smtp-heading">
         <h2 id="smtp-heading">SMTP 连接</h2>

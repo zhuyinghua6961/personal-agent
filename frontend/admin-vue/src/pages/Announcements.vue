@@ -3,7 +3,7 @@ import RecordTable from '../components/RecordTable.vue';
 import FilterToolbar from '../components/FilterToolbar.vue';
 import PageHeading from '../components/PageHeading.vue';
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
-import { Plus, RefreshCw } from 'lucide-vue-next';
+import { Pencil, Plus, RefreshCw, RotateCcw } from 'lucide-vue-next';
 import { ApiError, dateLabel, errorMessage, payload } from '../api';
 import { usePage } from '../paging';
 import { api } from '../session';
@@ -99,7 +99,7 @@ async function update(suffix: string, method: 'POST' | 'PATCH', input: object, m
             <tbody>
               <tr v-for="item in items" :key="item.id" :class="{ selected: selected?.id === item.id }">
                 <td><button class="text-button row-title" @click="selected = item">{{ item.title }}</button></td>
-                <td><span class="badge" :class="tones[display(item)]">{{ labels[display(item)] }}</span></td>
+                <td><span class="badge state-dot" :class="tones[display(item)]">{{ labels[display(item)] }}</span></td>
                 <td class="date-cell">{{ dateLabel(item.startsAt) }}</td><td class="date-cell">{{ dateLabel(item.endsAt) }}</td>
                 <td><div class="row-links">
                   <button class="text-button link" @click="selected = item">{{ item.status === 'draft' ? '预览' : '查看' }}</button>
@@ -119,7 +119,7 @@ async function update(suffix: string, method: 'POST' | 'PATCH', input: object, m
     <SidePanel v-if="selected && previewStatus" title="预览" @close="selected = undefined">
       <article class="announcement-preview">
         <h3>{{ selected.title }}</h3>
-        <span class="badge" :class="tones[previewStatus]">{{ labels[previewStatus] }}</span>
+        <span class="badge state-dot" :class="tones[previewStatus]">{{ labels[previewStatus] }}</span>
         <div v-if="selected.startsAt || selected.endsAt" class="preview-dates">
           <div>生效时间 {{ dateLabel(selected.startsAt) }}</div>
           <div>到期时间 {{ dateLabel(selected.endsAt) }}</div>
@@ -127,8 +127,8 @@ async function update(suffix: string, method: 'POST' | 'PATCH', input: object, m
         <div class="announcement-body">{{ selected.body }}</div>
       </article>
       <template v-if="selected.status === 'draft' || selected.status === 'published'" #footer>
-        <button v-if="selected.status === 'draft'" class="outline" @click="edit(selected)">编辑草稿</button>
-        <button v-else class="danger" @click="edit(selected)">撤回公告</button>
+        <button v-if="selected.status === 'draft'" class="outline" @click="edit(selected)"><Pencil :size="15" aria-hidden="true" />编辑草稿</button>
+        <button v-else class="danger" @click="edit(selected)"><RotateCcw :size="15" aria-hidden="true" />撤回公告</button>
       </template>
     </SidePanel>
     <AnnouncementEditor v-if="editor" :key="editor.item ? editor.item.id + ':' + editor.item.revision : 'new'"

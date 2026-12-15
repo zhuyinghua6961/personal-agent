@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Copy, Link2, X } from 'lucide-react';
+import { Ban, Copy, Eye, Link2, Share2, X } from 'lucide-react';
+import { bindDialogLightDismiss } from '../../dialog';
+import { showToast } from '../../toast';
 import { ApiError, type Api, type Message, type Summary } from './conversations';
 import { SharedConversation, type SharedContent } from './SharedConversation';
 import { fileSizeLabel } from './FileTypeIcon';
@@ -65,7 +67,7 @@ export function ConversationShareControls({ api, conversation, messages }: {
       <Copy size={16} aria-hidden="true" /><span>sessionID：{idPreview}</span>
     </button>
     <button type="button" ref={trigger} className="icon-button" title="分享会话" aria-label="分享会话" onClick={() => setView('options')}>
-      <Link2 size={17} aria-hidden="true" />
+      <Share2 size={16} aria-hidden="true" />
     </button>
     {view && <ConversationShareDialog api={api} conversation={conversation} messages={messages} initial={view}
       capabilities={capabilities} capabilityError={capabilityError} close={() => {
@@ -117,8 +119,10 @@ function ConversationShareDialog({ api, conversation, messages, initial, capabil
 
   useEffect(() => {
     const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
+    if (!element) return;
+    element.showModal();
+    const unbind = bindDialogLightDismiss(element, () => { if (!busy) closeDialog(); }, () => !busy);
+    return () => { unbind(); element.close(); };
   }, []);
   useEffect(() => { heading.current?.focus(); }, [view]);
 
@@ -169,6 +173,7 @@ function ConversationShareDialog({ api, conversation, messages, initial, capabil
       await navigator.clipboard.writeText(value);
       setFallbackLink('');
       setNotice(label);
+      showToast(label);
     } catch {
       setFallbackLink(value);
     }
@@ -330,8 +335,8 @@ function ConversationShareDialog({ api, conversation, messages, initial, capabil
           <strong>{item.title}</strong>
           <small>{statuses[item.status]} · {item.messageCount} 条消息 · {item.fileCount} 个文件 · {expiry.format(new Date(item.expiresAt))} 到期</small>
           {item.url && <div className="share-record-actions">
-            <button type="button" disabled={busy} onClick={() => void copy(item.url!, '分享链接已复制。')}>复制链接</button>
-            <button type="button" disabled={busy} onClick={() => setRevoke(item.id)}>撤销</button>
+            <button type="button" disabled={busy} onClick={() => void copy(item.url!, '分享链接已复制。')}><Copy size={14} aria-hidden="true" /> 复制链接</button>
+            <button type="button" className="danger-button" disabled={busy} onClick={() => setRevoke(item.id)}><Ban size={14} aria-hidden="true" /> 撤销</button>
           </div>}
           {revoke === item.id && <div className="share-revoke">
             <p>撤销后，访客无法再次打开链接或下载文件。访客已下载的副本仍由访客持有。</p>
@@ -347,21 +352,21 @@ function ConversationShareDialog({ api, conversation, messages, initial, capabil
       {notice && <p role="status">{notice}</p>}
     </div>
     <footer className="share-dialog-footer">
-      {view === 'id' && <button className="primary" type="button" onClick={() => void copy(conversation.id, '会话 ID 已复制。')}>复制会话 ID</button>}
+      {view === 'id' && <button className="primary" type="button" onClick={() => void copy(conversation.id, '会话 ID 已复制。')}><Copy size={15} aria-hidden="true" /> 复制会话 ID</button>}
       {view === 'options' && <>
-        <button type="button" disabled={busy} onClick={manage}>管理分享</button>
+        <button type="button" disabled={busy} onClick={manage}><Link2 size={14} aria-hidden="true" /> 管理分享</button>
         <span className="share-count" aria-live="polite">{capabilities?.enabled && <>已选 {picked.length} 条消息 · {pickedFiles.length} 个文件</>}</span>
         <button type="button" disabled={busy} onClick={closeDialog}>取消</button>
         {capabilities?.enabled && <button className="primary" type="submit" form={headingId + '-form'}
-          disabled={busy || oversized || !title.trim() || !picked.length || (includeFiles && (filesLoading || !!fileError))}>{busy ? '正在预览…' : '预览'}</button>}
+          disabled={busy || oversized || !title.trim() || !picked.length || (includeFiles && (filesLoading || !!fileError))}><Eye size={14} aria-hidden="true" /> {busy ? '正在预览…' : '预览'}</button>}
       </>}
       {view === 'preview' && <>
         <button type="button" disabled={busy} onClick={() => changeView('options')}>返回编辑</button>
-        <button className="primary" type="button" disabled={busy} onClick={() => void publish()}>{busy ? '正在生成…' : '生成链接'}</button>
+        <button className="primary" type="button" disabled={busy} onClick={() => void publish()}><Link2 size={14} aria-hidden="true" /> {busy ? '正在生成…' : '生成链接'}</button>
       </>}
       {view === 'created' && <>
-        <button type="button" onClick={manage}>管理分享</button>
-        {created?.url && <button className="primary" type="button" onClick={() => void copy(created.url!, '分享链接已复制。')}>复制链接</button>}
+        <button type="button" onClick={manage}><Link2 size={14} aria-hidden="true" /> 管理分享</button>
+        {created?.url && <button className="primary" type="button" onClick={() => void copy(created.url!, '分享链接已复制。')}><Copy size={14} aria-hidden="true" /> 复制链接</button>}
       </>}
       {view === 'manage' && <button type="button" disabled={busy} onClick={() => changeView('options')}>返回</button>}
     </footer>

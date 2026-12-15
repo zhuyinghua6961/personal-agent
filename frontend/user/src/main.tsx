@@ -1,7 +1,7 @@
 import type { Skill } from './conversations';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Archive, CalendarClock, Check, CircleAlert, Megaphone, MessagesSquare, PanelLeft, PanelRight, Plus, RefreshCw, Store, X } from 'lucide-react';
+import { Archive, Bot, Brain, CalendarClock, Check, ChevronDown, CircleAlert, Gauge, Megaphone, MessagesSquare, PanelLeft, PanelRight, RefreshCw, SquarePen, Store, X } from 'lucide-react';
 import { ApiError, requireOk, useConversations, exportLabels, type Api, type ExportFormat, type ExportRequest, type Request, type ClarificationReply, type TransformConfirm } from './conversations';
 import { readSkillCommand } from './skillCommand';
 import { createAnnouncementsClient, type Announcement } from './features/announcements/index.mts';
@@ -24,8 +24,11 @@ import { ConversationShareControls } from './ConversationShare';
 import { SidebarResize, useSidebarWidths } from './SidebarResize';
 import { keepDrawerFocus } from './drawerFocus';
 import { useDraftAttachments } from './useDraftAttachments';
+import { initTheme } from '../../theme';
 import '../../workspace.css';
 import './styles.css';
+
+initTheme();
 
 type Model = ModelContext & { name: string; providerName: string; thinking?: { modes?: string[]; efforts: string[] };
   billingQuote?: { version: string; currency: string; input: string; cacheRead: string; cacheWrite: string; output: string };
@@ -173,7 +176,14 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [showPassword, setShowPassword] = useState(false);
   const [narrow, setNarrow] = useState(() => matchMedia(drawerQuery).matches);
   const [historyOpen, setHistoryOpen] = useState(!narrow);
-  const [detailsOpen, setDetailsOpen] = useState(!narrow || !!documentTarget);
+  const [detailsOpen, setDetailsOpen] = useState(() => {
+    if (narrow) return !!documentTarget;
+    try {
+      const saved = localStorage.getItem('personal-agent:details-open');
+      return saved === null ? true : saved === 'true';
+    } catch { return true; }
+  });
+  const [unreadAnnouncements, setUnreadAnnouncements] = useState(false);
   const [highlighted, setHighlighted] = useState('');
   const [jumpTarget, setJumpTarget] = useState('');
   const historyToggle = useRef<HTMLButtonElement>(null);
@@ -195,7 +205,14 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     function resized() {
       setNarrow(viewport.matches);
       setHistoryOpen(!viewport.matches);
-      setDetailsOpen(!viewport.matches);
+      if (viewport.matches) {
+        setDetailsOpen(false);
+      } else {
+        try {
+          const saved = localStorage.getItem('personal-agent:details-open');
+          setDetailsOpen(saved === null ? true : saved === 'true');
+        } catch { setDetailsOpen(true); }
+      }
     }
     viewport.addEventListener('change', resized);
     return () => viewport.removeEventListener('change', resized);
@@ -248,7 +265,14 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
 
   function closeDetails() {
     setDetailsOpen(false);
+    if (!narrow) { try { localStorage.setItem('personal-agent:details-open', 'false'); } catch { /* ignore */ } }
     requestAnimationFrame(() => detailsToggle.current?.focus());
+  }
+  function toggleDetails() {
+    const next = !detailsOpen;
+    setDetailsOpen(next);
+    if (!narrow) { try { localStorage.setItem('personal-agent:details-open', String(next)); } catch { /* ignore */ } }
+    if (narrow) setHistoryOpen(false);
   }
 
   const locateMessage = useCallback((id: string) => {
@@ -297,6 +321,26 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     window.addEventListener('focus', refresh);
     return () => { controller.abort(); window.removeEventListener('focus', refresh); };
   }, [refreshSkills]);
+  useEffect(() => {
+    const controller = new AbortController();
+    const check = () => void announcements.list({ signal: controller.signal })
+      .then((page) => { if (!controller.signal.aborted) setUnreadAnnouncements(page.items.some((item) => !item.readAt)); })
+      .catch(() => undefined);
+    check();
+    window.addEventListener('focus', check);
+    return () => { controller.abort(); window.removeEventListener('focus', check); };
+  }, [announcements]);
+  useEffect(() => {
+    const onShortcut = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'o' && !sending) {
+        event.preventDefault();
+        setFailure('');
+        openConversation('');
+      }
+    };
+    window.addEventListener('keydown', onShortcut);
+    return () => window.removeEventListener('keydown', onShortcut);
+  });
 
   const chatMessages = detail?.messages.filter((message) => !message.scheduledRunId) ?? [];
   const statuses = new Map(chatMessages.flatMap((message) => message.role === 'assistant' ? [[message.turnId, message.status] as const] : []));
@@ -411,13 +455,14 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
           <Archive size={14} /> 已归档
         </span>}
         {showChat && <span className="sync-status connection-dot" role="status" data-connected={connection === '实时同步'}>{connection}</span>}
-        <button className="icon-button" aria-label="公告" title="公告" aria-pressed={workspacePage === 'announcements'}
+        <button className="icon-button announcement-toggle" aria-label="公告" title="公告" aria-pressed={workspacePage === 'announcements'}
           onClick={() => { if (narrow) setHistoryOpen(false); setWorkspacePage((value) => value === 'announcements' ? 'chat' : 'announcements'); }}>
-          <Megaphone size={17} />
+          <Megaphone size={16} aria-hidden="true" />
+          {unreadAnnouncements && <span className="unread-dot" aria-hidden="true" />}
         </button>
         {showChat && <button ref={detailsToggle} className="icon-button" type="button" aria-label="对话侧栏" title="对话侧栏"
           aria-controls="conversation-sidebar" aria-expanded={sidebarVisible}
-          onClick={() => { setDetailsOpen(!detailsOpen); if (narrow) setHistoryOpen(false); }}><PanelRight size={18} /></button>}
+          onClick={toggleDetails}><PanelRight size={17} /></button>}
       </div>
     </header>
     <aside id="conversation-history" className="sidebar" aria-label="对话列表" hidden={!historyOpen}
@@ -431,28 +476,32 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
         <button ref={historyClose} className="icon-button" type="button" aria-label="收起会话列表" onClick={closeHistory}><X size={18} /></button>
       </div>
       <div className="history-start">
-        {scheduledTasksEnabled && <button type="button" className="history-schedules" aria-current={workspacePage === 'tasks' ? 'page' : undefined}
-          onClick={() => {
-            setCreatingTask(false);
-            if (narrow) setDetailsOpen(false);
-            setWorkspacePage('tasks');
-            if (narrow) setHistoryOpen(false);
-            requestAnimationFrame(() => document.getElementById('workspace-main')?.focus());
-          }}><CalendarClock size={17} aria-hidden="true" /> 定时任务</button>}
-        <button type="button" className="history-schedules" aria-current={workspacePage === 'skills' ? 'page' : undefined}
-          onClick={() => {
-            setCreatingTask(false);
-            setWorkspacePage('skills');
-            if (narrow) { setHistoryOpen(false); setDetailsOpen(false); }
-            requestAnimationFrame(() => document.getElementById('workspace-main')?.focus());
-          }}><Store size={17} aria-hidden="true" /> 技能市场</button>
-        <button type="button" className="history-schedules" aria-current={workspacePage === 'qq' ? 'page' : undefined}
-          onClick={() => {
-            setWorkspacePage('qq');
-            if (narrow) { setHistoryOpen(false); setDetailsOpen(false); }
-            requestAnimationFrame(() => document.getElementById('workspace-main')?.focus());
-          }}><MessagesSquare size={17} aria-hidden="true" /> QQ 会话</button>
-        <button className="new-chat primary" disabled={sending} onClick={() => { setFailure(''); openConversation(''); }}><Plus size={17} aria-hidden="true" /> 新建对话</button>
+        <button className="new-chat primary" disabled={sending} onClick={() => { setFailure(''); openConversation(''); }}>
+          <SquarePen size={16} aria-hidden="true" /><span>新建对话</span><kbd className="shortcut-hint" aria-hidden="true">⌘⇧O</kbd>
+        </button>
+        <div className="history-features">
+          {scheduledTasksEnabled && <button type="button" className="history-schedules" aria-current={workspacePage === 'tasks' ? 'page' : undefined}
+            onClick={() => {
+              setCreatingTask(false);
+              if (narrow) setDetailsOpen(false);
+              setWorkspacePage('tasks');
+              if (narrow) setHistoryOpen(false);
+              requestAnimationFrame(() => document.getElementById('workspace-main')?.focus());
+            }}><CalendarClock size={16} aria-hidden="true" /> 定时任务</button>}
+          <button type="button" className="history-schedules" aria-current={workspacePage === 'skills' ? 'page' : undefined}
+            onClick={() => {
+              setCreatingTask(false);
+              setWorkspacePage('skills');
+              if (narrow) { setHistoryOpen(false); setDetailsOpen(false); }
+              requestAnimationFrame(() => document.getElementById('workspace-main')?.focus());
+            }}><Store size={16} aria-hidden="true" /> 技能市场</button>
+          <button type="button" className="history-schedules" aria-current={workspacePage === 'qq' ? 'page' : undefined}
+            onClick={() => {
+              setWorkspacePage('qq');
+              if (narrow) { setHistoryOpen(false); setDetailsOpen(false); }
+              requestAnimationFrame(() => document.getElementById('workspace-main')?.focus());
+            }}><MessagesSquare size={16} aria-hidden="true" /> QQ 会话</button>
+        </div>
       </div>
       <ConversationHistory list={list} selected={selected} disabled={sending} api={api}
         open={(id) => { setFailure(''); openConversation(id); }} />
@@ -460,15 +509,16 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     </aside>
     {!narrow && historyOpen && <SidebarResize side="left" width={widths.left} maximum={widths.limit('left')} change={(width) => widths.set('left', width)} />}
     {!narrow && sidebarVisible && <SidebarResize side="right" width={widths.right} maximum={widths.limit('right')} change={(width) => widths.set('right', width)} />}
-    <main id="workspace-main" tabIndex={-1} className="main" inert={modalDrawer}>
-      {(failure || error) && <p role="alert" className="error workspace-error"><CircleAlert size={17} /> {failure || error}</p>}
-      {workspacePage === 'qq' ? <QQSessions api={api} /> : workspacePage === 'skills' ? <SkillMarket api={api} onChange={refreshSkills} /> : workspacePage === 'tasks' ? <ScheduledTasks api={api} conversations={list} models={models} preferredModel={modelId} openConversation={openConversation} /> : workspacePage === 'announcements' ? <div className="announcement-area"><Announcements client={announcements} /></div> : <>
+    <main id="workspace-main" tabIndex={-1} className={showChat && !selected ? 'main main-welcome' : 'main'} inert={modalDrawer}>
+      {(failure || error) && <p role="alert" className="error workspace-error"><CircleAlert size={16} /> {failure || error}</p>}
+      {workspacePage === 'qq' ? <QQSessions api={api} /> : workspacePage === 'skills' ? <SkillMarket api={api} onChange={refreshSkills} /> : workspacePage === 'tasks' ? <ScheduledTasks api={api} conversations={list} models={models} preferredModel={modelId} openConversation={openConversation} /> : workspacePage === 'announcements' ? <div className="announcement-area"><Announcements client={announcements} onReadChange={setUnreadAnnouncements} /></div> : <>
         {detail || !selected ? <>
           <ConversationMessages api={api} onSkillSaved={refreshSkills} selected={selected} messages={detail?.messages} highlighted={highlighted}
             unreadMessageId={list.find(({ id }) => id === selected)?.unreadResult?.messageId} canRead={!modalDrawer}
             canRetry={!!currentModel && !generating && !sending} retryTurn={retryTurn}
             exportFormats={detail?.scheduledExecution || detail?.conversation.archived ? [] : exportFormats} exportReply={exportReply}
             onConfirmTransform={confirmTransform}
+            onSelectStarter={(text) => { setPrompt(text); requestAnimationFrame(() => composer.current?.focus()); }}
             scrollRegion={messageList} following={following} />
           {activeClarification?.clarification && <ClarificationPanel
             key={activeClarification.turnId} turnId={activeClarification.turnId} request={activeClarification.clarification}
@@ -482,51 +532,64 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
               return enqueue('', [], undefined, undefined, undefined, { turnId: activeClarification.turnId, answers });
             }} />}
           {scheduleNotice && <p role="status" className="schedule-notice">{scheduleNotice}</p>}
-          {creatingTask && detail && !detail.conversation.archived ? <ScheduledTasks key={selected} api={api} conversations={list} models={models}
+          {creatingTask && detail && !detail.conversation.archived && <ScheduledTasks key={`schedule-${selected}`} api={api} conversations={list} models={models}
             preferredModel={modelId} openConversation={openConversation} inConversation={{ id: selected, title: detail.conversation.title, description: prompt,
               close: (saved) => {
                 setCreatingTask(false);
                 if (saved) setScheduleNotice('定时任务已创建');
                 requestAnimationFrame(() => scheduleTrigger.current?.focus());
-              } }} /> : !detail?.scheduledExecution && <Composer key={selected || `new-${newDraft}`} composer={composer} prompt={prompt} onPromptChange={setPrompt}
+              } }} />}
+          {!detail?.scheduledExecution && <Composer key={selected || `new-${newDraft}`} composer={composer} prompt={prompt} onPromptChange={setPrompt}
             api={api} onTranscript={(text) => setPrompt((draft) => draft + (draft && !/\s$/u.test(draft) ? '\n' : '') + text)}
             sending={sending} canSend={canSend} skills={skills}
             onStop={activeTurn && !activeTurn.scheduledRunId ? () => void stopTurn(activeTurn.turnId) : undefined} stopping={!!activeTurn && stoppingTurn === activeTurn.turnId}
             usage={<ContextUsage key={modelId} model={currentModel} messages={detail?.messages} prompt={prompt} hasAttachments={drafts.files.length > 0} />}
             onSubmit={(event) => void submit(event)} drafts={drafts}>
               <label className="visually-hidden" htmlFor="conversation-model">模型</label>
-              <select id="conversation-model" value={modelId} disabled={sending} onChange={(event) => {
-                const value = event.target.value;
-                if (selected) setConversationModels((choices) => ({ ...choices, [selected]: value }));
-                else setDefaultModel(value);
-                setThinkingMode('default');
-                setThinkingEffort('');
-              }}>
-                {modelId && !currentModel && <option value={modelId} disabled>{modelId}（已停用）</option>}
-                {!modelId && !models.length && <option value="">暂无可用模型</option>}
-                {models.map(({ id, name, providerName, billingQuote }) => <option key={id} value={id}>
-                  {name} · {providerName}{billingQuote ? ' · ' + billingQuote.currency + ' ' + billingQuote.input +
-                    ' 输入 / ' + billingQuote.output + ' 输出（每百万 token）' : ''}
-                </option>)}
-              </select>
-              {!!thinking?.modes?.length && <select aria-label="本轮思考" value={mode} disabled={sending} onChange={(event) => {
-                setThinkingMode(event.target.value);
-                setThinkingEffort('');
-              }}>
-                <option value="default">思考 · 默认</option>
-                {thinking.modes.map((value) => <option key={value} value={value}>思考 · {modeLabel[value]}</option>)}
-              </select>}
-              {availableEfforts.length > 0 && <select aria-label="推理强度" value={effort} disabled={sending} onChange={(event) => setThinkingEffort(event.target.value)}>
-                <option value="">强度 · 默认</option>
-                {availableEfforts.map((value) => <option key={value} value={value}>强度 · {value}</option>)}
-              </select>}
+              <span className="select-pill model-select-pill">
+                <Bot size={14} className="select-pill-icon" aria-hidden="true" />
+                <select id="conversation-model" value={modelId} disabled={sending} onChange={(event) => {
+                  const value = event.target.value;
+                  if (selected) setConversationModels((choices) => ({ ...choices, [selected]: value }));
+                  else setDefaultModel(value);
+                  setThinkingMode('default');
+                  setThinkingEffort('');
+                }}>
+                  {modelId && !currentModel && <option value={modelId} disabled>{modelId}（已停用）</option>}
+                  {!modelId && !models.length && <option value="">暂无可用模型</option>}
+                  {models.map(({ id, name, providerName, billingQuote }) => <option key={id} value={id}>
+                    {name} · {providerName}{billingQuote ? ' · ' + billingQuote.currency + ' ' + billingQuote.input +
+                      ' 输入 / ' + billingQuote.output + ' 输出（每百万 token）' : ''}
+                  </option>)}
+                </select>
+                <ChevronDown size={13} className="select-pill-chevron" aria-hidden="true" />
+              </span>
+              {!!thinking?.modes?.length && <span className="select-pill">
+                <Brain size={14} className="select-pill-icon" aria-hidden="true" />
+                <select aria-label="本轮思考" value={mode} disabled={sending} onChange={(event) => {
+                  setThinkingMode(event.target.value);
+                  setThinkingEffort('');
+                }}>
+                  <option value="default">思考 · 默认</option>
+                  {thinking.modes.map((value) => <option key={value} value={value}>思考 · {modeLabel[value]}</option>)}
+                </select>
+                <ChevronDown size={13} className="select-pill-chevron" aria-hidden="true" />
+              </span>}
+              {availableEfforts.length > 0 && <span className="select-pill">
+                <Gauge size={14} className="select-pill-icon" aria-hidden="true" />
+                <select aria-label="推理强度" value={effort} disabled={sending} onChange={(event) => setThinkingEffort(event.target.value)}>
+                  <option value="">强度 · 默认</option>
+                  {availableEfforts.map((value) => <option key={value} value={value}>强度 · {value}</option>)}
+                </select>
+                <ChevronDown size={13} className="select-pill-chevron" aria-hidden="true" />
+              </span>}
               <button className="icon-button" type="button" aria-label="刷新模型目录" title="刷新模型目录"
                 onClick={() => void refreshModels().then(() => setFailure('')).catch((error) => setFailure(errorText(error)))}>
-                <RefreshCw size={17} />
+                <RefreshCw size={15} />
               </button>
               {scheduledTasksEnabled && detail && !detail.conversation.archived && <button ref={scheduleTrigger} type="button"
                 className="icon-button" aria-label="在此对话创建定时任务" title="在此对话创建定时任务" disabled={sending}
-                onClick={() => { setScheduleNotice(''); setCreatingTask(true); }}><CalendarClock size={17} aria-hidden="true" /></button>}
+                onClick={() => { setScheduleNotice(''); setCreatingTask(true); }}><CalendarClock size={16} aria-hidden="true" /></button>}
           </Composer>}
         </> : <div className="empty-conversation">
           <p role={detailError ? 'alert' : 'status'} className={detailError ? 'error' : 'muted'}>{detailError || '正在加载对话…'}</p>
@@ -540,7 +603,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   </div>;
 }
 
-function Announcements({ client }: { client: ReturnType<typeof createAnnouncementsClient> }) {
+function Announcements({ client, onReadChange }: { client: ReturnType<typeof createAnnouncementsClient>; onReadChange?: (hasUnread: boolean) => void }) {
   const [items, setItems] = useState<Announcement[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -551,7 +614,12 @@ function Announcements({ client }: { client: ReturnType<typeof createAnnouncemen
     try {
       const page = await client.list({ cursor: after, signal });
       if (signal?.aborted) return;
-      setItems((previous) => after ? [...previous, ...page.items.filter(({ id }) => !previous.some((item) => item.id === id))] : page.items);
+      const nextItems = (previous: Announcement[]) => after ? [...previous, ...page.items.filter(({ id }) => !previous.some((item) => item.id === id))] : page.items;
+      setItems((previous) => {
+        const merged = nextItems(previous);
+        onReadChange?.(merged.some((item) => !item.readAt));
+        return merged;
+      });
       setCursor(page.nextCursor);
       setError('');
     } catch (error) {
@@ -572,7 +640,11 @@ function Announcements({ client }: { client: ReturnType<typeof createAnnouncemen
     setReading(id);
     try {
       const { readAt } = await client.markRead(id);
-      setItems((previous) => previous.map((item) => item.id === id ? { ...item, readAt } : item));
+      setItems((previous) => {
+        const updated = previous.map((item) => item.id === id ? { ...item, readAt } : item);
+        onReadChange?.(updated.some((item) => !item.readAt));
+        return updated;
+      });
       setError('');
     } catch (error) {
       setError(errorText(error));

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { Download, Paperclip, Sparkles } from 'lucide-react';
+import { ArrowDown, CalendarClock, Check, ChevronDown, Copy, Download, FileSpreadsheet, Globe, RotateCw, Save, Sparkles } from 'lucide-react';
 import { exportLabels, type Api, type ExportFormat, type Message, type SkillDraft, type WebSource } from './conversations';
 import { WebSnapshotPreview } from './WebSnapshotPreview';
 import { AnswerBill } from './BillingUsage';
@@ -7,8 +7,17 @@ import { AnswerMarkdown } from './AnswerMarkdown';
 import { TurnProcess } from './TurnProcess';
 import { TransformDraftCard } from './TransformDraftCard';
 import { FileTypeIcon, filePresentation, fileSizeLabel } from './FileTypeIcon';
+import { BrandMark } from './Brand';
+import { showToast } from '../../toast';
 
-export function ConversationMessages({ api, selected, messages, highlighted, canRetry, retryTurn, scrollRegion: messageList, following, onSkillSaved, exportFormats, exportReply, onConfirmTransform, unreadMessageId, canRead }: {
+const starterPrompts = [
+  { icon: FileSpreadsheet, title: '整理与核对表格', description: '上传 Excel 或 CSV，梳理异常并输出标准文件', text: '帮我分析上传表格中的关键指标，并指出可能存在的异常或重复项。' },
+  { icon: Globe, title: '联网深度调研', description: '检索公开资料并附带可核验网页快照引用', text: '请帮我联网调研最新动态，整理成结构化要点并附上来源链接。' },
+  { icon: Sparkles, title: '调用或创建技能', description: '复用已有工作流，或把常用步骤沉淀成技能', text: '/skills ' },
+  { icon: CalendarClock, title: '规划定期报告', description: '按日历或固定周期自动执行并生成汇报', text: '帮我规划一个每日早报任务，聚焦我关注的技术和行业进展。' },
+] as const;
+
+export function ConversationMessages({ api, selected, messages, highlighted, canRetry, retryTurn, scrollRegion: messageList, following, onSkillSaved, exportFormats, exportReply, onConfirmTransform, unreadMessageId, canRead, onSelectStarter }: {
   api: Api;
   selected: string;
   messages?: Message[];
@@ -23,10 +32,17 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
   onConfirmTransform: (draftId: string) => Promise<string | undefined>;
   unreadMessageId?: string;
   canRead: boolean;
+  onSelectStarter?: (text: string) => void;
 }) {
   const [preview, setPreview] = useState<{ selected: string; conversation: string; turn: string; source: WebSource; trigger: HTMLButtonElement }>();
+  const [copiedId, setCopiedId] = useState('');
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
   const resultEnd = useRef<HTMLDivElement>(null);
   const renderedResult = messages?.find(({ id, status }) => id === unreadMessageId && (status === 'completed' || status === 'failed'))?.id;
+
+  useEffect(() => {
+    setShowScrollBottom(false);
+  }, [selected]);
 
   useEffect(() => {
     const marker = resultEnd.current;
@@ -61,71 +77,120 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
     };
   }, [api, canRead, messageList, preview?.selected, renderedResult, selected]);
 
+  async function copyAnswer(id: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      showToast('回复已复制到剪贴板');
+      window.setTimeout(() => setCopiedId((cur) => cur === id ? '' : cur), 1800);
+    } catch {
+      showToast('复制失败，请手动选中文本复制', 'error');
+    }
+  }
+
   return (
-    <div className="message-scroll" ref={messageList} onScroll={(event) => {
-      const region = event.currentTarget;
-      following.current = region.scrollHeight - region.clientHeight - region.scrollTop < 48;
-    }}>
-      {!selected && <div className="chat-welcome">
-        <span className="workspace-mark" aria-hidden="true" />
-        <h2>今天想聊些什么？</h2>
-      </div>}
-      <div className="messages" aria-label="对话消息" role="log" aria-live="off">
-        {messages?.map((message) => {
-          const { id, role, status, content, error, web, attachments } = message;
-          const openSource = (source: WebSource, trigger: HTMLButtonElement) => setPreview({ selected, conversation: message.sourceConversationId ?? selected, turn: message.turnId, source, trigger });
-          return <article aria-label={role === 'assistant' ? '助手回答' : '用户提问'} key={id} id={'message-' + id} tabIndex={-1} className={role} data-highlighted={highlighted === id}>
-            {role === 'assistant' && <div className="answer-meta">
-              <header className="answer-heading"><span className="workspace-mark" aria-hidden="true" /><span>{message.scheduledRunId ? '定时任务报告' : '助手'}</span></header>
-              <TurnProcess message={message} openSource={openSource} />
-            </div>}
-            {role === 'user' && !!attachments?.length && <ul className="message-attachments" aria-label="本轮附件">
-              {attachments.map(({ id: fileId, name, previewable }) => <li key={fileId}>
-                <a href={previewable ? `/?conversation=${selected}&attachment=${fileId}` : `/v1/conversations/${selected}/files/${fileId}`} target="_blank" rel="noopener noreferrer">
-                  <Paperclip size={15} aria-hidden="true" />{name}
-                </a>
-              </li>)}
-            </ul>}
-            {content && (role === 'assistant' ? <AnswerMarkdown content={content} webSources={web?.sources} openSource={openSource}
-              citationUrls={message.skill?.citationUrls} /> : <p>{content}</p>)}
-            {role === 'assistant' && message.skill?.draft && <SkillDraftCard api={api} turnId={message.turnId}
-              draft={message.skill.draft} alreadySaved={message.skill.draftSaved === true} onSaved={onSkillSaved} />}
-            {role === 'assistant' && message.skill?.transformDraft && <TransformDraftCard
-              draft={message.skill.transformDraft} canConfirm={canRetry} onConfirm={onConfirmTransform} />}
-            {!!message.artifacts?.length && <ul className="message-attachments message-artifacts" aria-label="生成的文件">
-              {message.artifacts.map((file) => {
-                const type = filePresentation(file.name, file.format);
-                return <li key={file.id}>
-                  <a href={`/v1/conversations/${selected}/files/${file.id}`} download={file.name} aria-label={`下载 ${file.name}`}>
-                    <FileTypeIcon type={type} />
-                    <span className="artifact-details">
-                      <strong>{file.name}</strong>
-                      <small><span>{type.label}</span><span>{fileSizeLabel(file.size)}</span></small>
-                    </span>
-                    <Download className="artifact-download" size={17} aria-hidden="true" />
-                  </a>
-                </li>;
-              })}
-            </ul>}
-            {role === 'assistant' && status === 'completed' && message.export?.status === 'failed' &&
-              <p className="message-status" data-status="failed">{message.export.error?.message}</p>}
-            {role === 'assistant' && status === 'completed' && content && !message.clarification && !message.scheduledRunId &&
-              (message.export?.status === 'failed' && exportFormats.includes(message.export.format)
-                ? <div className="answer-export"><button type="button" disabled={!canRetry} onClick={() => void exportReply(id, message.export!.format)}>重试导出</button></div>
-                : content !== '文件已生成。' && !message.skill?.draft && !message.skill?.transformDraft && message.skill?.status !== 'needs_input' && exportFormats.some((format) => format !== 'xlsx') && <div className="answer-export">
+    <div className="message-scroll-shell">
+      <div className="message-scroll" ref={messageList} onScroll={(event) => {
+        const region = event.currentTarget;
+        const distance = region.scrollHeight - region.clientHeight - region.scrollTop;
+        following.current = distance < 48;
+        setShowScrollBottom(distance > 160);
+      }}>
+        {!selected && <div className="chat-welcome">
+          <BrandMark />
+          <h2>今天想聊些什么？</h2>
+          {onSelectStarter && <div className="starter-grid">
+            {starterPrompts.map(({ icon: Icon, title, description, text }) => <button key={title} type="button" className="starter-card"
+              onClick={() => onSelectStarter(text)}>
+              <span className="starter-icon" aria-hidden="true"><Icon size={17} /></span>
+              <span className="starter-text"><strong>{title}</strong><small>{description}</small></span>
+            </button>)}
+          </div>}
+        </div>}
+        <div className="messages" aria-label="对话消息" role="log" aria-live="off">
+          {messages?.map((message) => {
+            const { id, role, status, content, error, web, attachments } = message;
+            const openSource = (source: WebSource, trigger: HTMLButtonElement) => setPreview({ selected, conversation: message.sourceConversationId ?? selected, turn: message.turnId, source, trigger });
+            const canExport = role === 'assistant' && status === 'completed' && !!content && !message.clarification && !message.scheduledRunId;
+            const showRetryExport = canExport && message.export?.status === 'failed' && exportFormats.includes(message.export.format);
+            const showExportSelect = canExport && !showRetryExport && content !== '文件已生成。' && !message.skill?.draft && !message.skill?.transformDraft && message.skill?.status !== 'needs_input' && exportFormats.some((format) => format !== 'xlsx');
+            const showRetryTurn = status === 'failed' && !message.scheduledRunId && !messages.some((item) => item.turnId === message.turnId && item.clarificationReplyTo);
+            const showCopy = role === 'assistant' && status === 'completed' && !!content.trim();
+            const hasActions = showCopy || showRetryExport || showExportSelect || (role === 'assistant' && !!message.billingId) || showRetryTurn;
+
+            return <article aria-label={role === 'assistant' ? '助手回答' : '用户提问'} key={id} id={'message-' + id} tabIndex={-1} className={role} data-highlighted={highlighted === id}>
+              {role === 'assistant' && <div className="answer-meta">
+                <header className="answer-heading"><BrandMark /><span>{message.scheduledRunId ? '定时任务报告' : '助手'}</span></header>
+                <TurnProcess message={message} openSource={openSource} />
+              </div>}
+              {role === 'user' && !!attachments?.length && <ul className="message-attachments" aria-label="本轮附件">
+                {attachments.map(({ id: fileId, name, previewable }) => {
+                  const type = filePresentation(name);
+                  return <li key={fileId}>
+                    <a href={previewable ? `/?conversation=${selected}&attachment=${fileId}` : `/v1/conversations/${selected}/files/${fileId}`} target="_blank" rel="noopener noreferrer">
+                      <FileTypeIcon type={type} /><span>{name}</span>
+                    </a>
+                  </li>;
+                })}
+              </ul>}
+              {content && (role === 'assistant' ? <AnswerMarkdown content={content} webSources={web?.sources} openSource={openSource}
+                citationUrls={message.skill?.citationUrls} /> : <p>{content}</p>)}
+              {role === 'assistant' && message.skill?.draft && <SkillDraftCard api={api} turnId={message.turnId}
+                draft={message.skill.draft} alreadySaved={message.skill.draftSaved === true} onSaved={onSkillSaved} />}
+              {role === 'assistant' && message.skill?.transformDraft && <TransformDraftCard
+                draft={message.skill.transformDraft} canConfirm={canRetry} onConfirm={onConfirmTransform} />}
+              {!!message.artifacts?.length && <ul className="message-attachments message-artifacts" aria-label="生成的文件">
+                {message.artifacts.map((file) => {
+                  const type = filePresentation(file.name, file.format);
+                  return <li key={file.id}>
+                    <a href={`/v1/conversations/${selected}/files/${file.id}`} download={file.name} aria-label={`下载 ${file.name}`}>
+                      <FileTypeIcon type={type} />
+                      <span className="artifact-details">
+                        <strong>{file.name}</strong>
+                        <small><span>{type.label}</span><span>{fileSizeLabel(file.size)}</span></small>
+                      </span>
+                      <Download className="artifact-download" size={16} aria-hidden="true" />
+                    </a>
+                  </li>;
+                })}
+              </ul>}
+              {role === 'assistant' && status === 'completed' && message.export?.status === 'failed' &&
+                <p className="message-status" data-status="failed">{message.export.error?.message}</p>}
+              {error && <p className="message-status" data-status="failed">{error.message}</p>}
+              {hasActions && <div className="answer-actions" data-always-visible={showRetryTurn || showRetryExport || undefined}>
+                {showCopy && <button type="button" className="icon-button" aria-label="复制回复" title="复制回复"
+                  onClick={() => void copyAnswer(id, content)}>
+                  {copiedId === id ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+                </button>}
+                {showRetryExport && <div className="answer-export"><button type="button" disabled={!canRetry} onClick={() => void exportReply(id, message.export!.format)}>
+                  <RotateCw size={14} aria-hidden="true" /> 重试导出
+                </button></div>}
+                {showExportSelect && <div className="answer-export">
+                  <span className="select-pill answer-export-pill">
+                    <Download size={13} className="select-pill-icon" aria-hidden="true" />
                     <select aria-label="导出此回复" disabled={!canRetry} value="" onChange={(event) => void exportReply(id, event.target.value as ExportFormat)}>
-                    <option value="" disabled>导出此回复</option>
-                    {exportFormats.filter((format) => format !== 'xlsx').map((format) => <option key={format} value={format}>{exportLabels[format]}</option>)}
+                      <option value="" disabled>导出此回复</option>
+                      {exportFormats.filter((format) => format !== 'xlsx').map((format) => <option key={format} value={format}>{exportLabels[format]}</option>)}
                     </select>
-                  </div>)}
-            {role === 'assistant' && message.billingId && <AnswerBill api={api} id={message.billingId} />}
-            {error && <p className="message-status" data-status="failed">{error.message}</p>}
-            {status === 'failed' && !message.scheduledRunId && !messages.some((item) => item.turnId === message.turnId && item.clarificationReplyTo) && <button type="button" disabled={!canRetry}
-              title="使用输入框当前选定的模型和设置" onClick={() => void retryTurn(message.turnId)}>重试本轮</button>}
-            {id === renderedResult && <div ref={resultEnd} className="message-result-end" aria-hidden="true" />}
-        </article>; })}
+                    <ChevronDown size={12} className="select-pill-chevron" aria-hidden="true" />
+                  </span>
+                </div>}
+                {role === 'assistant' && message.billingId && <AnswerBill api={api} id={message.billingId} />}
+                {showRetryTurn && <button type="button" className="retry-turn" disabled={!canRetry}
+                  title="使用输入框当前选定的模型和设置" onClick={() => void retryTurn(message.turnId)}>
+                  <RotateCw size={14} aria-hidden="true" /> 重试本轮
+                </button>}
+              </div>}
+              {id === renderedResult && <div ref={resultEnd} className="message-result-end" aria-hidden="true" />}
+          </article>; })}
+        </div>
+        {preview?.selected === selected && <WebSnapshotPreview api={api} {...preview} onClose={() => setPreview(undefined)} />}
       </div>
-      {preview?.selected === selected && <WebSnapshotPreview api={api} {...preview} onClose={() => setPreview(undefined)} />}
+      {selected && showScrollBottom && <button type="button" className="scroll-bottom-button" aria-label="回到底部" title="回到底部"
+        onClick={() => {
+          following.current = true;
+          messageList.current?.scrollTo({ top: messageList.current.scrollHeight, behavior: 'smooth' });
+        }}><ArrowDown size={16} aria-hidden="true" /></button>}
     </div>
   );
 }
@@ -146,6 +211,7 @@ function SkillDraftCard({ api, turnId, draft, alreadySaved, onSaved }: {
     try {
       await api('/v1/skill-drafts/' + turnId + '/save', { method: 'POST' });
       setState('saved');
+      showToast('技能已保存');
       await onSaved().catch(() => undefined);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '保存失败，请重试。');
@@ -153,14 +219,14 @@ function SkillDraftCard({ api, turnId, draft, alreadySaved, onSaved }: {
     }
   }
   return <section className="skill-draft" aria-label="技能草稿">
-    <h3><Sparkles size={17} aria-hidden="true" /> {draft.name}</h3>
+    <h3><Sparkles size={16} aria-hidden="true" /> {draft.name}</h3>
     <p>{draft.description}</p>
     <p className="muted">{draft.inputHint}</p>
     <details><summary>查看执行说明</summary><p>{draft.instructions}</p></details>
     {error && <p role="alert" className="error">{error}</p>}
-    {saved ? <span role="status" className="skill-notice">已保存</span> :
+    {saved ? <span role="status" className="skill-notice"><Check size={14} aria-hidden="true" /> 已保存</span> :
       <button type="button" className="primary" disabled={state === 'saving'} onClick={() => void save()}>
-        {state === 'saving' ? '正在保存…' : '保存技能'}
+        <Save size={15} aria-hidden="true" /> {state === 'saving' ? '正在保存…' : '保存技能'}
       </button>}
   </section>;
 }

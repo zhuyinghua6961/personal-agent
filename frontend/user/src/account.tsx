@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, Check, Mail } from 'lucide-react';
 import { PasswordField } from './PasswordField';
 
 export const selfServiceEnabled = import.meta.env.VITE_ACCOUNT_SELF_SERVICE === 'true';
@@ -106,6 +106,7 @@ export function AccountForm({ purpose, finished, close }: {
           value={code} maxLength={6} onChange={(event) => setCode(event.target.value)} required /></label>
         <button type="button" disabled={busy || remaining > 0 || !email}
           onClick={(event) => sendCode(event.currentTarget.form)}>
+          <Mail size={15} aria-hidden="true" />
           {action === 'send' ? '正在发送…' : remaining ? `重新发送（${remaining} 秒）` : sent ? '重新发送' : '发送验证码'}
         </button>
       </div>
@@ -122,7 +123,10 @@ export function AccountForm({ purpose, finished, close }: {
       {notice && <p role="status" className="account-notice">{notice}</p>}
       {error && <p role="alert" className="error">{error}</p>}
       <div className="account-actions">
-        <button className="primary" disabled={busy || (change && !email)}>{action === 'save' ? '正在提交…' : register ? '注册账号' : '更新密码'}</button>
+        <button className="primary" disabled={busy || (change && !email)}>
+          <Check size={15} aria-hidden="true" />
+          {action === 'save' ? '正在提交…' : register ? '注册账号' : '更新密码'}
+        </button>
         {close ? <button type="button" className="account-back" onClick={close}><ArrowLeft size={15} aria-hidden="true" />返回对话</button> : <a className="account-back" href="/?signedOut=1"><ArrowLeft size={15} aria-hidden="true" />返回登录</a>}
       </div>
     </form>

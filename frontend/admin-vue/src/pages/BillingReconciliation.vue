@@ -1,5 +1,21 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
+import {
+  AlertTriangle,
+  BadgeCheck,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Download,
+  Eye,
+  Pause,
+  Play,
+  RefreshCw,
+  RotateCw,
+  Search,
+  ShieldCheck,
+  Undo2,
+} from 'lucide-vue-next';
 import { account, api } from '../session';
 import { dateLabel, errorMessage, payload } from '../api';
 import Feedback from '../components/Feedback.vue';
@@ -233,15 +249,36 @@ onUnmounted(() => { reportRequest?.abort(); detailRequest?.abort(); pilotControl
 
 <template>
   <section>
-    <PageHeading title="计费对账"><a v-if="report && !loading" :href="csvLink" download>导出 CSV</a></PageHeading>
+    <PageHeading title="计费对账">
+      <a v-if="report && !loading" class="button" :href="csvLink" download>
+        <Download :size="15" aria-hidden="true" />导出 CSV
+      </a>
+    </PageHeading>
     <BillingTabs current="reconciliation" />
-    <div class="pilot-status">
+    <div class="surface pilot-status">
       <Feedback :error="pilotError" :notice="liveNotice" />
       <p v-if="pilotLoading && !pilot" role="status" class="muted">正在读取计费状态…</p>
-      <div v-if="pilot" class="pilot-summary">
-        <strong>新请求计费 · {{ phases[pilot.mode] ?? pilot.mode }}</strong>
-        <span v-if="pilot.configuredMode === 'live'">白名单 {{ pilot.activeAccountIds.length }} / {{ pilot.configuredAccountIds.length }} · 按比例放量 {{ pilot.rolloutPercent }}%</span>
-        <span v-if="!pilot.backlog.length">无在途账单</span>
+      <div v-if="pilot" class="pilot-top">
+        <div class="pilot-summary">
+          <span class="pilot-title"><ShieldCheck :size="16" aria-hidden="true" /><strong>新请求计费</strong></span>
+          <span class="badge state-dot" :class="pilot.mode === 'live' ? 'green' : pilot.mode === 'shadow' ? 'amber' : 'gray'">
+            {{ phases[pilot.mode] ?? pilot.mode }}
+          </span>
+          <span v-if="pilot.configuredMode === 'live'" class="muted">白名单 {{ pilot.activeAccountIds.length }} / {{ pilot.configuredAccountIds.length }} · 按比例放量 {{ pilot.rolloutPercent }}%</span>
+          <span v-if="!pilot.backlog.length" class="muted">无在途账单</span>
+        </div>
+        <div class="pilot-actions">
+          <button type="button" class="compact" :disabled="pilotLoading" @click="loadPilot">
+            <RefreshCw :size="14" :class="{ spin: pilotLoading }" aria-hidden="true" />刷新计费状态
+          </button>
+          <button v-if="pilot && enabled && pilot.configuredMode === 'live'" ref="liveTrigger" type="button"
+            class="compact" :class="pilot.control.paused ? 'primary' : 'danger'"
+            :disabled="pilotLoading || liveBusy" @click="openLiveChange">
+            <Play v-if="pilot.control.paused" :size="14" aria-hidden="true" />
+            <Pause v-else :size="14" aria-hidden="true" />
+            {{ pilot.control.paused ? '恢复实扣' : '暂停实扣' }}
+          </button>
+        </div>
       </div>
       <p v-if="pilot?.configuredMode === 'live' && inactivePilotIds.length" class="muted">不存在或已停用的试点账号 {{ inactivePilotIds.join('、') }}</p>
       <ul v-if="pilot?.backlog.length" class="pilot-backlog">
@@ -250,19 +287,18 @@ onUnmounted(() => { reportRequest?.abort(); detailRequest?.abort(); pilotControl
           <template v-if="backlog.phase === 'live'"> · 预留 {{ pilot.currency }} {{ backlog.held }}</template>
         </li>
       </ul>
-      <div class="pilot-actions">
-        <button type="button" :disabled="pilotLoading" @click="loadPilot">刷新计费状态</button>
-        <button v-if="pilot && enabled && pilot.configuredMode === 'live'" ref="liveTrigger" type="button"
-          :disabled="pilotLoading || liveBusy" @click="openLiveChange">{{ pilot.control.paused ? '恢复实扣' : '暂停实扣' }}</button>
-      </div>
       <details v-if="pilot && enabled" class="integrity">
-        <summary>账本巡检 · {{ pilot.integrity.alertCount }} 项异常</summary>
+        <summary>
+          <AlertTriangle v-if="pilot.integrity.alertCount > 0" :size="15" class="danger-text" aria-hidden="true" />
+          <CheckCircle2 v-else :size="15" class="integrity-ok" aria-hidden="true" />
+          账本巡检 · {{ pilot.integrity.alertCount }} 项异常
+        </summary>
         <p class="muted">最近一批巡检 {{ dateLabel(pilot.integrity.lastCheckedAt) }}</p>
         <ul v-if="pilot.integrity.alerts.length">
           <li v-for="alert in pilot.integrity.alerts" :key="alert.grantId">
-            {{ alert.accountId }} · {{ alert.grantId }} · {{ dateLabel(alert.firstSeenAt) }}
-            <span v-if="alert.balanceMismatch">余额与账本分摊不一致</span>
-            <span v-if="alert.holdMismatch">预留与在途账单不一致</span>
+            <span class="mono">{{ alert.accountId }} · {{ alert.grantId }}</span> · {{ dateLabel(alert.firstSeenAt) }}
+            <span v-if="alert.balanceMismatch" class="danger-text">余额与账本分摊不一致</span>
+            <span v-if="alert.holdMismatch" class="danger-text">预留与在途账单不一致</span>
           </li>
         </ul>
         <p v-if="pilot.integrity.alertCount > pilot.integrity.alerts.length" class="muted">显示最早发现的 {{ pilot.integrity.alerts.length }} 项。</p>
@@ -270,7 +306,7 @@ onUnmounted(() => { reportRequest?.abort(); detailRequest?.abort(); pilotControl
     </div>
     <p v-if="!enabled" class="muted">此部署尚未启用钱包。</p>
     <template v-else>
-      <form class="billing-filter" @submit.prevent="applyFilters">
+      <form class="surface filters billing-filter" @submit.prevent="applyFilters">
         <label>开始日期<input v-model="filter.from" type="date" /></label>
         <label>结束日期<input v-model="filter.to" type="date" /></label>
         <label>渠道<select v-model="filter.channel"><option value="">全部渠道</option>
@@ -279,39 +315,75 @@ onUnmounted(() => { reportRequest?.abort(); detailRequest?.abort(); pilotControl
           <option v-for="(label, id) in states" :key="id" :value="id">{{ label }}</option></select></label>
         <label>计费阶段<select v-model="filter.phase"><option value="">全部阶段</option>
           <option value="shadow">试算</option><option value="live">实扣</option></select></label>
-        <label>账号 ID<input v-model="filter.accountId" maxlength="200" /></label>
-        <label>模型 ID<input v-model="filter.model" maxlength="257" /></label>
-        <label>账单或请求 ID<input v-model="filter.request" maxlength="200" /></label>
+        <label>账号 ID<input v-model="filter.accountId" maxlength="200" placeholder="按账号筛选" /></label>
+        <label>模型 ID<input v-model="filter.model" maxlength="257" placeholder="按模型筛选" /></label>
+        <label>账单或请求 ID<input v-model="filter.request" maxlength="200" placeholder="账单/请求 ID" /></label>
         <label>汇总维度<select v-model="filter.group"><option value="day">按日</option><option value="model">按模型</option></select></label>
         <label class="checkbox-row"><input v-model="filter.anomaly" type="checkbox" />仅异常</label>
-        <button class="primary" type="submit" :disabled="loading">查询</button>
+        <button class="primary" type="submit" :disabled="loading"><Search :size="15" aria-hidden="true" />查询</button>
       </form>
       <ListState :loading="loading" :error="error" :empty="!report?.items.length" empty-text="该时段暂无账单。" @retry="load()" />
       <template v-if="report">
-        <p>{{ report.summary.requests }} 笔 · {{ report.summary.anomalies }} 笔异常 · 理论费用 {{ report.currency }} {{ report.summary.calculated }}
-          · 实扣 {{ report.currency }} {{ report.summary.charged }}
-          · 冲正 {{ report.currency }} {{ report.summary.reversed }} · 成本 USD {{ report.summary.costUsd ?? '未知' }}
-          <span v-if="!report.summary.costComplete">（{{ report.summary.costKnown }} / {{ report.summary.requests }} 笔有供应商成本）</span></p>
-        <details v-if="report.series.length"><summary>查看分组汇总</summary>
+        <div class="billing-kpi-grid">
+          <div class="surface billing-kpi">
+            <span>账单笔数</span>
+            <strong>{{ report.summary.requests }}</strong>
+          </div>
+          <div class="surface billing-kpi">
+            <span>异常笔数</span>
+            <strong :class="{ 'danger-text': report.summary.anomalies > 0 }">{{ report.summary.anomalies }}</strong>
+          </div>
+          <div class="surface billing-kpi">
+            <span>理论费用</span>
+            <strong>{{ report.currency }} {{ report.summary.calculated }}</strong>
+          </div>
+          <div class="surface billing-kpi">
+            <span>实扣金额</span>
+            <strong>{{ report.currency }} {{ report.summary.charged }}</strong>
+          </div>
+          <div class="surface billing-kpi">
+            <span>冲正金额</span>
+            <strong>{{ report.currency }} {{ report.summary.reversed }}</strong>
+          </div>
+          <div class="surface billing-kpi">
+            <span>供应商成本</span>
+            <strong>USD {{ report.summary.costUsd ?? '未知' }}</strong>
+            <small v-if="!report.summary.costComplete" class="muted">{{ report.summary.costKnown }} / {{ report.summary.requests }} 笔覆盖</small>
+          </div>
+        </div>
+        <details v-if="report.series.length" class="surface billing-series">
+          <summary>查看分组汇总（{{ report.series.length }}）</summary>
           <div class="table-scroll" tabindex="0" role="region" aria-label="对账汇总">
             <table><thead><tr><th>分组</th><th>笔数</th><th>异常</th><th>理论费用</th><th>实扣</th><th>冲正</th><th>成本 USD</th><th>成本覆盖</th></tr></thead>
               <tbody><tr v-for="row in report.series" :key="row.key">
-                <td>{{ row.key }}</td><td>{{ row.requests }}</td><td>{{ row.anomalies }}</td><td>{{ row.calculated }}</td>
+                <td>{{ row.key }}</td><td>{{ row.requests }}</td><td :class="{ 'danger-text': row.anomalies > 0 }">{{ row.anomalies }}</td><td>{{ row.calculated }}</td>
                 <td>{{ row.charged }}</td><td>{{ row.reversed }}</td><td>{{ row.costUsd ?? '未知' }}</td><td>{{ row.costKnown }} / {{ row.requests }}</td>
               </tr></tbody>
             </table>
           </div>
         </details>
-        <div v-if="report.items.length" class="table-scroll billing-table" tabindex="0" role="region" aria-label="待对账记录">
-          <table><thead><tr><th>请求时间</th><th>模型 / 账号</th><th>渠道</th><th>状态</th><th>实扣</th><th>结算原因</th><th>操作</th></tr></thead>
-            <tbody><tr v-for="row in report.items" :key="row.id">
-              <td>{{ dateLabel(row.createdAt) }}</td><td>{{ row.modelId }}<small class="muted billing-id">{{ row.accountId }}</small></td>
-              <td>{{ channels[row.channel] }}</td><td>{{ phases[row.phase] }} · {{ stateLabel(row) }}{{ row.anomaly ? ' · 异常' : '' }}</td>
-              <td>{{ row.charged }}</td><td>{{ row.reason ?? '—' }}</td><td><button type="button" @click="open(row.id, $event)">详情</button></td>
-            </tr></tbody>
-          </table>
+        <div v-if="report.items.length" class="surface billing-table">
+          <div class="table-scroll" tabindex="0" role="region" aria-label="待对账记录">
+            <table><thead><tr><th>请求时间</th><th>模型 / 账号</th><th>渠道</th><th>状态</th><th>实扣</th><th>结算原因</th><th>操作</th></tr></thead>
+              <tbody><tr v-for="row in report.items" :key="row.id">
+                <td class="date-cell">{{ dateLabel(row.createdAt) }}</td>
+                <td>{{ row.modelId }}<small class="muted mono billing-id">{{ row.accountId }}</small></td>
+                <td>{{ channels[row.channel] }}</td>
+                <td>
+                  <span class="badge state-dot" :class="row.anomaly ? 'red' : row.state === 'charged' ? 'green' : row.state === 'waived' ? 'gray' : 'amber'">
+                    {{ phases[row.phase] }} · {{ stateLabel(row) }}{{ row.anomaly ? ' · 异常' : '' }}
+                  </span>
+                </td>
+                <td class="mono">{{ row.charged }}</td>
+                <td>{{ row.reason ?? '—' }}</td>
+                <td><button type="button" class="compact" @click="open(row.id, $event)"><Eye :size="14" aria-hidden="true" />详情</button></td>
+              </tr></tbody>
+            </table>
+          </div>
         </div>
-        <button v-if="report.nextCursor" type="button" :disabled="loading" @click="load(true)">更多账单</button>
+        <button v-if="report.nextCursor" type="button" :disabled="loading" @click="load(true)">
+          <ChevronDown :size="15" aria-hidden="true" />更多账单
+        </button>
       </template>
     </template>
     <Modal v-if="liveChange" :title="liveChange.paused ? '暂停实扣' : '恢复实扣'" :busy="liveBusy" @close="closeLiveChange">
@@ -324,7 +396,7 @@ onUnmounted(() => { reportRequest?.abort(); detailRequest?.abort(); pilotControl
         <div class="form-actions">
           <button type="button" :disabled="liveBusy" @click="closeLiveChange">取消</button>
           <button class="primary" type="submit" form="billing-live-control" :disabled="liveBusy || !liveReason.trim()">
-            {{ liveChange.paused ? '确认暂停' : '确认恢复' }}
+            <Check :size="15" aria-hidden="true" />{{ liveChange.paused ? '确认暂停' : '确认恢复' }}
           </button>
         </div>
       </template>
@@ -332,34 +404,36 @@ onUnmounted(() => { reportRequest?.abort(); detailRequest?.abort(); pilotControl
     <Modal v-if="detailID" title="账单对账详情" :busy="busy" @close="close">
       <Feedback :error="detailError" :notice="notice" />
       <p v-if="detailLoading" role="status" class="muted">正在读取账单…</p>
-      <button v-if="detailError && !detail && !detailLoading" type="button" @click="readDetail">重试加载</button>
+      <button v-if="detailError && !detail && !detailLoading" type="button" @click="readDetail">
+        <RefreshCw :size="14" aria-hidden="true" />重试加载
+      </button>
       <template v-if="detail">
-        <p id="billing-detail-status" tabindex="-1">{{ phases[detail.phase] }} · {{ stateLabel(detail) }} · {{ detail.modelId }} · {{ detail.upstreamModel }}</p>
+        <p id="billing-detail-status" class="detail-status-banner" tabindex="-1">{{ phases[detail.phase] }} · {{ stateLabel(detail) }} · {{ detail.modelId }} · {{ detail.upstreamModel }}</p>
         <dl class="billing-evidence">
-          <dt>账单 ID</dt><dd>{{ detail.id }}</dd><dt>服务请求 ID</dt><dd>{{ detail.requestId ?? '—' }}</dd>
-          <dt>业务 ID / 账号</dt><dd>{{ detail.sourceId }} / {{ detail.accountId }}</dd><dt>价格版本</dt><dd>{{ detail.modelVersion }}</dd>
+          <dt>账单 ID</dt><dd class="mono">{{ detail.id }}</dd><dt>服务请求 ID</dt><dd class="mono">{{ detail.requestId ?? '—' }}</dd>
+          <dt>业务 ID / 账号</dt><dd class="mono">{{ detail.sourceId }} / {{ detail.accountId }}</dd><dt>价格版本</dt><dd>{{ detail.modelVersion }}</dd>
           <dt>开始 / 授权截止</dt><dd>{{ dateLabel(detail.startedAt) }} / {{ dateLabel(detail.startBy) }}</dd>
           <dt>交付情况</dt><dd>{{ detail.deliveryOutcome ? evidenceLabels[detail.deliveryOutcome] : '待记录' }} · {{ dateLabel(detail.deliveredAt) }} · {{ detail.deliveryReason ?? '—' }}</dd>
           <dt>交付截止 / 下次核对</dt><dd>{{ dateLabel(detail.deliveryDeadline) }} / {{ dateLabel(detail.nextCheck) }}</dd>
           <dt>用量接收 / 冲突</dt><dd>{{ dateLabel(detail.usageReceivedAt) }} / {{ detail.usageConflicts ?? 0 }}</dd>
-          <dt>预留 / 理论 / 实扣</dt><dd>{{ detail.reserved }} / {{ detail.calculated ?? '—' }} / {{ detail.charged }} {{ report?.currency }}</dd>
-          <dt>平台承担 / 成本</dt><dd>{{ detail.platformCovered }} {{ report?.currency }} / {{ detail.costUsd ?? '未知' }} USD</dd>
+          <dt>预留 / 理论 / 实扣</dt><dd class="mono">{{ detail.reserved }} / {{ detail.calculated ?? '—' }} / {{ detail.charged }} {{ report?.currency }}</dd>
+          <dt>平台承担 / 成本</dt><dd class="mono">{{ detail.platformCovered }} {{ report?.currency }} / {{ detail.costUsd ?? '未知' }} USD</dd>
           <dt>结算原因 / 时间</dt><dd>{{ detail.reason ?? '—' }} / {{ dateLabel(detail.settledAt) }}</dd>
-          <dt>扣费流水</dt><dd>{{ detail.ledgerId ?? '—' }}</dd>
-          <template v-if="detail.reversalId"><dt>冲正流水</dt><dd>{{ detail.reversalId }} · {{ detail.reversed }} · {{ dateLabel(detail.reversedAt) }}</dd></template>
+          <dt>扣费流水</dt><dd class="mono">{{ detail.ledgerId ?? '—' }}</dd>
+          <template v-if="detail.reversalId"><dt>冲正流水</dt><dd class="mono">{{ detail.reversalId }} · {{ detail.reversed }} · {{ dateLabel(detail.reversedAt) }}</dd></template>
         </dl>
         <div class="table-scroll" tabindex="0" role="region" aria-label="实际用量和价格快照">
           <table><thead><tr><th>类别</th><th>token</th><th>价格 / 百万 token</th></tr></thead>
             <tbody><tr v-for="(key, index) in fieldKeys" :key="key">
-              <td>{{ fieldLabels[index] }}</td><td>{{ detail.counts?.[index] ?? '—' }}</td><td>{{ detail.price[key] }}</td>
+              <td>{{ fieldLabels[index] }}</td><td class="mono">{{ detail.counts?.[index] ?? '—' }}</td><td class="mono">{{ detail.price[key] }}</td>
             </tr></tbody>
           </table>
         </div>
         <details v-if="detail.usage"><summary>用量事件</summary><dl class="billing-evidence">
-          <template v-for="(value, key) in detail.usage" :key="key"><dt>{{ key }}</dt><dd>{{ value ?? '—' }}</dd></template>
+          <template v-for="(value, key) in detail.usage" :key="key"><dt>{{ key }}</dt><dd class="mono">{{ value ?? '—' }}</dd></template>
         </dl></details>
         <details v-if="detail.holds?.length"><summary>预留分摊</summary>
-          <ul><li v-for="hold in detail.holds" :key="hold.grantId">{{ hold.grantId }} · {{ hold.amount }}</li></ul>
+          <ul><li v-for="hold in detail.holds" :key="hold.grantId" class="mono">{{ hold.grantId }} · {{ hold.amount }}</li></ul>
         </details>
         <form v-if="action" id="billing-resolution" class="stack-form billing-action" @submit.prevent="resolve">
           <p>{{ actions[action] }}<span v-if="action === 'reverse'"> · {{ report?.currency }} {{ detail.charged }}</span></p>
@@ -370,13 +444,15 @@ onUnmounted(() => { reportRequest?.abort(); detailRequest?.abort(); pilotControl
         <div class="form-actions">
           <template v-if="action">
             <button type="button" :disabled="busy" @click="action = undefined">取消</button>
-            <button class="primary" type="submit" form="billing-resolution" :disabled="busy || !reason.trim()">确认{{ actions[action] }}</button>
+            <button class="primary" type="submit" form="billing-resolution" :disabled="busy || !reason.trim()">
+              <Check :size="15" aria-hidden="true" />确认{{ actions[action] }}
+            </button>
           </template>
           <template v-else>
             <button type="button" @click="close">关闭</button>
-            <button v-if="detail && !terminal" type="button" @click="choose('retry')">重试结算</button>
-            <button v-if="detail && !terminal" type="button" @click="choose('waive')">人工免单</button>
-            <button v-if="detail?.ledgerId && !detail.reversalId" type="button" @click="choose('reverse')">全额冲正</button>
+            <button v-if="detail && !terminal" type="button" @click="choose('retry')"><RotateCw :size="14" aria-hidden="true" />重试结算</button>
+            <button v-if="detail && !terminal" type="button" @click="choose('waive')"><BadgeCheck :size="14" aria-hidden="true" />人工免单</button>
+            <button v-if="detail?.ledgerId && !detail.reversalId" type="button" class="danger" @click="choose('reverse')"><Undo2 :size="14" aria-hidden="true" />全额冲正</button>
           </template>
         </div>
       </template>
@@ -385,22 +461,59 @@ onUnmounted(() => { reportRequest?.abort(); detailRequest?.abort(); pilotControl
 </template>
 
 <style scoped>
-.pilot-status { margin-bottom: 1rem; overflow-wrap: anywhere; }
-.pilot-summary { display: flex; flex-wrap: wrap; gap: .4rem 1rem; margin-bottom: .5rem; }
-.pilot-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
-.integrity li + li { margin-top: .4rem; }
+.pilot-status { padding: 16px 18px; margin-bottom: 16px; overflow-wrap: anywhere; display: grid; gap: 10px; }
+.pilot-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.pilot-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.pilot-title { display: inline-flex; align-items: center; gap: 6px; }
+.pilot-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.integrity { border-top: 1px solid var(--divider); padding-top: 10px; margin: 0; }
+.integrity summary { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 550; font-size: 13.5px; }
+.integrity-ok { color: var(--success-ink); }
+.integrity li + li { margin-top: 6px; }
 .integrity li span { display: block; }
-.pilot-backlog { padding-left: 1.3rem; }
+.pilot-backlog { margin: 0; padding-left: 1.3rem; font-size: 13px; color: var(--secondary); }
 
-.billing-filter { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: .65rem; align-items: end; margin-bottom: 1rem; }
-.billing-filter label { display: grid; gap: .25rem; min-inline-size: 0; }
-.billing-filter .checkbox-row { display: flex; align-self: center; }
+.billing-filter {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  align-items: end;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+.billing-filter label { display: grid; gap: 5px; min-inline-size: 0; }
+.billing-filter .checkbox-row { display: flex; align-items: center; gap: 8px; min-height: 36px; }
 .billing-filter :is(input, select) { min-inline-size: 0; }
-.billing-table { margin: 1rem 0; }
+
+.billing-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.billing-kpi { display: grid; gap: 4px; padding: 13px 15px; }
+.billing-kpi span { font-size: 12px; color: var(--secondary); }
+.billing-kpi strong { font-size: 17px; font-weight: 650; }
+
+.billing-series { padding: 12px 16px; margin-bottom: 14px; }
+.billing-series summary { cursor: pointer; font-weight: 550; font-size: 13.5px; }
+.billing-series .table-scroll { margin-top: 10px; }
+
+.billing-table { margin: 0 0 14px; overflow: hidden; }
 .billing-id { display: block; }
-.billing-evidence { display: grid; grid-template-columns: minmax(5rem, auto) minmax(0, 1fr); gap: .45rem .7rem; }
+.detail-status-banner {
+  padding: 9px 12px;
+  margin-bottom: 12px;
+  border-radius: var(--control-radius);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-weight: 550;
+  font-size: 13px;
+}
+.billing-evidence { display: grid; grid-template-columns: minmax(6rem, auto) minmax(0, 1fr); gap: 6px 12px; font-size: 13px; margin-bottom: 12px; }
 .billing-evidence dd { margin: 0; overflow-wrap: anywhere; }
 .billing-evidence dt { color: var(--muted); }
-details { margin-block: .7rem; }
-.billing-action { margin-top: .8rem; }
+details { margin-block: 10px; }
+.billing-action { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
 </style>

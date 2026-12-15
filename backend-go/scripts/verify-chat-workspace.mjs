@@ -224,8 +224,8 @@ try {
   const installed = page.getByRole('tab', { name: '已安装' });
   assert.equal(await installed.getAttribute('aria-selected'), 'true');
   await page.getByRole('searchbox', { name: '搜索市场技能' }).fill(skillName);
-  page.once('dialog', (dialog) => dialog.accept());
   await page.getByRole('button', { name: '发布 ' + skillName }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '确认发布' }).click();
   await page.getByText('我创建的 · 已发布').waitFor();
   await page.getByRole('button', { name: '禁用 ' + skillName }).click();
   await page.getByRole('button', { name: '启用 ' + skillName }).waitFor();
@@ -241,8 +241,8 @@ try {
   assert.equal((await disabled.json()).error.code, 'SKILL_DISABLED');
   await page.getByRole('button', { name: '启用 ' + skillName }).click();
   await page.getByRole('button', { name: '禁用 ' + skillName }).waitFor();
-  page.once('dialog', (dialog) => dialog.accept());
   await page.getByRole('button', { name: '删除 ' + skillName }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '确认删除' }).click();
   await page.getByText('没有匹配的技能。').waitFor();
   const removed = await api(first, user, root, {
     method: 'POST', status: 422, headers: { 'Idempotency-Key': randomUUID() },

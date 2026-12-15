@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { X } from 'lucide-react';
+import { Pause, Play, Radio, Save, Unlink, X } from 'lucide-react';
 import type { Api } from './conversations';
+import { bindDialogLightDismiss } from '../../dialog';
 
 type Binding = { id: string; appId: string; modelId: string; enabled: boolean; revision: number; status: string };
 type State = { available: boolean; binding: Binding | null };
@@ -76,6 +77,12 @@ export function QQSettings({ api, onClose, trigger }: {
     }
   }
 
+  useEffect(() => {
+    const el = dialog.current;
+    if (!el || !open) return;
+    return bindDialogLightDismiss(el, () => { if (!busy) el.close(); }, () => !busy);
+  }, [open, busy]);
+
   function close() {
     setOpen(false);
     setSecret('');
@@ -93,7 +100,7 @@ export function QQSettings({ api, onClose, trigger }: {
     onClose={close} onKeyDown={(event) => event.stopPropagation()}
     onCancel={(event) => { event.stopPropagation(); if (busy) event.preventDefault(); }}>
     <div className="profile-heading">
-      <h2 id="qq-settings-title">IM 接入</h2>
+      <h2 id="qq-settings-title" className="dialog-title-with-icon"><Radio size={17} aria-hidden="true" /><span>IM 接入</span></h2>
       <button autoFocus type="button" className="icon-button" aria-label="关闭 IM 接入"
         disabled={busy} onClick={() => dialog.current?.close()}><X size={18} /></button>
     </div>
@@ -146,12 +153,12 @@ export function QQSettings({ api, onClose, trigger }: {
         {binding && <>
           <button type="button" disabled={busy} onClick={() => void change('PUT', {
             id: binding.id, revision: binding.revision, appId: binding.appId, modelId: binding.modelId, enabled: !binding.enabled,
-          })}>{binding.enabled ? '暂停' : '启用'}</button>
-          <button type="button" disabled={busy} onClick={() => setConfirmDelete(true)}>解除绑定</button>
+          })}>{binding.enabled ? <><Pause size={14} aria-hidden="true" /> 暂停</> : <><Play size={14} aria-hidden="true" /> 启用</>}</button>
+          <button type="button" className="danger-button" disabled={busy} onClick={() => setConfirmDelete(true)}><Unlink size={14} aria-hidden="true" /> 解除绑定</button>
         </>}
         <button className="primary" disabled={busy || !modelId || !appId.trim() ||
           (binding ? !secret.trim() && modelId === binding.modelId : !secret.trim())}>
-          {busy ? '处理中…' : binding ? '保存设置' : '绑定 QQ 机器人'}
+          <Save size={15} aria-hidden="true" /> {busy ? '处理中…' : binding ? '保存设置' : '绑定 QQ 机器人'}
         </button>
       </div>}
     </form>}

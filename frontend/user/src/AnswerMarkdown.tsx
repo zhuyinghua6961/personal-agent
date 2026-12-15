@@ -1,9 +1,49 @@
-import { createContext, useContext } from 'react';
+import { createContext, isValidElement, useContext, useState, type ReactNode } from 'react';
 import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { Check, Copy } from 'lucide-react';
+import hljs from 'highlight.js/lib/core';
+import javascript from 'highlight.js/lib/languages/javascript';
+import typescript from 'highlight.js/lib/languages/typescript';
+import python from 'highlight.js/lib/languages/python';
+import go from 'highlight.js/lib/languages/go';
+import bash from 'highlight.js/lib/languages/bash';
+import json from 'highlight.js/lib/languages/json';
+import sql from 'highlight.js/lib/languages/sql';
+import css from 'highlight.js/lib/languages/css';
+import xml from 'highlight.js/lib/languages/xml';
+import yaml from 'highlight.js/lib/languages/yaml';
+import markdown from 'highlight.js/lib/languages/markdown';
+import diff from 'highlight.js/lib/languages/diff';
 import { parseDocumentLocation } from './DocumentPreview';
 import { safeExternalLink, webEvidenceLink } from './links';
 import type { WebSource } from './conversations';
+import { showToast } from '../../toast';
+
+hljs.registerLanguage('javascript', javascript);
+hljs.registerLanguage('js', javascript);
+hljs.registerLanguage('jsx', javascript);
+hljs.registerLanguage('typescript', typescript);
+hljs.registerLanguage('ts', typescript);
+hljs.registerLanguage('tsx', typescript);
+hljs.registerLanguage('python', python);
+hljs.registerLanguage('py', python);
+hljs.registerLanguage('go', go);
+hljs.registerLanguage('golang', go);
+hljs.registerLanguage('bash', bash);
+hljs.registerLanguage('sh', bash);
+hljs.registerLanguage('shell', bash);
+hljs.registerLanguage('zsh', bash);
+hljs.registerLanguage('json', json);
+hljs.registerLanguage('sql', sql);
+hljs.registerLanguage('css', css);
+hljs.registerLanguage('html', xml);
+hljs.registerLanguage('xml', xml);
+hljs.registerLanguage('yaml', yaml);
+hljs.registerLanguage('yml', yaml);
+hljs.registerLanguage('markdown', markdown);
+hljs.registerLanguage('md', markdown);
+hljs.registerLanguage('diff', diff);
 
 type OpenSource = (source: WebSource, trigger: HTMLButtonElement) => void;
 const webCitations = createContext<{ sources?: readonly WebSource[]; open?: OpenSource }>({});
@@ -18,6 +58,55 @@ function snapshotForLink(href: string, sources: readonly WebSource[]) {
   return undefined;
 }
 
+function extractText(node: ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(extractText).join('');
+  if (isValidElement<{ children?: ReactNode }>(node)) return extractText(node.props.children);
+  return '';
+}
+
+function CodeBlock({ children }: { children?: ReactNode }) {
+  const [copied, setCopied] = useState(false);
+  const child = isValidElement<{ className?: string; children?: ReactNode }>(children) ? children : undefined;
+  const match = /language-([\w-]+)/i.exec(child?.props.className ?? '');
+  const language = match?.[1]?.toLowerCase() ?? '';
+  const raw = extractText(child ? child.props.children : children).replace(/\n$/, '');
+
+  let highlighted: string | undefined;
+  if (language && hljs.getLanguage(language) && raw.length <= 50_000) {
+    try {
+      highlighted = hljs.highlight(raw, { language, ignoreIllegals: true }).value;
+    } catch {
+      highlighted = undefined;
+    }
+  }
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(raw);
+      setCopied(true);
+      showToast('代码已复制');
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      showToast('复制失败，请手动选中复制', 'error');
+    }
+  }
+
+  return <div className="code-card">
+    <div className="code-card-header">
+      <span className="code-card-lang">{language || 'text'}</span>
+      <button type="button" className="code-card-copy" aria-label="复制代码" onClick={() => void copy()}>
+        {copied ? <><Check size={14} aria-hidden="true" /><span>已复制</span></> : <><Copy size={14} aria-hidden="true" /><span>复制</span></>}
+      </button>
+    </div>
+    <pre tabIndex={0} aria-label="代码块">
+      {highlighted != null
+        ? <code className={language ? `hljs language-${language}` : 'hljs'} dangerouslySetInnerHTML={{ __html: highlighted }} />
+        : <code>{raw}</code>}
+    </pre>
+  </div>;
+}
+
 const components: Components = {
   a: function Citation({ href, children }) {
     const { sources, open } = useContext(webCitations);
@@ -27,7 +116,7 @@ const components: Components = {
     return href ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <span>{children}</span>;
   },
   table: ({ children }) => <div className="markdown-scroll" tabIndex={0} role="region" aria-label="表格"><table>{children}</table></div>,
-  pre: ({ children }) => <pre tabIndex={0} aria-label="代码块">{children}</pre>,
+  pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
 };
 
 export function AnswerMarkdown({ content, webSources, openSource, externalOnly = false, citationUrls }: {

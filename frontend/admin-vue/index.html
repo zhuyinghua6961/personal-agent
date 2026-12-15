@@ -2,8 +2,20 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content.0">
-    <meta name="theme-color" content="#f8f9fc">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+    <meta name="color-scheme" content="light dark">
+    <meta name="theme-color" content="#fafafa">
+    <script>
+      try {
+        var s = localStorage.getItem('personal-agent:color-scheme');
+        if (s === 'light' || s === 'dark') {
+          document.querySelector('meta[name="color-scheme"]').content = s;
+          document.querySelector('meta[name="theme-color"]').content = s === 'dark' ? '#121214' : '#fafafa';
+        } else if (matchMedia('(prefers-color-scheme: dark)').matches) {
+          document.querySelector('meta[name="theme-color"]').content = '#121214';
+        }
+      } catch (e) {}
+    </script>
     <title>管理后台 · Personal Agent</title>
   </head>
   <body>
