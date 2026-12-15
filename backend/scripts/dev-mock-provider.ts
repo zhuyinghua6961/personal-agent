@@ -39,6 +39,10 @@ app.post('/context-release', (c) => {
   return c.body(null, 204);
 });
 
+const followUpPromptPrefix = 'Suggest three or four short follow-up messages';
+const fixtureFollowUps = ['华东区哪些品类下滑最多？', '主要是订单变少，还是客单价下降？',
+  '把各区域的销售额和降幅画成图。', '哪些数据能验证这个结论？'];
+
 const responsesKey = key + '-responses';
 const responsesCalls: { path: string; input: { role: string; content: unknown }[]; instructions: unknown;
   reasoning: unknown; stream: boolean; store: unknown; tools: unknown }[] = [];
@@ -70,7 +74,10 @@ app.post('/vendor/:variant/v1/responses', async (c) => {
           start_index: 0, end_index: 9 }] }) }] },
     ],
   });
-  if (!stream) return c.json(result('OK'));
+  if (!stream) {
+    const followUp = typeof instructions === 'string' && instructions.startsWith(followUpPromptPrefix);
+    return c.json(result(followUp ? JSON.stringify({ questions: fixtureFollowUps }) : 'OK'));
+  }
 
   const latest = input.at(-1)?.content;
   const text = latest === 'responses second turn'
@@ -319,6 +326,18 @@ app.post('/:provider/v1/chat/completions', async (c) => {
     const hasDocument = request.messages.some((message: { role: string; content: string }) =>
       message.role === 'user' && message.content.includes('p3-1') && message.content.includes('Harbor checkpoint'));
     parts.push(hasDocument ? ' | Harbor checkpoint' : ' | Missing PDF excerpts');
+  }
+  if (!request.stream && typeof system === 'string' && system.startsWith(followUpPromptPrefix)) {
+    if (request.tools?.length) return c.body(null, 400);
+    const { question, answer } = JSON.parse(latest);
+    if (typeof question !== 'string' || typeof answer !== 'string' || !answer.includes('complete')) return c.body(null, 400);
+    await delay(600);
+    if (question === '推荐追问供应商出错') return c.body(null, 502);
+    const content = question === '推荐追问输出错误' ? 'invalid JSON'
+      : JSON.stringify({ questions: [...fixtureFollowUps, fixtureFollowUps[0], 'https://example.com'] });
+    return c.json({ ...base, object: 'chat.completion', choices: [{
+      index: 0, message: { role: 'assistant', content }, finish_reason: 'stop',
+    }] });
   }
   if (!request.stream && typeof system === 'string' && system.includes('拟写一个简短')) {
     if (latest.startsWith('workspace-title ')) await delay(2500);

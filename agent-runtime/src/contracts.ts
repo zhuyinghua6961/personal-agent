@@ -42,6 +42,12 @@ export const titleRequest = versionedModel.extend({
   content: z.string().min(1),
 });
 
+export const followUpRequest = versionedModel.extend({
+  defaultPromptVersion: promptVersion,
+  question: z.string().max(2000).refine((text) => [...text].length <= 1000),
+  answer: z.string().min(1).max(8000).refine((text) => [...text].length <= 4000),
+});
+
 export type ChatMessage = z.infer<typeof streamRequest>['messages'][number];
 export type Usage = { inputTokens?: number; outputTokens?: number; cacheHitTokens?: number; cacheMissTokens?: number; cacheWriteTokens?: number };
 

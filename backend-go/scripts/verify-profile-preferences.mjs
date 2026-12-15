@@ -180,7 +180,7 @@ try {
     await json(owner, configPath + '/publish', { method: 'POST', status: 201,
       data: { revision: draft.revision, expectedActiveVersionId: baseline.activeVersionId, reason: 'Profile preferences fixture' } });
 
-    // The hold keeps the second turn queued while the account and prompts change.
+    // The first turn occupies the test worker's only slot while the account and prompts change.
     const heldQuestion = 'context-hold profile ' + fixture;
     const held = await submit(heldQuestion);
     const first = await findChat(heldQuestion);
@@ -191,7 +191,8 @@ try {
     const queuedQuestion = 'profile queued ' + fixture;
     const key = randomUUID();
     const queued = await submit(queuedQuestion, {}, undefined, key);
-    assert.equal(sql("SELECT status FROM conversation_turns WHERE id='" + queued.turnId + "'"), 'queued');
+    assert.equal(sql("SELECT status FROM conversation_turns WHERE id='" + queued.turnId + "'"), 'queued',
+      'start auth-test with CONVERSATION_WORKER_CONCURRENCY=1 to test a turn that stays queued');
     assert.deepEqual(await patch(phone, { formOfAddress: '', responseStyle: 'professional' }),
       { ...changed, replyLanguage: 'zh-CN' });
     assert.deepEqual(await patch(phone, { replyLanguage: 'en' }), changed);

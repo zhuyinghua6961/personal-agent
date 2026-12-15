@@ -61,7 +61,7 @@ export function completeUsage(usage: Usage | null): Usage | null {
     cacheMissTokens: input != null && hit != null ? input - hit : valid(usage.cacheMissTokens), cacheWriteTokens };
 }
 
-export type ModelPurpose = 'answer' | 'intent' | 'summary' | 'vision' | 'ocr' | 'title' | 'skill_analysis';
+export type ModelPurpose = 'answer' | 'intent' | 'summary' | 'vision' | 'ocr' | 'title' | 'skill_analysis' | 'follow_up';
 export type CallStatus = 'completed' | 'failed' | 'cancelled' | 'timeout';
 export type ModelCall = {
   id: string; requestId: string; turnId?: string; imJobId?: string; provider: string; model: string; modelId: string;

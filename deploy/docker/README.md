@@ -120,6 +120,8 @@ docker compose exec -T api prompts rollback <version>
 
 每个对话 Worker 默认最多同时处理 10 个交互式会话轮次。可在 `deploy/docker/.env` 中设置 `CONVERSATION_WORKER_CONCURRENCY=10`，将值改为所需的正整数。已部署支持此配置的版本后，在该目录执行 `docker compose up -d --no-deps --no-build conversation-worker`，由新启动的 Worker 读取设置。PostgreSQL 和 RabbitMQ 两种调度模式都使用这个设置。
 
+Web 聊天的推荐追问默认关闭。完成数据库迁移并更新 Go API、Runtime、Web 和对话 Worker 后，可在 `deploy/docker/.env` 设置 `CHAT_FOLLOW_UP_QUESTIONS_ENABLED=true`，再执行 `docker compose up -d --no-deps --no-build conversation-worker` 启用生成。设回 `false` 并重建 Worker 后停止生成，已经发布的问题仍可点击。
+
 ## RabbitMQ 和定时任务
 
 默认使用 PostgreSQL 对话队列。要验证 RabbitMQ 模式，在部署环境设置 `RABBITMQ_USER`、`RABBITMQ_PASSWORD` 和 `RABBITMQ_URL`，由应用进程连接内部 `queue` 网络上的 broker。这三个值须指向同一个账号，URL 中的凭据需编码。RabbitMQ 使用 `rabbitmq-data` 数据卷和独立的 `personal-agent` vhost。

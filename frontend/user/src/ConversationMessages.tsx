@@ -18,7 +18,7 @@ const starterPrompts = [
   { icon: CalendarClock, title: '规划定期报告', description: '按日历或固定周期自动执行并生成汇报', text: '帮我规划一个每日早报任务，聚焦我关注的技术和行业进展。' },
 ] as const;
 
-export function ConversationMessages({ api, selected, messages, highlighted, canRetry, retryTurn, scrollRegion: messageList, following, onSkillSaved, exportFormats, exportReply, onConfirmTransform, unreadMessageId, canRead, onSelectStarter }: {
+export function ConversationMessages({ api, selected, messages, highlighted, canRetry, retryTurn, scrollRegion: messageList, following, onSkillSaved, exportFormats, exportReply, onConfirmTransform, unreadMessageId, canRead, onSelectStarter, followUp }: {
   api: Api;
   selected: string;
   messages?: Message[];
@@ -34,6 +34,7 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
   unreadMessageId?: string;
   canRead: boolean;
   onSelectStarter?: (text: string) => void;
+  followUp?: { messageId: string; available: boolean; send: (text: string, group: HTMLElement) => void };
 }) {
   const [preview, setPreview] = useState<{ selected: string; conversation: string; turn: string; source: WebSource; trigger: HTMLButtonElement }>();
   const [copiedId, setCopiedId] = useState('');
@@ -185,6 +186,15 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
                   <RotateCw size={14} aria-hidden="true" /> 重试本轮
                 </button>}
               </div>}
+              {id === followUp?.messageId && !!message.followUpQuestions?.length &&
+                <div className="answer-follow-ups" role="group" aria-label="推荐追问">
+                  {message.followUpQuestions.map((question) =>
+                    <button type="button" key={question} aria-disabled={!followUp.available}
+                      onClick={(event) => {
+                        const group = event.currentTarget.parentElement;
+                        if (followUp.available && group) followUp.send(question, group);
+                      }}>{question}</button>)}
+                </div>}
               {id === renderedResult && <div ref={resultEnd} className="message-result-end" aria-hidden="true" />}
           </article>; })}
         </div>

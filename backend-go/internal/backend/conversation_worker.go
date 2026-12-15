@@ -188,7 +188,14 @@ func finishLocked(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) er
 		status = "failed"
 		code, detail = &failure.Code, &failure.Message
 	}
-	if _, err := tx.Exec(ctx, "UPDATE conversation_turns SET status=$2,lease_expires_at=NULL,failure_code=$3,failure_message=$4 WHERE id=$1", t.TurnID, status, code, detail); err != nil {
+	var followUpBudget int64
+	if failure == nil && t.dispatchKind == "interactive" && followUpsEnabled() {
+		followUpBudget = followUpWindow().Milliseconds()
+	}
+	if _, err := tx.Exec(ctx, `UPDATE conversation_turns SET status=$2,lease_expires_at=NULL,failure_code=$3,failure_message=$4,
+		follow_up_state=CASE WHEN $5::bigint>0 THEN 'pending' END,
+		follow_up_deadline_at=CASE WHEN $5>0 THEN clock_timestamp()+($5*interval '1 millisecond') END WHERE id=$1`,
+		t.TurnID, status, code, detail, followUpBudget); err != nil {
 		return err
 	}
 	if err := finishScheduledTurn(ctx, tx, t, failure); err != nil {
@@ -765,12 +772,21 @@ func RunConversationWorker(ctx context.Context, db *pgxpool.Pool) error {
 		return err
 	}
 	log.Printf("Conversation worker started (interactive concurrency: %d)", concurrency)
-	titleDone := make(chan struct{})
+	auxiliary, stopAuxiliary := context.WithCancel(ctx)
+	titleDone, followUpDone := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(titleDone)
-		runTitleWorker(ctx, db, client)
+		runTitleWorker(auxiliary, db, client)
 	}()
-	defer func() { <-titleDone }()
+	go func() {
+		defer close(followUpDone)
+		runFollowUpWorker(auxiliary, db, client, followUpsEnabled())
+	}()
+	defer func() {
+		stopAuxiliary()
+		<-titleDone
+		<-followUpDone
+	}()
 	if os.Getenv("CONVERSATION_DISPATCH_MODE") == "rabbitmq" {
 		url := os.Getenv("RABBITMQ_URL")
 		if url == "" {
