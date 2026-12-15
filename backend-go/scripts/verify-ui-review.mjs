@@ -35,6 +35,7 @@ try {
   await userPage.goto(target.origins.user);
   const username = userPage.getByLabel('用户名', { exact: true });
   await username.waitFor();
+  await userPage.addStyleTag({ content: 'input { transition: none !important; }' });
   for (const scheme of ['light', 'dark']) {
     await userPage.emulateMedia({ colorScheme: scheme });
     const contrast = await username.evaluate(el => {
