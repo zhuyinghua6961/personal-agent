@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { CalendarClock, Clock, Eye, History, MessagesSquare, Pause, Pencil, Play, Plus, RotateCcw, Save, Sparkles, Trash2, X, Zap } from 'lucide-react';
-import type { Api, Summary } from './conversations';
+import { ApiError, type Api, type Summary } from './conversations';
 import { ConfirmDialog } from './ConfirmDialog';
 import { bindDialogLightDismiss } from '../../dialog';
 import { showToast } from '../../toast';
@@ -364,14 +364,19 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
       error={deleteError}
       onCancel={() => {
         setDeletingTask(null);
-        requestAnimationFrame(() => deleteTrigger.current?.focus({ preventScroll: true }));
+        requestAnimationFrame(() => {
+          const trigger = deleteTrigger.current?.isConnected ? deleteTrigger.current : createTrigger.current;
+          trigger?.focus({ preventScroll: true });
+        });
       }}
       onConfirm={async () => {
         if (!deletingTask || working) return;
         setWorking(true);
         setDeleteError('');
         try {
-          await api(`${endpoint}/${deletingTask.id}`, { method: 'DELETE' });
+          await api(`${endpoint}/${deletingTask.id}`, { method: 'DELETE' }).catch((failure: unknown) => {
+            if (!(failure instanceof ApiError && failure.status === 404 && failure.code === 'SCHEDULED_TASK_NOT_FOUND')) throw failure;
+          });
           setTasks((current) => current.filter(({ id }) => id !== deletingTask.id));
           if (inspecting === deletingTask.id) setInspecting('');
           if (editing?.id === deletingTask.id) {

@@ -6,7 +6,7 @@
   /* Core Neutral Palette (OpenAI Light & Dark) */
   --ink: light-dark(#0d0d0d, #ececec);
   --secondary: light-dark(#5d5d5d, #a1a1aa);
-  --muted-ink: light-dark(#696973, #8e8e98);
+  --muted-ink: light-dark(#696973, #9a9aa3);
   --accent: light-dark(#0d0d0d, #ffffff);
   --accent-hover: light-dark(#262626, #e4e4e7);
   --accent-ink: light-dark(#ffffff, #0d0d0d);
@@ -28,6 +28,7 @@
   --border: var(--divider);
   --line: var(--divider);
   --control-border: light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.15));
+  --field-border: light-dark(#898990, #82828b);
   --control-border-hover: light-dark(rgba(0, 0, 0, 0.25), rgba(255, 255, 255, 0.28));
   --focus-ring: light-dark(#0d0d0d, #e5e5e5);
   --focus-glow: light-dark(rgba(13, 13, 13, 0.12), rgba(255, 255, 255, 0.18));

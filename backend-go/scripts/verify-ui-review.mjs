@@ -17,6 +17,10 @@ async function fitsHorizontally(locator, width) {
 try {
   clearLoginLimits(target);
   const userPage = await browser.newPage(options);
+  // Exercise the pointer fallback even when Chromium has native light dismiss.
+  await userPage.addInitScript(() => { delete HTMLDialogElement.prototype.closedBy; });
+  await userPage.route('**/v1/conversation-share-capabilities', route =>
+    route.fulfill({ json: { enabled: true, maxMessages: 500, maxFiles: 20 } }));
   await userPage.route('**/v1/models', async (route) => {
     const response = await route.fetch();
     if (!response.ok()) return route.fulfill({ response });
@@ -39,6 +43,41 @@ try {
     await fitsHorizontally(send, width);
     await send.click({ trial: true });
   }
+
+  await userPage.setViewportSize(options.viewport);
+  await userPage.unroute('**/v1/models');
+  await userPage.reload();
+  await message.fill('Share dialog fallback fixture');
+  await userPage.getByRole('button', { name: '发送', exact: true }).click();
+  await userPage.locator('.assistant .answer-markdown').first().waitFor();
+  await userPage.getByRole('button', { name: '停止生成' }).waitFor({ state: 'hidden' });
+  const shareTrigger = userPage.getByRole('button', { name: '分享会话', exact: true });
+  await shareTrigger.click();
+  const shareDialog = userPage.getByRole('dialog', { name: '分享会话' });
+  const dialogTitle = await shareDialog.getByRole('heading').boundingBox();
+  await userPage.mouse.move(dialogTitle.x + 8, dialogTitle.y + 8);
+  await userPage.mouse.down();
+  await userPage.mouse.move(2, 2);
+  await userPage.mouse.up();
+  assert.equal(await shareDialog.isVisible(), true, 'A drag from the dialog to its backdrop must retain the form');
+  let releasePreview;
+  const pendingPreview = new Promise(resolve => { releasePreview = resolve; });
+  await userPage.route('**/shares/preview', async route => {
+    await pendingPreview;
+    await route.fulfill({ status: 503, json: { error: { code: 'UNAVAILABLE' } } });
+  });
+  try {
+    await shareDialog.getByRole('button', { name: '预览', exact: true }).click();
+    await shareDialog.getByRole('button', { name: '正在预览…', exact: true }).waitFor();
+    await userPage.mouse.click(2, 2);
+    assert.equal(await shareDialog.isVisible(), true, 'A backdrop click must retain the pending share');
+  } finally {
+    releasePreview();
+  }
+  await shareDialog.getByRole('alert').waitFor();
+  await userPage.mouse.click(2, 2);
+  await shareDialog.waitFor({ state: 'hidden' });
+  assert.equal(await shareTrigger.evaluate(el => document.activeElement === el), true);
 
   const admin = await browser.newPage(options);
   let settingsAttempts = 0;

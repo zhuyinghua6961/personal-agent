@@ -20,7 +20,7 @@ function supportsTopLayerExit(): boolean {
 }
 
 /**
- * Enable declarative closedby="any" light-dismiss with a click-outside fallback
+ * Enable declarative closedby="any" light-dismiss with a pointer fallback
  * for browsers that do not yet support HTMLDialogElement.prototype.closedBy.
  */
 export function bindDialogLightDismiss(
@@ -34,19 +34,37 @@ export function bindDialogLightDismiss(
     return () => undefined;
   }
 
-  const onClick = (event: MouseEvent) => {
-    if (!canDismiss() || event.target !== dialog) return;
-    const rect = dialog.getBoundingClientRect();
-    const inside =
-      rect.top <= event.clientY &&
-      event.clientY <= rect.top + rect.height &&
-      rect.left <= event.clientX &&
-      event.clientX <= rect.left + rect.width;
-    if (!inside) onDismiss();
-  };
+  let startedOutside = false;
 
+  function isOutside(event: MouseEvent) {
+    if (event.target !== dialog) return false;
+    const rect = dialog.getBoundingClientRect();
+    return event.clientX < rect.left || event.clientX > rect.right ||
+      event.clientY < rect.top || event.clientY > rect.bottom;
+  }
+
+  function onPointerDown(event: PointerEvent) {
+    if (event.isPrimary) startedOutside = event.button === 0 && canDismiss() && isOutside(event);
+  }
+
+  function onPointerCancel(event: PointerEvent) {
+    if (event.isPrimary) startedOutside = false;
+  }
+
+  function onClick(event: MouseEvent) {
+    const shouldDismiss = startedOutside && event.detail > 0 && canDismiss() && isOutside(event);
+    startedOutside = false;
+    if (shouldDismiss) onDismiss();
+  }
+
+  dialog.addEventListener('pointerdown', onPointerDown);
+  dialog.addEventListener('pointercancel', onPointerCancel);
   dialog.addEventListener('click', onClick);
-  return () => dialog.removeEventListener('click', onClick);
+  return () => {
+    dialog.removeEventListener('pointerdown', onPointerDown);
+    dialog.removeEventListener('pointercancel', onPointerCancel);
+    dialog.removeEventListener('click', onClick);
+  };
 }
 
 /**
