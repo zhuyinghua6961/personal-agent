@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,7 +24,10 @@ import (
 	"personal-agent/backend-go/internal/timeouts"
 )
 
-const interactiveConversationConcurrency = 10
+const conversationWorkerConcurrencyKey = "CONVERSATION_WORKER_CONCURRENCY"
+
+//go:embed conversation-worker.defaults.env
+var conversationWorkerDefaults string
 
 var turnCancelled = problem(409, "TURN_CANCELLED", "本轮已取消。")
 
@@ -704,7 +709,21 @@ func finishGeneratedTurn(ctx, shutdown context.Context, db *pgxpool.Pool, t *tur
 	return persist(context.WithoutCancel(ctx), failure)
 }
 
+func conversationWorkerConcurrency() (int, error) {
+	defaultValue := strings.TrimPrefix(conversationWorkerDefaults, conversationWorkerConcurrencyKey+"=")
+	value := strings.TrimSpace(envDefault(conversationWorkerConcurrencyKey, defaultValue))
+	concurrency, err := strconv.Atoi(value)
+	if err != nil || concurrency < 1 {
+		return 0, fmt.Errorf("%s must be a positive integer", conversationWorkerConcurrencyKey)
+	}
+	return concurrency, nil
+}
+
 func RunConversationWorker(ctx context.Context, db *pgxpool.Pool) error {
+	concurrency, err := conversationWorkerConcurrency()
+	if err != nil {
+		return err
+	}
 	if err := validateBillingMetering(billingCurrency()); err != nil {
 		return err
 	}
@@ -712,7 +731,7 @@ func RunConversationWorker(ctx context.Context, db *pgxpool.Pool) error {
 		return err
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, timeouts.Current().Control)
-	err := ensureBillingDrainConfig(checkCtx, db, false)
+	err = ensureBillingDrainConfig(checkCtx, db, false)
 	cancel()
 	if err != nil {
 		return err
@@ -731,7 +750,7 @@ func RunConversationWorker(ctx context.Context, db *pgxpool.Pool) error {
 	if err != nil {
 		return err
 	}
-	log.Print("Conversation worker started")
+	log.Printf("Conversation worker started (interactive concurrency: %d)", concurrency)
 	titleDone := make(chan struct{})
 	go func() {
 		defer close(titleDone)
@@ -743,14 +762,14 @@ func RunConversationWorker(ctx context.Context, db *pgxpool.Pool) error {
 		if url == "" {
 			return fmt.Errorf("set RABBITMQ_URL for RabbitMQ conversation dispatch")
 		}
-		return runRabbitConversations(ctx, db, client, storage, url)
+		return runRabbitConversations(ctx, db, client, storage, url, concurrency)
 	}
-	runPostgresConversations(ctx, db, client, storage)
+	runPostgresConversations(ctx, db, client, storage, concurrency)
 	return nil
 }
 
-func runPostgresConversations(ctx context.Context, db *pgxpool.Pool, client *runtimeClient, storage *objectStorage) {
-	slots := make(chan struct{}, interactiveConversationConcurrency)
+func runPostgresConversations(ctx context.Context, db *pgxpool.Pool, client *runtimeClient, storage *objectStorage, concurrency int) {
+	slots := make(chan struct{}, concurrency)
 	var workers sync.WaitGroup
 	defer workers.Wait()
 
@@ -789,7 +808,7 @@ func runPostgresConversations(ctx context.Context, db *pgxpool.Pool, client *run
 	}
 }
 
-func runRabbitConversations(ctx context.Context, db *pgxpool.Pool, client *runtimeClient, storage *objectStorage, url string) error {
+func runRabbitConversations(ctx context.Context, db *pgxpool.Pool, client *runtimeClient, storage *objectStorage, url string, concurrency int) error {
 	recovered := make(chan struct{})
 	go func() {
 		defer close(recovered)
@@ -820,7 +839,7 @@ func runRabbitConversations(ctx context.Context, db *pgxpool.Pool, client *runti
 			})
 		}()
 	}
-	slots := make(chan struct{}, interactiveConversationConcurrency)
+	slots := make(chan struct{}, concurrency)
 	var workers sync.WaitGroup
 	consumeWork(ctx, url, interactiveTopic, func(ctx context.Context, work messaging.Work, ack func() error) error {
 		if !uuidPattern.MatchString(work.Target) {

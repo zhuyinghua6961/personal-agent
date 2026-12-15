@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,23 @@ import (
 
 	"github.com/google/uuid"
 )
+
+func TestConversationWorkerConcurrencyConfig(t *testing.T) {
+	t.Setenv(conversationWorkerConcurrencyKey, "")
+	if err := os.Unsetenv(conversationWorkerConcurrencyKey); err != nil {
+		t.Fatal(err)
+	}
+	if concurrency, err := conversationWorkerConcurrency(); err != nil || concurrency != 10 {
+		t.Fatalf("default concurrency = %d (%v), want 10", concurrency, err)
+	}
+
+	for _, value := range []string{"", "0", "-1", "2.5", "invalid"} {
+		t.Setenv(conversationWorkerConcurrencyKey, value)
+		if err := RunConversationWorker(t.Context(), nil); err == nil || !strings.Contains(err.Error(), conversationWorkerConcurrencyKey) {
+			t.Errorf("worker startup with concurrency %q returned %v", value, err)
+		}
+	}
+}
 
 func TestConversationWorkerConcurrency(t *testing.T) {
 	for _, mode := range []string{"postgres", "rabbitmq"} {
@@ -26,7 +44,8 @@ func TestConversationWorkerConcurrency(t *testing.T) {
 			ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
 			defer stop()
 
-			const limit = 10
+			const limit = 3
+			t.Setenv(conversationWorkerConcurrencyKey, strconv.Itoa(limit))
 			streams := make(chan struct{}, limit+1)
 			release := make(chan struct{})
 			runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -127,14 +146,14 @@ func TestConversationWorkerConcurrency(t *testing.T) {
 			}
 			select {
 			case <-streams:
-				t.Fatal("model stream 11 started without a free slot")
+				t.Fatalf("model stream %d started without a free slot", limit+1)
 			case <-time.After(500 * time.Millisecond):
 			}
 			var generating, queued int
 			err = db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE status='generating'),
 				count(*) FILTER (WHERE status='queued') FROM conversation_turns`).Scan(&generating, &queued)
 			if err != nil || generating != limit || queued != 1 {
-				t.Fatalf("expected 10 generating and 1 queued, got %d and %d (%v)", generating, queued, err)
+				t.Fatalf("expected %d generating and 1 queued, got %d and %d (%v)", limit, generating, queued, err)
 			}
 
 			select {
@@ -154,7 +173,7 @@ func TestConversationWorkerConcurrency(t *testing.T) {
 				}
 				pause(ctx, 20*time.Millisecond)
 			}
-			t.Fatal("expected all 11 turns to complete")
+			t.Fatalf("expected all %d turns to complete", limit+1)
 		})
 	}
 }
