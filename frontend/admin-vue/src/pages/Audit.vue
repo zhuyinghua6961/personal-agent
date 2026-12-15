@@ -19,6 +19,7 @@ const actions: Record<string, string> = {
   'model_config.rollback': '回滚模型配置', 'model_config.test': '测试模型',
   'model_config.credential_update': '更新模型密钥', 'announcement.publish': '发布公告', 'announcement.withdraw': '撤回公告',
   'billing.wallet.adjust': '钱包调账', 'billing.redemption.create': '生成兑换码', 'billing.redemption.disable': '停用兑换码',
+  'requirement.create': '新建需求', 'requirement.edit': '编辑需求', 'requirement.complete': '标记需求完成', 'requirement.import': '导入路线图候选',
 };
 const fieldLabels: Record<string, string> = {
   role: '角色', status: '状态', versionId: '新版本', previousVersionId: '原版本', targetVersionId: '回滚目标版本',
