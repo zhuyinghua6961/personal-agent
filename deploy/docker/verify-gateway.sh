@@ -25,7 +25,7 @@ server {
     listen 3001;
     client_max_body_size 0;
     location = /internal/v1/model-config/capabilities { return 204; }
-    location ~ ^/internal/v1/llm/(stream|summary|skill-analysis|context|vision|intent)$ { return 204; }
+    location ~ ^/internal/v1/llm/(stream|summary|skill-analysis|context|vision|intent|follow-up-questions)$ { return 204; }
     location ~ ^/internal/v1/builtin-tools/(ocr|search|fetch|asr)$ { return 204; }
     location / { return 404; }
 }
@@ -81,6 +81,14 @@ printf '%s\n' 'PASS capabilities route is forwarded internally and returns 404 p
 route=/internal/v1/model-calls
 [ "$(status "$internal" POST)" = 204 ] && [ "$(status "$public" POST)" = 404 ]
 printf '%s\n' 'PASS model call ingestion is forwarded internally and returns 404 publicly'
+route=/internal/v1/llm/follow-up-questions
+internal_status=$(status "$internal" POST)
+public_status=$(status "$public" POST)
+if [ "$internal_status" != 204 ] || [ "$public_status" != 404 ]; then
+    printf 'Follow-up questions route returned internal %s and public %s, expected 204 and 404\n' "$internal_status" "$public_status" >&2
+    exit 1
+fi
+printf '%s\n' 'PASS follow-up questions are forwarded internally and return 404 publicly'
 for tool in credential ocr search fetch asr; do
     route=/internal/v1/builtin-tools/$tool
     method=POST
