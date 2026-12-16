@@ -22,6 +22,8 @@ func (s *Service) storageRoutes(handle func(string, string, endpoint)) {
 	handle("GET", "/v1/conversations/{id}/files", s.listFiles)
 	handle("POST", "/v1/conversations/{id}/files", s.limitUploads(s.addFile))
 	handle("GET", "/v1/conversations/{id}/files/{fileID}", s.getFile)
+	handle("GET", "/v1/conversations/{id}/files/{fileID}/preview/pdf", s.getFilePreviewPDF)
+	handle("GET", "/v1/conversations/{id}/files/{fileID}/preview/workbook", s.getFilePreviewWorkbook)
 	handle("DELETE", "/v1/conversations/{id}/files/{fileID}", s.deleteFile)
 	handle("GET", "/v1/conversations/{id}/files/{fileID}/document", s.getAttachmentDocument)
 	handle("POST", "/v1/conversations/{id}/files/{fileID}/document", s.requestAttachmentDocument)
@@ -191,24 +193,32 @@ func (s *Service) addFile(r *request) error {
 }
 
 func (s *Service) getFile(r *request) error {
-	id, err := s.fileConversation(r)
+	file, err := s.ownedConversationFile(r)
 	if err != nil {
 		return err
 	}
+	return s.serveObject(r, file, r.URL.Query().Get("inline") == "1")
+}
+
+func (s *Service) ownedConversationFile(r *request) (storedFile, error) {
+	id, err := s.fileConversation(r)
+	if err != nil {
+		return storedFile{}, err
+	}
 	fileID := r.param("fileID")
 	if !uuidPattern.MatchString(fileID) {
-		return fileMissing
+		return storedFile{}, fileMissing
 	}
 	file, err := scanStoredFile(s.db.QueryRow(r.Context(), `SELECT `+storedFileColumns+`
 		FROM conversation_files f JOIN stored_objects o ON o.id=f.object_id
 		WHERE f.conversation_id=$1 AND f.object_id=$2`, id, fileID))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return fileMissing
+		return storedFile{}, fileMissing
 	}
 	if err != nil {
-		return err
+		return storedFile{}, err
 	}
-	return s.serveObject(r, file, r.URL.Query().Get("inline") == "1")
+	return file, nil
 }
 
 func queueCleanup(ctx context.Context, tx pgx.Tx, id string) error {

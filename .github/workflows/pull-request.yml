@@ -51,7 +51,7 @@ jobs:
       - name: Install test services and Chromium
         run: |
           sudo apt-get update
-          sudo apt-get install -y postgresql-16 redis-server redis-tools poppler-utils poppler-data libreoffice-impress libreoffice-calc fonts-noto-cjk python3-venv
+          sudo apt-get install -y postgresql-16 redis-server redis-tools poppler-utils poppler-data libreoffice-impress libreoffice-calc libreoffice-writer pandoc fonts-noto-cjk python3-venv
           npx playwright install --with-deps chromium
 
           tools_dir="$RUNNER_TEMP/personal-agent-tools"
@@ -165,13 +165,15 @@ jobs:
           node backend-go/scripts/verify-follow-up-questions.mjs
           node backend-go/scripts/verify-openai-responses.mjs
 
-      - name: Verify downloadable Markdown and Excel from Web chat
+      - name: Verify document exports and the Web file reader
         env:
           DOCUMENT_EXPORTS_ENABLED: 'true'
+          LOCAL_DOCUMENT_RENDERER: '1'
         run: |
           trap 'node backend-go/scripts/stack.mjs stop auth-test' EXIT
           node backend-go/scripts/stack.mjs start auth-test
           node backend-go/scripts/verify-document-exports.mjs
+          node backend-go/scripts/verify-file-reader.mjs
 
       - name: Build and test the table worker
         run: |

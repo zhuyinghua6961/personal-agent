@@ -8,6 +8,8 @@ import { createAnnouncementsClient, type Announcement } from './features/announc
 import { Login } from './Login';
 import { Brand } from './Brand';
 import { ConversationMessages } from './ConversationMessages';
+import { FileReader } from './FileReader';
+import type { OpenFileReader, ReaderFile } from './fileReaderTypes';
 import { ClarificationPanel } from './ClarificationPanel';
 import { ScheduledTasks } from './ScheduledTasks';
 import { SkillMarket } from './SkillMarket';
@@ -183,6 +185,11 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [scheduleNotice, setScheduleNotice] = useState('');
   const scheduleTrigger = useRef<HTMLButtonElement>(null);
   const [showPassword, setShowPassword] = useState(false);
+  const [reader, setReader] = useState<{ conversation: string; file: ReaderFile; trigger: HTMLButtonElement }>();
+  const activeReader = showChat && reader?.conversation === selected ? reader : undefined;
+  const readerHistory = useRef(false);
+  const readerClosing = useRef(false);
+  const restoreReaderFocus = useRef<HTMLButtonElement | null>(null);
   const [narrow, setNarrow] = useState(() => matchMedia(drawerQuery).matches);
   const [historyOpen, setHistoryOpen] = useState(!narrow);
   const [detailsOpen, setDetailsOpen] = useState(() => {
@@ -205,6 +212,50 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const activeTurn = detail?.messages.find(({ status }) => status === 'queued' || status === 'generating');
   const generating = !!activeTurn;
   const canSend = !!(prompt.trim() && currentModel && !generating && !sending && drafts.files.every(({ remote }) => remote));
+
+  useEffect(() => {
+    const popReader = () => {
+      readerHistory.current = false;
+      readerClosing.current = false;
+      setReader(undefined);
+    };
+    window.addEventListener('popstate', popReader);
+    return () => window.removeEventListener('popstate', popReader);
+  }, []);
+  useLayoutEffect(() => {
+    if (activeReader) {
+      restoreReaderFocus.current = activeReader.trigger;
+    } else if (restoreReaderFocus.current) {
+      const trigger = restoreReaderFocus.current;
+      restoreReaderFocus.current = null;
+      requestAnimationFrame(() => {
+        if (trigger.isConnected && trigger.getClientRects().length && getComputedStyle(trigger).visibility === 'visible') {
+          trigger.focus({ preventScroll: true });
+        } else {
+          detailsToggle.current?.focus({ preventScroll: true });
+        }
+      });
+    }
+  }, [activeReader]);
+
+  const openFileReader: OpenFileReader = (file, trigger) => {
+    if (!selected || readerClosing.current) return;
+    if (!readerHistory.current) {
+      history.pushState(history.state, '', location.href);
+      readerHistory.current = true;
+    }
+    setReader({ conversation: selected, file, trigger });
+  };
+
+  function closeFileReader() {
+    if (readerClosing.current) return;
+    if (readerHistory.current) {
+      readerClosing.current = true;
+      history.back();
+    } else {
+      setReader(undefined);
+    }
+  }
 
   useLayoutEffect(() => { following.current = true; }, [selected]);
   useEffect(() => {
@@ -238,6 +289,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
 
   function openConversation(id: string, messageId?: string) {
     if (inFlight.current) return;
+    if (id !== selected && readerHistory.current) closeFileReader();
     if (documentTarget && documentTarget.conversation !== id) {
       setDocumentTarget(undefined);
       const url = new URL(location.href);
@@ -472,7 +524,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   </AccountLayout>;
 
   const sidebarVisible = detailsOpen && showChat;
-  return <div className="workspace" data-history-open={historyOpen} data-details-open={sidebarVisible}
+  return <div className="workspace" data-history-open={historyOpen} data-details-open={sidebarVisible} data-file-reader={!!activeReader && !narrow}
     style={{ '--left-width': widths.left + 'px', '--right-width': widths.right + 'px' } as CSSProperties}>
     <a className="skip-link" href="#workspace-main" hidden={modalDrawer}>跳到工作区</a>
     <header className="top" inert={modalDrawer}>
@@ -496,7 +548,12 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
         </button>
         {showChat && <button ref={detailsToggle} className="icon-button" type="button" aria-label="对话侧栏" title="对话侧栏"
           aria-controls="conversation-sidebar" aria-expanded={sidebarVisible}
-          onClick={toggleDetails}><PanelRight size={17} /></button>}
+          onClick={() => {
+            if (activeReader) {
+              closeFileReader();
+              if (!sidebarVisible) toggleDetails();
+            } else toggleDetails();
+          }}><PanelRight size={17} /></button>}
       </div>
     </header>
     <aside id="conversation-history" className="sidebar" aria-label="对话列表" hidden={!historyOpen}
@@ -518,6 +575,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
             onClick={() => {
               setCreatingTask(false);
               if (narrow) setDetailsOpen(false);
+              if (activeReader) closeFileReader();
               setWorkspacePage('tasks');
               if (narrow) setHistoryOpen(false);
               requestAnimationFrame(() => document.getElementById('workspace-main')?.focus());
@@ -525,12 +583,14 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
           <button type="button" className="history-schedules" aria-current={workspacePage === 'skills' ? 'page' : undefined}
             onClick={() => {
               setCreatingTask(false);
+              if (activeReader) closeFileReader();
               setWorkspacePage('skills');
               if (narrow) { setHistoryOpen(false); setDetailsOpen(false); }
               requestAnimationFrame(() => document.getElementById('workspace-main')?.focus());
             }}><Store size={16} aria-hidden="true" /> 技能市场</button>
           <button type="button" className="history-schedules" aria-current={workspacePage === 'qq' ? 'page' : undefined}
             onClick={() => {
+              if (activeReader) closeFileReader();
               setWorkspacePage('qq');
               if (narrow) { setHistoryOpen(false); setDetailsOpen(false); }
               requestAnimationFrame(() => document.getElementById('workspace-main')?.focus());
@@ -542,13 +602,13 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       <AccountMenu toggleRef={accountToggle} api={api} signOut={signOut} changePassword={() => setShowPassword(true)} />
     </aside>
     {!narrow && historyOpen && <SidebarResize side="left" width={widths.left} maximum={widths.limit('left')} change={(width) => widths.set('left', width)} />}
-    {!narrow && sidebarVisible && <SidebarResize side="right" width={widths.right} maximum={widths.limit('right')} change={(width) => widths.set('right', width)} />}
+    {!narrow && sidebarVisible && !activeReader && <SidebarResize side="right" width={widths.right} maximum={widths.limit('right')} change={(width) => widths.set('right', width)} />}
     <main id="workspace-main" tabIndex={-1} className={showChat && !selected ? 'main main-welcome' : 'main'} inert={modalDrawer}>
       {(failure || error) && <p role="alert" className="error workspace-error"><CircleAlert size={16} /> {failure || error}</p>}
       {workspacePage === 'qq' ? <QQSessions api={api} /> : workspacePage === 'skills' ? <SkillMarket api={api} onChange={refreshSkills} /> : workspacePage === 'tasks' ? <ScheduledTasks api={api} conversations={list} models={models} preferredModel={modelId} openConversation={openConversation} /> : workspacePage === 'announcements' ? <div className="announcement-area"><Announcements client={announcements} onReadChange={setUnreadAnnouncements} /></div> : <>
         {detail || !selected ? <>
           <ConversationMessages api={api} onSkillSaved={refreshSkills} selected={selected} messages={detail?.messages} highlighted={highlighted}
-            unreadMessageId={list.find(({ id }) => id === selected)?.unreadResult?.messageId} canRead={!modalDrawer}
+            unreadMessageId={list.find(({ id }) => id === selected)?.unreadResult?.messageId} canRead={!modalDrawer && !activeReader} openFileReader={openFileReader} activeFileId={activeReader?.file.id}
             canRetry={!!currentModel && !generating && !sending} retryTurn={retryTurn}
             exportFormats={detail?.scheduledExecution || detail?.conversation.archived ? [] : exportFormats} exportReply={exportReply}
             onConfirmTransform={confirmTransform}
@@ -634,7 +694,11 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     {modalDrawer && <button className="drawer-backdrop" type="button" tabIndex={-1} aria-hidden="true"
       onClick={() => historyOpen ? closeHistory() : closeDetails()} />}
     <ConversationSidebar selected={selected} api={api} messages={detail?.messages} error={detailError}
-      hidden={!sidebarVisible} drawer={narrow} close={closeDetails} locate={locateMessage} documentTarget={documentTarget} />
+      hidden={!sidebarVisible} drawer={narrow} close={closeDetails} locate={locateMessage} documentTarget={documentTarget}
+      openFileReader={openFileReader} activeFileId={activeReader?.file.id} />
+    {activeReader && <FileReader key={activeReader.file.id} file={activeReader.file}
+      path={'/v1/conversations/' + selected + '/files/' + activeReader.file.id}
+      api={api} request={request} narrow={narrow} close={closeFileReader} />}
   </div>;
 }
 

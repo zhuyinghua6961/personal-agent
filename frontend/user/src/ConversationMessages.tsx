@@ -9,6 +9,7 @@ import { TurnProcess } from './TurnProcess';
 import { TransformDraftCard } from './TransformDraftCard';
 import { FileTypeIcon, filePresentation, fileSizeLabel } from './FileTypeIcon';
 import { BrandMark } from './Brand';
+import { readerFormat, type OpenFileReader } from './fileReaderTypes';
 import { showToast } from '../../toast';
 
 const starterPrompts = [
@@ -18,8 +19,10 @@ const starterPrompts = [
   { icon: CalendarClock, title: '规划定期报告', description: '按日历或固定周期自动执行并生成汇报', text: '帮我规划一个每日早报任务，聚焦我关注的技术和行业进展。' },
 ] as const;
 
-export function ConversationMessages({ api, selected, messages, highlighted, canRetry, retryTurn, scrollRegion: messageList, following, onSkillSaved, exportFormats, exportReply, onConfirmTransform, unreadMessageId, canRead, onSelectStarter, followUp }: {
+export function ConversationMessages({ api, selected, messages, highlighted, canRetry, retryTurn, scrollRegion: messageList, following, onSkillSaved, exportFormats, exportReply, onConfirmTransform, unreadMessageId, canRead, onSelectStarter, followUp, openFileReader, activeFileId }: {
   api: Api;
+  openFileReader: OpenFileReader;
+  activeFileId?: string;
   selected: string;
   messages?: Message[];
   highlighted: string;
@@ -132,9 +135,16 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
                 {attachments.map(({ id: fileId, name, previewable }) => {
                   const type = filePresentation(name);
                   return <li key={fileId}>
-                    <a href={previewable ? `/?conversation=${selected}&attachment=${fileId}` : `/v1/conversations/${selected}/files/${fileId}`} target="_blank" rel="noopener noreferrer">
-                      <FileTypeIcon type={type} /><span>{name}</span>
-                    </a>
+                    {readerFormat({ id: fileId, name }) ?
+                      <div className="reader-upload-chip">
+                        <button type="button" className="reader-file-button" aria-expanded={activeFileId === fileId}
+                          onClick={(event) => openFileReader({ id: fileId, name }, event.currentTarget)}>
+                          <FileTypeIcon type={type} /><span>{name}</span>
+                        </button>
+                        <a href={`/v1/conversations/${selected}/files/${fileId}`} download={name}
+                          aria-label={`下载 ${name}`} title="下载原件"><Download size={14} aria-hidden="true" /></a>
+                      </div> : <a href={previewable ? `/?conversation=${selected}&attachment=${fileId}` : `/v1/conversations/${selected}/files/${fileId}`}
+                        target="_blank" rel="noopener noreferrer"><FileTypeIcon type={type} /><span>{name}</span></a>}
                   </li>;
                 })}
               </ul>}
@@ -147,15 +157,21 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
               {!!message.artifacts?.length && <ul className="message-attachments message-artifacts" aria-label="生成的文件">
                 {message.artifacts.map((file) => {
                   const type = filePresentation(file.name, file.format);
+                  const details = <><FileTypeIcon type={type} />
+                    <span className="artifact-details">
+                      <strong>{file.name}</strong>
+                      <small><span>{type.label}</span><span>{fileSizeLabel(file.size)}</span></small>
+                    </span></>;
+                  const href = `/v1/conversations/${selected}/files/${file.id}`;
                   return <li key={file.id}>
-                    <a href={`/v1/conversations/${selected}/files/${file.id}`} download={file.name} aria-label={`下载 ${file.name}`}>
-                      <FileTypeIcon type={type} />
-                      <span className="artifact-details">
-                        <strong>{file.name}</strong>
-                        <small><span>{type.label}</span><span>{fileSizeLabel(file.size)}</span></small>
-                      </span>
-                      <Download className="artifact-download" size={16} aria-hidden="true" />
-                    </a>
+                    {readerFormat(file) ? <div className="reader-file-card">
+                      <button type="button" className="reader-file-button" aria-expanded={activeFileId === file.id}
+                        onClick={(event) => openFileReader(file, event.currentTarget)}>{details}</button>
+                      <a className="icon-button" href={href} download={file.name} aria-label={`下载 ${file.name}`}
+                        title="下载原件"><Download size={16} aria-hidden="true" /></a>
+                    </div> : <a href={href} download={file.name} aria-label={`下载 ${file.name}`}>
+                      {details}<Download className="artifact-download" size={16} aria-hidden="true" />
+                    </a>}
                   </li>;
                 })}
               </ul>}
