@@ -214,7 +214,7 @@ server {
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://agent_runtime;
     }
-    location ~ ^/internal/v1/(llm/title|model-config/(tests|discover|capabilities))$ {
+    location ~ ^/internal/v1/(llm/(title|follow-up-questions)|model-config/(tests|discover|capabilities))$ {
         proxy_read_timeout ${PROXY_AUX_SECONDS}s;
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://agent_runtime;
