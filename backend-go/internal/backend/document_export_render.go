@@ -96,7 +96,21 @@ func renderExport(ctx context.Context, db database, storage *objectStorage, t *t
 	if format == "markdown" {
 		return []byte(body + "\n"), nil
 	}
+	result, err := requestDocumentRender(ctx, format, bytes.NewReader(html), maxExportBytes)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.HasPrefix(result, []byte(map[string]string{"docx": "PK\x03\x04", "pdf": "%PDF-"}[format])) {
+		return nil, exportFailed
+	}
+	return result, nil
+}
+
+func requestDocumentRender(ctx context.Context, format string, data io.Reader, limit int64) ([]byte, error) {
 	path := os.Getenv("DOCUMENT_RENDER_SOCKET")
+	if path == "" {
+		return nil, exportFailed
+	}
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: timeouts.Current().Control}).DialContext(ctx, "unix", path)
 	}, DisableKeepAlives: true}
@@ -104,7 +118,7 @@ func renderExport(ctx context.Context, db database, storage *objectStorage, t *t
 	client := http.Client{Transport: transport}
 	wait, cancel, deadline := timeouts.Downstream(ctx, timeouts.Current().Standard)
 	defer cancel()
-	req, err := http.NewRequestWithContext(wait, http.MethodPost, "http://renderer/"+format, bytes.NewReader(html))
+	req, err := http.NewRequestWithContext(wait, http.MethodPost, "http://renderer/"+format, data)
 	if err != nil {
 		return nil, err
 	}
@@ -122,17 +136,14 @@ func renderExport(ctx context.Context, db database, storage *objectStorage, t *t
 	if response.StatusCode != http.StatusOK {
 		return nil, exportFailed
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, maxExportBytes+1))
+	result, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxExportBytes {
+	if int64(len(result)) > limit {
 		return nil, exportTooLarge
 	}
-	if !bytes.HasPrefix(data, []byte(map[string]string{"docx": "PK\x03\x04", "pdf": "%PDF-"}[format])) {
-		return nil, exportFailed
-	}
-	return data, nil
+	return result, nil
 }
 
 type workbookSpec struct {

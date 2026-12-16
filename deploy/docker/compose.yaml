@@ -180,6 +180,7 @@ services:
       MODEL_CONFIG_SECRET_COMMAND: /opt/model-credentials/write
     volumes:
       - *internal-ca
+      - document-renderer-socket:/run/document-renderer:ro
       - type: bind
         source: ./config/providers.yaml
         target: /etc/agent/providers.yaml
@@ -239,7 +240,6 @@ services:
         condition: service_healthy
 
   document-renderer:
-    profiles: [document-exports]
     image: personal-agent-document-renderer:local
     build:
       context: ../..

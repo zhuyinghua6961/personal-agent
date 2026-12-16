@@ -52,6 +52,16 @@ try {
       assert.equal(files.find(({ id }) => href.endsWith('/' + id))?.name, expectedName);
       assert.ok(response.headers()['content-disposition'].includes(encodeURIComponent(expectedName)));
     }
+    if (expectedFormat !== 'markdown') {
+      await card.getByRole('button', { name: new RegExp('^' + message.artifacts[0].name.replace('.', '\\.') + ' ') }).click();
+      const reader = page.getByRole('region', { name: message.artifacts[0].name, exact: true });
+      await reader.getByRole(expectedFormat === 'xlsx' ? 'table' : 'group', {
+        name: expectedFormat === 'xlsx' ? undefined : '阅读工具',
+      }).waitFor();
+      assert.equal(await reader.getByRole('link', { name: '下载原件' }).getAttribute('download'), message.artifacts[0].name);
+      await reader.getByRole('button', { name: '关闭预览' }).click();
+      await reader.waitFor({ state: 'hidden' });
+    }
     return href;
   }
   const firstHref = await verifyArtifact(assistantMessageId, 'markdown', '中文经营简报.md');

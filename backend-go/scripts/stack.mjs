@@ -95,6 +95,7 @@ async function supervise() {
   const runtimeToken = randomUUID(), readToken = randomUUID();
   const cert = join(state, 'local-tls.pem'), key = join(state, 'local-tls-key.pem');
   let tableSocketDir;
+  let documentSocketDir;
   const env = {
     ...process.env, NODE_ENV: 'development', HOST: '127.0.0.1', PORT: String(ports.backend),
     DATABASE_URL: target.dsn, BOOTSTRAP_OWNER_SUB: target.owner,
@@ -270,6 +271,15 @@ async function supervise() {
         });
         service('Table worker', twVenv, ['-m', 'app.main'], resolve(root, 'table-worker'));
       }
+      if (process.env.LOCAL_DOCUMENT_RENDERER === '1') {
+        documentSocketDir = await mkdtemp('/tmp/pa-documents-');
+        const socket = join(documentSocketDir, 'render.sock');
+        Object.assign(env, {
+          DOCUMENT_RENDER_SOCKET: socket,
+          DOCUMENT_REFERENCE_DOCX: resolve(root, 'deploy/docker/document-renderer/reference.docx'),
+        });
+        service('Document renderer', bin('document-renderer'), [], goRoot);
+      }
       service('Go API', bin('api'), [], goRoot);
     } else service('TS API', node, ['--import', 'tsx', 'src/server.ts'], workspace('backend'));
     await health(origins.backend + '/healthz', shutdown);
@@ -300,6 +310,7 @@ async function supervise() {
     if (!shutdown.signal.aborted) shutdown.abort(error);
   } finally {
     if (tableSocketDir) await rm(tableSocketDir, { recursive: true, force: true });
+    if (documentSocketDir) await rm(documentSocketDir, { recursive: true, force: true });
     status = 'stopping';
     for (const { child } of children) child.kill('SIGTERM');
     const exited = Promise.all(children.map(child => child.exited));

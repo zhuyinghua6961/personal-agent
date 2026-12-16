@@ -51,7 +51,7 @@ jobs:
       - name: Install test services and Chromium
         run: |
           sudo apt-get update
-          sudo apt-get install -y postgresql-16 redis-server redis-tools poppler-utils poppler-data libreoffice-impress libreoffice-calc fonts-noto-cjk python3-venv
+          sudo apt-get install -y postgresql-16 redis-server redis-tools poppler-utils poppler-data libreoffice-impress libreoffice-calc libreoffice-writer pandoc fonts-noto-cjk python3-venv
           npx playwright install --with-deps chromium
 
           tools_dir="$RUNNER_TEMP/personal-agent-tools"
@@ -80,7 +80,15 @@ jobs:
         run: sh deploy/docker/verify-gateway.sh
 
       - name: Build the production gateway
-        run: docker build -f deploy/docker/gateway.Dockerfile -t personal-agent-gateway:test .
+        run: |
+          docker build -f deploy/docker/gateway.Dockerfile -t personal-agent-gateway:test .
+          docker run --rm --entrypoint sh personal-agent-gateway:test -ec '
+            cd /usr/share/nginx/user/assets
+            test -s pdf.worker*.js
+            test -s pdfjs-*/cmaps/Adobe-GB1-UCS2.bcmap
+            test -s pdfjs-*/standard_fonts/LiberationSans-Regular.ttf
+            test -s pdfjs-*/wasm/openjpeg.wasm
+          '
 
       - name: Verify Go, frontend builds, login and model administration
         run: npm run local:verify
@@ -165,13 +173,15 @@ jobs:
           node backend-go/scripts/verify-follow-up-questions.mjs
           node backend-go/scripts/verify-openai-responses.mjs
 
-      - name: Verify downloadable Markdown and Excel from Web chat
+      - name: Verify document exports and the Web file reader
         env:
           DOCUMENT_EXPORTS_ENABLED: 'true'
+          LOCAL_DOCUMENT_RENDERER: '1'
         run: |
           trap 'node backend-go/scripts/stack.mjs stop auth-test' EXIT
           node backend-go/scripts/stack.mjs start auth-test
           node backend-go/scripts/verify-document-exports.mjs
+          node backend-go/scripts/verify-file-reader.mjs
 
       - name: Build and test the table worker
         run: |

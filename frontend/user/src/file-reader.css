@@ -1,0 +1,216 @@
+.workspace[data-details-open][data-file-reader="true"] { --details-track: min(57%, 880px); }
+.workspace[data-file-reader="true"] .conversation-sidebar { visibility: hidden; pointer-events: none; }
+.file-reader {
+  grid-area: details;
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--paper);
+  border-left: 1px solid var(--divider);
+  color: var(--ink);
+}
+.file-reader-mobile {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  border: 0;
+  overflow: hidden;
+}
+.file-reader-mobile:not([open]) { display: none; }
+.file-reader-heading {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 54px;
+  padding: 8px 12px;
+  gap: 9px;
+  border-bottom: 1px solid var(--divider);
+}
+.file-reader-identity { flex: 1; min-width: 0; }
+.file-reader-identity h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  line-height: 1.35;
+}
+.file-reader-identity small { font-size: 12px; }
+.file-reader-download {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  padding: 6px 9px;
+  min-height: 34px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--divider);
+  color: var(--ink);
+  font-size: 13px;
+  text-decoration: none;
+}
+.file-reader-download:hover { background: var(--surface-hover); }
+.file-reader-state {
+  min-height: 100px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 16px;
+  text-align: center;
+  color: var(--secondary);
+}
+.file-reader-state label { display: grid; gap: 6px; }
+.file-reader-tools, .file-reader-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--divider);
+  color: var(--secondary);
+  font-size: 13px;
+}
+.file-reader-tools { justify-content: space-between; flex-wrap: wrap; }
+.file-reader-tools > div, .file-reader-page-jump { display: flex; align-items: center; white-space: nowrap; }
+.file-reader-page-jump { gap: 5px; }
+.file-reader-page-jump input {
+  appearance: textfield;
+  width: 3.3em;
+  min-height: 29px;
+  padding: 2px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.file-reader-page-jump input::-webkit-inner-spin-button { appearance: none; }
+.file-reader-scale {
+  padding-inline: 5px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--secondary);
+  font-variant-numeric: tabular-nums;
+}
+.file-reader-search input { min-width: 0; flex: 1; }
+.file-reader-search output { white-space: nowrap; }
+.file-reader-pdf {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  background: var(--surface-subtle);
+  isolation: isolate;
+}
+.file-reader-pdf-scroll { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; }
+.file-reader-pdf .pdfViewer { padding-block: 8px; }
+.file-reader-pdf .file-reader-state { position: relative; background: var(--surface-subtle); }
+.file-reader-workbook { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--canvas); }
+.file-reader-formula {
+  display: grid;
+  grid-template-columns: 52px 30px minmax(0, 1fr);
+  border-bottom: 1px solid var(--divider);
+  font: 13px/1.5 var(--mono-font);
+}
+.file-reader-formula > * { padding: 9px 6px; border-right: 1px solid var(--divider); overflow-wrap: anywhere; }
+.file-reader-formula > span { max-height: 8rem; overflow: auto; }
+.file-reader-formula i { color: var(--secondary); text-align: center; white-space: nowrap; }
+.file-reader-formula small { display: block; color: var(--secondary); font: 12px/1.5 var(--workspace-font); }
+.file-reader-grid { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.file-reader-grid table { width: 100%; border-spacing: 0; table-layout: fixed; font-size: 13px; }
+.file-reader-grid :is(th, td) { border: solid var(--divider); border-width: 0 1px 1px 0; padding: 0; }
+.file-reader-grid thead { position: sticky; top: 0; z-index: 1; }
+.file-reader-grid th, .file-reader-grid thead td { color: var(--secondary); background: var(--rail); font-weight: 450; height: 30px; }
+.file-reader-grid tr > :first-child { position: sticky; left: 0; width: 58px; font-variant-numeric: tabular-nums; }
+.file-reader-grid thead th { width: 125px; }
+.file-reader-grid td button {
+  display: block;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-weight: 400;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.file-reader-grid td button[aria-pressed="true"] { background: var(--success-surface); box-shadow: inset 0 0 0 1px var(--success-ink); }
+.file-reader-grid button:focus-visible, .file-reader-pdf-scroll:focus-visible, .file-reader-grid:focus-visible { outline-offset: -2px; }
+.file-reader-empty { padding: 12px; color: var(--secondary); }
+.file-reader-workbook-nav { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; border-top: 1px solid var(--divider); background: var(--rail); }
+.file-reader-sheets { display: flex; overflow: auto; max-width: 100%; padding: 4px; gap: 4px; }
+.file-reader-sheets button { min-height: 31px; padding-block: 3px; border-color: transparent; background: transparent; font-size: 13px; }
+.file-reader-sheets button[aria-pressed="true"] { background: var(--paper); box-shadow: inset 0 -2px var(--success-ink); }
+.file-reader-window { display: flex; align-items: center; padding-inline: 4px; gap: 2px; font-size: 12px; white-space: nowrap; }
+.reader-file-button { background: transparent; border: 0; padding: 0; min-height: 24px; min-width: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.attachment-info > .reader-file-button { display: block; }
+.messages .user .message-attachments .reader-file-button {
+  display: inline-flex;
+  gap: 7px;
+  padding: 4px 10px 4px 5px;
+  border: 1px solid var(--divider);
+  border-radius: 10px;
+  background: var(--paper);
+  font-size: 13px;
+}
+.messages .message-artifacts .reader-file-card {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--divider);
+  border-radius: var(--panel-radius);
+  padding-right: 4px;
+  background: var(--paper);
+  box-shadow: var(--shadow-sm);
+}
+.reader-file-card .reader-file-button { flex: 1; min-height: 52px; justify-content: start; padding: 7px 9px; gap: 8px; border-radius: var(--panel-radius); }
+.reader-file-card .artifact-details { line-height: 1.35; overflow-wrap: anywhere; }
+.messages .message-artifacts .reader-file-card .icon-button {
+  align-self: center;
+  height: 36px;
+  min-height: 36px;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  color: var(--secondary);
+}
+.messages .message-artifacts .reader-file-card .icon-button:hover { background: var(--surface-hover); }
+.reader-file-button[aria-expanded="true"], .reader-file-card:has([aria-expanded="true"]) { background: var(--rail); }
+@media (max-width: 380px) {
+  .file-reader-heading { padding-inline: 6px; gap: 5px; }
+  .file-reader-mobile .file-reader-heading > .file-type-icon { display: none; }
+  .file-reader-tools, .file-reader-search { padding-inline: 4px; }
+}
+@media (pointer: coarse) {
+  .file-reader .icon-button, .file-reader-download, .file-reader-scale,
+  .file-reader-sheets button, .messages .message-artifacts .reader-file-card .icon-button { min-width: 44px; min-height: 44px; }
+  .file-reader input { font-size: 16px; }
+  .file-reader-tools { gap: 0; padding-inline: 4px; }
+  .file-reader-search { flex-wrap: wrap; }
+}
+.reader-upload-chip { display: inline-flex; align-items: stretch; max-width: 100%; }
+.messages .user .message-attachments .reader-upload-chip .reader-file-button { border-radius: 10px 0 0 10px; }
+.messages .user .message-attachments .reader-upload-chip > a {
+  align-items: center;
+  justify-content: center;
+  border-radius: 0 10px 10px 0;
+  border-left: 0;
+  padding: 0 6px;
+  color: var(--secondary);
+}
+.messages .user .message-attachments .reader-upload-chip > a:hover { background: var(--surface-hover); }
+@media (pointer: coarse) {
+  .messages .user .message-attachments .reader-upload-chip > a { min-width: 44px; min-height: 44px; }
+}
