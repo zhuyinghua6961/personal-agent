@@ -39,6 +39,8 @@ export function errorMessage(error: unknown) {
     INVITATION_NOT_FOUND: '邀请不存在。',
     LAST_ACTIVE_OWNER: '至少保留一位启用的所有者。',
     REVISION_CONFLICT: '记录已更新，请核对最新数据后重试。',
+    REQUIREMENT_NOT_FOUND: '需求不存在，或状态已变化。',
+    REQUEST_TOO_LARGE: '提交内容过大，请精简后重试。',
     INVALID_STATUS_TRANSITION: '记录状态已变化，或已处于所选状态。',
     INVALID_REQUEST: '请求参数有误，请检查后重试。',
   };
