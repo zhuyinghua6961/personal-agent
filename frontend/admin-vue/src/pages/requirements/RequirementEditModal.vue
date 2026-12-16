@@ -30,17 +30,19 @@ const serverSnapshot = shallowRef<Requirement | null>(null);
 const formId = useId();
 
 const locked = computed(() => busy.value || reloading.value);
-const dirty = computed(() => {
+const draftChanges = computed(() => {
+  const changes: Partial<Pick<Requirement, 'title' | 'description' | 'dueDate'>> = {};
   const nextTitle = title.value.trim();
   const nextDesc = description.value.trim() || null;
   const nextDue = dueDate.value || null;
-  return (
-    nextTitle !== baseline.value.title ||
-    nextDesc !== baseline.value.description ||
-    nextDue !== baseline.value.dueDate
-  );
+  if (nextTitle !== baseline.value.title) changes.title = nextTitle;
+  if (nextDesc !== baseline.value.description) changes.description = nextDesc;
+  if (nextDue !== baseline.value.dueDate) changes.dueDate = nextDue;
+  return changes;
 });
-const canSave = computed(() => !locked.value && !conflict.value && title.value.trim().length > 0 && dirty.value);
+const canSave = computed(() =>
+  !locked.value && !conflict.value && title.value.trim().length > 0 && Object.keys(draftChanges.value).length > 0,
+);
 
 function handleTextareaKeydown(event: KeyboardEvent) {
   if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && canSave.value) {
@@ -51,15 +53,7 @@ function handleTextareaKeydown(event: KeyboardEvent) {
 
 async function save() {
   if (!canSave.value) return;
-  const nextTitle = title.value.trim();
-  const nextDesc = description.value.trim() || null;
-  const nextDue = dueDate.value || null;
-
-  const patch: Record<string, string | number | null> = { revision: baseline.value.revision };
-  if (nextTitle !== baseline.value.title) patch.title = nextTitle;
-  if (nextDesc !== baseline.value.description) patch.description = nextDesc;
-  if (nextDue !== baseline.value.dueDate) patch.dueDate = nextDue;
-  if (Object.keys(patch).length < 2) return;
+  const patch = { revision: baseline.value.revision, ...draftChanges.value };
 
   busy.value = true;
   error.value = '';
@@ -117,6 +111,10 @@ async function reloadCurrentRecord() {
       error.value = '未找到该需求的最新记录，请关闭弹窗并刷新列表核对。';
       return;
     }
+    const changes = draftChanges.value;
+    if (!('title' in changes)) title.value = latest.title;
+    if (!('description' in changes)) description.value = latest.description ?? '';
+    if (!('dueDate' in changes)) dueDate.value = latest.dueDate ?? '';
     baseline.value = { ...latest };
     serverSnapshot.value = { ...latest };
     conflict.value = false;

@@ -157,10 +157,11 @@ try {
   await editDialog.getByLabel('说明（选填）').fill(draftDesc);
 
   // Concurrent edit from server bumps revision
-  await api(owner.context(), target.origins.user, `/v1/admin/requirements/${targetRecord.id}`, {
+  const concurrentEdit = await api(owner.context(), target.origins.user, `/v1/admin/requirements/${targetRecord.id}`, {
     method: 'PATCH',
     data: { revision: targetRecord.revision, dueDate: '2028-03-15' },
   });
+  assert.equal(concurrentEdit.status(), 200, 'Concurrent edit saved');
 
   await editDialog.getByRole('button', { name: '保存修改', exact: true }).click();
   await editDialog.getByText(/此需求已被其他管理员更新/).waitFor();
@@ -170,9 +171,11 @@ try {
   await editDialog.getByRole('button', { name: '重新加载当前记录', exact: true }).click();
   await editDialog.getByText(/已载入服务器最新版本/).waitFor();
   assert.equal(await editDialog.getByLabel('说明（选填）').inputValue(), draftDesc, 'Draft still preserved after reload');
+  assert.equal(await editDialog.getByLabel('预计完成日期（选填）').inputValue(), '2028-03-15', 'Untouched field refreshes from server');
   await editDialog.getByRole('button', { name: '保存修改', exact: true }).click();
   await editDialog.waitFor({ state: 'hidden' });
   await quickRow.getByText(draftDesc).waitFor();
+  await quickRow.getByText('2028-03-15', { exact: true }).waitFor();
 
   // 5. Flow 4: One-click Mark Completed + Failure Retry + Server Timestamp
   let failCompleteOnce = true;
