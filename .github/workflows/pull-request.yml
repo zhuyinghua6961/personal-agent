@@ -80,7 +80,15 @@ jobs:
         run: sh deploy/docker/verify-gateway.sh
 
       - name: Build the production gateway
-        run: docker build -f deploy/docker/gateway.Dockerfile -t personal-agent-gateway:test .
+        run: |
+          docker build -f deploy/docker/gateway.Dockerfile -t personal-agent-gateway:test .
+          docker run --rm --entrypoint sh personal-agent-gateway:test -ec '
+            cd /usr/share/nginx/user/assets
+            test -s pdf.worker*.js
+            test -s pdfjs-*/cmaps/Adobe-GB1-UCS2.bcmap
+            test -s pdfjs-*/standard_fonts/LiberationSans-Regular.ttf
+            test -s pdfjs-*/wasm/openjpeg.wasm
+          ' '
 
       - name: Verify Go, frontend builds, login and model administration
         run: npm run local:verify

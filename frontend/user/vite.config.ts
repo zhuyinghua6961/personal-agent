@@ -10,7 +10,7 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [viteStaticCopy({
       targets: ['cmaps', 'standard_fonts', 'wasm', 'iccs', 'LICENSE'].map((asset) =>
-        ({ src: 'node_modules/pdfjs-dist/' + asset, dest: 'assets/pdfjs-' + pdfVersion })),
+        ({ src: 'node_modules/pdfjs-dist/' + asset, dest: 'assets/pdfjs-' + pdfVersion, rename: { stripBase: 2 } })),
     }), {
       name: 'conversation-share-entry',
       configureServer(server) {
