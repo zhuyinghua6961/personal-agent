@@ -88,7 +88,7 @@ jobs:
             test -s pdfjs-*/cmaps/Adobe-GB1-UCS2.bcmap
             test -s pdfjs-*/standard_fonts/LiberationSans-Regular.ttf
             test -s pdfjs-*/wasm/openjpeg.wasm
-          ' '
+          '
 
       - name: Verify Go, frontend builds, login and model administration
         run: npm run local:verify
