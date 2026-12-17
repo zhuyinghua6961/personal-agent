@@ -93,8 +93,15 @@ try {
   await row().getByRole('button', { name: '编辑' }).click();
   await failure.check();
   assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+  const delayRefresh = async (route) => {
+    if (route.request().method() === 'GET') await delay(300);
+    await route.continue();
+  };
+  const taskListURL = (url) => url.pathname === path;
+  await page.route(taskListURL, delayRefresh);
   await page.getByRole('button', { name: '保存任务' }).click();
   await page.waitForFunction(() => document.activeElement?.textContent.trim() === '编辑');
+  await page.unroute(taskListURL, delayRefresh);
   const taskPath = path + '/' + task.id;
   const runs = taskPath + '/runs';
   const exact = (id) => json(runs + '/' + id);
