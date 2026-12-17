@@ -18,6 +18,8 @@ jobs:
     timeout-minutes: 25
     env:
       LOCAL_PG_BIN: /usr/lib/postgresql/16/bin
+      # Keep the auth-test database and cache above the default Linux ephemeral port range.
+      LOCAL_AUTH_TEST_PORT_SHIFT: '1900'
       VITE_ACCOUNT_SELF_SERVICE: 'true'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -217,7 +219,7 @@ jobs:
       - name: Show test service logs on failure
         if: failure()
         run: |
-          for log in backend-go/.local/auth-test/stack.log backend-go/.local/auth-test/postgres.log; do
+          for log in backend-go/.local/auth-test*/stack.log backend-go/.local/auth-test*/postgres.log; do
             if [ -f "$log" ]; then
               tail -n 100 "$log"
             fi
