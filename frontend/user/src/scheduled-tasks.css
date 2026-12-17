@@ -107,3 +107,8 @@
   display: grid; place-items: center; gap: 8px; padding: 36px 20px; margin-top: 16px;
   border: 1px dashed var(--control-border); border-radius: var(--panel-radius); color: var(--muted-ink);
 }
+
+.schedule-email { display: grid; gap: 8px; }
+.schedule-email > label { display: flex; align-items: center; gap: 8px; }
+.schedule-email input[type="checkbox"] { width: auto; min-height: auto; }
+.schedule-linked-run { margin-block: 12px; }

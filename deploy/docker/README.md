@@ -130,6 +130,14 @@ Web 聊天的推荐追问默认关闭。完成数据库迁移并更新 Go API、
 
 回滚可先关闭定时功能并停止 Publisher，等待运行中的 Worker 收尾，然后由包含 0210 迁移适配的兼容 Worker 以 `postgres` 模式领取交互轮次。保留数据库与 RabbitMQ 卷。恢复 RabbitMQ 后重新启用对应角色和定时功能，由业务状态及截止时间收敛待处理记录。
 
+### 定时任务邮件通知
+
+先执行 `0440_scheduled_task_email.sql` 迁移，再部署包含邮件支持的 API、会话 Worker 和 Web。已有任务的成功和失败通知都默认为关闭。保持 RabbitMQ 调度与 `SCHEDULED_TASKS_ENABLED=true`，并开启 `ACCOUNT_SELF_SERVICE=true`。在管理后台的发件邮箱设置中配置并测试 SMTP，确保所有 API 副本都可访问 SMTP 主机和端口、读取对应凭证。邮件链接使用 API 的 `PUBLIC_USER_ORIGIN`。
+
+在部署环境中设置 `SCHEDULED_TASK_EMAIL_ENABLED=true`，替换所有 API 副本，再用受控已验证邮箱验收一次成功和一次失败通知。管理后台的「定时任务监控」显示待发送、失败、跳过、结果未知和最早积压时间。邮件服务器接收后，站内状态显示「邮件服务器已接收」。
+
+关闭时将开关设回 `false` 并替换所有启用了邮件的 API 副本。已经授权的 SMTP 提交会尝试写回结果。保留数据库记录及任务设置。再次启用时，发送窗口及授权版本仍有效的记录可以继续处理。
+
 ### 聊天文件导出
 
 迁移数据库并部署 API、会话 Worker、Runtime 和 `document-renderer` 后，通过 `DOCUMENT_EXPORTS_ENABLED=true` 启用 Web 聊天文件导出。文件预览使用同一个渲染器，Compose 默认启动它。渲染服务以非 root 身份运行，通过共享卷内的 Unix socket 接收 Word 和 PDF 渲染请求，使用镜像内的简体中文 A4 模板。Markdown 和 Excel 在会话 Worker 中生成。回滚时先关闭新导出入口，让在途轮次结束。已生成的文件可继续从聊天卡片下载。
