@@ -11,6 +11,7 @@ import { ConversationMessages } from './ConversationMessages';
 import { FileReader } from './FileReader';
 import type { OpenFileReader, ReaderFile } from './fileReaderTypes';
 import { ClarificationPanel } from './ClarificationPanel';
+import { clearTaskRunLocation, readTaskRunLocation } from './taskRunLocation';
 import { ScheduledTasks } from './ScheduledTasks';
 import { SkillMarket } from './SkillMarket';
 import { Composer } from './Composer';
@@ -72,17 +73,19 @@ function App() {
   useEffect(() => {
     sessionStorage.removeItem('personal-agent:account-notice');
     if (publicAccountPurpose) return;
+    const linkedRun = readTaskRunLocation();
+    if (!linkedRun) clearTaskRunLocation();
     const target = new URLSearchParams(location.search).get('adminPath');
     const params = new URLSearchParams(target ? { adminPath: target } : {});
     void fetch('/v1/session/destination?' + params, { cache: 'no-store', redirect: 'error' })
       .then(async (response) => {
         if (response.ok) {
           const { path } = await response.json();
-          if (path.startsWith('/admin/')) {
+          if (!linkedRun && path.startsWith('/admin/')) {
             location.replace(path);
             return;
           }
-          if (target) history.replaceState(null, '', '/');
+          if (target && !linkedRun) history.replaceState(null, '', '/');
           setUser(true);
         }
         if (response.status >= 500) setError('无法连接登录服务，请重试。');
@@ -116,7 +119,7 @@ function App() {
     {error && <p role="alert" className="error"><CircleAlert size={17} /> {error}</p>}
     {!loading && accountNotice && <p role="status" className="account-notice">{accountNotice}</p>}
     {loading ? <p role="status">正在验证登录…</p> : <Login signedIn={() => {
-      if (!linkedConversation()) history.replaceState(null, '', '/');
+      if (!linkedConversation() && !readTaskRunLocation()) history.replaceState(null, '', '/');
       setError('');
       setAccountNotice('');
       setUser(true);
@@ -180,7 +183,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const pendingSubmission = useRef<{ body: string; key: string } | null>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const [failure, setFailure] = useState('');
-  const [workspacePage, setWorkspacePage] = useState<'chat' | 'announcements' | 'tasks' | 'skills' | 'qq'>('chat');
+  const [linkedRun, setLinkedRun] = useState(readTaskRunLocation);
+  const [workspacePage, setWorkspacePage] = useState<'chat' | 'announcements' | 'tasks' | 'skills' | 'qq'>(() => linkedRun ? 'tasks' : 'chat');
   const showChat = workspacePage === 'chat';
   const [creatingTask, setCreatingTask] = useState(false);
   const [scheduleNotice, setScheduleNotice] = useState('');
@@ -606,7 +610,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     {!narrow && sidebarVisible && !activeReader && <SidebarResize side="right" width={widths.right} maximum={widths.limit('right')} change={(width) => widths.set('right', width)} />}
     <main id="workspace-main" tabIndex={-1} className={showChat && !selected ? 'main main-welcome' : 'main'} inert={modalDrawer}>
       {(failure || error) && <p role="alert" className="error workspace-error"><CircleAlert size={16} /> {failure || error}</p>}
-      {workspacePage === 'qq' ? <QQSessions api={api} /> : workspacePage === 'skills' ? <SkillMarket api={api} onChange={refreshSkills} /> : workspacePage === 'tasks' ? <ScheduledTasks api={api} conversations={list} models={models} preferredModel={modelId} openConversation={openConversation} /> : workspacePage === 'announcements' ? <div className="announcement-area"><Announcements client={announcements} onReadChange={setUnreadAnnouncements} /></div> : <>
+      {workspacePage === 'qq' ? <QQSessions api={api} /> : workspacePage === 'skills' ? <SkillMarket api={api} onChange={refreshSkills} /> : workspacePage === 'tasks' ? <ScheduledTasks api={api} conversations={list} models={models} preferredModel={modelId} openConversation={openConversation}
+        linkedRun={linkedRun} closeLinkedRun={() => { clearTaskRunLocation(); setLinkedRun(undefined); }} /> : workspacePage === 'announcements' ? <div className="announcement-area"><Announcements client={announcements} onReadChange={setUnreadAnnouncements} /></div> : <>
         {detail || !selected ? <>
           <ConversationMessages api={api} onSkillSaved={refreshSkills} selected={selected} messages={detail?.messages} highlighted={highlighted}
             unreadMessageId={list.find(({ id }) => id === selected)?.unreadResult?.messageId} canRead={!modalDrawer && !activeReader} openFileReader={openFileReader} activeFileId={activeReader?.file.id}

@@ -30,7 +30,7 @@ func insertTaskRun(ctx context.Context, tx pgx.Tx, task scheduledTask, trigger s
 	_, err := tx.Exec(ctx, `INSERT INTO scheduled_task_runs(id,task_id,trigger,scheduled_at,deadline_at,idempotency_key,snapshot,status,retry_of,finished_at,error_code)
   VALUES($1,$2,$3,$4,COALESCE($4,clock_timestamp())+interval '1 hour',$5,$6,$7,$8,
    CASE WHEN $7='skipped' THEN clock_timestamp() END,CASE WHEN $7='skipped' THEN 'OVERLAP_OR_EXPIRED' END)`,
-		id, task.ID, trigger, scheduled, key, task.taskInput, status, retry)
+		id, task.ID, trigger, scheduled, key, taskSnapshot{taskInput: task.taskInput, EmailNotifications: task.EmailNotifications, SuccessVersion: task.SuccessVersion, FailureVersion: task.FailureVersion}, status, retry)
 	if err != nil || status != "queued" {
 		return id, err
 	}
@@ -112,7 +112,7 @@ type taskRun struct {
 	ID, TaskID, Status, Trigger string
 	Turn                        *string
 	Deadline                    time.Time
-	Input                       taskInput
+	Input                       taskSnapshot
 }
 
 func lockTaskRun(ctx context.Context, tx pgx.Tx, id string) (taskRun, error) {
@@ -127,7 +127,11 @@ func lockTaskForRun(ctx context.Context, tx pgx.Tx, id string) (scheduledTask, e
 }
 
 func settleTaskRun(ctx context.Context, tx pgx.Tx, task scheduledTask, run taskRun, status, code string) error {
-	if _, err := tx.Exec(ctx, "UPDATE scheduled_task_runs SET status=$2,error_code=NULLIF($3,''),finished_at=clock_timestamp() WHERE id=$1", run.ID, status, code); err != nil {
+	tag, err := tx.Exec(ctx, "UPDATE scheduled_task_runs SET status=$2,error_code=NULLIF($3,''),finished_at=clock_timestamp() WHERE id=$1 AND status=$4 AND status IN ('queued','ready','running')", run.ID, status, code, run.Status)
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	if err := queueTaskEmail(ctx, tx, task, run, status, code); err != nil {
 		return err
 	}
 	if task.Schedule.Type == "once" && run.Trigger == "scheduled" && task.State == "active" && task.NextAt == nil {
@@ -341,10 +345,16 @@ func finishScheduledTurn(ctx context.Context, tx pgx.Tx, t *turn, failure *apiEr
 	if t.dispatchKind != "scheduled" {
 		return nil
 	}
-	var runID, taskID, trigger string
-	var destination *string
-	if err := tx.QueryRow(ctx, `SELECT id,task_id,snapshot->>'destinationConversationId',trigger
-  FROM scheduled_task_runs WHERE turn_id=$1`, t.TurnID).Scan(&runID, &taskID, &destination, &trigger); err != nil {
+	var runID string
+	if err := tx.QueryRow(ctx, "SELECT id FROM scheduled_task_runs WHERE turn_id=$1", t.TurnID).Scan(&runID); err != nil {
+		return err
+	}
+	task, err := lockTaskForRun(ctx, tx, runID)
+	if err != nil {
+		return err
+	}
+	run, err := lockTaskRun(ctx, tx, runID)
+	if err != nil || run.Status != "running" {
 		return err
 	}
 	status, code := "succeeded", ""
@@ -357,27 +367,16 @@ func finishScheduledTurn(ctx context.Context, tx pgx.Tx, t *turn, failure *apiEr
 	if code == turnCancelled.Code {
 		status = "cancelled"
 	}
-	_, err := tx.Exec(ctx, "UPDATE scheduled_task_runs SET status=$2,error_code=NULLIF($3,''),finished_at=clock_timestamp() WHERE id=$1 AND status='running'", runID, status, code)
-	if err != nil {
+	if err := settleTaskRun(ctx, tx, task, run, status, code); err != nil {
 		return err
-	}
-	if trigger == "scheduled" {
-		taskState := "failed"
-		if status == "succeeded" {
-			taskState = "completed"
-		}
-		_, err = tx.Exec(ctx, "UPDATE scheduled_tasks SET state=$2,revision=revision+1 WHERE id=$1 AND state='active' AND next_at IS NULL AND spec->>'type'='once'", taskID, taskState)
-		if err != nil {
-			return err
-		}
 	}
 	if failure != nil {
 		return nil
 	}
-	if destination == nil {
+	if run.Input.Destination == nil {
 		return finishTurnMetering(ctx, tx, t, nil)
 	}
-	if _, err := tx.Exec(ctx, "INSERT INTO task_run_deliveries(run_id,destination_id,status) VALUES($1,$2,'pending') ON CONFLICT DO NOTHING", runID, *destination); err != nil {
+	if _, err := tx.Exec(ctx, "INSERT INTO task_run_deliveries(run_id,destination_id,status) VALUES($1,$2,'pending') ON CONFLICT DO NOTHING", runID, *run.Input.Destination); err != nil {
 		return err
 	}
 	return messaging.Enqueue(ctx, tx, scheduledDeliveryTopic, runID)
@@ -393,6 +392,13 @@ func (s *Service) MaintainScheduledTasks(ctx context.Context) {
 		return
 	}
 	var wg sync.WaitGroup
+	if s.scheduledEmailEnabled() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.maintainTaskEmails(ctx)
+		}()
+	}
 	handlers := map[string]func(context.Context, string) error{scheduledRunTopic: s.dispatchTaskRun, scheduledDeliveryTopic: s.deliverTaskRun}
 	for topic, handle := range handlers {
 		wg.Add(1)

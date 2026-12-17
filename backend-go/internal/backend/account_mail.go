@@ -5,14 +5,16 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"io"
 	"mime"
 	"net"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
+	"personal-agent/backend-go/internal/timeouts"
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -49,8 +51,52 @@ func (m smtpSettings) binding() binding {
 	return binding{"account.smtp", m.Encryption + "://" + net.JoinHostPort(m.Host, strconv.Itoa(m.Port)) + "/" + m.Username}
 }
 
+func (m smtpSettings) configured(ref string) bool {
+	return (smtpHost.MatchString(m.Host) || net.ParseIP(m.Host) != nil) && m.Port > 0 && m.Port <= 65535 &&
+		oneOf(m.Encryption, "tls", "starttls", "none") && normalizeEmail(m.From) == m.From && m.From != "" &&
+		(m.Username == "" || m.Encryption != "none" && ref != "")
+}
+
+type smtpOutcome struct {
+	status string
+	code   string
+	stage  string
+}
+
+func smtpFailure(stage string, err error) smtpOutcome {
+	var reply *textproto.Error
+	if errors.As(err, &reply) {
+		switch reply.Code / 100 {
+		case 4:
+			return smtpOutcome{"pending", "SMTP_TEMPORARY_FAILURE", stage}
+		case 5:
+			return smtpOutcome{"failed", "SMTP_REJECTED", stage}
+		case 2:
+			if stage == "receipt" {
+				return smtpOutcome{status: "sent", stage: stage}
+			}
+		}
+	}
+	if stage == "receipt" {
+		return smtpOutcome{"unknown", "SMTP_RESULT_UNKNOWN", stage}
+	}
+	var transport net.Error
+	if errors.As(err, &transport) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.ErrClosedPipe) {
+		return smtpOutcome{"pending", "SMTP_TEMPORARY_FAILURE", stage}
+	}
+	return smtpOutcome{"failed", "SMTP_UNAVAILABLE", stage}
+}
+
 func (m smtpSettings) send(ctx context.Context, password, to, title, message string) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	if m.submit(ctx, password, to, title, message).status != "sent" {
+		return mailUnavailable
+	}
+	return nil
+}
+
+func (m smtpSettings) submit(ctx context.Context, password, to, title, message string) smtpOutcome {
+	ctx, cancel := context.WithTimeout(ctx, timeouts.Current().Standard)
 	defer cancel()
 	address := net.JoinHostPort(m.Host, strconv.Itoa(m.Port))
 	tlsConfig := &tls.Config{ServerName: m.Host, MinVersion: tls.VersionTLS12}
@@ -63,38 +109,51 @@ func (m smtpSettings) send(ctx context.Context, password, to, title, message str
 		conn, err = dialer.DialContext(ctx, "tcp", address)
 	}
 	if err != nil {
-		return mailUnavailable
+		return smtpFailure("connect", err)
 	}
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 	deadline, _ := ctx.Deadline()
-	if conn.SetDeadline(deadline) != nil {
-		return mailUnavailable
+	if err := conn.SetDeadline(deadline); err != nil {
+		return smtpFailure("connect", err)
 	}
 	client, err := smtp.NewClient(conn, m.Host)
 	if err != nil {
-		return mailUnavailable
+		return smtpFailure("greeting", err)
 	}
 	defer client.Close()
-	if m.Encryption == "starttls" && client.StartTLS(tlsConfig) != nil {
-		return mailUnavailable
+	if m.Encryption == "starttls" {
+		if err := client.StartTLS(tlsConfig); err != nil {
+			return smtpFailure("starttls", err)
+		}
 	}
-	if m.Username != "" && client.Auth(smtp.PlainAuth("", m.Username, password, m.Host)) != nil {
-		return mailUnavailable
+	if m.Username != "" {
+		if err := client.Auth(smtp.PlainAuth("", m.Username, password, m.Host)); err != nil {
+			return smtpFailure("authenticate", err)
+		}
 	}
-	if client.Mail(m.From) != nil || client.Rcpt(to) != nil {
-		return mailUnavailable
+	if err := client.Mail(m.From); err != nil {
+		return smtpFailure("sender", err)
+	}
+	if err := client.Rcpt(to); err != nil {
+		return smtpFailure("recipient", err)
 	}
 	writer, err := client.Data()
 	if err != nil {
-		return mailUnavailable
+		return smtpFailure("data", err)
 	}
 	header := "From: " + m.From + "\r\nTo: " + to + "\r\nSubject: " +
 		mime.QEncoding.Encode("UTF-8", title) + "\r\nMIME-Version: 1.0\r\n" +
 		"Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"
-	if _, err := writer.Write([]byte(header + message + "\r\n")); err != nil || writer.Close() != nil {
-		return mailUnavailable
+	if _, err := writer.Write([]byte(header + message + "\r\n")); err != nil {
+		return smtpFailure("body", err)
 	}
-	return nil
+	// Closing DATA flushes its terminating dot and waits for the server reply.
+	if err := writer.Close(); err != nil {
+		return smtpFailure("receipt", err)
+	}
+	return smtpOutcome{status: "sent", stage: "receipt"}
 }
 
 func readMailSettings(ctx context.Context, db database, lock bool) (smtpSettings, string, error) {
@@ -182,7 +241,7 @@ func (s *selfService) saveMailSettings(r *request) error {
 
 func (s *selfService) mailSender(ctx context.Context) (smtpSettings, string, error) {
 	m, ref, err := readMailSettings(ctx, s.db, false)
-	if err != nil || m.Host == "" {
+	if err != nil || !m.configured(ref) {
 		return m, "", mailUnavailable
 	}
 	if m.Username == "" {

@@ -47,7 +47,11 @@ func run() error {
 	go service.MaintainObjectStorage(ctx)
 	go service.MaintainConversationShares(ctx)
 	go service.MaintainAttachmentDocuments(ctx)
-	go service.MaintainScheduledTasks(ctx)
+	scheduleDone := make(chan struct{})
+	go func() {
+		defer close(scheduleDone)
+		service.MaintainScheduledTasks(ctx)
+	}()
 	qqDone := make(chan struct{})
 	go func() {
 		defer close(qqDone)
@@ -56,6 +60,7 @@ func run() error {
 	defer func() {
 		stop()
 		<-qqDone
+		<-scheduleDone
 	}()
 	go func() { done <- server.ListenAndServe() }()
 	log.Printf("Backend listening at %s", address)

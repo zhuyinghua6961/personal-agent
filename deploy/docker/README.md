@@ -21,6 +21,8 @@ Nginx 用同一个 HTTPS 地址提供用户端（`/`）和 Vue 管理端（`/adm
 
 浏览器的写请求必须携带与配置站点完全匹配的 `Origin`。网关覆盖转发来源和客户端地址头，API 通过容器网络访问。Nginx 对 SSE 禁用代理缓冲和压缩。
 
+Android 客户端的 `API_BASE_URL` 使用同一个公开 HTTPS 源，保留站点使用的非默认端口。网关通过现有 `/v1/` 路由转发移动端会话请求。Go API 的 3000 端口保持仅容器网络可达。移动端通过 Bearer 令牌访问用户功能，管理员继续用浏览器登录管理后台。
+
 `SESSION_IDLE_TTL` 默认 `30m`，`SESSION_ABSOLUTE_TTL` 默认 `24h`。页面内点击、键盘或滚动触发同源续期，续期受每次登录的绝对时间限制。后台请求和 SSE 只校验。Redis 中每次登录均有独立记录。账号停用、角色变更、密码重置或修改会递增 PostgreSQL 会话版本。旧会话立即失去 API 权限，活跃 SSE 连接在下一次校验时关闭。
 
 ## 会话分享
@@ -129,6 +131,14 @@ Web 聊天的推荐追问默认关闭。完成数据库迁移并更新 Go API、
 迁移并重建 Go API、Worker 和 Publisher。先排空正在生成的交互轮次，再切换 `CONVERSATION_DISPATCH_MODE=rabbitmq`。交互链路通过验证后，设置 `SCHEDULED_TASKS_ENABLED=true` 并重建 API、Worker。启动时使用 `docker compose --profile rabbitmq up -d --build`，也可以在环境中设置 `COMPOSE_PROFILES=rabbitmq`。现有 PostgreSQL 上尚未领取的交互轮次由恢复扫描补建 Outbox。消费者验证轮次类型和数据库状态，重复唤醒只会取得一份业务执行权。
 
 回滚可先关闭定时功能并停止 Publisher，等待运行中的 Worker 收尾，然后由包含 0210 迁移适配的兼容 Worker 以 `postgres` 模式领取交互轮次。保留数据库与 RabbitMQ 卷。恢复 RabbitMQ 后重新启用对应角色和定时功能，由业务状态及截止时间收敛待处理记录。
+
+### 定时任务邮件通知
+
+先执行 `0440_scheduled_task_email.sql` 迁移，再部署包含邮件支持的 API、会话 Worker 和 Web。已有任务的成功和失败通知都默认为关闭。保持 RabbitMQ 调度与 `SCHEDULED_TASKS_ENABLED=true`，并开启 `ACCOUNT_SELF_SERVICE=true`。在管理后台的发件邮箱设置中配置并测试 SMTP，确保所有 API 副本都可访问 SMTP 主机和端口、读取对应凭证。邮件链接使用 API 的 `PUBLIC_USER_ORIGIN`。
+
+在部署环境中设置 `SCHEDULED_TASK_EMAIL_ENABLED=true`，替换所有 API 副本，再用受控已验证邮箱验收一次成功和一次失败通知。管理后台的「定时任务监控」显示待发送、失败、跳过、结果未知和最早积压时间。邮件服务器接收后，站内状态显示「邮件服务器已接收」。
+
+关闭时将开关设回 `false` 并替换所有启用了邮件的 API 副本。已经授权的 SMTP 提交会尝试写回结果。保留数据库记录及任务设置。再次启用时，发送窗口及授权版本仍有效的记录可以继续处理。
 
 ### 聊天文件导出
 

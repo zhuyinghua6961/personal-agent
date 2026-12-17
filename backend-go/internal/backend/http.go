@@ -315,6 +315,7 @@ func (s *Service) Handler() http.Handler {
 	handle("GET", "/healthz", func(r *request) error { return r.json(200, object{"status": "ok"}) })
 	handle("GET", "/v1/me", func(r *request) error { return r.json(200, object{"id": r.account.ID}) })
 	s.auth.loginRoutes(handle)
+	s.auth.mobileRoutes(handle)
 	s.accountRoutes(handle)
 	s.billingRoutes(handle)
 	s.meteringRoutes(handle)
@@ -345,20 +346,38 @@ func (s *Service) Handler() http.Handler {
 				router.ServeHTTP(w, withRequest(req, r))
 				return
 			}
-			if err := s.auth.checkOrigin(req); err != nil {
-				r.fail(err)
-				return
-			}
-			public := req.Method == http.MethodPost && oneOf(path,
-				"/v1/session/challenge", "/v1/session/login", "/v1/session/logout")
-			if !public && !publicAccountRoute(path, req.Method) {
-				admin := path == "/v1/admin" || strings.HasPrefix(path, "/v1/admin/")
-				account, key, err := s.auth.authenticate(req, admin)
+			if mobilePublicSessionRoute(path, req.Method) || (s.self != nil && mobilePublicAccountRoute(path, req.Method)) {
+				if err := s.auth.checkTargetOrigin(req); err != nil {
+					r.fail(err)
+					return
+				}
+			} else if s.auth.isMobileBearerRequest(req, path) {
+				if err := s.auth.checkTargetOrigin(req); err != nil {
+					r.fail(err)
+					return
+				}
+				account, err := s.auth.authenticateMobile(req)
 				if err != nil {
 					r.fail(err)
 					return
 				}
-				r.account, r.sessionKey = account, key
+				r.account = account
+			} else {
+				if err := s.auth.checkOrigin(req); err != nil {
+					r.fail(err)
+					return
+				}
+				public := req.Method == http.MethodPost && oneOf(path,
+					"/v1/session/challenge", "/v1/session/login", "/v1/session/logout")
+				if !public && !publicAccountRoute(path, req.Method) {
+					admin := path == "/v1/admin" || strings.HasPrefix(path, "/v1/admin/")
+					account, key, err := s.auth.authenticate(req, admin)
+					if err != nil {
+						r.fail(err)
+						return
+					}
+					r.account, r.sessionKey = account, key
+				}
 			}
 		}
 		// Hono routes HEAD through GET.

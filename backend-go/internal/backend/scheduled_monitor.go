@@ -14,7 +14,11 @@ func (s *Service) scheduledWorkMonitor(r *request) error {
      FROM message_outbox GROUP BY topic) o),'[]'::json),
    'states',COALESCE((SELECT json_object_agg(status, count) FROM (
      SELECT status,count(*) FROM scheduled_task_runs GROUP BY status) counts),'{}'::json),
-   'enabled',$1::boolean)`, os.Getenv("SCHEDULED_TASKS_ENABLED") == "true").Scan(&result)
+   'emailStates',COALESCE((SELECT json_object_agg(status,count) FROM (
+     SELECT status,count(*) FROM scheduled_task_emails GROUP BY status) counts),'{}'::json),
+   'oldestPendingEmailAt',(SELECT min(created_at) FROM scheduled_task_emails WHERE status IN ('pending','preparing','sending')),
+   'emailEnabled',$2::boolean,
+   'enabled',$1::boolean)`, os.Getenv("SCHEDULED_TASKS_ENABLED") == "true", s.scheduledEmailEnabled()).Scan(&result)
 	if err != nil {
 		return err
 	}
