@@ -8,6 +8,8 @@ import com.personalagent.core.model.AppDeepLink
 import com.personalagent.core.model.DeepLinkParser
 import com.personalagent.core.model.SessionState
 import com.personalagent.core.model.ThemePreference
+import com.personalagent.core.network.AppUpdateApi
+import com.personalagent.core.network.AppUpdateResponse
 import com.personalagent.core.network.AuthRepository
 import com.personalagent.core.network.WorkspaceRepository
 import com.personalagent.core.storage.AppPreferencesStore
@@ -21,6 +23,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.serialization.SerializationException
+import retrofit2.HttpException
+import java.io.IOException
 import javax.inject.Inject
 
 @HiltViewModel
@@ -30,6 +35,7 @@ class MainViewModel @Inject constructor(
     private val authRepository: AuthRepository,
     private val sessionManager: SessionManager,
     private val workspaceRepository: WorkspaceRepository,
+    private val appUpdateApi: AppUpdateApi,
 ) : ViewModel() {
 
     val themePreference: StateFlow<ThemePreference> = preferencesStore.themePreference.stateIn(
@@ -48,6 +54,9 @@ class MainViewModel @Inject constructor(
 
     private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
+
+    private val _appUpdate = MutableStateFlow<AppUpdateResponse?>(null)
+    val appUpdate: StateFlow<AppUpdateResponse?> = _appUpdate.asStateFlow()
 
     private var syncedAccountId: String? = null
 
@@ -77,6 +86,26 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch {
             authRepository.bootstrapSession()
         }
+        viewModelScope.launch {
+            _appUpdate.value = checkForAppUpdate()
+        }
+    }
+
+    private suspend fun checkForAppUpdate(): AppUpdateResponse? = try {
+        appUpdateApi.check(BuildConfig.VERSION_CODE).takeIf { update ->
+            update.updateAvailable && !update.versionName.isNullOrBlank() &&
+                (update.versionCode ?: 0) > BuildConfig.VERSION_CODE
+        }
+    } catch (_: IOException) {
+        null
+    } catch (_: HttpException) {
+        null
+    } catch (_: SerializationException) {
+        null
+    }
+
+    fun dismissAppUpdate() {
+        _appUpdate.value = null
     }
 
     fun onForegroundChanged(isForeground: Boolean) {

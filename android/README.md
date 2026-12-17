@@ -46,6 +46,10 @@ adb shell am start -W -a android.intent.action.VIEW \
 
 如需启用 HTTPS App Links，请在服务端 `/.well-known/assetlinks.json` 部署应用签名 SHA-256 指纹，并在 `AndroidManifest.xml` 对应域名补全 `android:autoVerify="true"` 的 `https` `<intent-filter>`。
 
+## 发布 Android 更新
+
+构建 APK 时通过 Gradle 参数设置版本，例如 `./gradlew :app:assembleRelease -PAPP_VERSION_NAME=1.4.0 -PAPP_VERSION_CODE=140`。签名后将 APK 放到 HTTPS 下载地址，在「管理后台 → App 发版」填入相同的版本号和构建号。后续构建号需要递增，升级包需要使用相同应用 ID 和签名。
+
 ## Release 签名（可选）
 
 可通过环境变量、Gradle `-P` 参数或 `android/local.properties` 传入以下 4 项启用 Release 签名（不要将密钥库提交进仓库）：

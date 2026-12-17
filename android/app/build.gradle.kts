@@ -22,6 +22,11 @@ fun configString(key: String, default: String): String {
     return raw.ifEmpty { default }
 }
 
+val appVersionCode = configString("APP_VERSION_CODE", "1").toIntOrNull()
+require(appVersionCode != null && appVersionCode in 1..2_100_000_000) {
+    "APP_VERSION_CODE must be an integer from 1 to 2100000000"
+}
+val appVersionName = configString("APP_VERSION_NAME", "0.1.0-dev")
 val apiBaseUrl = configString("API_BASE_URL", "https://127.0.0.1:16481")
 val selfServiceEnabled = configString("SELF_SERVICE_ENABLED", "true").equals("true", ignoreCase = true)
 
@@ -47,8 +52,8 @@ android {
         applicationId = "com.personalagent.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-dev"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         buildConfigField("String", "API_BASE_URL", "\"${apiBaseUrl.replace("\"", "\\\"")}\"")
         buildConfigField("boolean", "SELF_SERVICE_ENABLED", selfServiceEnabled.toString())
@@ -114,6 +119,7 @@ dependencies {
     implementation(libs.androidx.browser)
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
+    implementation(libs.kotlinx.serialization.json)
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
 

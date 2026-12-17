@@ -43,6 +43,7 @@ import com.personalagent.core.designsystem.theme.PersonalAgentTheme
 import com.personalagent.core.designsystem.theme.resolveDarkTheme
 import com.personalagent.core.model.SelfServicePurpose
 import com.personalagent.core.model.SessionState
+import com.personalagent.core.network.ANDROID_DOWNLOAD_PATH
 import com.personalagent.feature.auth.AccountSelfServiceScreen
 import com.personalagent.feature.auth.LoginScreen
 import com.personalagent.feature.chat.ChatWorkspaceScreen
@@ -158,6 +159,7 @@ private fun PersonalAgentApp(viewModel: MainViewModel) {
     val themePreference by viewModel.themePreference.collectAsStateWithLifecycle()
     val signingOut by viewModel.signingOut.collectAsStateWithLifecycle()
     val pendingDeepLink by viewModel.pendingDeepLink.collectAsStateWithLifecycle()
+    val appUpdate by viewModel.appUpdate.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
 
@@ -267,6 +269,18 @@ private fun PersonalAgentApp(viewModel: MainViewModel) {
                     }
                 }
             }
+        }
+    }
+    if (sessionState != SessionState.Loading) {
+        appUpdate?.let { update ->
+            AppUpdateDialog(
+                versionName = update.versionName.orEmpty(),
+                notes = update.notes.orEmpty(),
+                onDismiss = viewModel::dismissAppUpdate,
+                onDownload = {
+                    CustomTabsLauncher.openUrl(context, viewModel.appConfig.resolveWebUrl(ANDROID_DOWNLOAD_PATH))
+                },
+            )
         }
     }
 }

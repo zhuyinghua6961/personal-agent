@@ -115,6 +115,11 @@ object NetworkModule {
 
     @Provides
     @Singleton
+    fun provideAppUpdateApi(@PublicRetrofit retrofit: Retrofit): AppUpdateApi =
+        retrofit.create(AppUpdateApi::class.java)
+
+    @Provides
+    @Singleton
     fun provideAuthenticatedAuthApi(@AuthenticatedRetrofit retrofit: Retrofit): AuthenticatedAuthApi =
         retrofit.create(AuthenticatedAuthApi::class.java)
 
