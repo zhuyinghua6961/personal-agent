@@ -200,6 +200,29 @@ try {
   await waitForFocusedMessage(reopened, oldTarget.assistantID);
   await reopened.locator('#message-' + oldTarget.assistantID).getByText(oldAnswerText, { exact: false }).waitFor();
 
+  // A turn submitted elsewhere must appear after the intervening history.
+  const otherTabText = `另一标签页追问 ${tag}`;
+  const otherTabTurn = await (await api(userContext, user, '/v1/conversations/' + longId + '/turns', {
+    method: 'POST', status: 202, headers: { 'Idempotency-Key': randomUUID() },
+    data: { content: otherTabText, modelId: 'mock-a/chat' },
+  })).json();
+  await reopened.getByRole('button', { name: '加载更新消息' }).click();
+  await reopened.locator('#message-' + otherTabTurn.assistantMessageId + ' .turn-overview[data-status="completed"]').waitFor({ timeout: 20_000 });
+  const fullHistory = await (await api(userContext, user, '/v1/conversations/' + longId)).json();
+  assert.deepEqual(await reopened.locator('.messages article[id^="message-"]').evaluateAll((messages) =>
+    messages.map(({ id }) => id.slice('message-'.length))), fullHistory.messages.map(({ id }) => id));
+  await reopened.goto(copied);
+  await waitForFocusedMessage(reopened, oldTarget.assistantID);
+
+  // Share selection uses the full history even while chat shows an old window.
+  await reopened.route((url) => url.pathname === '/v1/conversation-share-capabilities', (route) =>
+    route.fulfill({ json: { enabled: true, maxMessages: 500, maxFiles: 20 } }));
+  await reopened.getByRole('button', { name: '分享会话', exact: true }).click();
+  const shareDialog = reopened.getByRole('dialog', { name: '分享会话' });
+  await shareDialog.getByLabel('当前全部').check();
+  await shareDialog.getByText(`已选 ${fullHistory.messages.length} 条消息`, { exact: false }).waitFor();
+  await shareDialog.getByRole('button', { name: '关闭', exact: true }).click();
+
   // Continue the conversation from the reopened original chat.
   const followUpText = `沿着刚才的验收清单继续追问 ${tag}`;
   await reopened.getByRole('textbox', { name: '消息', exact: true }).fill(followUpText);

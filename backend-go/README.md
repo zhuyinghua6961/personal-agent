@@ -88,7 +88,7 @@ VITE_ACCOUNT_SELF_SERVICE=true npm run build --prefix frontend/user
 
 `GET /v1/conversations/search?q={关键词}&limit=20&cursor={cursor}` 搜索当前账号在 Web 会话中可见的标题、用户提问和助手回答，包含已归档会话，不包含附件正文、工具轨迹和推理过程。多个空白分隔的关键词按 AND 匹配，`nextCursor` 用于加载下一页。结果只返回命中片段和定位信息；消息命中可通过 `GET /v1/conversations/{id}?limit=40&around={messageId}` 只加载目标附近的窗口，`before` 和 `after` 用于继续按需加载更早或更新的消息。
 
-迁移 `0440_conversation_search.sql` 启用 `pg_trgm` 并为 `conversation_messages.content`、`conversations.title` 建立 GIN 三元组索引。索引覆盖已有历史行，新消息定稿时由 PostgreSQL 随正文更新自动维护；搜索结果始终关联 `conversations` 的账号与存在性，删除会话后不会残留命中。部署数据库账号需要能够启用受信任扩展，或由 DBA 预先在 `public` 安装 `pg_trgm`。
+迁移 `0460_conversation_search.sql` 启用 `pg_trgm` 并为 `conversation_messages.content`、`conversations.title` 建立 GIN 三元组索引。索引覆盖已有历史行，新消息定稿时由 PostgreSQL 随正文更新自动维护；搜索结果始终关联 `conversations` 的账号与存在性，删除会话后不会残留命中。部署数据库账号需要能够启用受信任扩展，或由 DBA 预先在 `public` 安装 `pg_trgm`。
 
 在 `auth-test` 环境启动后可运行 `node backend-go/scripts/verify-conversation-search.mjs`，从 Web 入口验证中英文正文、标题、归档、分页、旧消息定位、链接复开、继续追问、删除、权限隔离、快速输入、失败重试、键盘与窄屏定位。
 

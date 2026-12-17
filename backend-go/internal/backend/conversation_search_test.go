@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -52,7 +53,7 @@ func TestConversationSearchScopePaginationAndDeletion(t *testing.T) {
 	old := insertConversation("search-alice", "季度预算复盘", false, false, base)
 	insertTurn("search-alice", old, "请整理项目预算明细", "最终答案是星河计划需要保留。", base.Add(time.Hour))
 	archived := insertConversation("search-alice", "Budget Report 2025", true, false, base.Add(2*time.Hour))
-	_, archivedAnswer := insertTurn("search-alice", archived, "show me revenue", "Revenue grew 42% in 2025.", base.Add(3*time.Hour))
+	_, archivedAnswer := insertTurn("search-alice", archived, "show me revenue", `Revenue grew 42% in 2025. See Q1_summary in C:\Reports.`, base.Add(3*time.Hour))
 	execution := insertConversation("search-alice", "内部执行", false, true, base.Add(4*time.Hour))
 	insertTurn("search-alice", execution, "星河计划", "星河计划内部正文", base.Add(5*time.Hour))
 	bob := insertConversation("search-bob", "星河计划", false, false, base.Add(6*time.Hour))
@@ -125,6 +126,12 @@ func TestConversationSearchScopePaginationAndDeletion(t *testing.T) {
 	status, items, _, code = search("search-alice", "show")
 	if status != 200 || code != "" || len(items) != 1 || items[0]["role"] != "user" {
 		t.Fatalf("user question search: status=%d code=%s items=%#v", status, code, items)
+	}
+	for _, term := range []string{"%", "_", "\\"} {
+		status, items, _, code := search("search-alice", url.QueryEscape(term))
+		if status != 200 || len(items) != 1 || items[0]["messageId"] != archivedAnswer {
+			t.Fatalf("literal %q search: status=%d code=%s items=%#v", term, status, code, items)
+		}
 	}
 
 	// Pagination must preserve both result kinds without duplicates.

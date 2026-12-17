@@ -166,7 +166,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [conversationModels, setConversationModels] = useState<Record<string, string>>({});
   const { list, scheduledTasksEnabled, exportFormats, detail, detailError, detailNotice, connection, error, resync,
     windowLoading, windowError, loadOlder, loadNewer, retryWindow } = useConversations(api, request, selected, targetMessage);
-  const previousModel = [...(detail?.messages ?? [])].reverse().find(({ role, modelId, scheduledRunId }) => !scheduledRunId && role === 'assistant' && !!modelId)?.modelId;
+  const previousModel = detail?.hasNewer ? detail.latestModelId
+    : [...(detail?.messages ?? [])].reverse().find(({ role, modelId, scheduledRunId }) => role === 'assistant' && !!modelId && !scheduledRunId)?.modelId;
   const modelId = (selected && (conversationModels[selected] || previousModel)) || defaultModel;
   const currentModel = models.find(({ id }) => id === modelId);
   const thinking = currentModel?.thinking;
@@ -221,7 +222,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const messageList = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const activeTurn = detail?.messages.find(({ status }) => status === 'queued' || status === 'generating');
-  const generating = !!activeTurn;
+  const generating = !!activeTurn || !!list.find(({ id }) => id === selected)?.activeStatus;
   const canSend = !!(prompt.trim() && currentModel && !generating && !sending && drafts.files.every(({ remote }) => remote));
 
   useEffect(() => {
@@ -375,6 +376,15 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     }
   }, [detail, jumpTarget, locateMessage]);
 
+  function locateSourceMessage(id: string) {
+    if (document.getElementById('message-' + id)) {
+      locateMessage(id);
+    } else {
+      setTargetMessage(id);
+      setJumpTarget(id);
+    }
+  }
+
   async function refreshModels() {
     const { models } = await api<{ models: Model[] }>('/v1/models');
     setModels(models);
@@ -423,10 +433,10 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const statuses = new Map(chatMessages.flatMap((message) => message.role === 'assistant' ? [[message.turnId, message.status] as const] : []));
   const answered = new Set(chatMessages.flatMap((message) => message.clarificationReplyTo && statuses.get(message.turnId) !== 'failed'
     ? [message.clarificationReplyTo] : []));
-  const activeClarification = detail?.conversation.archived ? undefined : chatMessages.filter((message) =>
+  const activeClarification = detail?.conversation.archived || detail?.hasNewer ? undefined : chatMessages.filter((message) =>
     message.status === 'completed' && message.clarification && !answered.has(message.turnId)).at(-1);
   const latestAssistant = chatMessages.filter((message) => message.role === 'assistant').at(-1);
-  const followUpMessage = !detail?.conversation.archived && !detail?.scheduledExecution &&
+  const followUpMessage = !detail?.hasNewer && !detail?.conversation.archived && !detail?.scheduledExecution &&
     latestAssistant?.status === 'completed' && latestAssistant.followUpQuestions?.length &&
     !(dismissedFollowUp?.conversationId === selected && dismissedFollowUp.messageId === latestAssistant.id)
     ? latestAssistant : undefined;
@@ -509,6 +519,12 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
         signal: AbortSignal.timeout(15_000),
       });
       if (!selected && result.id) select(result.id);
+      if (detail?.hasNewer) {
+        following.current = true;
+        setTargetMessage('');
+        setJumpTarget('');
+        setHighlighted('');
+      }
       pendingSubmission.current = null;
       followUp?.dismiss();
       if (!followUp && !retryOf && !exportRequest?.sourceMessageId && !clarificationReply?.answers?.length && !transformConfirm) {
@@ -556,7 +572,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       </h1>
       <div className="tools">
         {showChat && detail && <ConversationShareControls key={detail.conversation.id}
-          api={api} conversation={detail.conversation} messages={detail.messages} />}
+          api={api} conversation={detail.conversation} messages={detail.messages} partial={!!(detail.hasOlder || detail.hasNewer)} />}
         {showChat && detail?.conversation.archived && <span className="archived-status" role="status">
           <Archive size={14} /> 已归档
         </span>}
@@ -719,7 +735,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     {modalDrawer && <button className="drawer-backdrop" type="button" tabIndex={-1} aria-hidden="true"
       onClick={() => historyOpen ? closeHistory() : closeDetails()} />}
     <ConversationSidebar selected={selected} api={api} messages={detail?.messages} error={detailError}
-      hidden={!sidebarVisible} drawer={narrow} close={closeDetails} locate={locateMessage} documentTarget={documentTarget}
+      hidden={!sidebarVisible} drawer={narrow} close={closeDetails} locate={locateSourceMessage} documentTarget={documentTarget}
       openFileReader={openFileReader} activeFileId={activeReader?.file.id} />
     {activeReader && <FileReader key={activeReader.file.id} file={activeReader.file}
       path={'/v1/conversations/' + selected + '/files/' + activeReader.file.id}

@@ -20,7 +20,7 @@ const (
 
 var messageMissing = problem(http.StatusNotFound, "MESSAGE_NOT_FOUND", "Message not found")
 
-var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+var likeEscaper = strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_")
 
 // searchConversations searches only text visible in the owner's Web
 // conversations: titles, user questions and assistant answers. Attachment

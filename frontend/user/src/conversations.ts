@@ -111,8 +111,10 @@ export type Clarification = { rootTurnId: string; round: number; questions: Clar
 export type ClarificationAnswer = { questionId: string; optionId?: string; text?: string; skipped?: boolean };
 export type ClarificationReply = { turnId: string; answers?: ClarificationAnswer[] };
 export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; billingId?: string; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; artifacts?: Artifact[]; export?: ExportResult; steps?: readonly TurnStep[]; contextBudget?: ContextBudget; queuedAt?: string; skill?: SkillRun; scheduledRunId?: string; sourceConversationId?: string; clarification?: Clarification; clarificationReplyTo?: string; followUpQuestions?: string[] };
-type Detail = { conversation: Summary; messages: Message[]; lastEventId: string; scheduledExecution?: boolean;
-  hasOlder?: boolean; hasNewer?: boolean; oldestPosition?: number; newestPosition?: number };
+type WindowMessage = Message & { snapshotEventId?: string };
+type Detail = { conversation: Summary; messages: WindowMessage[]; lastEventId: string; scheduledExecution?: boolean;
+  hasOlder?: boolean; hasNewer?: boolean; oldestPosition?: number; newestPosition?: number; latestModelId?: string;
+  newerEventId?: string };
 type List = { conversations: Summary[]; lastEventId: string; scheduledTasksEnabled?: boolean; exportFormats?: ExportFormat[] };
 type TurnEvent = { conversationId: string; turnId: string; assistantMessageId: string };
 type Event =
@@ -173,8 +175,9 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
   }
   const { data } = event;
   if (data.conversationId !== detail.conversation.id) return detail;
+  const inSnapshot = (message: WindowMessage) => !!message.snapshotEventId && BigInt(id) <= BigInt(message.snapshotEventId);
   if (event.type === 'message.attachment_removed') {
-    return { ...detail, lastEventId: id, messages: detail.messages.map((message) => ({
+    return { ...detail, lastEventId: id, messages: detail.messages.map((message) => inSnapshot(message) ? message : ({
       ...message, attachments: message.attachments?.filter(({ id }) => id !== event.data.attachmentId),
       artifacts: message.artifacts?.filter(({ id }) => id !== event.data.attachmentId),
     })) };
@@ -182,22 +185,27 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
   if (event.type === 'conversation.task_result_added' || event.type === 'conversation.result_read') return detail;
   if (event.type === 'message.follow_up_questions') {
     return { ...detail, lastEventId: id, messages: detail.messages.map((message) =>
-      message.role === 'assistant' && message.status === 'completed' &&
+      !inSnapshot(message) && message.role === 'assistant' && message.status === 'completed' &&
         message.id === event.data.assistantMessageId && message.turnId === event.data.turnId
         ? { ...message, followUpQuestions: event.data.followUpQuestions }
         : message) };
   }
   if (event.type === 'turn.queued') {
     const { userMessageId, assistantMessageId, turnId, content, modelId, scheduledRunId } = event.data;
-    return { ...detail, lastEventId: id, conversation: { ...detail.conversation, updatedAt: event.data.updatedAt }, messages: [...detail.messages,
+    const next = { ...detail, lastEventId: id, latestModelId: modelId, conversation: { ...detail.conversation, updatedAt: event.data.updatedAt } };
+    if (detail.hasNewer) return { ...next, newerEventId: id };
+    const messages: Message[] = [
       { id: userMessageId, turnId, role: 'user', content, attachments: event.data.attachments, clarificationReplyTo: event.data.clarificationReplyTo },
-      { id: assistantMessageId, turnId, role: 'assistant', content: '', modelId, status: 'queued', queuedAt: event.data.updatedAt, scheduledRunId }] };
+      { id: assistantMessageId, turnId, role: 'assistant', content: '', modelId, status: 'queued', queuedAt: event.data.updatedAt, scheduledRunId },
+    ];
+    return { ...next, messages: [...detail.messages, ...messages.filter(({ id }) => !detail.messages.some((message) => message.id === id))] };
   }
   const conversation = 'updatedAt' in data ? { ...detail.conversation, updatedAt: data.updatedAt } : detail.conversation;
   const executedDraftId = event.type === 'turn.completed' ? event.data.executedDraftId : undefined;
   const supersededDraftId = event.type === 'turn.completed' ? event.data.supersededDraftId : undefined;
   const failedDraftId = event.type === 'turn.failed' ? event.data.failedDraftId : undefined;
   return { ...detail, lastEventId: id, conversation, messages: detail.messages.map((message) => {
+    if (inSnapshot(message)) return message;
     if (message.id !== event.data.assistantMessageId) {
       const td = message.skill?.transformDraft;
       if (td && executedDraftId && td.draftId === executedDraftId) {
@@ -244,7 +252,7 @@ export function useConversations(api: Api, request: Request, selected: string, t
   const [windowLoading, setWindowLoading] = useState<'' | 'older' | 'newer'>('');
   const [windowError, setWindowError] = useState('');
   const [windowErrorAction, setWindowErrorAction] = useState<'older' | 'newer' | ''>('');
-  const windowRequest = useRef<AbortController | null>(null);
+  const windowRequest = useRef<{ controller: AbortController; events: { id: string; event: Event }[] } | null>(null);
   const windowInFlight = useRef<'' | 'older' | 'newer'>('');
   const [syncRevision, setSyncRevision] = useState(0);
   const resync = () => setSyncRevision((revision) => revision + 1);
@@ -254,7 +262,7 @@ export function useConversations(api: Api, request: Request, selected: string, t
     const options = { signal };
     let cursor: string | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
-    windowRequest.current?.abort();
+    windowRequest.current?.controller.abort();
     windowRequest.current = null;
     windowInFlight.current = '';
     setDetail((current) => current?.conversation.id === selected ? current : null);
@@ -307,6 +315,7 @@ export function useConversations(api: Api, request: Request, selected: string, t
             throw new ApiError(code === 'CURSOR_EXPIRED' ? 410 : 0, code, message);
           }
           if (!frame.id || BigInt(frame.id) <= BigInt(cursor)) continue;
+          const eventId = frame.id;
           if (frame.event === 'billing.updated') {
             const update = JSON.parse(frame.data) as { id: string; turnId?: string };
             window.dispatchEvent(new CustomEvent('billing.updated', { detail: update }));
@@ -316,12 +325,26 @@ export function useConversations(api: Api, request: Request, selected: string, t
           if (knownEvents.has(frame.event)) {
             const event = { type: frame.event, data: JSON.parse(frame.data) } as Event;
             setList((current) => updateList(current, event));
-            if (event.type === 'conversation.task_result_added' && event.data.conversationId === selected) {
-              const snapshot = await api<Detail>(`/v1/conversations/${selected}`, options);
-              signal.throwIfAborted();
-              setDetail(snapshot);
+            if ('conversationId' in event.data && event.data.conversationId === selected && event.type !== 'turn.queued') {
+              windowRequest.current?.events.push({ id: eventId, event });
             }
-            setDetail((current) => updateDetail(current, frame.id, event));
+            if (event.type === 'conversation.task_result_added' && event.data.conversationId === selected) {
+              const { assistantMessageId, updatedAt } = event.data;
+              let delivered: Message | undefined;
+              if (assistantMessageId) {
+                const snapshot = await api<Detail>(`/v1/conversations/${selected}?limit=1&around=${encodeURIComponent(assistantMessageId)}`, options);
+                signal.throwIfAborted();
+                delivered = snapshot.messages[0];
+              }
+              setDetail((current) => {
+                if (!current || BigInt(eventId) <= BigInt(current.lastEventId)) return current;
+                const next = { ...current, lastEventId: eventId, conversation: { ...current.conversation, updatedAt } };
+                if (current.hasNewer) return { ...next, newerEventId: eventId };
+                if (!delivered || current.messages.some(({ id }) => id === delivered.id)) return next;
+                return { ...next, messages: [...current.messages, delivered] };
+              });
+            }
+            setDetail((current) => updateDetail(current, eventId, event));
           }
           cursor = frame.id;
         }
@@ -345,7 +368,7 @@ export function useConversations(api: Api, request: Request, selected: string, t
     return () => {
       controller.abort();
       clearTimeout(retry);
-      windowRequest.current?.abort();
+      windowRequest.current?.controller.abort();
     };
   }, [api, request, selected, targetMessage, syncRevision]);
 
@@ -354,7 +377,8 @@ export function useConversations(api: Api, request: Request, selected: string, t
     const boundary = direction === 'older' ? detail.oldestPosition : detail.newestPosition;
     if (boundary === undefined) return false;
     const controller = new AbortController();
-    windowRequest.current = controller;
+    const pending = { controller, events: [] as { id: string; event: Event }[] };
+    windowRequest.current = pending;
     windowInFlight.current = direction;
     setWindowLoading(direction);
     setWindowError('');
@@ -362,29 +386,34 @@ export function useConversations(api: Api, request: Request, selected: string, t
     try {
       const query = direction === 'older' ? `?limit=40&before=${boundary}` : `?limit=40&after=${boundary}`;
       const page = await api<Detail>(`/v1/conversations/${selected}${query}`, { signal: controller.signal });
-      if (controller.signal.aborted || windowRequest.current !== controller) return false;
+      if (controller.signal.aborted || windowRequest.current !== pending) return false;
+      // Changes after the page snapshot may have reached the stream while the request was in flight.
+      const refreshed = pending.events.reduce((snapshot, { id, event }) => updateDetail(snapshot, id, event) ?? snapshot, page);
       setDetail((current) => {
         if (!current || current.conversation.id !== selected) return current;
         const existing = new Set(current.messages.map(({ id }) => id));
-        const incoming = page.messages.filter(({ id }) => !existing.has(id));
+        const incoming = refreshed.messages.filter(({ id }) => !existing.has(id))
+          .map((message) => ({ ...message, snapshotEventId: page.lastEventId }));
         return {
           ...current,
           messages: direction === 'older' ? [...incoming, ...current.messages] : [...current.messages, ...incoming],
           hasOlder: direction === 'older' ? page.hasOlder === true : current.hasOlder,
-          hasNewer: direction === 'newer' ? page.hasNewer === true : current.hasNewer,
+          hasNewer: direction === 'newer'
+            ? page.hasNewer === true || BigInt(current.newerEventId ?? 0) > BigInt(page.lastEventId)
+            : current.hasNewer,
           oldestPosition: direction === 'older' && page.oldestPosition !== undefined ? page.oldestPosition : current.oldestPosition,
           newestPosition: direction === 'newer' && page.newestPosition !== undefined ? page.newestPosition : current.newestPosition,
         };
       });
       return true;
     } catch (failure) {
-      if (!controller.signal.aborted && windowRequest.current === controller) {
+      if (!controller.signal.aborted && windowRequest.current === pending) {
         setWindowError('无法加载消息，请重试。');
         setWindowErrorAction(direction);
       }
       return false;
     } finally {
-      if (windowRequest.current === controller) {
+      if (windowRequest.current === pending) {
         windowRequest.current = null;
         windowInFlight.current = '';
         setWindowLoading('');

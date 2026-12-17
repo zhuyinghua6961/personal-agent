@@ -38,8 +38,8 @@ function errorText(error: unknown) {
   return error instanceof ApiError ? error.message : '请求失败，请重试。';
 }
 
-export function ConversationShareControls({ api, conversation, messages }: {
-  api: Api; conversation: Summary; messages: Message[];
+export function ConversationShareControls({ api, conversation, messages, partial }: {
+  api: Api; conversation: Summary; messages: Message[]; partial: boolean;
 }) {
   const [view, setView] = useState<'id' | 'options'>();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -68,7 +68,7 @@ export function ConversationShareControls({ api, conversation, messages }: {
     <button type="button" ref={trigger} className="icon-button" title="分享会话" aria-label="分享会话" onClick={() => setView('options')}>
       <Share2 size={16} aria-hidden="true" />
     </button>
-    {view && <ConversationShareDialog api={api} conversation={conversation} messages={messages} initial={view}
+    {view && <ConversationShareDialog api={api} conversation={conversation} visibleMessages={messages} partial={partial} initial={view}
       capabilities={capabilities} capabilityError={capabilityError} close={() => {
         setView(undefined);
         (view === 'id' ? idTrigger : trigger).current?.focus();
@@ -76,8 +76,8 @@ export function ConversationShareControls({ api, conversation, messages }: {
   </>;
 }
 
-function ConversationShareDialog({ api, conversation, messages, initial, capabilities, capabilityError, close }: {
-  api: Api; conversation: Summary; messages: Message[]; initial: 'id' | 'options';
+function ConversationShareDialog({ api, conversation, visibleMessages, partial, initial, capabilities, capabilityError, close }: {
+  api: Api; conversation: Summary; visibleMessages: Message[]; partial: boolean; initial: 'id' | 'options';
   capabilities?: ShareCapabilities; capabilityError: boolean; close: () => void;
 }) {
   const headingId = useId();
@@ -104,8 +104,12 @@ function ConversationShareDialog({ api, conversation, messages, initial, capabil
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [fallbackLink, setFallbackLink] = useState('');
+  const [fullMessages, setFullMessages] = useState<Message[]>();
+  const [messageError, setMessageError] = useState(false);
+  const [messageRetry, setMessageRetry] = useState(0);
   const apiRoot = '/v1/conversations/' + conversation.id;
   const shareRoot = apiRoot + '/shares';
+  const messages = partial ? fullMessages ?? [] : visibleMessages;
   const eligible = messages.filter(selectable);
   const groups = messageGroups(eligible);
   const recent = new Set(groups.slice(-3).flatMap(([, group]) => group.map(({ id }) => id)));
@@ -127,6 +131,17 @@ function ConversationShareDialog({ api, conversation, messages, initial, capabil
     if (element) return bindDialogLightDismiss(element, closeDialog, () => !busy);
   }, [busy, close]);
   useEffect(() => { heading.current?.focus(); }, [view]);
+  useEffect(() => {
+    if (view !== 'options' || !capabilities?.enabled || !partial) return;
+    const controller = new AbortController();
+    setMessageError(false);
+    void api<{ messages: Message[] }>(apiRoot, { signal: controller.signal }).then(({ messages }) => {
+      if (!controller.signal.aborted) setFullMessages(messages);
+    }).catch(() => {
+      if (!controller.signal.aborted) setMessageError(true);
+    });
+    return () => controller.abort();
+  }, [api, apiRoot, capabilities?.enabled, partial, view, messageRetry]);
 
   function changeView(next: View) {
     setView(next);
@@ -181,7 +196,7 @@ function ConversationShareDialog({ api, conversation, messages, initial, capabil
   }
 
   async function prepare() {
-    if (busy || oversized || !title.trim() || picked.length === 0) return;
+    if (busy || messageError || oversized || !title.trim() || picked.length === 0) return;
     const selection = { title, days, messageIds: picked.map(({ id }) => id), fileIds: pickedFiles.map(({ id }) => id) };
     setBusy(true);
     setError('');
@@ -268,7 +283,7 @@ function ConversationShareDialog({ api, conversation, messages, initial, capabil
               <option value={1}>1 天</option><option value={7}>7 天</option><option value={30}>30 天</option>
             </select></label>
           </div>
-          <fieldset disabled={busy}>
+          <fieldset disabled={busy || (partial && !fullMessages) || messageError}>
             <legend>聊天记录</legend>
             <div className="share-range">
               {([['recent', '最近 3 轮'], ['all', '当前全部'], ['custom', '自定义']] as const).map(([value, label]) =>
@@ -297,8 +312,10 @@ function ConversationShareDialog({ api, conversation, messages, initial, capabil
                 </li>;
               })}</ul>
             </div>}
-            {!eligible.length && <p className="muted">会话暂无可分享的消息。</p>}
+            {(!partial || fullMessages) && !eligible.length && <p className="muted">会话暂无可分享的消息。</p>}
           </fieldset>
+          {partial && !fullMessages && !messageError && <p role="status">正在加载聊天记录…</p>}
+          {messageError && <p role="alert">无法加载聊天记录。 <button type="button" onClick={() => setMessageRetry((retry) => retry + 1)}>重试</button></p>}
           <fieldset disabled={busy}>
             <legend>会话文件</legend>
             <label className="share-inline"><input type="checkbox" checked={includeFiles} onChange={(event) => {
@@ -359,7 +376,7 @@ function ConversationShareDialog({ api, conversation, messages, initial, capabil
         <span className="share-count" aria-live="polite">{capabilities?.enabled && <>已选 {picked.length} 条消息 · {pickedFiles.length} 个文件</>}</span>
         <button type="button" disabled={busy} onClick={closeDialog}>取消</button>
         {capabilities?.enabled && <button className="primary" type="submit" form={headingId + '-form'}
-          disabled={busy || oversized || !title.trim() || !picked.length || (includeFiles && (filesLoading || !!fileError))}><Eye size={14} aria-hidden="true" /> {busy ? '正在预览…' : '预览'}</button>}
+          disabled={busy || messageError || oversized || !title.trim() || !picked.length || (includeFiles && (filesLoading || !!fileError))}><Eye size={14} aria-hidden="true" /> {busy ? '正在预览…' : '预览'}</button>}
       </>}
       {view === 'preview' && <>
         <button type="button" disabled={busy} onClick={() => changeView('options')}>返回编辑</button>

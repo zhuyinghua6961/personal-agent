@@ -412,6 +412,18 @@ func (s *Service) conversationDetail(r *request) error {
 		if windowed {
 			result["hasOlder"] = hasOlder
 			result["hasNewer"] = hasNewer
+			if hasNewer {
+				var model string
+				err := tx.QueryRow(ctx, `SELECT t.model_id FROM conversation_messages m
+					JOIN conversation_turns t ON t.id=m.turn_id
+					WHERE m.conversation_id=$1 AND m.role='assistant' ORDER BY m.position DESC LIMIT 1`, id).Scan(&model)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return nil, err
+				}
+				if model != "" {
+					result["latestModelId"] = model
+				}
+			}
 			if len(positions) > 0 {
 				result["oldestPosition"] = positions[0]
 				result["newestPosition"] = positions[len(positions)-1]
