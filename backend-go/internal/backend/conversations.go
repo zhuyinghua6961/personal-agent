@@ -141,6 +141,7 @@ func (s *Service) conversationRoutes(handle func(string, string, endpoint)) {
 	handle("POST", "/v1/conversations/{id}/title-suggestion", s.suggestTitle)
 	handle("POST", "/v1/conversations", s.createConversation)
 	handle("GET", "/v1/conversations", s.listConversations)
+	handle("GET", "/v1/conversations/search", s.searchConversations)
 	handle("GET", "/v1/conversations/{id}", s.conversationDetail)
 	handle("GET", "/v1/conversations/{id}/web-snapshots/{snapshotID}", s.getWebSnapshot)
 	handle("PATCH", "/v1/conversations/{id}", s.updateConversation)
@@ -287,6 +288,10 @@ func (s *Service) conversationDetail(r *request) error {
 	if !uuidPattern.MatchString(id) {
 		return conversationMissing
 	}
+	window, err := parseMessageWindow(r)
+	if err != nil {
+		return err
+	}
 	out, err := transaction(ctx, s.db, snapshot, func(tx pgx.Tx) (object, error) {
 		c, err := ownedConversation(ctx, tx, r.account.ID, id, false)
 		if err != nil {
@@ -296,7 +301,24 @@ func (s *Service) conversationDetail(r *request) error {
 		if err := tx.QueryRow(ctx, "SELECT scheduled_execution FROM conversations WHERE id=$1", id).Scan(&scheduledExecution); err != nil {
 			return nil, err
 		}
-		messages, err := queryRows(ctx, tx, `SELECT m.id,m.turn_id,m.role,m.content,t.model_id,t.status,t.failure_code,t.failure_message,m.web,t.retry_of,t.queued_at,
+		windowed := window.limit > 0
+		var positions []int64
+		hasOlder, hasNewer := false, false
+		if windowed {
+			positions, hasOlder, hasNewer, err = loadMessageWindow(ctx, tx, id, window)
+			if err != nil {
+				return nil, err
+			}
+		}
+		messages := make([]object, 0)
+		if !windowed || len(positions) > 0 {
+			bounds := ""
+			args := []any{id, r.account.ID}
+			if windowed {
+				bounds = " WHERE m.position >= $3 AND m.position <= $4"
+				args = append(args, positions[0], positions[len(positions)-1])
+			}
+			messages, err = queryRows(ctx, tx, `SELECT m.id,m.turn_id,m.role,m.content,t.model_id,t.status,t.failure_code,t.failure_message,m.web,t.retry_of,t.queued_at,
             CASE WHEN m.role='user' THEN (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',f.object_id,'name',o.filename,'previewable',
                     o.content_type IN ('application/pdf','image/png','image/jpeg','image/gif','image/webp')
                     OR o.filename ~* '\.(pdf|txt|md|markdown)$')
@@ -326,66 +348,76 @@ func (s *Service) conversationDetail(r *request) error {
      JOIN conversation_turns original ON original.id=r.turn_id
      JOIN conversation_messages a ON a.id=original.assistant_message_id
      WHERE d.destination_id=$1 AND d.status='delivered'
-   ) m JOIN conversation_turns t ON t.id=m.turn_id ORDER BY m.position`, func(row rowScanner) (object, error) {
-			var id, turnID, role, content, model, status string
-			var code, failure, retryOf, scheduledRun, sourceConversation *string
-			var queuedAt time.Time
-			var web, attachments, steps, budget, skill, artifacts, exportResult, clarification, followUps json.RawMessage
-			var clarificationReplyTo, billingID *string
-			err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure, &web, &retryOf, &queuedAt, &attachments, &steps, &budget, &skill, &scheduledRun, &sourceConversation, &exportResult, &artifacts, &clarification, &clarificationReplyTo, &billingID, &followUps)
-			out := object{"id": id, "turnId": turnID, "role": role, "content": content}
-			if billingID != nil {
-				out["billingId"] = *billingID
-			}
-			if len(clarification) > 0 {
-				out["clarification"] = clarification
-			}
-			if clarificationReplyTo != nil {
-				out["clarificationReplyTo"] = *clarificationReplyTo
-			}
-			if role == "user" && len(attachments) > 0 {
-				out["attachments"] = attachments
-			}
-			if scheduledRun != nil {
-				out["scheduledRunId"] = *scheduledRun
-			}
-			if sourceConversation != nil {
-				out["sourceConversationId"] = *sourceConversation
-			}
-			if role == "assistant" {
-				out["modelId"], out["status"], out["steps"], out["queuedAt"] = model, status, steps, isoTime(queuedAt)
-				if len(exportResult) > 0 {
-					out["export"] = exportResult
+   ) m JOIN conversation_turns t ON t.id=m.turn_id`+bounds+` ORDER BY m.position`, func(row rowScanner) (object, error) {
+				var id, turnID, role, content, model, status string
+				var code, failure, retryOf, scheduledRun, sourceConversation *string
+				var queuedAt time.Time
+				var web, attachments, steps, budget, skill, artifacts, exportResult, clarification, followUps json.RawMessage
+				var clarificationReplyTo, billingID *string
+				err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure, &web, &retryOf, &queuedAt, &attachments, &steps, &budget, &skill, &scheduledRun, &sourceConversation, &exportResult, &artifacts, &clarification, &clarificationReplyTo, &billingID, &followUps)
+				out := object{"id": id, "turnId": turnID, "role": role, "content": content}
+				if billingID != nil {
+					out["billingId"] = *billingID
 				}
-				if len(artifacts) > 0 {
-					out["artifacts"] = artifacts
+				if len(clarification) > 0 {
+					out["clarification"] = clarification
 				}
-				if len(skill) > 0 {
-					out["skill"] = skill
+				if clarificationReplyTo != nil {
+					out["clarificationReplyTo"] = *clarificationReplyTo
 				}
-				if len(budget) > 0 {
-					out["contextBudget"] = budget
+				if role == "user" && len(attachments) > 0 {
+					out["attachments"] = attachments
 				}
-				if retryOf != nil {
-					out["retryOf"] = *retryOf
+				if scheduledRun != nil {
+					out["scheduledRunId"] = *scheduledRun
 				}
-				if len(followUps) > 0 {
-					out["followUpQuestions"] = followUps
+				if sourceConversation != nil {
+					out["sourceConversationId"] = *sourceConversation
 				}
-				if len(web) != 0 {
-					out["web"] = web
+				if role == "assistant" {
+					out["modelId"], out["status"], out["steps"], out["queuedAt"] = model, status, steps, isoTime(queuedAt)
+					if len(exportResult) > 0 {
+						out["export"] = exportResult
+					}
+					if len(artifacts) > 0 {
+						out["artifacts"] = artifacts
+					}
+					if len(skill) > 0 {
+						out["skill"] = skill
+					}
+					if len(budget) > 0 {
+						out["contextBudget"] = budget
+					}
+					if retryOf != nil {
+						out["retryOf"] = *retryOf
+					}
+					if len(followUps) > 0 {
+						out["followUpQuestions"] = followUps
+					}
+					if len(web) != 0 {
+						out["web"] = web
+					}
+					if code != nil && failure != nil {
+						out["error"] = object{"code": *code, "message": *failure}
+					}
 				}
-				if code != nil && failure != nil {
-					out["error"] = object{"code": *code, "message": *failure}
-				}
-			}
-			return out, err
-		}, id, r.account.ID)
+				return out, err
+			}, args...)
+		}
 		if err != nil {
 			return nil, err
 		}
 		latest, _, err := eventCursor(ctx, tx, r.account.ID)
-		return object{"conversation": c, "messages": messages, "lastEventId": strconv.FormatInt(latest, 10), "scheduledExecution": scheduledExecution}, err
+		result := object{"conversation": c, "messages": messages, "lastEventId": strconv.FormatInt(latest, 10), "scheduledExecution": scheduledExecution}
+		if windowed {
+			result["hasOlder"] = hasOlder
+			result["hasNewer"] = hasNewer
+			if len(positions) > 0 {
+				result["oldestPosition"] = positions[0]
+				result["newestPosition"] = positions[len(positions)-1]
+			}
+		}
+		return result, err
 	})
 	if err != nil {
 		return err

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { readEvents } from './sse.mjs';
 
 export class ApiError extends Error {
@@ -16,6 +16,17 @@ export type Api = <T>(path: string, options?: RequestInit) => Promise<T>;
 type UnreadResult = { messageId: string; status: 'completed' | 'failed' };
 export type Summary = { id: string; title: string; updatedAt: string; pinned: boolean; archived: boolean;
   activeStatus?: 'queued' | 'generating'; unreadResult?: UnreadResult };
+export type SearchHit = {
+  type: 'title' | 'message';
+  conversationId: string;
+  conversationTitle: string;
+  conversationArchived: boolean;
+  snippet: string;
+  time: string;
+  messageId?: string;
+  role?: 'user' | 'assistant';
+};
+export type SearchPage = { items: SearchHit[]; nextCursor: string | null };
 type Status = 'queued' | 'generating' | 'completed' | 'failed';
 type TurnError = { code: string; message: string };
 export type WebSource = { url: string; title: string; hasText?: boolean; kind?: 'page_body' | 'search_summary'; clipped?: boolean;
@@ -100,7 +111,8 @@ export type Clarification = { rootTurnId: string; round: number; questions: Clar
 export type ClarificationAnswer = { questionId: string; optionId?: string; text?: string; skipped?: boolean };
 export type ClarificationReply = { turnId: string; answers?: ClarificationAnswer[] };
 export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; billingId?: string; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; artifacts?: Artifact[]; export?: ExportResult; steps?: readonly TurnStep[]; contextBudget?: ContextBudget; queuedAt?: string; skill?: SkillRun; scheduledRunId?: string; sourceConversationId?: string; clarification?: Clarification; clarificationReplyTo?: string; followUpQuestions?: string[] };
-type Detail = { conversation: Summary; messages: Message[]; lastEventId: string; scheduledExecution?: boolean };
+type Detail = { conversation: Summary; messages: Message[]; lastEventId: string; scheduledExecution?: boolean;
+  hasOlder?: boolean; hasNewer?: boolean; oldestPosition?: number; newestPosition?: number };
 type List = { conversations: Summary[]; lastEventId: string; scheduledTasksEnabled?: boolean; exportFormats?: ExportFormat[] };
 type TurnEvent = { conversationId: string; turnId: string; assistantMessageId: string };
 type Event =
@@ -220,7 +232,7 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
 
 const knownEvents = new Set(['conversation.created', 'conversation.updated', 'conversation.task_result_added', 'conversation.result_read', 'turn.queued', 'turn.started', 'turn.step', 'turn.skill', 'turn.context', 'message.delta', 'message.web', 'message.follow_up_questions', 'message.attachment_removed', 'turn.completed', 'turn.failed']);
 
-export function useConversations(api: Api, request: Request, selected: string) {
+export function useConversations(api: Api, request: Request, selected: string, targetMessage = '') {
   const [exportFormats, setExportFormats] = useState<ExportFormat[]>([]);
   const [scheduledTasksEnabled, setScheduledTasksEnabled] = useState(false);
   const [list, setList] = useState<Summary[]>([]);
@@ -228,6 +240,12 @@ export function useConversations(api: Api, request: Request, selected: string) {
   const [connection, setConnection] = useState('正在同步…');
   const [error, setError] = useState('');
   const [detailError, setDetailError] = useState('');
+  const [detailNotice, setDetailNotice] = useState('');
+  const [windowLoading, setWindowLoading] = useState<'' | 'older' | 'newer'>('');
+  const [windowError, setWindowError] = useState('');
+  const [windowErrorAction, setWindowErrorAction] = useState<'older' | 'newer' | ''>('');
+  const windowRequest = useRef<AbortController | null>(null);
+  const windowInFlight = useRef<'' | 'older' | 'newer'>('');
   const [syncRevision, setSyncRevision] = useState(0);
   const resync = () => setSyncRevision((revision) => revision + 1);
   useEffect(() => {
@@ -236,16 +254,39 @@ export function useConversations(api: Api, request: Request, selected: string) {
     const options = { signal };
     let cursor: string | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    windowRequest.current?.abort();
+    windowRequest.current = null;
+    windowInFlight.current = '';
     setDetail((current) => current?.conversation.id === selected ? current : null);
     setError('');
     setDetailError('');
+    setDetailNotice('');
+    setWindowLoading('');
+    setWindowError('');
+    setWindowErrorAction('');
 
     async function connect() {
       setConnection('正在同步…');
       try {
         if (cursor === undefined) {
           const snapshot = await api<List>('/v1/conversations', options);
-          const current = selected ? await api<Detail>(`/v1/conversations/${selected}`, options) : null;
+          let current: Detail | null = null;
+          if (selected) {
+            try {
+              const query = targetMessage
+                ? `?limit=40&around=${encodeURIComponent(targetMessage)}`
+                : '?limit=40';
+              current = await api<Detail>(`/v1/conversations/${selected}${query}`, options);
+            } catch (failure) {
+              if (targetMessage && failure instanceof ApiError && failure.code === 'MESSAGE_NOT_FOUND') {
+                current = await api<Detail>(`/v1/conversations/${selected}?limit=40`, options);
+                signal.throwIfAborted();
+                setDetailNotice('未找到要定位的消息，已显示会话的最新消息。');
+              } else {
+                throw failure;
+              }
+            }
+          }
           signal.throwIfAborted();
           setList(snapshot.conversations);
           setScheduledTasksEnabled(snapshot.scheduledTasksEnabled === true);
@@ -301,8 +342,63 @@ export function useConversations(api: Api, request: Request, selected: string) {
     }
 
     void connect();
-    return () => { controller.abort(); clearTimeout(retry); };
-  }, [api, request, selected, syncRevision]);
+    return () => {
+      controller.abort();
+      clearTimeout(retry);
+      windowRequest.current?.abort();
+    };
+  }, [api, request, selected, targetMessage, syncRevision]);
 
-  return { list, scheduledTasksEnabled, exportFormats, detail: detail?.conversation.id === selected ? detail : null, detailError, connection, error, resync };
+  async function loadMessageWindow(direction: 'older' | 'newer') {
+    if (!selected || !detail || windowInFlight.current) return false;
+    const boundary = direction === 'older' ? detail.oldestPosition : detail.newestPosition;
+    if (boundary === undefined) return false;
+    const controller = new AbortController();
+    windowRequest.current = controller;
+    windowInFlight.current = direction;
+    setWindowLoading(direction);
+    setWindowError('');
+    setWindowErrorAction('');
+    try {
+      const query = direction === 'older' ? `?limit=40&before=${boundary}` : `?limit=40&after=${boundary}`;
+      const page = await api<Detail>(`/v1/conversations/${selected}${query}`, { signal: controller.signal });
+      if (controller.signal.aborted || windowRequest.current !== controller) return false;
+      setDetail((current) => {
+        if (!current || current.conversation.id !== selected) return current;
+        const existing = new Set(current.messages.map(({ id }) => id));
+        const incoming = page.messages.filter(({ id }) => !existing.has(id));
+        return {
+          ...current,
+          messages: direction === 'older' ? [...incoming, ...current.messages] : [...current.messages, ...incoming],
+          hasOlder: direction === 'older' ? page.hasOlder === true : current.hasOlder,
+          hasNewer: direction === 'newer' ? page.hasNewer === true : current.hasNewer,
+          oldestPosition: direction === 'older' && page.oldestPosition !== undefined ? page.oldestPosition : current.oldestPosition,
+          newestPosition: direction === 'newer' && page.newestPosition !== undefined ? page.newestPosition : current.newestPosition,
+        };
+      });
+      return true;
+    } catch (failure) {
+      if (!controller.signal.aborted && windowRequest.current === controller) {
+        setWindowError('无法加载消息，请重试。');
+        setWindowErrorAction(direction);
+      }
+      return false;
+    } finally {
+      if (windowRequest.current === controller) {
+        windowRequest.current = null;
+        windowInFlight.current = '';
+        setWindowLoading('');
+      }
+    }
+  }
+
+  function retryWindow() {
+    if (windowErrorAction) void loadMessageWindow(windowErrorAction);
+  }
+
+  return {
+    list, scheduledTasksEnabled, exportFormats, detail: detail?.conversation.id === selected ? detail : null,
+    detailError, detailNotice, connection, error, resync,
+    windowLoading, windowError, loadOlder: () => loadMessageWindow('older'), loadNewer: () => loadMessageWindow('newer'), retryWindow,
+  };
 }
