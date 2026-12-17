@@ -323,6 +323,7 @@ func (s *Service) Handler() http.Handler {
 		s.self.routes(handle)
 	}
 	s.announcementRoutes(handle)
+	s.appReleaseRoutes(handle)
 	s.requirementRoutes(handle)
 	s.modelRoutes(handle)
 	s.llmRoutes(handle)

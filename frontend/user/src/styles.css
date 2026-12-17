@@ -146,6 +146,21 @@ button[aria-pressed="true"] { background: var(--accent-soft); color: var(--ink);
 .challenge-image { display: grid; place-items: center; width: 128px; height: 34px; background: var(--rail); border-radius: 6px; font-size: 12px; overflow: hidden; }
 .challenge-image img { display: block; max-width: 100%; height: auto; }
 .login-content > .account-actions { border-top: 1px solid var(--divider); padding-top: 14px; }
+.android-download {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 12px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
+  font-size: 14px;
+  text-decoration: none;
+}
+.android-download:hover { background: var(--surface-hover); }
 
 /* Workspace 3-Column Shell */
 .workspace {

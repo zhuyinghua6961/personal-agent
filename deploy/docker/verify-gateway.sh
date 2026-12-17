@@ -38,6 +38,7 @@ server {
     location = /v1/public/conversation-share { return 204; }
     location = /v1/public/conversation-share/files/1 { return 204; }
     location = /v1/me { return 204; }
+    location = /download { return 204; }
     location = /v1/admin/billing/price-sync/runs { return 204; }
     location = /v1/attachments/drafts { return 204; }
     location = /v1/conversations/1/files/1 { return 204; }
@@ -156,6 +157,9 @@ for host in localhost share.test; do
     printf '%s\n' "$headers" | awk 'tolower($0) ~ /^cache-control: no-store/ { found=1 } END { exit !found }'
     printf '%s\n' "$headers" | awk 'tolower($0) ~ /^content-security-policy:.*frame-ancestors/ { found=1 } END { exit !found }'
 done
+[ "$(share_status localhost /download)" = 204 ]
+[ "$(share_status localhost '/download?versionCode=1')" = 204 ]
+[ "$(share_status share.test /download)" = 404 ]
 [ "$(share_status localhost /v1/me)" = 204 ]
 [ "$(share_status share.test /v1/me)" = 404 ]
 [ "$(share_status share.test /v1/admin/conversation-share-settings)" = 404 ]
