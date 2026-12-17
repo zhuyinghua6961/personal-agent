@@ -7,7 +7,13 @@ import ListState from '../components/ListState.vue';
 import PageHeading from '../components/PageHeading.vue';
 import RecordTable from '../components/RecordTable.vue';
 
-type Report = { enabled: boolean; outbox: { topic: string; pending: number; oldestPendingAt?: string }[]; states: Record<string, number> };
+type Report = { enabled: boolean; outbox: { topic: string; pending: number; oldestPendingAt?: string }[]; states: Record<string, number>;
+  emailEnabled?: boolean; emailStates?: Record<string, number>; oldestPendingEmailAt?: string | null };
+const emailLabels = { pending: '等待发送', sent: '邮件服务器已接收', failed: '失败', skipped: '已跳过', unknown: '投递结果未知' };
+function emailCount(report: Report, state: keyof typeof emailLabels) {
+  const counts = report.emailStates ?? {};
+  return (counts[state] ?? 0) + (state === 'pending' ? (counts.preparing ?? 0) + (counts.sending ?? 0) : 0);
+}
 const labels: Record<string, string> = {
   queued: '待派发', ready: '待执行', running: '执行中', succeeded: '成功', failed: '失败', skipped: '已跳过', cancelled: '已取消',
 };
@@ -51,6 +57,20 @@ onBeforeUnmount(() => controller.abort());
           <dd :class="(report.states[state] ?? 0) > 0 ? stateTones[state] : undefined">{{ number.format(report.states[state] ?? 0) }}</dd>
         </div>
       </dl>
+    </section>
+
+    <section v-if="report?.emailStates" class="surface schedule-overview" aria-labelledby="schedule-email-title" :aria-busy="loading || undefined">
+      <h2 id="schedule-email-title">定时任务邮件</h2>
+      <p class="muted">{{ report.emailEnabled ? '邮件通知已启用' : '邮件通知已关闭' }}</p>
+      <dl class="schedule-states">
+        <div v-for="(label, state) in emailLabels" :key="state">
+          <dt>{{ label }}</dt>
+          <dd>{{ number.format(emailCount(report, state)) }}</dd>
+        </div>
+      </dl>
+      <p v-if="report.oldestPendingEmailAt" class="muted">
+        最早等待发送 <time :datetime="report.oldestPendingEmailAt">{{ dateLabel(report.oldestPendingEmailAt) }}</time>
+      </p>
     </section>
 
     <section aria-labelledby="schedule-queue-title">

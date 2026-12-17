@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { CalendarClock, Clock, Eye, History, MessagesSquare, Pause, Pencil, Play, Plus, RotateCcw, Save, Sparkles, Trash2, X, Zap } from 'lucide-react';
 import { ApiError, type Api, type Summary } from './conversations';
+import type { TaskRunLocation } from './taskRunLocation';
 import { ConfirmDialog } from './ConfirmDialog';
 import { bindDialogLightDismiss } from '../../dialog';
 import { showToast } from '../../toast';
@@ -21,11 +22,19 @@ type Frequency = 'daily' | 'weekly' | 'monthly';
 type CalendarTime = { day?: number; time: string };
 type Schedule = { type: 'once' | 'calendar' | 'cron' | 'interval'; timeZone: string; runAt?: string; expression?: string;
   anchorAt?: string; intervalSeconds?: number; frequency?: Frequency; times?: CalendarTime[] };
-type Task = { id: string; name: string; instruction: string; modelId: string; conversationId: string | null; schedule: Schedule; state: string; nextAt: string | null; revision: number };
+type EmailOptions = { onSuccess: boolean; onFailure: boolean };
+type EmailAvailability = 'available' | 'verified_email_required' | 'unavailable';
+type TaskList = { tasks: Task[]; emailNotificationAvailability?: EmailAvailability };
+const emailStates = {
+  pending: '等待发送', sent: '邮件服务器已接收', failed: '发送失败，可检查账号邮箱或联系管理员',
+  skipped: '已跳过', unknown: '投递结果未知',
+};
+type Task = { emailNotifications?: EmailOptions; id: string; name: string; instruction: string; modelId: string; conversationId: string | null; schedule: Schedule; state: string; nextAt: string | null; revision: number };
 type Run = { id: string; status: string; trigger: string; requestedAt: string; scheduledAt: string | null;
+  failureReason?: string; emailNotification?: { status: keyof typeof emailStates } | null;
   startedAt: string | null; finishedAt: string | null; errorCode?: string; deliveryStatus?: string; deliveryErrorCode?: string;
   executionConversationId: string | null; turnId?: string; destinationConversationId?: string; assistantMessageId?: string };
-type Draft = { name: string; instruction: string; model: string; type: Schedule['type']; timeZone: string;
+type Draft = { emailNotifications: EmailOptions; name: string; instruction: string; model: string; type: Schedule['type']; timeZone: string;
   expression: string; runAt: string; anchorAt: string; minutes: number; frequency: Frequency; times: CalendarTime[] };
 type ConversationCreation = { id: string; title: string; description: string; close: (saved: boolean) => void };
 const defaultTimes: CalendarTime[] = [{ time: '08:00', day: 1 }];
@@ -65,10 +74,11 @@ function scheduleFrom(draft: Draft): Schedule {
   return { type, timeZone, anchorAt: timeInZone(draft.anchorAt, timeZone), intervalSeconds: draft.minutes * 60 };
 }
 
-function taskDraft(preferredModel: string, task?: Pick<Task, 'name' | 'instruction' | 'modelId' | 'schedule'>): Draft {
+function taskDraft(preferredModel: string, task?: Pick<Task, 'name' | 'instruction' | 'modelId' | 'schedule' | 'emailNotifications'>): Draft {
   const spec = task?.schedule;
   const zone = spec?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   return {
+    emailNotifications: task?.emailNotifications ?? { onSuccess: false, onFailure: false },
     name: task?.name ?? '', instruction: task?.instruction ?? '', model: task?.modelId ?? preferredModel,
     type: spec?.type ?? 'calendar', timeZone: zone, expression: spec?.expression ?? '0 8 * * *',
     runAt: localInput(spec?.runAt, zone), anchorAt: localInput(spec?.anchorAt ?? new Date().toISOString(), zone),
@@ -77,11 +87,21 @@ function taskDraft(preferredModel: string, task?: Pick<Task, 'name' | 'instructi
   };
 }
 
-export function ScheduledTasks({ api, conversations, models, preferredModel, inConversation, openConversation }: {
+export function ScheduledTasks({ api, conversations, models, preferredModel, inConversation, openConversation, linkedRun, closeLinkedRun }: {
   api: Api; conversations: Summary[]; models: { id: string; name: string }[]; preferredModel: string;
   inConversation?: ConversationCreation;
+  linkedRun?: TaskRunLocation;
+  closeLinkedRun?: () => void;
   openConversation: (id: string, messageId?: string) => void;
 }) {
+  const [availability, setAvailability] = useState<EmailAvailability>();
+  const [availabilityError, setAvailabilityError] = useState(false);
+  const [availabilityAttempt, setAvailabilityAttempt] = useState(0);
+  const [linkedDetail, setLinkedDetail] = useState<Run>();
+  const [linkedError, setLinkedError] = useState('');
+  const [detailAttempt, setDetailAttempt] = useState(0);
+  const detailHeading = useRef<HTMLHeadingElement>(null);
+  const formTrigger = useRef<HTMLButtonElement>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [editing, setEditing] = useState<Task | null>();
   const [draft, setDraft] = useState<Draft | undefined>(() => inConversation ? taskDraft(preferredModel) : undefined);
@@ -119,12 +139,50 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
   }, [contextID, working]);
 
   useEffect(() => {
+    if (!contextID) return;
+    const controller = new AbortController();
+    setAvailabilityError(false);
+    void api<TaskList>(endpoint, { signal: controller.signal }).then((result) => {
+      if (!controller.signal.aborted) setAvailability(result.emailNotificationAvailability);
+    }).catch(() => { if (!controller.signal.aborted) setAvailabilityError(true); });
+    return () => controller.abort();
+  }, [api, contextID, availabilityAttempt]);
+
+  useEffect(() => {
+    if (!linkedRun || working) return;
+    const controller = new AbortController();
+    let retry: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      try {
+        const result = await api<Run>(`${endpoint}/${linkedRun.task}/runs/${linkedRun.run}`, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setLinkedDetail(result);
+        setLinkedError('');
+        retry = setTimeout(() => void refresh(), 5000);
+      } catch (failure) {
+        if (controller.signal.aborted) return;
+        setLinkedDetail(undefined);
+        setLinkedError(failure instanceof ApiError && failure.status === 404 ? '找不到这次运行。' : '无法加载运行记录。');
+      }
+    };
+    void refresh();
+    return () => { controller.abort(); clearTimeout(retry); };
+  }, [api, linkedRun, detailAttempt, working]);
+
+  useLayoutEffect(() => {
+    if (linkedRun) detailHeading.current?.focus();
+  }, [linkedRun]);
+
+  useEffect(() => {
     if (contextID || working) return;
     const controller = new AbortController();
     const refresh = async () => {
       try {
-        const response = await api<{ tasks: Task[] }>(endpoint, { signal: controller.signal });
-        if (!controller.signal.aborted) setTasks(response.tasks ?? []);
+        const response = await api<TaskList>(endpoint, { signal: controller.signal });
+        if (!controller.signal.aborted) {
+          setTasks(response.tasks ?? []);
+          setAvailability(response.emailNotificationAvailability);
+        }
         const history = inspecting && await api<{ runs: Run[]; nextCursor: string | null }>(`${endpoint}/${inspecting}/runs`, { signal: controller.signal });
         if (history && !controller.signal.aborted) {
           setRuns(history.runs ?? []);
@@ -141,13 +199,19 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
     return () => { controller.abort(); clearInterval(interval); };
   }, [api, contextID, inspecting, olderRuns.length, working]);
 
-  function edit(task?: Task) {
+  function edit(trigger: HTMLButtonElement, task?: Task) {
+    formTrigger.current = trigger;
     setEditing(task ?? null);
     setDescription('');
     setClarification('');
     setPreview(undefined);
     setCreationKey(crypto.randomUUID());
     setDraft(taskDraft(preferredModel, task));
+  }
+
+  function closeForm() {
+    setDraft(undefined);
+    requestAnimationFrame(() => formTrigger.current?.focus());
   }
 
   const update = <K extends keyof Draft>(key: K, value: Draft[K]) => {
@@ -164,7 +228,7 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
   }
 
   async function reload() {
-    const result = await api<{ tasks: Task[] }>(endpoint);
+    const result = await api<TaskList>(endpoint);
     setTasks(result.tasks ?? []);
     if (inspecting) {
       const result = await api<{ runs: Run[]; nextCursor: string | null }>(`${endpoint}/${inspecting}/runs`);
@@ -180,10 +244,10 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
       await api(target, {
         method: editing ? 'PATCH' : 'POST', headers: { 'Idempotency-Key': creationKey },
         body: JSON.stringify({ name: draft.name, instruction: draft.instruction, modelId: draft.model || preferredModel,
-          schedule: scheduleFrom(draft), revision: editing?.revision }),
+          schedule: scheduleFrom(draft), revision: editing?.revision, emailNotifications: availability ? draft.emailNotifications : undefined }),
       });
       if (inConversation) { inConversation.close(true); return; }
-      setDraft(undefined);
+      closeForm();
       showToast(editing ? '任务已更新' : '定时任务已创建');
       await reload();
     });
@@ -197,6 +261,24 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
     });
   }
 
+  function renderRun(run: Run, taskID: string, timeZone?: string, linked = false) {
+    return <div className="schedule-run" key={run.id}>
+      <div><time dateTime={run.scheduledAt ?? run.requestedAt}>{dateLabel(run.scheduledAt ?? run.requestedAt, timeZone)}</time>
+        <p><span className="status-pill state-dot" data-tone={stateTone(run.status)}>{triggers[run.trigger]} · {states[run.status]}{run.deliveryStatus && ` · ${states[run.deliveryStatus]}`}</span></p>
+        {run.failureReason && <small>{run.failureReason}</small>}
+        {run.deliveryErrorCode && <small>报告交付失败。</small>}
+        {run.emailNotification && <p className="muted">邮件 · {emailStates[run.emailNotification.status]}</p>}
+      </div>
+      <div className="schedule-actions">
+        {run.executionConversationId && (run.status === 'succeeded' || !linked) && <button type="button" onClick={() => openConversation(run.executionConversationId!, run.assistantMessageId)}><Eye size={14} aria-hidden="true" /> 查看执行</button>}
+        {run.deliveryStatus === 'delivered' && run.destinationConversationId && <button type="button" onClick={() => openConversation(run.destinationConversationId!, run.assistantMessageId)}><MessagesSquare size={14} aria-hidden="true" /> 查看报告</button>}
+        {['queued', 'ready', 'running'].includes(run.status) && <button type="button" disabled={working} onClick={() => command(taskID, `/runs/${run.id}/cancel`)}><X size={14} aria-hidden="true" /> 取消运行</button>}
+        {['failed', 'skipped', 'cancelled'].includes(run.status) && <button type="button" disabled={working} onClick={() => command(taskID, `/runs/${run.id}/retry`)}><RotateCcw size={14} aria-hidden="true" /> 重跑</button>}
+        {run.deliveryStatus === 'failed' && <button type="button" disabled={working} onClick={() => command(taskID, `/runs/${run.id}/redeliver`)}><RotateCcw size={14} aria-hidden="true" /> 重试交付</button>}
+      </div>
+    </div>;
+  }
+
   const formId = contextID ? 'schedule-modal-form' : undefined;
   const actionButtons = <div className="schedule-actions">
     <button type="button" disabled={working} onClick={() => void execute(async () => {
@@ -204,7 +286,7 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
       const result = await api<{ times: string[] }>(`${endpoint}/preview`, { method: 'POST', body: JSON.stringify(scheduleFrom(draft)) });
       setPreview(result.times);
     })}><Eye size={14} aria-hidden="true" /> 预览执行时间</button>
-    <button type="button" disabled={working} onClick={() => inConversation ? inConversation.close(false) : setDraft(undefined)}>取消</button>
+    <button type="button" disabled={working} onClick={() => inConversation ? inConversation.close(false) : closeForm()}>取消</button>
     <button type="submit" form={formId} className="primary" disabled={working}><Save size={15} aria-hidden="true" /> 保存任务</button>
   </div>;
 
@@ -222,7 +304,7 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
         if (!spec) return;
         setDraft((current) => current && taskDraft(current.model, {
           name: result.name ?? current.name, instruction: result.instruction ?? current.instruction,
-          modelId: current.model, schedule: spec,
+          modelId: current.model, schedule: spec, emailNotifications: current.emailNotifications,
         }));
         setPreview(undefined);
       })}><Sparkles size={15} aria-hidden="true" /> 生成草稿</button>
@@ -246,6 +328,16 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
         {models.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
       </select></label>
     </div>
+    {availability && <fieldset className="schedule-email">
+      <legend>邮件通知</legend>
+      {([{ key: 'onSuccess', label: '成功时发邮件' }, { key: 'onFailure', label: '失败时发邮件' }] as const).map(({ key, label }) =>
+        <label key={key}><input type="checkbox" checked={draft.emailNotifications[key]}
+          disabled={working || availability !== 'available' && !draft.emailNotifications[key] && !editing?.emailNotifications?.[key]}
+          onChange={(event) => update('emailNotifications', { ...draft.emailNotifications, [key]: event.target.checked })} />{label}</label>)}
+      <small className="muted">{availability === 'verified_email_required' ? '请在账号设置中确认已验证的邮箱后启用通知。' :
+        availability === 'unavailable' ? '邮件通知暂不可用。' : '邮件发往账号设置中当前已验证的邮箱。'}</small>
+    </fieldset>}
+    {availabilityError && <p role="status">无法读取邮件通知设置。 <button type="button" onClick={() => setAvailabilityAttempt((count) => count + 1)}>重试</button></p>}
     {draft.type === 'calendar' && <fieldset className="schedule-calendar">
       <legend>执行时间</legend>
       <label className="schedule-frequency">重复周期<select value={draft.frequency} onChange={(e) => {
@@ -297,9 +389,22 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
         <h2>任务计划</h2>
         <p className="muted">按计划自动唤醒助手执行任务并投递报告</p>
       </div>
-      <button type="button" ref={createTrigger} className="primary" onClick={() => edit()} disabled={working}><Plus size={16} aria-hidden="true" /> 新建任务</button>
+      <button type="button" ref={createTrigger} className="primary" onClick={(event) => edit(event.currentTarget)} disabled={working}><Plus size={16} aria-hidden="true" /> 新建任务</button>
     </div>
     {error && <p role="alert" className="error">{error}</p>}
+    {linkedRun && <section className="schedule-item schedule-linked-run" aria-labelledby="schedule-run-heading">
+      <div className="schedule-bar">
+        <h3 id="schedule-run-heading" tabIndex={-1} ref={detailHeading}>定时任务运行详情</h3>
+        <button type="button" onClick={() => {
+          closeLinkedRun?.();
+          requestAnimationFrame(() => createTrigger.current?.focus());
+        }}>关闭详情</button>
+      </div>
+      {linkedError ? <div><p role="alert">{linkedError}</p>
+        <button type="button" onClick={() => { setLinkedError(''); setDetailAttempt((count) => count + 1); }}>重新加载运行</button></div> :
+        linkedDetail ? renderRun(linkedDetail, linkedRun.task, tasks.find(({ id }) => id === linkedRun.task)?.schedule.timeZone, true) :
+        <p role="status">正在加载运行记录…</p>}
+    </section>}
     {formContent}
     {loading && <p role="status" className="muted">正在加载任务…</p>}
     {!loading && !tasks.length && <div className="empty-state-card"><CalendarClock size={24} aria-hidden="true" /><p className="muted">还没有定时任务。</p></div>}
@@ -321,7 +426,7 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
         task.conversationId ? '已关联对话' : '首次运行时创建对话'}</p>
       <div className="schedule-actions">
         {task.conversationId && <button type="button" onClick={() => openConversation(task.conversationId!)}><MessagesSquare size={14} aria-hidden="true" /> 打开对话</button>}
-        {['active', 'paused'].includes(task.state) && <button type="button" disabled={working} onClick={() => edit(task)}><Pencil size={14} aria-hidden="true" /> 编辑</button>}
+        {['active', 'paused'].includes(task.state) && <button type="button" disabled={working} onClick={(event) => edit(event.currentTarget, task)}><Pencil size={14} aria-hidden="true" /> 编辑</button>}
         {task.state === 'active' && <button type="button" disabled={working} onClick={() => command(task.id, '/pause', 'POST', '任务已暂停')}><Pause size={14} aria-hidden="true" /> 暂停</button>}
         {task.state === 'paused' && <button type="button" disabled={working} onClick={() => command(task.id, '/resume', 'POST', '任务已恢复')}><Play size={14} aria-hidden="true" /> 恢复</button>}
         <button type="button" disabled={working} onClick={() => { setInspecting(task.id); setRuns([]); setOlderRuns([]); setRunCursor(null); command(task.id, '/runs', 'POST', '已触发立即运行'); }}><Zap size={14} aria-hidden="true" /> 立即运行</button>
@@ -334,19 +439,8 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
       </div>
       {inspecting === task.id && <div className="schedule-runs">
         {!runs.length && <p className="muted">暂无运行记录。</p>}
-        {[...runs, ...olderRuns.filter((run) => !runs.some(({ id }) => id === run.id))].map((run) => <div className="schedule-run" key={run.id}>
-          <div><time dateTime={run.scheduledAt ?? run.requestedAt}>{dateLabel(run.scheduledAt ?? run.requestedAt, task.schedule.timeZone)}</time>
-            <p><span className="status-pill state-dot" data-tone={stateTone(run.status)}>{triggers[run.trigger]} · {states[run.status]}{run.deliveryStatus && ` · ${states[run.deliveryStatus]}`}</span></p>
-            {(run.errorCode || run.deliveryErrorCode) && <small>{run.errorCode === 'BILLING_INSUFFICIENT_FUNDS' ? '余额不足，已跳过' : run.errorCode || run.deliveryErrorCode}</small>}
-          </div>
-          <div className="schedule-actions">
-            {run.executionConversationId && <button type="button" onClick={() => openConversation(run.executionConversationId!, run.assistantMessageId)}><Eye size={14} aria-hidden="true" /> 查看执行</button>}
-            {run.deliveryStatus === 'delivered' && run.destinationConversationId && <button type="button" onClick={() => openConversation(run.destinationConversationId!, run.assistantMessageId)}><MessagesSquare size={14} aria-hidden="true" /> 查看报告</button>}
-            {['queued', 'ready', 'running'].includes(run.status) && <button type="button" disabled={working} onClick={() => command(task.id, `/runs/${run.id}/cancel`)}><X size={14} aria-hidden="true" /> 取消运行</button>}
-            {['failed', 'skipped', 'cancelled'].includes(run.status) && <button type="button" disabled={working} onClick={() => command(task.id, `/runs/${run.id}/retry`)}><RotateCcw size={14} aria-hidden="true" /> 重跑</button>}
-            {run.deliveryStatus === 'failed' && <button type="button" disabled={working} onClick={() => command(task.id, `/runs/${run.id}/redeliver`)}><RotateCcw size={14} aria-hidden="true" /> 重试交付</button>}
-          </div>
-        </div>)}
+        {[...runs, ...olderRuns.filter((run) => !runs.some(({ id }) => id === run.id))]
+          .map((run) => renderRun(run, task.id, task.schedule.timeZone))}
         {runCursor && <button type="button" disabled={working} onClick={() => void execute(async () => {
           const result = await api<{ runs: Run[]; nextCursor: string | null }>(`${endpoint}/${task.id}/runs?before=${runCursor}`);
           setOlderRuns((current) => [...current, ...result.runs]);

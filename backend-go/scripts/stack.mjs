@@ -281,6 +281,11 @@ async function supervise() {
         service('Document renderer', bin('document-renderer'), [], goRoot);
       }
       service('Go API', bin('api'), [], goRoot);
+      if (profile === 'auth-test' && env.LOCAL_SCHEDULED_EMAIL_REPLICA === '1') {
+        const replicaPort = ports.backend + 2;
+        service('Go API email replica', bin('api'), [], goRoot, { PORT: String(replicaPort) });
+        await health('http://127.0.0.1:' + replicaPort + '/healthz', shutdown);
+      }
     } else service('TS API', node, ['--import', 'tsx', 'src/server.ts'], workspace('backend'));
     await health(origins.backend + '/healthz', shutdown);
     if (!target.go) await health(origins.backend + '/v1/models', shutdown, await accessToken(target, 'user', 'owner'));

@@ -26,19 +26,22 @@ type taskInput struct {
 
 type scheduledTask struct {
 	taskInput
-	ID             string     `json:"id"`
-	AccountID      string     `json:"-"`
-	ConversationID *string    `json:"conversationId"`
-	State          string     `json:"state"`
-	NextAt         *time.Time `json:"nextAt"`
+	ID                 string           `json:"id"`
+	AccountID          string           `json:"-"`
+	ConversationID     *string          `json:"conversationId"`
+	State              string           `json:"state"`
+	NextAt             *time.Time       `json:"nextAt"`
+	EmailNotifications taskEmailOptions `json:"emailNotifications"`
+	SuccessVersion     int64            `json:"-"`
+	FailureVersion     int64            `json:"-"`
 }
 
-const taskColumns = "id,account_id,name,instruction,spec,model_id,conversation_id,state,next_at,revision"
+const taskColumns = "id,account_id,name,instruction,spec,model_id,conversation_id,state,next_at,revision,email_on_success,email_on_failure,email_success_version,email_failure_version"
 
 func scanTask(row rowScanner) (scheduledTask, error) {
 	var task scheduledTask
 	err := row.Scan(&task.ID, &task.AccountID, &task.Name, &task.Instruction, &task.Schedule, &task.ModelID,
-		&task.ConversationID, &task.State, &task.NextAt, &task.Revision)
+		&task.ConversationID, &task.State, &task.NextAt, &task.Revision, &task.EmailNotifications.OnSuccess, &task.EmailNotifications.OnFailure, &task.SuccessVersion, &task.FailureVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = taskMissing
 	}
@@ -61,6 +64,7 @@ func (s *Service) scheduledTaskRoutes(handle func(string, string, endpoint)) {
 	handle("DELETE", root+"/{id}", s.transitionTask("deleted"))
 	handle("POST", root+"/{id}/runs", s.requestTaskRun)
 	handle("GET", root+"/{id}/runs", s.listTaskRuns)
+	handle("GET", root+"/{id}/runs/{runId}", s.getTaskRun)
 	handle("POST", root+"/{id}/runs/{runId}/cancel", s.cancelTaskRun)
 	handle("POST", root+"/{id}/runs/{runId}/retry", s.requestTaskRun)
 	handle("POST", root+"/{id}/runs/{runId}/redeliver", s.redeliverTaskRun)
@@ -95,7 +99,11 @@ func (s *Service) listTasks(r *request) error {
 	if err != nil {
 		return err
 	}
-	return r.json(200, object{"tasks": tasks})
+	availability, err := s.taskEmailAvailability(r.Context(), s.db, r.account.ID)
+	if err != nil {
+		return err
+	}
+	return r.json(200, object{"tasks": tasks, "emailNotificationAvailability": availability})
 }
 
 func (s *Service) taskForUpdate(r *request, tx pgx.Tx) (scheduledTask, error) {
@@ -110,12 +118,23 @@ func (s *Service) saveTask(r *request) error {
 	if _, err := r.body(40<<10, true, taskInvalid, llmTooLarge); err != nil {
 		return err
 	}
-	var input taskInput
+	var input struct {
+		taskInput
+		EmailNotifications json.RawMessage `json:"emailNotifications"`
+	}
 	decoder := json.NewDecoder(strings.NewReader(string(r.rawBody)))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&input) != nil || !validText(input.Name, 120) || !validText(input.Instruction, 16<<10) ||
 		!modelIDPattern.MatchString(input.ModelID) {
 		return taskInvalid
+	}
+	var requested taskEmailOptions
+	if input.EmailNotifications != nil {
+		var err error
+		requested, err = parseTaskEmailOptions(input.EmailNotifications)
+		if err != nil {
+			return err
+		}
 	}
 	id := r.param("id")
 	conversationID := r.param("conversationID")
@@ -129,14 +148,11 @@ func (s *Service) saveTask(r *request) error {
 	if conversationID != "" {
 		key = strings.ToLower(conversationID) + ":" + key
 	}
-	next, err := input.Schedule.next(time.Now())
-	if err != nil || next.IsZero() {
-		return taskInvalid
-	}
 	ctx := r.Context()
 	status := http.StatusOK
 	task, err := transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (scheduledTask, error) {
 		var current scheduledTask
+		var err error
 		if id != "" {
 			current, err = s.taskForUpdate(r, tx)
 			if err != nil {
@@ -159,6 +175,10 @@ func (s *Service) saveTask(r *request) error {
 				return scheduledTask{}, err
 			}
 		}
+		next, err := input.Schedule.next(time.Now())
+		if err != nil || next.IsZero() {
+			return current, taskInvalid
+		}
 		if id != "" {
 			if current.Revision != input.Revision {
 				return current, problem(409, "SCHEDULED_TASK_REVISION", "任务已有更新，请刷新后重试。")
@@ -166,9 +186,35 @@ func (s *Service) saveTask(r *request) error {
 			if current.State == "completed" || current.State == "failed" {
 				return current, taskInvalid
 			}
+		}
+		options := current.EmailNotifications
+		if input.EmailNotifications != nil {
+			options = requested
+		}
+		if options.OnSuccess && !current.EmailNotifications.OnSuccess || options.OnFailure && !current.EmailNotifications.OnFailure {
+			availability, err := s.taskEmailAvailability(ctx, tx, account.ID)
+			if err != nil {
+				return current, err
+			}
+			switch availability {
+			case "verified_email_required":
+				return current, noVerifiedEmail
+			case "unavailable":
+				return current, mailUnavailable
+			}
+		}
+		if id != "" {
+			disableSuccess := current.EmailNotifications.OnSuccess && !options.OnSuccess
+			disableFailure := current.EmailNotifications.OnFailure && !options.OnFailure
+			if err := revokeTaskEmails(ctx, tx, current.ID, disableSuccess, disableFailure); err != nil {
+				return current, err
+			}
 			return scanTask(tx.QueryRow(ctx, `UPDATE scheduled_tasks SET name=$2,instruction=$3,spec=$4,model_id=$5,
-    next_at=$6,revision=revision+1 WHERE id=$1 RETURNING `+taskColumns,
-				id, input.Name, input.Instruction, input.Schedule, input.ModelID, next))
+    next_at=$6,revision=revision+1,email_on_success=$7,email_on_failure=$8,
+    email_success_version=email_success_version+$9::boolean::int,email_failure_version=email_failure_version+$10::boolean::int
+    WHERE id=$1 RETURNING `+taskColumns,
+				id, input.Name, input.Instruction, input.Schedule, input.ModelID, next,
+				options.OnSuccess, options.OnFailure, disableSuccess, disableFailure))
 		}
 		var count int
 		if err := tx.QueryRow(ctx, "SELECT count(*) FROM scheduled_tasks WHERE account_id=$1 AND state IN ('active','paused')", r.account.ID).Scan(&count); err != nil {
@@ -192,9 +238,9 @@ func (s *Service) saveTask(r *request) error {
 			}
 		}
 		status = http.StatusCreated
-		return scanTask(tx.QueryRow(ctx, `INSERT INTO scheduled_tasks (id,account_id,name,instruction,spec,model_id,conversation_id,next_at,creation_key)
-     VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,'')::uuid,$8,$9) RETURNING `+taskColumns,
-			uuid.NewString(), r.account.ID, input.Name, input.Instruction, input.Schedule, input.ModelID, conversationID, next, key))
+		return scanTask(tx.QueryRow(ctx, `INSERT INTO scheduled_tasks (id,account_id,name,instruction,spec,model_id,conversation_id,next_at,creation_key,email_on_success,email_on_failure)
+     VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,'')::uuid,$8,$9,$10,$11) RETURNING `+taskColumns,
+			uuid.NewString(), r.account.ID, input.Name, input.Instruction, input.Schedule, input.ModelID, conversationID, next, key, options.OnSuccess, options.OnFailure))
 	})
 	if err != nil {
 		return err
@@ -223,6 +269,11 @@ func (s *Service) transitionTask(state string) endpoint {
 			}
 			if state == "paused" || state == "deleted" {
 				if err := cancelPendingTaskRuns(ctx, tx, task, state == "deleted"); err != nil {
+					return task, err
+				}
+			}
+			if state == "deleted" {
+				if err := revokeTaskEmails(ctx, tx, task.ID, true, true); err != nil {
 					return task, err
 				}
 			}
@@ -298,23 +349,10 @@ func (s *Service) listTaskRuns(r *request) error {
 	if before != nil && !uuidPattern.MatchString(*before) {
 		return taskInvalid
 	}
-	rows, err := queryRows(r.Context(), s.db, `SELECT r.id,r.trigger,r.status,r.requested_at,r.started_at,r.finished_at,
-   r.scheduled_at,r.error_code,d.status,d.error_code,r.turn_id,turn.conversation_id,d.destination_id,turn.assistant_message_id
-   FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id=r.task_id LEFT JOIN task_run_deliveries d ON d.run_id=r.id
-   LEFT JOIN conversation_turns turn ON turn.id=r.turn_id
-   WHERE r.task_id=$1 AND t.account_id=$2
+	rows, err := queryRows(r.Context(), s.db, taskRunProjection+`
      AND ($3::uuid IS NULL OR (r.requested_at,r.id) < (SELECT prev.requested_at,prev.id
           FROM scheduled_task_runs prev WHERE prev.id=$3 AND prev.task_id=$1))
-   ORDER BY r.requested_at DESC,r.id DESC LIMIT $4`, func(row rowScanner) (object, error) {
-		var id, trigger, status string
-		var requested time.Time
-		var started, finished, scheduled *time.Time
-		var code, delivery, deliveryCode, turn, execution, destination, messageID *string
-		err := row.Scan(&id, &trigger, &status, &requested, &started, &finished, &scheduled, &code, &delivery, &deliveryCode, &turn, &execution, &destination, &messageID)
-		return object{"id": id, "trigger": trigger, "status": status, "requestedAt": requested, "startedAt": started, "finishedAt": finished,
-			"scheduledAt": scheduled, "errorCode": code, "deliveryStatus": delivery, "deliveryErrorCode": deliveryCode, "turnId": turn,
-			"executionConversationId": execution, "destinationConversationId": destination, "assistantMessageId": messageID}, err
-	}, id, r.account.ID, before, limit+1)
+   ORDER BY r.requested_at DESC,r.id DESC LIMIT $4`, scanTaskRunProjection, id, r.account.ID, before, limit+1)
 	if err != nil {
 		return err
 	}
@@ -322,4 +360,49 @@ func (s *Service) listTaskRuns(r *request) error {
 	result["runs"] = result["items"]
 	delete(result, "items")
 	return r.json(200, result)
+}
+
+const taskRunProjection = `SELECT r.id,r.trigger,r.status,r.requested_at,r.started_at,r.finished_at,
+   r.scheduled_at,r.error_code,d.status,d.error_code,r.turn_id,turn.conversation_id,d.destination_id,turn.assistant_message_id,
+   CASE WHEN e.run_id IS NOT NULL THEN json_build_object('type',e.kind,'status',
+     CASE WHEN e.status IN ('preparing','sending') THEN 'pending' ELSE e.status END,
+     'errorCode',e.error_code,'finishedAt',e.finished_at) END
+   FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id=r.task_id LEFT JOIN task_run_deliveries d ON d.run_id=r.id
+   LEFT JOIN conversation_turns turn ON turn.id=r.turn_id LEFT JOIN scheduled_task_emails e ON e.run_id=r.id
+   WHERE r.task_id=$1 AND t.account_id=$2 AND t.state<>'deleted'`
+
+func scanTaskRunProjection(row rowScanner) (object, error) {
+	var id, trigger, status string
+	var requested time.Time
+	var started, finished, scheduled *time.Time
+	var code, delivery, deliveryCode, turn, execution, destination, messageID *string
+	var email json.RawMessage
+	err := row.Scan(&id, &trigger, &status, &requested, &started, &finished, &scheduled, &code, &delivery, &deliveryCode, &turn, &execution, &destination, &messageID, &email)
+	var reason string
+	if code != nil && (status == "failed" || *code == billingInsufficient.Code) {
+		reason = publicTaskFailure(*code)
+	} else if status == "failed" {
+		reason = publicTaskFailure("")
+	}
+	return object{"id": id, "trigger": trigger, "status": status, "requestedAt": requested, "startedAt": started, "finishedAt": finished,
+		"scheduledAt": scheduled, "errorCode": code, "failureReason": reason, "deliveryStatus": delivery, "deliveryErrorCode": deliveryCode, "turnId": turn,
+		"executionConversationId": execution, "destinationConversationId": destination, "assistantMessageId": messageID, "emailNotification": email}, err
+}
+
+func (s *Service) getTaskRun(r *request) error {
+	id, runID := r.param("id"), r.param("runId")
+	if !uuidPattern.MatchString(id) || !uuidPattern.MatchString(runID) {
+		return taskMissing
+	}
+	run, err := scanTaskRunProjection(s.db.QueryRow(r.Context(), taskRunProjection+" AND r.id=$3", id, r.account.ID, runID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return taskMissing
+	}
+	if err != nil {
+		return err
+	}
+	// The detail view only exposes public failure descriptions.
+	delete(run, "errorCode")
+	delete(run, "deliveryErrorCode")
+	return r.json(200, run)
 }
