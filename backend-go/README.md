@@ -4,7 +4,7 @@ Go API 管理应用账号、登录与权限。PostgreSQL 保存账号、密码�
 
 ## 本地启动
 
-需要 Go 1.24.3+、Node.js 24、PostgreSQL 14+、Redis 和 OpenSSL。若 `pg_config --bindir` 缺少服务端二进制文件，可设置 `LOCAL_PG_BIN`。在工作区根目录运行。
+Go 版本见 [go.mod](go.mod)。还需要 Node.js 24、PostgreSQL 14+、Redis 和 OpenSSL。若 `pg_config --bindir` 缺少服务端二进制文件，可设置 `LOCAL_PG_BIN`。在工作区根目录运行。
 
 ```sh
 npm run local:install

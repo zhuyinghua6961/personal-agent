@@ -1,4 +1,4 @@
-FROM golang:1.24-bookworm AS build
+FROM golang:1.26.12-bookworm AS build
 WORKDIR /src
 COPY backend-go/go.mod backend-go/go.sum ./
 RUN go mod download
