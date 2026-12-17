@@ -51,6 +51,10 @@ function linkedConversation() {
   const id = new URLSearchParams(location.search).get('conversation') ?? '';
   return /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(id) ? id : '';
 }
+function linkedMessage() {
+  const id = new URLSearchParams(location.search).get('message') ?? '';
+  return /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(id) ? id : '';
+}
 
 const publicAccountPurpose = selfServiceEnabled && ({ '/register': 'register', '/forgot-password': 'reset' } as const)
   [location.pathname as '/register' | '/forgot-password'];
@@ -156,11 +160,14 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   useEffect(() => trackSessionActivity(() => void authFailed('登录已过期，请重新登录。')), [authFailed]);
   const [documentTarget, setDocumentTarget] = useState(readDocumentLocation);
   const [selected, select] = useState(linkedConversation);
+  const [targetMessage, setTargetMessage] = useState(() => linkedConversation() ? linkedMessage() : '');
   const [models, setModels] = useState<Model[]>([]);
   const [defaultModel, setDefaultModel] = useState('');
   const [conversationModels, setConversationModels] = useState<Record<string, string>>({});
-  const { list, scheduledTasksEnabled, exportFormats, detail, detailError, connection, error, resync } = useConversations(api, request, selected);
-  const previousModel = [...(detail?.messages ?? [])].reverse().find(({ role, modelId, scheduledRunId }) => !scheduledRunId && role === 'assistant' && !!modelId)?.modelId;
+  const { list, scheduledTasksEnabled, exportFormats, detail, detailError, detailNotice, connection, error, resync,
+    windowLoading, windowError, loadOlder, loadNewer, retryWindow } = useConversations(api, request, selected, targetMessage);
+  const previousModel = detail?.hasNewer ? detail.latestModelId
+    : [...(detail?.messages ?? [])].reverse().find(({ role, modelId, scheduledRunId }) => role === 'assistant' && !!modelId && !scheduledRunId)?.modelId;
   const modelId = (selected && (conversationModels[selected] || previousModel)) || defaultModel;
   const currentModel = models.find(({ id }) => id === modelId);
   const thinking = currentModel?.thinking;
@@ -204,7 +211,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   });
   const [unreadAnnouncements, setUnreadAnnouncements] = useState(false);
   const [highlighted, setHighlighted] = useState('');
-  const [jumpTarget, setJumpTarget] = useState('');
+  const [jumpTarget, setJumpTarget] = useState(() => linkedConversation() ? linkedMessage() : '');
   const historyToggle = useRef<HTMLButtonElement>(null);
   const historyClose = useRef<HTMLButtonElement>(null);
   const detailsToggle = useRef<HTMLButtonElement>(null);
@@ -215,7 +222,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const messageList = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const activeTurn = detail?.messages.find(({ status }) => status === 'queued' || status === 'generating');
-  const generating = !!activeTurn;
+  const generating = !!activeTurn || !!list.find(({ id }) => id === selected)?.activeStatus;
   const canSend = !!(prompt.trim() && currentModel && !generating && !sending && drafts.files.every(({ remote }) => remote));
 
   useEffect(() => {
@@ -264,6 +271,14 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
 
   useLayoutEffect(() => { following.current = true; }, [selected]);
   useEffect(() => {
+    const url = new URL(location.href);
+    if (selected) url.searchParams.set('conversation', selected);
+    else url.searchParams.delete('conversation');
+    if (selected && targetMessage) url.searchParams.set('message', targetMessage);
+    else url.searchParams.delete('message');
+    if (url.href !== location.href) history.replaceState(history.state, '', url);
+  }, [selected, targetMessage]);
+  useEffect(() => {
     const viewport = matchMedia(drawerQuery);
     function resized() {
       setNarrow(viewport.matches);
@@ -310,6 +325,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       drafts.clear(true);
     }
     select(id);
+    setTargetMessage(messageId ?? '');
     setJumpTarget(messageId ?? '');
     setHighlighted('');
     setWorkspacePage('chat');
@@ -360,6 +376,15 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     }
   }, [detail, jumpTarget, locateMessage]);
 
+  function locateSourceMessage(id: string) {
+    if (document.getElementById('message-' + id)) {
+      locateMessage(id);
+    } else {
+      setTargetMessage(id);
+      setJumpTarget(id);
+    }
+  }
+
   async function refreshModels() {
     const { models } = await api<{ models: Model[] }>('/v1/models');
     setModels(models);
@@ -408,10 +433,10 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const statuses = new Map(chatMessages.flatMap((message) => message.role === 'assistant' ? [[message.turnId, message.status] as const] : []));
   const answered = new Set(chatMessages.flatMap((message) => message.clarificationReplyTo && statuses.get(message.turnId) !== 'failed'
     ? [message.clarificationReplyTo] : []));
-  const activeClarification = detail?.conversation.archived ? undefined : chatMessages.filter((message) =>
+  const activeClarification = detail?.conversation.archived || detail?.hasNewer ? undefined : chatMessages.filter((message) =>
     message.status === 'completed' && message.clarification && !answered.has(message.turnId)).at(-1);
   const latestAssistant = chatMessages.filter((message) => message.role === 'assistant').at(-1);
-  const followUpMessage = !detail?.conversation.archived && !detail?.scheduledExecution &&
+  const followUpMessage = !detail?.hasNewer && !detail?.conversation.archived && !detail?.scheduledExecution &&
     latestAssistant?.status === 'completed' && latestAssistant.followUpQuestions?.length &&
     !(dismissedFollowUp?.conversationId === selected && dismissedFollowUp.messageId === latestAssistant.id)
     ? latestAssistant : undefined;
@@ -494,6 +519,12 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
         signal: AbortSignal.timeout(15_000),
       });
       if (!selected && result.id) select(result.id);
+      if (detail?.hasNewer) {
+        following.current = true;
+        setTargetMessage('');
+        setJumpTarget('');
+        setHighlighted('');
+      }
       pendingSubmission.current = null;
       followUp?.dismiss();
       if (!followUp && !retryOf && !exportRequest?.sourceMessageId && !clarificationReply?.answers?.length && !transformConfirm) {
@@ -541,7 +572,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       </h1>
       <div className="tools">
         {showChat && detail && <ConversationShareControls key={detail.conversation.id}
-          api={api} conversation={detail.conversation} messages={detail.messages} />}
+          api={api} conversation={detail.conversation} messages={detail.messages} partial={!!(detail.hasOlder || detail.hasNewer)} />}
         {showChat && detail?.conversation.archived && <span className="archived-status" role="status">
           <Archive size={14} /> 已归档
         </span>}
@@ -603,7 +634,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
         </div>
       </div>
       <ConversationHistory list={list} selected={selected} disabled={sending} api={api}
-        open={(id) => { setFailure(''); openConversation(id); }} />
+        open={(id, messageId) => { setFailure(''); openConversation(id, messageId); }} />
       <AccountMenu toggleRef={accountToggle} api={api} signOut={signOut} changePassword={() => setShowPassword(true)} />
     </aside>
     {!narrow && historyOpen && <SidebarResize side="left" width={widths.left} maximum={widths.limit('left')} change={(width) => widths.set('left', width)} />}
@@ -613,6 +644,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       {workspacePage === 'qq' ? <QQSessions api={api} /> : workspacePage === 'skills' ? <SkillMarket api={api} onChange={refreshSkills} /> : workspacePage === 'tasks' ? <ScheduledTasks api={api} conversations={list} models={models} preferredModel={modelId} openConversation={openConversation}
         linkedRun={linkedRun} closeLinkedRun={() => { clearTaskRunLocation(); setLinkedRun(undefined); }} /> : workspacePage === 'announcements' ? <div className="announcement-area"><Announcements client={announcements} onReadChange={setUnreadAnnouncements} /></div> : <>
         {detail || !selected ? <>
+          {detailNotice && <p role="status" className="workspace-notice">{detailNotice}</p>}
           <ConversationMessages api={api} onSkillSaved={refreshSkills} selected={selected} messages={detail?.messages} highlighted={highlighted}
             unreadMessageId={list.find(({ id }) => id === selected)?.unreadResult?.messageId} canRead={!modalDrawer && !activeReader} openFileReader={openFileReader} activeFileId={activeReader?.file.id}
             canRetry={!!currentModel && !generating && !sending} retryTurn={retryTurn}
@@ -620,7 +652,10 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
             onConfirmTransform={confirmTransform}
             followUp={followUpMessage && { messageId: followUpMessage.id, available: canSendFollowUp, send: sendFollowUp }}
             onSelectStarter={(text) => { setPrompt(text); requestAnimationFrame(() => composer.current?.focus()); }}
-            scrollRegion={messageList} following={following} />
+            scrollRegion={messageList} following={following}
+            hasOlder={detail?.hasOlder} hasNewer={detail?.hasNewer}
+            loadingOlder={windowLoading === 'older'} loadingNewer={windowLoading === 'newer'}
+            windowError={windowError} retryWindow={retryWindow} loadOlder={loadOlder} loadNewer={loadNewer} />
           {activeClarification?.clarification && <ClarificationPanel
             key={activeClarification.turnId} turnId={activeClarification.turnId} request={activeClarification.clarification}
             autoOpen={activeClarification === latestAssistant && !creatingTask && !modalDrawer}
@@ -700,7 +735,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     {modalDrawer && <button className="drawer-backdrop" type="button" tabIndex={-1} aria-hidden="true"
       onClick={() => historyOpen ? closeHistory() : closeDetails()} />}
     <ConversationSidebar selected={selected} api={api} messages={detail?.messages} error={detailError}
-      hidden={!sidebarVisible} drawer={narrow} close={closeDetails} locate={locateMessage} documentTarget={documentTarget}
+      hidden={!sidebarVisible} drawer={narrow} close={closeDetails} locate={locateSourceMessage} documentTarget={documentTarget}
       openFileReader={openFileReader} activeFileId={activeReader?.file.id} />
     {activeReader && <FileReader key={activeReader.file.id} file={activeReader.file}
       path={'/v1/conversations/' + selected + '/files/' + activeReader.file.id}

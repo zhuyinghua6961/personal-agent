@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
-import { ArrowDown, CalendarClock, Check, ChevronDown, Copy, Download, FileSpreadsheet, Globe, RotateCw, Save, Sparkles } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { ArrowDown, CalendarClock, Check, ChevronDown, Copy, Download, FileSpreadsheet, Globe, LoaderCircle, RotateCw, Save, Sparkles } from 'lucide-react';
 import { exportLabels, type Api, type ExportFormat, type Message, type SkillDraft, type WebSource } from './conversations';
 import { WebSnapshotPreview } from './WebSnapshotPreview';
 import { AnswerBill } from './BillingUsage';
@@ -19,7 +19,8 @@ const starterPrompts = [
   { icon: CalendarClock, title: '规划定期报告', description: '按日历或固定周期自动执行并生成汇报', text: '帮我规划一个每日早报任务，聚焦我关注的技术和行业进展。' },
 ] as const;
 
-export function ConversationMessages({ api, selected, messages, highlighted, canRetry, retryTurn, scrollRegion: messageList, following, onSkillSaved, exportFormats, exportReply, onConfirmTransform, unreadMessageId, canRead, onSelectStarter, followUp, openFileReader, activeFileId }: {
+export function ConversationMessages({ api, selected, messages, highlighted, canRetry, retryTurn, scrollRegion: messageList, following, onSkillSaved, exportFormats, exportReply, onConfirmTransform, unreadMessageId, canRead, onSelectStarter, followUp, openFileReader, activeFileId,
+  hasOlder, hasNewer, loadingOlder, loadingNewer, windowError, retryWindow, loadOlder, loadNewer }: {
   api: Api;
   openFileReader: OpenFileReader;
   activeFileId?: string;
@@ -38,6 +39,14 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
   canRead: boolean;
   onSelectStarter?: (text: string) => void;
   followUp?: { messageId: string; available: boolean; send: (text: string, group: HTMLElement) => void };
+  hasOlder?: boolean;
+  hasNewer?: boolean;
+  loadingOlder: boolean;
+  loadingNewer: boolean;
+  windowError: string;
+  retryWindow: () => void;
+  loadOlder: () => Promise<boolean>;
+  loadNewer: () => Promise<boolean>;
 }) {
   const [preview, setPreview] = useState<{ selected: string; conversation: string; turn: string; source: WebSource; trigger: HTMLButtonElement }>();
   const [copiedId, setCopiedId] = useState('');
@@ -45,11 +54,25 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
   useEffect(() => () => window.clearTimeout(copiedTimer.current), []);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const resultEnd = useRef<HTMLDivElement>(null);
+  const pendingOlder = useRef<{ height: number; top: number; firstId?: string } | undefined>(undefined);
   const renderedResult = messages?.find(({ id, status }) => id === unreadMessageId && (status === 'completed' || status === 'failed'))?.id;
 
   useEffect(() => {
     setShowScrollBottom(false);
   }, [selected]);
+
+  useLayoutEffect(() => {
+    const pending = pendingOlder.current;
+    if (!pending) return;
+    const firstId = messages?.[0]?.id;
+    if (firstId !== pending.firstId) {
+      const region = messageList.current;
+      if (region) region.scrollTop = pending.top + (region.scrollHeight - pending.height);
+      pendingOlder.current = undefined;
+    } else if (!loadingOlder) {
+      pendingOlder.current = undefined;
+    }
+  }, [messages, loadingOlder, messageList]);
 
   useEffect(() => {
     const marker = resultEnd.current;
@@ -96,6 +119,15 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
     }
   }
 
+  async function older() {
+    const region = messageList.current;
+    if (region) pendingOlder.current = {
+      height: region.scrollHeight, top: region.scrollTop, firstId: messages?.[0]?.id,
+    };
+    const loaded = await loadOlder();
+    if (!loaded) pendingOlder.current = undefined;
+  }
+
   return (
     <div className="message-scroll-shell">
       <div className="message-scroll" ref={messageList} onScroll={(event) => {
@@ -116,6 +148,14 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
           </div>}
         </div>}
         <div className="messages" aria-label="对话消息" role="log" aria-live="off">
+          {selected && (hasOlder || loadingOlder) && <div className="message-window-control message-window-older">
+            {loadingOlder
+              ? <span role="status"><LoaderCircle size={14} aria-hidden="true" /> 正在加载更早消息…</span>
+              : <button type="button" onClick={() => void older()}>加载更早消息</button>}
+          </div>}
+          {windowError && <div className="message-window-control message-window-error" role="alert">
+            <span>{windowError}</span><button type="button" onClick={retryWindow}>重试</button>
+          </div>}
           {messages?.map((message) => {
             const { id, role, status, content, error, web, attachments } = message;
             const openSource = (source: WebSource, trigger: HTMLButtonElement) => setPreview({ selected, conversation: message.sourceConversationId ?? selected, turn: message.turnId, source, trigger });
@@ -212,7 +252,12 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
                       }}>{question}</button>)}
                 </div>}
               {id === renderedResult && <div ref={resultEnd} className="message-result-end" aria-hidden="true" />}
-          </article>; })}
+            </article>; })}
+          {selected && (hasNewer || loadingNewer) && <div className="message-window-control message-window-newer">
+            {loadingNewer
+              ? <span role="status"><LoaderCircle size={14} aria-hidden="true" /> 正在加载更新的消息…</span>
+              : <button type="button" onClick={() => void loadNewer()}>加载更新消息</button>}
+          </div>}
         </div>
         {preview?.selected === selected && <WebSnapshotPreview api={api} {...preview} onClose={() => setPreview(undefined)} />}
       </div>

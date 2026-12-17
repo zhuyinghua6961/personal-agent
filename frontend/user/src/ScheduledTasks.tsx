@@ -211,8 +211,14 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
 
   function closeForm() {
     setDraft(undefined);
-    requestAnimationFrame(() => formTrigger.current?.focus());
   }
+
+  useLayoutEffect(() => {
+    if (draft || working || !formTrigger.current) return;
+    const trigger = formTrigger.current;
+    formTrigger.current = null;
+    (trigger.isConnected ? trigger : createTrigger.current)?.focus();
+  }, [draft, working]);
 
   const update = <K extends keyof Draft>(key: K, value: Draft[K]) => {
     setDraft((current) => current ? { ...current, [key]: value } : current);
