@@ -1,7 +1,7 @@
 import type { Skill } from './conversations';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Archive, Bot, Brain, CalendarClock, Check, ChevronDown, CircleAlert, Gauge, Megaphone, MessagesSquare, PanelLeft, PanelRight, RefreshCw, SquarePen, Store, X } from 'lucide-react';
+import { Archive, Bot, Brain, CalendarClock, Check, ChevronDown, CircleAlert, Download, Gauge, Megaphone, MessagesSquare, PanelLeft, PanelRight, RefreshCw, SquarePen, Store, X } from 'lucide-react';
 import { ApiError, requireOk, useConversations, exportLabels, type Api, type ExportFormat, type ExportRequest, type Request, type ClarificationReply, type TransformConfirm } from './conversations';
 import { readSkillCommand } from './skillCommand';
 import { createAnnouncementsClient, type Announcement } from './features/announcements/index.mts';
@@ -124,6 +124,7 @@ function App() {
     {selfServiceEnabled && !loading && <nav className="account-actions" aria-label="账号">
       <a href="/register">注册账号</a><a href="/forgot-password">忘记密码</a>
     </nav>}
+    <a className="android-download" href="/download"><Download size={16} aria-hidden="true" />下载 Android App</a>
   </AccountLayout>;
 }
 
