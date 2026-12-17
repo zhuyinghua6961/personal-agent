@@ -29,11 +29,12 @@ var (
 const sessionCookie = "__Host-personal_agent"
 
 type authenticator struct {
-	db             *pgxpool.Pool
-	redis          *redis.Client
-	origin         string
-	idle, absolute time.Duration
-	proxy          bool
+	db                                          *pgxpool.Pool
+	redis                                       *redis.Client
+	origin                                      string
+	idle, absolute                              time.Duration
+	mobileAccessLifetime, mobileRefreshLifetime time.Duration
+	proxy                                       bool
 }
 
 type deviceSession struct {
@@ -56,6 +57,14 @@ func newAuthenticator(db *pgxpool.Pool) (*authenticator, error) {
 	a.absolute, err = time.ParseDuration(envDefault("SESSION_ABSOLUTE_TTL", "24h"))
 	if err != nil || a.absolute < a.idle || a.absolute > 365*24*time.Hour {
 		return nil, fmt.Errorf("invalid SESSION_ABSOLUTE_TTL")
+	}
+	a.mobileAccessLifetime, err = time.ParseDuration(envDefault("MOBILE_ACCESS_TTL", "1h"))
+	if err != nil || a.mobileAccessLifetime < time.Second || a.mobileAccessLifetime > 24*time.Hour {
+		return nil, fmt.Errorf("invalid MOBILE_ACCESS_TTL")
+	}
+	a.mobileRefreshLifetime, err = time.ParseDuration(envDefault("MOBILE_REFRESH_TTL", "720h"))
+	if err != nil || a.mobileRefreshLifetime < a.mobileAccessLifetime || a.mobileRefreshLifetime > 365*24*time.Hour {
+		return nil, fmt.Errorf("invalid MOBILE_REFRESH_TTL")
 	}
 	options, err := redis.ParseURL(os.Getenv("REDIS_URL"))
 	if err != nil {
@@ -81,16 +90,22 @@ func (a *authenticator) requestOrigin(req *http.Request) string {
 	return scheme + "://" + req.Host
 }
 
-func (a *authenticator) checkOrigin(req *http.Request) error {
-	target := a.requestOrigin(req)
-	if target != a.origin {
+func (a *authenticator) checkTargetOrigin(req *http.Request) error {
+	if a.requestOrigin(req) != a.origin {
 		return badOrigin
+	}
+	return nil
+}
+
+func (a *authenticator) checkOrigin(req *http.Request) error {
+	if err := a.checkTargetOrigin(req); err != nil {
+		return err
 	}
 	if oneOf(req.Method, http.MethodGet, http.MethodHead) {
 		return nil
 	}
 	values := req.Header.Values("Origin")
-	if len(values) != 1 || values[0] != target {
+	if len(values) != 1 || values[0] != a.origin {
 		return badOrigin
 	}
 	return nil
@@ -171,6 +186,12 @@ func (a *authenticator) monitorStream(r *request) func() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				if a.isMobileBearerRequest(req, req.URL.EscapedPath()) {
+					if _, err := a.authenticateMobile(req); err != nil {
+						return
+					}
+					continue
+				}
 				if _, _, err := a.authenticate(req, false); err != nil {
 					return
 				}
@@ -211,6 +232,9 @@ var touchSession = redis.NewScript(`
 `)
 
 func (a *authenticator) activity(r *request) error {
+	if r.sessionKey == "" {
+		return unauthenticated
+	}
 	ok, err := touchSession.Run(r.Context(), a.redis, []string{r.sessionKey}, a.idle.Milliseconds(), time.Now().UnixMilli()).Int()
 	if err != nil {
 		return authUnavailable
