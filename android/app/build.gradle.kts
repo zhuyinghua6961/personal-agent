@@ -125,3 +125,33 @@ dependencies {
 
     testImplementation(libs.junit)
 }
+
+val verifyReleaseChangelog by tasks.registering {
+    group = "verification"
+    description = "Validates changelog.json and ensures non-dev release versions are recorded."
+    val changelogFile = layout.projectDirectory.file("src/main/assets/changelog.json")
+    inputs.file(changelogFile)
+    inputs.property("versionName", appVersionName)
+    inputs.property("versionCode", appVersionCode)
+
+    doLast {
+        val file = changelogFile.asFile
+        require(file.isFile) { "Missing Android changelog asset: ${file.path}" }
+        val text = file.readText(Charsets.UTF_8)
+        require(text.contains("\"releases\"")) { "changelog.json must define a releases array." }
+        if (!appVersionName.endsWith("-dev")) {
+            val escapedName = Regex.escape(appVersionName)
+            val entryPattern = Regex(
+                """\{[^{}]*"versionName"\s*:\s*"$escapedName"[^{}]*"versionCode"\s*:\s*$appVersionCode\b|\{[^{}]*"versionCode"\s*:\s*$appVersionCode\b[^{}]*"versionName"\s*:\s*"$escapedName"""",
+                setOf(RegexOption.DOT_MATCHES_ALL),
+            )
+            require(entryPattern.containsMatchIn(text)) {
+                "发版前请先在 android/app/src/main/assets/changelog.json 中写入版本 $appVersionName (versionCode=$appVersionCode) 的更新日志。"
+            }
+        }
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn(verifyReleaseChangelog)
+}

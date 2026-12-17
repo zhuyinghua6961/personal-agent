@@ -25,8 +25,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Logout
-import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -37,15 +35,12 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Forum
-import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.MoreHoriz
-import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Podcasts
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Storefront
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -81,15 +76,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.personalagent.core.designsystem.components.BrandHeader
-import com.personalagent.core.designsystem.components.PaConfirmDialog
 import com.personalagent.core.designsystem.components.PaPrimaryButton
 import com.personalagent.core.designsystem.components.PaSecondaryButton
 import com.personalagent.core.designsystem.components.PaTextField
-import com.personalagent.core.designsystem.components.ThemePreferenceSwitcher
 import com.personalagent.core.designsystem.theme.PaShapeTokens
 import com.personalagent.core.designsystem.theme.PaTheme
 import com.personalagent.core.model.ConversationSummary
-import com.personalagent.core.model.ThemePreference
 import kotlinx.coroutines.launch
 
 @Composable
@@ -101,11 +93,6 @@ fun ConversationDrawerContent(
     accountId: String,
     profileNickname: String = "",
     profileAvatarUrl: String = "",
-    walletEnabled: Boolean = false,
-    selfServiceEnabled: Boolean,
-    themePreference: ThemePreference,
-    signingOut: Boolean,
-    onSelectTheme: (ThemePreference) -> Unit,
     onNewConversation: () -> Unit,
     onSelectConversation: (String) -> Unit,
     onRenameConversation: suspend (String, String) -> Result<Unit>,
@@ -115,12 +102,7 @@ fun ConversationDrawerContent(
     onOpenScheduledTasks: () -> Unit,
     onOpenSkillMarket: () -> Unit,
     onOpenQqSessions: () -> Unit,
-    onOpenProfile: () -> Unit = {},
-    onOpenPreferences: () -> Unit = {},
-    onOpenQqSettings: () -> Unit = {},
-    onOpenWallet: () -> Unit = {},
-    onChangePassword: () -> Unit,
-    onSignOut: () -> Unit,
+    onOpenSettings: () -> Unit,
     onCloseDrawer: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -138,12 +120,7 @@ fun ConversationDrawerContent(
             accountId = accountId,
             profileNickname = profileNickname,
             profileAvatarUrl = profileAvatarUrl,
-            walletEnabled = walletEnabled,
-            selfServiceEnabled = selfServiceEnabled,
-            themePreference = themePreference,
-            signingOut = signingOut,
             showCloseButton = true,
-            onSelectTheme = onSelectTheme,
             onNewConversation = onNewConversation,
             onSelectConversation = onSelectConversation,
             onRenameConversation = onRenameConversation,
@@ -153,12 +130,7 @@ fun ConversationDrawerContent(
             onOpenScheduledTasks = onOpenScheduledTasks,
             onOpenSkillMarket = onOpenSkillMarket,
             onOpenQqSessions = onOpenQqSessions,
-            onOpenProfile = onOpenProfile,
-            onOpenPreferences = onOpenPreferences,
-            onOpenQqSettings = onOpenQqSettings,
-            onOpenWallet = onOpenWallet,
-            onChangePassword = onChangePassword,
-            onSignOut = onSignOut,
+            onOpenSettings = onOpenSettings,
             onCloseDrawer = onCloseDrawer,
         )
     }
@@ -173,11 +145,6 @@ fun ConversationPermanentSidebar(
     accountId: String,
     profileNickname: String = "",
     profileAvatarUrl: String = "",
-    walletEnabled: Boolean = false,
-    selfServiceEnabled: Boolean,
-    themePreference: ThemePreference,
-    signingOut: Boolean,
-    onSelectTheme: (ThemePreference) -> Unit,
     onNewConversation: () -> Unit,
     onSelectConversation: (String) -> Unit,
     onRenameConversation: suspend (String, String) -> Result<Unit>,
@@ -187,12 +154,7 @@ fun ConversationPermanentSidebar(
     onOpenScheduledTasks: () -> Unit,
     onOpenSkillMarket: () -> Unit,
     onOpenQqSessions: () -> Unit,
-    onOpenProfile: () -> Unit = {},
-    onOpenPreferences: () -> Unit = {},
-    onOpenQqSettings: () -> Unit = {},
-    onOpenWallet: () -> Unit = {},
-    onChangePassword: () -> Unit,
-    onSignOut: () -> Unit,
+    onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(
@@ -209,12 +171,7 @@ fun ConversationPermanentSidebar(
             accountId = accountId,
             profileNickname = profileNickname,
             profileAvatarUrl = profileAvatarUrl,
-            walletEnabled = walletEnabled,
-            selfServiceEnabled = selfServiceEnabled,
-            themePreference = themePreference,
-            signingOut = signingOut,
             showCloseButton = false,
-            onSelectTheme = onSelectTheme,
             onNewConversation = onNewConversation,
             onSelectConversation = onSelectConversation,
             onRenameConversation = onRenameConversation,
@@ -224,12 +181,7 @@ fun ConversationPermanentSidebar(
             onOpenScheduledTasks = onOpenScheduledTasks,
             onOpenSkillMarket = onOpenSkillMarket,
             onOpenQqSessions = onOpenQqSessions,
-            onOpenProfile = onOpenProfile,
-            onOpenPreferences = onOpenPreferences,
-            onOpenQqSettings = onOpenQqSettings,
-            onOpenWallet = onOpenWallet,
-            onChangePassword = onChangePassword,
-            onSignOut = onSignOut,
+            onOpenSettings = onOpenSettings,
             onCloseDrawer = {},
         )
     }
@@ -244,12 +196,7 @@ private fun ConversationSidebarBody(
     accountId: String,
     profileNickname: String,
     profileAvatarUrl: String,
-    walletEnabled: Boolean,
-    selfServiceEnabled: Boolean,
-    themePreference: ThemePreference,
-    signingOut: Boolean,
     showCloseButton: Boolean,
-    onSelectTheme: (ThemePreference) -> Unit,
     onNewConversation: () -> Unit,
     onSelectConversation: (String) -> Unit,
     onRenameConversation: suspend (String, String) -> Result<Unit>,
@@ -259,19 +206,13 @@ private fun ConversationSidebarBody(
     onOpenScheduledTasks: () -> Unit,
     onOpenSkillMarket: () -> Unit,
     onOpenQqSessions: () -> Unit,
-    onOpenProfile: () -> Unit,
-    onOpenPreferences: () -> Unit,
-    onOpenQqSettings: () -> Unit,
-    onOpenWallet: () -> Unit,
-    onChangePassword: () -> Unit,
-    onSignOut: () -> Unit,
+    onOpenSettings: () -> Unit,
     onCloseDrawer: () -> Unit,
 ) {
     val colors = PaTheme.colors
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showArchived by rememberSaveable { mutableStateOf(false) }
     var renamingItem by remember { mutableStateOf<ConversationSummary?>(null) }
-    var confirmSignOut by remember { mutableStateOf(false) }
 
     val grouped = remember(conversations, searchQuery) {
         groupConversations(conversations, searchQuery)
@@ -522,32 +463,10 @@ private fun ConversationSidebarBody(
             DrawerFooter(
                 displayName = profileNickname.ifBlank { accountId.ifBlank { "当前账号" } },
                 avatarUrl = profileAvatarUrl,
-                walletEnabled = walletEnabled,
-                selfServiceEnabled = selfServiceEnabled,
-                themePreference = themePreference,
-                signingOut = signingOut,
-                onSelectTheme = onSelectTheme,
-                onOpenProfile = {
+                onOpenSettings = {
                     onCloseDrawer()
-                    onOpenProfile()
+                    onOpenSettings()
                 },
-                onOpenPreferences = {
-                    onCloseDrawer()
-                    onOpenPreferences()
-                },
-                onOpenQqSettings = {
-                    onCloseDrawer()
-                    onOpenQqSettings()
-                },
-                onOpenWallet = {
-                    onCloseDrawer()
-                    onOpenWallet()
-                },
-                onChangePassword = {
-                    onCloseDrawer()
-                    onChangePassword()
-                },
-                onRequestSignOut = { confirmSignOut = true },
             )
     }
 
@@ -557,21 +476,6 @@ private fun ConversationSidebarBody(
             onSuggestTitle = { onSuggestTitle(target.id) },
             onSave = { newTitle -> onRenameConversation(target.id, newTitle) },
             onDismiss = { renamingItem = null },
-        )
-    }
-
-    if (confirmSignOut) {
-        PaConfirmDialog(
-            title = "退出登录",
-            message = "确定要退出当前账号吗？退出后需要重新输入密码登录。",
-            confirmLabel = "退出登录",
-            danger = true,
-            busy = signingOut,
-            onConfirm = {
-                confirmSignOut = false
-                onSignOut()
-            },
-            onDismiss = { confirmSignOut = false },
         )
     }
 }
@@ -832,197 +736,72 @@ private fun ActivityIndicator(status: String) {
 private fun DrawerFooter(
     displayName: String,
     avatarUrl: String,
-    walletEnabled: Boolean,
-    selfServiceEnabled: Boolean,
-    themePreference: ThemePreference,
-    signingOut: Boolean,
-    onSelectTheme: (ThemePreference) -> Unit,
-    onOpenProfile: () -> Unit,
-    onOpenPreferences: () -> Unit,
-    onOpenQqSettings: () -> Unit,
-    onOpenWallet: () -> Unit,
-    onChangePassword: () -> Unit,
-    onRequestSignOut: () -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
     val colors = PaTheme.colors
-    var accountMenuOpen by remember { mutableStateOf(false) }
     var failedAvatar by remember { mutableStateOf("") }
     val initial = displayName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "U"
 
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .clip(PaShapeTokens.control)
+            .clickable(onClick = onOpenSettings)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(colors.accent),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (avatarUrl.isNotBlank() && failedAvatar != avatarUrl) {
+                AsyncImage(
+                    model = avatarUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    onError = { failedAvatar = avatarUrl },
+                    modifier = Modifier.size(32.dp).clip(CircleShape),
+                )
+            } else {
+                Text(
+                    text = initial,
+                    color = colors.onAccent,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
         ) {
             Text(
-                text = "外观",
-                style = MaterialTheme.typography.labelMedium,
+                text = displayName,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "设置与更新日志",
+                style = MaterialTheme.typography.bodySmall,
                 color = colors.secondary,
-            )
-            ThemePreferenceSwitcher(
-                current = themePreference,
-                onSelect = onSelectTheme,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
-
-        Box {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(PaShapeTokens.control)
-                    .clickable(enabled = !signingOut) { accountMenuOpen = true }
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(colors.accent),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (avatarUrl.isNotBlank() && failedAvatar != avatarUrl) {
-                        AsyncImage(
-                            model = avatarUrl,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            onError = { failedAvatar = avatarUrl },
-                            modifier = Modifier.size(28.dp).clip(CircleShape),
-                        )
-                    } else {
-                        Text(
-                            text = initial,
-                            color = colors.onAccent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-                Text(
-                    text = displayName,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Icon(
-                    imageVector = Icons.Outlined.MoreHoriz,
-                    contentDescription = "账号菜单",
-                    tint = colors.secondary,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-
-            DropdownMenu(
-                expanded = accountMenuOpen,
-                onDismissRequest = { accountMenuOpen = false },
-                containerColor = colors.surface,
-            ) {
-                DropdownMenuItem(
-                    text = { Text("编辑资料", color = colors.ink) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Person,
-                            contentDescription = null,
-                            tint = colors.secondary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    },
-                    onClick = {
-                        accountMenuOpen = false
-                        onOpenProfile()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text("个人偏好", color = colors.ink) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Tune,
-                            contentDescription = null,
-                            tint = colors.secondary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    },
-                    onClick = {
-                        accountMenuOpen = false
-                        onOpenPreferences()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text("IM 接入", color = colors.ink) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Podcasts,
-                            contentDescription = null,
-                            tint = colors.secondary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    },
-                    onClick = {
-                        accountMenuOpen = false
-                        onOpenQqSettings()
-                    },
-                )
-                if (walletEnabled) {
-                    DropdownMenuItem(
-                        text = { Text("余额与用量", color = colors.ink) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.AccountBalanceWallet,
-                                contentDescription = null,
-                                tint = colors.secondary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                        onClick = {
-                            accountMenuOpen = false
-                            onOpenWallet()
-                        },
-                    )
-                }
-                if (selfServiceEnabled) {
-                    DropdownMenuItem(
-                        text = { Text("修改密码", color = colors.ink) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.Key,
-                                contentDescription = null,
-                                tint = colors.secondary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                        onClick = {
-                            accountMenuOpen = false
-                            onChangePassword()
-                        },
-                    )
-                }
-                DropdownMenuItem(
-                    text = { Text("退出登录", color = colors.danger) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.Logout,
-                            contentDescription = null,
-                            tint = colors.danger,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    },
-                    onClick = {
-                        accountMenuOpen = false
-                        onRequestSignOut()
-                    },
-                )
-            }
-        }
+        Icon(
+            imageVector = Icons.Outlined.Settings,
+            contentDescription = "打开设置",
+            tint = colors.secondary,
+            modifier = Modifier.size(19.dp),
+        )
     }
 }
 

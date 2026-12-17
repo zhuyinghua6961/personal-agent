@@ -1,9 +1,9 @@
 package com.personalagent.core.model
 
-enum class ThemePreference(val storageValue: String) {
-    SYSTEM("system"),
-    LIGHT("light"),
-    DARK("dark"),
+enum class ThemePreference(val storageValue: String, val label: String) {
+    SYSTEM("system", "跟随系统"),
+    LIGHT("light", "浅色模式"),
+    DARK("dark", "暗色模式"),
     ;
 
     companion object {

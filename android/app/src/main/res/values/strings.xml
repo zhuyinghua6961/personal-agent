@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Personal Agent</string>
+    <string name="app_name">PersonalAgent</string>
     <string name="app_update_title">发现新版本 %1$s</string>
     <string name="app_update_current_version">当前版本 %1$s</string>
     <string name="app_update_later">稍后再说</string>

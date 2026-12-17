@@ -14,6 +14,13 @@
 -keepclasseswithmembers class com.personalagent.core.model.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep,includedescriptorclasses class com.personalagent.core.network.**$$serializer { *; }
+-keepclassmembers class com.personalagent.core.network.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.personalagent.core.network.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 
 # Retrofit service interfaces
 -keep,allowobfuscation,allowshrinking interface com.personalagent.core.network.**Api { *; }

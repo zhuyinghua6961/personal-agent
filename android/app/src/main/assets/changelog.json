@@ -1,0 +1,50 @@
+{
+  "releases": [
+    {
+      "versionName": "0.1.1",
+      "versionCode": 2,
+      "date": "2026-12-18",
+      "title": "设置中心与核心交互体验优化",
+      "summary": "启用全新 PersonalAgent 应用图标，重构设置与更新日志入口，并修复返回键与流式阅读体验问题。",
+      "changes": [
+        {
+          "type": "added",
+          "text": "启用全新 PersonalAgent 应用图标，完整适配 Android 自适应图标及系统单色主题图标。"
+        },
+        {
+          "type": "added",
+          "text": "新增独立「设置」页，统一收口账号资料、外观切换、个人偏好、IM 接入、更新日志与手动检查更新。"
+        },
+        {
+          "type": "fixed",
+          "text": "修复子页面和聊天主界面按系统返回键直接退回桌面的问题，支持逐层返回并优先展开侧边栏会话列表。"
+        },
+        {
+          "type": "fixed",
+          "text": "修复流式回答过程中下滑跳回顶部的问题，支持始终贴底显示最新生成内容且随时上滑阅读不回弹。"
+        }
+      ]
+    },
+    {
+      "versionName": "0.1.0",
+      "versionCode": 1,
+      "date": "2026-12-17",
+      "title": "首个原生 Android 版本",
+      "summary": "原生 Jetpack Compose 个人对话工作台上线，覆盖日常对话、多模态资料处理与跨设备实时同步。",
+      "changes": [
+        {
+          "type": "added",
+          "text": "实现原生 Kotlin + Jetpack Compose 客户端与浅色、暗色、跟随系统三态外观。"
+        },
+        {
+          "type": "added",
+          "text": "支持流式回答、跨设备 SSE 实时同步、图片/文件上传、语音输入与文档/网页快照溯源预览。"
+        },
+        {
+          "type": "added",
+          "text": "支持技能市场、定时任务、QQ 会话查看、站内公告、钱包账单、会话分享与新版本更新检查。"
+        }
+      ]
+    }
+  ]
+}

@@ -1,9 +1,13 @@
 package com.personalagent.feature.chat
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -13,6 +17,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -31,6 +36,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -74,16 +80,26 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -99,6 +115,7 @@ import com.personalagent.core.designsystem.components.PaPrimaryButton
 import com.personalagent.core.designsystem.components.PaSecondaryButton
 import com.personalagent.core.designsystem.theme.PaShapeTokens
 import com.personalagent.core.designsystem.theme.PaTheme
+import com.personalagent.core.model.AppChangelogRelease
 import com.personalagent.core.model.AppDeepLink
 import com.personalagent.core.model.Artifact
 import com.personalagent.core.model.Attachment
@@ -120,16 +137,19 @@ import com.personalagent.feature.billing.AnswerBillSheet
 import com.personalagent.feature.billing.WalletSheet
 import com.personalagent.feature.composer.ComposerBar
 import com.personalagent.feature.composer.MAX_DRAFT_ATTACHMENTS
+import com.personalagent.feature.composer.SpeechPhase
 import com.personalagent.feature.conversations.ConversationDrawerContent
 import com.personalagent.feature.conversations.ConversationPermanentSidebar
 import com.personalagent.feature.documents.ConversationDetailsSheet
 import com.personalagent.feature.documents.TransformDraftCard
 import com.personalagent.feature.documents.WebSnapshotSheet
 import com.personalagent.feature.profile.AnnouncementsScreen
+import com.personalagent.feature.profile.ChangelogScreen
 import com.personalagent.feature.profile.PreferencesSheet
 import com.personalagent.feature.profile.ProfileEditSheet
 import com.personalagent.feature.profile.QqSessionsScreen
 import com.personalagent.feature.profile.QqSettingsSheet
+import com.personalagent.feature.profile.SettingsScreen
 import com.personalagent.feature.sharing.ConversationShareSheet
 import com.personalagent.feature.skills.SkillMarketScreen
 import com.personalagent.feature.tasks.InConversationTaskContext
@@ -137,14 +157,6 @@ import com.personalagent.feature.tasks.ScheduledTaskFormSheet
 import com.personalagent.feature.tasks.ScheduledTasksScreen
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-private enum class WorkspacePage {
-    CHAT,
-    SKILLS,
-    TASKS,
-    QQ,
-    ANNOUNCEMENTS,
-}
 
 private data class StarterPrompt(
     val icon: ImageVector,
@@ -191,9 +203,15 @@ fun ChatWorkspaceScreen(
     accountId: String,
     selfServiceEnabled: Boolean,
     themePreference: ThemePreference,
+    currentVersionName: String,
+    currentVersionCode: Int,
+    changelogReleases: List<AppChangelogRelease>,
+    checkingUpdate: Boolean,
     signingOut: Boolean,
+    isTopRoute: Boolean = true,
     onSelectTheme: (ThemePreference) -> Unit,
     onChangePassword: () -> Unit,
+    onCheckUpdate: () -> Unit,
     onSignOut: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     onShowSnackbar: (String) -> Unit,
@@ -207,7 +225,8 @@ fun ChatWorkspaceScreen(
     val context = LocalContext.current
     val colors = PaTheme.colors
 
-    var workspacePage by remember { mutableStateOf(WorkspacePage.CHAT) }
+    var workspacePage by rememberSaveable { mutableStateOf(WorkspacePage.CHAT) }
+    var lastBackExitPromptAtMs by remember { mutableLongStateOf(0L) }
     var detailsSheetOpen by remember { mutableStateOf(false) }
     var detailsTarget by remember { mutableStateOf<DocumentLocation?>(null) }
     var snapshotTarget by remember { mutableStateOf<WebSnapshotTarget?>(null) }
@@ -254,6 +273,10 @@ fun ChatWorkspaceScreen(
             delay(1_800L)
             highlightedMessageId = null
         }
+    }
+
+    LaunchedEffect(workspacePage, drawerState.isOpen) {
+        lastBackExitPromptAtMs = 0L
     }
 
     LaunchedEffect(pendingDeepLink) {
@@ -377,6 +400,43 @@ fun ChatWorkspaceScreen(
                         profileRepository = viewModel.profileAndImRepository,
                         onUnreadChanged = viewModel::updateUnreadAnnouncements,
                         onBack = { workspacePage = WorkspacePage.CHAT },
+                    )
+                }
+
+                WorkspacePage.SETTINGS -> {
+                    SettingsScreen(
+                        displayName = state.profile?.nickname.orEmpty(),
+                        accountId = accountId,
+                        avatarUrl = state.profile?.avatarUrl.orEmpty(),
+                        walletEnabled = state.billingCapabilities.wallet,
+                        selfServiceEnabled = selfServiceEnabled,
+                        themePreference = themePreference,
+                        currentVersionName = currentVersionName,
+                        currentVersionCode = currentVersionCode,
+                        latestChangelogVersion = changelogReleases.firstOrNull()?.versionName,
+                        checkingUpdate = checkingUpdate,
+                        signingOut = signingOut,
+                        onSelectTheme = onSelectTheme,
+                        onOpenProfile = { profileSheetOpen = true },
+                        onOpenPreferences = { preferencesSheetOpen = true },
+                        onOpenQqSettings = { qqSettingsSheetOpen = true },
+                        onOpenWallet = { walletSheetOpen = true },
+                        onChangePassword = onChangePassword,
+                        onOpenChangelog = { workspacePage = WorkspacePage.CHANGELOG },
+                        onCheckUpdate = onCheckUpdate,
+                        onSignOut = onSignOut,
+                        onBack = { workspacePage = WorkspacePage.CHAT },
+                    )
+                }
+
+                WorkspacePage.CHANGELOG -> {
+                    ChangelogScreen(
+                        releases = changelogReleases,
+                        currentVersionName = currentVersionName,
+                        currentVersionCode = currentVersionCode,
+                        checkingUpdate = checkingUpdate,
+                        onCheckUpdate = onCheckUpdate,
+                        onBack = { workspacePage = WorkspacePage.SETTINGS },
                     )
                 }
 
@@ -611,6 +671,57 @@ fun ChatWorkspaceScreen(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWideLayout = maxWidth >= 840.dp
+        val replyingToClarification = state.activeClarification != null &&
+            state.replyToClarificationTurnId == state.activeClarification?.turnId
+
+        BackHandler(enabled = isTopRoute) {
+            val nowMs = SystemClock.elapsedRealtime()
+            val action = resolveWorkspaceBackAction(
+                state = WorkspaceBackState(
+                    page = workspacePage,
+                    isWideLayout = isWideLayout,
+                    drawerOpen = !isWideLayout && drawerState.isOpen,
+                    voiceRecordingActive = state.speechState.phase == SpeechPhase.RECORDING,
+                    replyingToClarification = replyingToClarification,
+                ),
+                nowMs = nowMs,
+                lastExitPromptAtMs = lastBackExitPromptAtMs,
+            )
+            when (action) {
+                WorkspaceBackAction.CloseDrawer -> {
+                    lastBackExitPromptAtMs = 0L
+                    scope.launch { drawerState.close() }
+                }
+                is WorkspaceBackAction.NavigateToPage -> {
+                    lastBackExitPromptAtMs = 0L
+                    workspacePage = action.page
+                }
+                WorkspaceBackAction.CancelVoiceInput -> {
+                    lastBackExitPromptAtMs = 0L
+                    viewModel.cancelVoiceInput(silent = false)
+                }
+                WorkspaceBackAction.ExitClarificationReply -> {
+                    lastBackExitPromptAtMs = 0L
+                    viewModel.exitClarificationChatReply()
+                }
+                WorkspaceBackAction.OpenDrawer -> {
+                    lastBackExitPromptAtMs = 0L
+                    scope.launch { drawerState.open() }
+                }
+                WorkspaceBackAction.PromptExit -> {
+                    lastBackExitPromptAtMs = nowMs
+                    onShowSnackbar("再按一次返回桌面")
+                }
+                WorkspaceBackAction.ExitToBackground -> {
+                    lastBackExitPromptAtMs = 0L
+                    val activity = context.findActivity()
+                    if (activity != null && !activity.moveTaskToBack(true)) {
+                        activity.finish()
+                    }
+                }
+            }
+        }
+
         if (isWideLayout) {
             Row(modifier = Modifier.fillMaxSize()) {
                 ConversationPermanentSidebar(
@@ -621,11 +732,6 @@ fun ChatWorkspaceScreen(
                     accountId = accountId,
                     profileNickname = state.profile?.nickname.orEmpty(),
                     profileAvatarUrl = state.profile?.avatarUrl.orEmpty(),
-                    walletEnabled = state.billingCapabilities.wallet,
-                    selfServiceEnabled = selfServiceEnabled,
-                    themePreference = themePreference,
-                    signingOut = signingOut,
-                    onSelectTheme = onSelectTheme,
                     onNewConversation = onNewConversationAction,
                     onSelectConversation = onSelectConversationAction,
                     onRenameConversation = viewModel::renameConversation,
@@ -635,12 +741,7 @@ fun ChatWorkspaceScreen(
                     onOpenScheduledTasks = { workspacePage = WorkspacePage.TASKS },
                     onOpenSkillMarket = { workspacePage = WorkspacePage.SKILLS },
                     onOpenQqSessions = { workspacePage = WorkspacePage.QQ },
-                    onOpenProfile = { profileSheetOpen = true },
-                    onOpenPreferences = { preferencesSheetOpen = true },
-                    onOpenQqSettings = { qqSettingsSheetOpen = true },
-                    onOpenWallet = { walletSheetOpen = true },
-                    onChangePassword = onChangePassword,
-                    onSignOut = onSignOut,
+                    onOpenSettings = { workspacePage = WorkspacePage.SETTINGS },
                 )
                 VerticalDivider(color = colors.divider)
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
@@ -650,6 +751,7 @@ fun ChatWorkspaceScreen(
         } else {
             ModalNavigationDrawer(
                 drawerState = drawerState,
+                gesturesEnabled = workspacePage == WorkspacePage.CHAT || drawerState.isOpen,
                 drawerContent = {
                     ConversationDrawerContent(
                         conversations = state.conversations,
@@ -659,11 +761,6 @@ fun ChatWorkspaceScreen(
                         accountId = accountId,
                         profileNickname = state.profile?.nickname.orEmpty(),
                         profileAvatarUrl = state.profile?.avatarUrl.orEmpty(),
-                        walletEnabled = state.billingCapabilities.wallet,
-                        selfServiceEnabled = selfServiceEnabled,
-                        themePreference = themePreference,
-                        signingOut = signingOut,
-                        onSelectTheme = onSelectTheme,
                         onNewConversation = onNewConversationAction,
                         onSelectConversation = onSelectConversationAction,
                         onRenameConversation = viewModel::renameConversation,
@@ -673,12 +770,7 @@ fun ChatWorkspaceScreen(
                         onOpenScheduledTasks = { workspacePage = WorkspacePage.TASKS },
                         onOpenSkillMarket = { workspacePage = WorkspacePage.SKILLS },
                         onOpenQqSessions = { workspacePage = WorkspacePage.QQ },
-                        onOpenProfile = { profileSheetOpen = true },
-                        onOpenPreferences = { preferencesSheetOpen = true },
-                        onOpenQqSettings = { qqSettingsSheetOpen = true },
-                        onOpenWallet = { walletSheetOpen = true },
-                        onChangePassword = onChangePassword,
-                        onSignOut = onSignOut,
+                        onOpenSettings = { workspacePage = WorkspacePage.SETTINGS },
                         onCloseDrawer = { scope.launch { drawerState.close() } },
                     )
                 },
@@ -813,6 +905,12 @@ fun ChatWorkspaceScreen(
             onDismiss = { walletSheetOpen = false },
         )
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 private fun openDownloadedFile(context: Context, file: DownloadedFileResult) {
@@ -1056,24 +1154,59 @@ private fun MessageStreamList(
     onToast: (String) -> Unit,
 ) {
     val colors = PaTheme.colors
+    val density = LocalDensity.current
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val isDragged by listState.interactionSource.collectIsDraggedAsState()
+    val followController = remember(conversationId) { MessageStreamFollowController(initialAutoFollow = true) }
     var autoFollow by remember(conversationId) { mutableStateOf(true) }
+    val reattachThresholdPx = remember(density) { with(density) { 12.dp.roundToPx() } }
+    val jumpButtonThresholdPx = remember(density) { with(density) { 28.dp.roundToPx() } }
+    val latestMessages by rememberUpdatedState(messages)
+    val latestLocateRequestId by rememberUpdatedState(locateRequestId)
 
-    val isNearBottom by remember {
-        derivedStateOf {
-            val info = listState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            val total = info.totalItemsCount
-            total == 0 || lastVisible >= total - 2
+    val bottomMetrics by remember {
+        derivedStateOf { readBottomViewportMetrics(listState) }
+    }
+    val isAtBottom by remember(jumpButtonThresholdPx) {
+        derivedStateOf { bottomMetrics.isAtBottom(jumpButtonThresholdPx) }
+    }
+
+    val nestedScrollConnection = remember(followController) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y != 0f) {
+                    autoFollow = followController.onUserPreScroll(available.y)
+                }
+                return Offset.Zero
+            }
         }
     }
 
-    LaunchedEffect(listState.isScrollInProgress, isNearBottom) {
-        if (listState.isScrollInProgress) {
-            autoFollow = isNearBottom
-        } else if (isNearBottom) {
-            autoFollow = true
+    val latestUserMessageId = remember(messages) {
+        messages.lastOrNull { it.role == "user" }?.id
+    }
+    var seenUserMessageId by remember(conversationId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(conversationId, latestUserMessageId) {
+        val previous = seenUserMessageId
+        seenUserMessageId = latestUserMessageId
+        if (previous != null && latestUserMessageId != null && latestUserMessageId != previous) {
+            autoFollow = followController.onNewTurnSubmitted()
+        }
+    }
+
+    LaunchedEffect(conversationId) {
+        snapshotFlow {
+            Triple(autoFollow, isDragged || listState.isScrollInProgress, readBottomViewportMetrics(listState))
+        }.collect { (_, busyScrolling, metrics) ->
+            val updated = followController.onViewportChanged(metrics, reattachThresholdPx)
+            if (updated != autoFollow) {
+                autoFollow = updated
+            }
+            val currentMessages = latestMessages
+            if (updated && !busyScrolling && latestLocateRequestId == null && currentMessages.isNotEmpty() && metrics.canScrollForward) {
+                listState.scrollToItem(currentMessages.size)
+            }
         }
     }
 
@@ -1081,17 +1214,19 @@ private fun MessageStreamList(
         val targetId = locateRequestId ?: return@LaunchedEffect
         val idx = messages.indexOfFirst { it.id == targetId }
         if (idx >= 0) {
-            autoFollow = false
+            autoFollow = followController.onLocateMessageRequested()
             listState.animateScrollToItem(idx)
             onLocateConsumed()
         }
     }
 
-    val lastMessage = messages.lastOrNull()
-    val scrollSignal = Triple(messages.size, lastMessage?.content?.length ?: 0, lastMessage?.steps?.size ?: 0)
-    LaunchedEffect(conversationId, scrollSignal) {
-        if (autoFollow && messages.isNotEmpty() && locateRequestId == null) {
-            listState.scrollToItem(messages.lastIndex)
+    val streamTailSignature = remember(messages) { computeStreamTailSignature(messages) }
+    LaunchedEffect(conversationId, streamTailSignature, autoFollow, isDragged, locateRequestId) {
+        if (autoFollow && !isDragged && messages.isNotEmpty() && locateRequestId == null) {
+            withFrameNanos { }
+            if (autoFollow && !isDragged && !listState.isScrollInProgress && latestLocateRequestId == null && latestMessages.isNotEmpty()) {
+                listState.scrollToItem(latestMessages.size)
+            }
         }
     }
 
@@ -1120,7 +1255,9 @@ private fun MessageStreamList(
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(nestedScrollConnection),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
@@ -1167,10 +1304,15 @@ private fun MessageStreamList(
                     }
                 }
             }
+            if (messages.isNotEmpty()) {
+                item(key = MESSAGE_STREAM_BOTTOM_ANCHOR_KEY) {
+                    Spacer(modifier = Modifier.height(1.dp))
+                }
+            }
         }
 
         AnimatedVisibility(
-            visible = !isNearBottom && messages.isNotEmpty(),
+            visible = !isAtBottom && messages.isNotEmpty(),
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -1179,10 +1321,10 @@ private fun MessageStreamList(
         ) {
             SmallFloatingActionButton(
                 onClick = {
-                    autoFollow = true
+                    autoFollow = followController.onJumpToBottomClicked()
                     scope.launch {
                         if (messages.isNotEmpty()) {
-                            listState.animateScrollToItem(messages.lastIndex)
+                            listState.animateScrollToItem(messages.size)
                         }
                     }
                 },
@@ -1199,6 +1341,18 @@ private fun MessageStreamList(
             }
         }
     }
+}
+
+private fun readBottomViewportMetrics(listState: LazyListState): BottomViewportMetrics {
+    val info = listState.layoutInfo
+    val lastVisible = info.visibleItemsInfo.lastOrNull()
+    return BottomViewportMetrics(
+        totalItemsCount = info.totalItemsCount,
+        lastVisibleItemIndex = lastVisible?.index,
+        lastVisibleItemBottomPx = if (lastVisible != null) lastVisible.offset + lastVisible.size else 0,
+        viewportBottomPx = info.viewportEndOffset - info.afterContentPadding,
+        canScrollForward = listState.canScrollForward,
+    )
 }
 
 @Composable

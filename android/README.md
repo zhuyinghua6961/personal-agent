@@ -48,7 +48,11 @@ adb shell am start -W -a android.intent.action.VIEW \
 
 ## 发布 Android 更新
 
-构建 APK 时通过 Gradle 参数设置版本，例如 `./gradlew :app:assembleRelease -PAPP_VERSION_NAME=1.4.0 -PAPP_VERSION_CODE=140`。签名后将 APK 放到 HTTPS 下载地址，在「管理后台 → App 发版」填入相同的版本号和构建号。后续构建号需要递增，升级包需要使用相同应用 ID 和签名。
+每次发布新版本前，请按以下顺序操作：
+
+1. **写入更新日志（必需）**：在 `android/app/src/main/assets/changelog.json` 的 `releases` 数组最顶部追加本次版本记录（`versionName`、`versionCode`、`date`、`title`、`summary`、`changes`；每条 `changes` 的 `type` 为 `added` / `improved` / `fixed`）。构建正式版本号（非 `-dev` 后缀）时，Gradle 的 `verifyReleaseChangelog` 任务会自动校验当前 `APP_VERSION_NAME` 与 `APP_VERSION_CODE` 已在 `changelog.json` 中登记。
+2. **构建并签名 APK**：通过 Gradle 参数设置版本，例如 `./gradlew :app:assembleRelease -PAPP_VERSION_NAME=1.4.0 -PAPP_VERSION_CODE=140`。
+3. **发布到下载服务**：签名后将 APK 放到 HTTPS 下载地址，在「管理后台 → App 发版」填入相同的版本号、构建号和更新说明。后续构建号需要递增，升级包需要使用相同应用 ID 和签名。
 
 ## Release 签名（可选）
 

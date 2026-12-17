@@ -3,6 +3,8 @@ package com.personalagent.android
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.personalagent.core.auth.SessionManager
+import com.personalagent.core.model.AppChangelog
+import com.personalagent.core.model.AppChangelogRelease
 import com.personalagent.core.model.AppConfig
 import com.personalagent.core.model.AppDeepLink
 import com.personalagent.core.model.DeepLinkParser
@@ -31,12 +33,15 @@ import javax.inject.Inject
 @HiltViewModel
 class MainViewModel @Inject constructor(
     val appConfig: AppConfig,
+    private val appChangelog: AppChangelog,
     private val preferencesStore: AppPreferencesStore,
     private val authRepository: AuthRepository,
     private val sessionManager: SessionManager,
     private val workspaceRepository: WorkspaceRepository,
     private val appUpdateApi: AppUpdateApi,
 ) : ViewModel() {
+
+    val changelogReleases: List<AppChangelogRelease> = appChangelog.releases
 
     val themePreference: StateFlow<ThemePreference> = preferencesStore.themePreference.stateIn(
         scope = viewModelScope,
@@ -57,6 +62,9 @@ class MainViewModel @Inject constructor(
 
     private val _appUpdate = MutableStateFlow<AppUpdateResponse?>(null)
     val appUpdate: StateFlow<AppUpdateResponse?> = _appUpdate.asStateFlow()
+
+    private val _checkingUpdate = MutableStateFlow(false)
+    val checkingUpdate: StateFlow<Boolean> = _checkingUpdate.asStateFlow()
 
     private var syncedAccountId: String? = null
 
@@ -102,6 +110,33 @@ class MainViewModel @Inject constructor(
         null
     } catch (_: SerializationException) {
         null
+    }
+
+    fun checkForAppUpdateManually() {
+        if (_checkingUpdate.value) return
+        viewModelScope.launch {
+            _checkingUpdate.value = true
+            try {
+                val response = appUpdateApi.check(BuildConfig.VERSION_CODE)
+                val available = response.takeIf { update ->
+                    update.updateAvailable && !update.versionName.isNullOrBlank() &&
+                        (update.versionCode ?: 0) > BuildConfig.VERSION_CODE
+                }
+                if (available != null) {
+                    _appUpdate.value = available
+                } else {
+                    _snackbarMessages.tryEmit("当前已是最新版本（v${BuildConfig.VERSION_NAME}）")
+                }
+            } catch (_: IOException) {
+                _snackbarMessages.tryEmit("网络异常，无法检查更新，请稍后重试。")
+            } catch (_: HttpException) {
+                _snackbarMessages.tryEmit("暂时无法检查更新，请稍后重试。")
+            } catch (_: SerializationException) {
+                _snackbarMessages.tryEmit("版本信息解析失败，请稍后重试。")
+            } finally {
+                _checkingUpdate.value = false
+            }
+        }
     }
 
     fun dismissAppUpdate() {

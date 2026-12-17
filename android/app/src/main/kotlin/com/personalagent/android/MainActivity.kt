@@ -36,6 +36,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.personalagent.core.designsystem.components.PaSnackbarHost
 import com.personalagent.core.designsystem.theme.PaTheme
@@ -160,6 +161,7 @@ private fun PersonalAgentApp(viewModel: MainViewModel) {
     val signingOut by viewModel.signingOut.collectAsStateWithLifecycle()
     val pendingDeepLink by viewModel.pendingDeepLink.collectAsStateWithLifecycle()
     val appUpdate by viewModel.appUpdate.collectAsStateWithLifecycle()
+    val checkingUpdate by viewModel.checkingUpdate.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
 
@@ -240,6 +242,9 @@ private fun PersonalAgentApp(viewModel: MainViewModel) {
 
                 is SessionState.Authenticated -> {
                     val workspaceNav = rememberNavController()
+                    val backStackEntry by workspaceNav.currentBackStackEntryAsState()
+                    val isWorkspaceTopRoute = backStackEntry?.destination?.route == null ||
+                        backStackEntry?.destination?.route == AppRoutes.WORKSPACE
                     NavHost(
                         navController = workspaceNav,
                         startDestination = AppRoutes.WORKSPACE,
@@ -249,9 +254,15 @@ private fun PersonalAgentApp(viewModel: MainViewModel) {
                                 accountId = current.accountId,
                                 selfServiceEnabled = viewModel.appConfig.selfServiceEnabled,
                                 themePreference = themePreference,
+                                currentVersionName = viewModel.appConfig.versionName,
+                                currentVersionCode = viewModel.appConfig.versionCode,
+                                changelogReleases = viewModel.changelogReleases,
+                                checkingUpdate = checkingUpdate,
                                 signingOut = signingOut,
+                                isTopRoute = isWorkspaceTopRoute,
                                 onSelectTheme = viewModel::selectTheme,
                                 onChangePassword = { workspaceNav.navigate(AppRoutes.CHANGE_PASSWORD) },
+                                onCheckUpdate = viewModel::checkForAppUpdateManually,
                                 onSignOut = viewModel::signOut,
                                 onOpenExternalUrl = { url -> CustomTabsLauncher.openUrl(context, url) },
                                 onShowSnackbar = viewModel::showSnackbar,

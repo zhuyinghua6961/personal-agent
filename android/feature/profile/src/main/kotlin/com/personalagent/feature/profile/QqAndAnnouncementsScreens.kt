@@ -1,5 +1,6 @@
 package com.personalagent.feature.profile
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -400,6 +401,12 @@ fun QqSessionsScreen(
     var revision by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
+
+    BackHandler(enabled = selected != null) {
+        selected = null
+        messageCursor = null
+        history = null
+    }
 
     LaunchedEffect(selected?.id, listCursor, messageCursor, revision) {
         busy = true
