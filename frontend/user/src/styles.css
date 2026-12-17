@@ -312,6 +312,100 @@ button[aria-pressed="true"] { background: var(--accent-soft); color: var(--ink);
   height: 24px;
   min-height: 24px;
 }
+.history-search-results { display: grid; gap: 4px; align-content: start; padding-block: 2px; }
+.history-search-summary { padding: 4px 10px 2px; color: var(--muted-ink); font-size: 11.5px; font-weight: 600; }
+.history-search-state {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 10px;
+  color: var(--secondary);
+  font-size: 12.5px;
+}
+.history-search-error { display: grid; justify-items: start; gap: 8px; }
+.history-search-error p { color: var(--danger-ink); }
+.history-search-error button, .history-search-more { min-height: 30px; padding: 4px 10px; font-size: 12px; }
+.history-search-more {
+  width: 100%;
+  margin-top: 4px;
+  border-color: var(--divider);
+  background: var(--paper);
+  color: var(--secondary);
+}
+.history-search-more:hover:enabled { color: var(--ink); }
+.history-search-item {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 28px;
+  align-items: start;
+  border-radius: var(--control-radius);
+}
+.history-search-item:hover { background: var(--surface-hover); }
+.history-search-link {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 8px 2px 8px 10px;
+  border-radius: var(--control-radius);
+  color: var(--ink);
+  text-decoration: none;
+}
+.history-search-link[aria-disabled="true"] { opacity: 0.55; cursor: default; }
+.history-search-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.history-search-badge {
+  padding: 0 6px;
+  border-radius: var(--pill-radius);
+  background: var(--surface-hover);
+  color: var(--secondary);
+  font-size: 10.5px;
+  font-weight: 550;
+}
+.history-search-snippet {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  color: var(--secondary);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.history-search-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px 8px;
+  color: var(--muted-ink);
+  font-size: 11px;
+}
+.history-search-item mark {
+  padding: 0 1px;
+  border-radius: 2px;
+  background: var(--warning-surface);
+  color: var(--ink);
+  font-weight: 600;
+}
+.history-search-copy {
+  width: 26px;
+  height: 26px;
+  min-height: 26px;
+  margin-top: 6px;
+}
+.history-search-copy:hover:enabled { background: var(--surface-active); color: var(--ink); }
+@media (prefers-reduced-motion: no-preference) {
+  .history-search-state svg { animation: history-activity-spin 1s linear infinite; }
+}
 
 .history-empty { padding: 8px 10px; font-size: 12.5px; }
 .history-label { padding: 4px 10px 2px; color: var(--muted-ink); font-size: 11.5px; font-weight: 600; }
@@ -593,6 +687,33 @@ button[aria-pressed="true"] { background: var(--accent-soft); color: var(--ink);
   background: var(--accent-soft);
   box-shadow: 0 0 0 2px var(--focus-ring);
 }
+.messages .assistant[data-highlighted="true"] {
+  border-radius: var(--panel-radius);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+.message-window-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.message-window-control button {
+  min-height: 30px;
+  padding: 4px 12px;
+  border-color: var(--divider);
+  background: transparent;
+  color: var(--secondary);
+  font-size: 12.5px;
+}
+.message-window-control button:hover:enabled { color: var(--ink); }
+.message-window-control span { display: inline-flex; align-items: center; gap: 6px; color: var(--secondary); font-size: 12.5px; }
+.message-window-error span { color: var(--danger-ink); }
+@media (prefers-reduced-motion: no-preference) {
+  .message-window-control [role="status"] svg { animation: history-activity-spin 1s linear infinite; }
+}
+.workspace-notice { flex: none; margin: 10px 18px 0; color: var(--secondary); font-size: 12.5px; }
 .message-result-end { height: 1px; }
 .messages .assistant { padding: 0 0 4px; }
 .answer-meta { display: grid; justify-items: start; gap: 6px; margin-bottom: 10px; }
