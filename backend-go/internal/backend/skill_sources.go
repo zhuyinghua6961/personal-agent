@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/net/publicsuffix"
 
+	"personal-agent/backend-go/internal/skills"
 	"personal-agent/backend-go/internal/timeouts"
 )
 
@@ -58,7 +59,7 @@ func (h *turnHarness) skillWeb(ctx context.Context, config contextInput, budget 
 		return nil
 	}
 	topic := ""
-	if id == "research-brief" {
+	if id == "research-brief" || (id == skills.GenerateID && intent.searches()) {
 		if hasFiles && intent.searches() {
 			topic = exactPublicSkillTopic(question, selection.Parameters.Topic, intent.Topic)
 		} else if !hasFiles && (intent.searches() || h.turn.requestedSkill == id) {
@@ -305,8 +306,9 @@ func (h *turnHarness) skillDocuments(ctx context.Context, storage *objectStorage
 			return err
 		}
 	}
-	if len(intent.Vision) > 0 {
-		if err := h.runVision(ctx, storage, budget, input, background, question.Content, files, intent.Vision); err != nil {
+	visionRequests := h.resolveVisionRequests(ctx, files, intent.Vision)
+	if len(visionRequests) > 0 {
+		if err := h.runVision(ctx, storage, budget, input, background, question.Content, files, visionRequests); err != nil {
 			return err
 		}
 	}

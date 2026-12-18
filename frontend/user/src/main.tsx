@@ -1,7 +1,7 @@
 import type { Skill } from './conversations';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Archive, Bot, Brain, CalendarClock, Check, ChevronDown, CircleAlert, Download, Gauge, Megaphone, MessagesSquare, PanelLeft, PanelRight, RefreshCw, SquarePen, Store, X } from 'lucide-react';
+import { Archive, Bot, Brain, CalendarClock, Check, ChevronDown, CircleAlert, Download, FolderOpen, Gauge, Megaphone, MessagesSquare, PanelLeft, PanelRight, RefreshCw, SquarePen, Store, X } from 'lucide-react';
 import { ApiError, requireOk, useConversations, exportLabels, type Api, type ExportFormat, type ExportRequest, type Request, type ClarificationReply, type TransformConfirm } from './conversations';
 import { readSkillCommand } from './skillCommand';
 import { createAnnouncementsClient, type Announcement } from './features/announcements/index.mts';
@@ -9,6 +9,7 @@ import { Login } from './Login';
 import { Brand } from './Brand';
 import { ConversationMessages } from './ConversationMessages';
 import { FileReader } from './FileReader';
+import { FileLibrary } from './FileLibrary';
 import type { OpenFileReader, ReaderFile } from './fileReaderTypes';
 import { ClarificationPanel } from './ClarificationPanel';
 import { clearTaskRunLocation, readTaskRunLocation } from './taskRunLocation';
@@ -191,14 +192,14 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const composer = useRef<HTMLTextAreaElement>(null);
   const [failure, setFailure] = useState('');
   const [linkedRun, setLinkedRun] = useState(readTaskRunLocation);
-  const [workspacePage, setWorkspacePage] = useState<'chat' | 'announcements' | 'tasks' | 'skills' | 'qq'>(() => linkedRun ? 'tasks' : 'chat');
+  const [workspacePage, setWorkspacePage] = useState<'chat' | 'announcements' | 'tasks' | 'files' | 'skills' | 'qq'>(() => linkedRun ? 'tasks' : 'chat');
   const showChat = workspacePage === 'chat';
   const [creatingTask, setCreatingTask] = useState(false);
   const [scheduleNotice, setScheduleNotice] = useState('');
   const scheduleTrigger = useRef<HTMLButtonElement>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [reader, setReader] = useState<{ conversation: string; file: ReaderFile; trigger: HTMLButtonElement }>();
-  const activeReader = showChat && reader?.conversation === selected ? reader : undefined;
+  const activeReader = reader && ((showChat && reader.conversation === selected) || workspacePage === 'files') ? reader : undefined;
   const readerHistory = useRef(false);
   const readerClosing = useRef(false);
   const restoreReaderFocus = useRef<HTMLButtonElement | null>(null);
@@ -251,12 +252,13 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   }, [activeReader]);
 
   const openFileReader: OpenFileReader = (file, trigger) => {
-    if (!selected || readerClosing.current) return;
+    const conversation = file.conversationId ?? selected;
+    if (!conversation || readerClosing.current) return;
     if (!readerHistory.current) {
       history.pushState(history.state, '', location.href);
       readerHistory.current = true;
     }
-    setReader({ conversation: selected, file, trigger });
+    setReader({ conversation, file, trigger });
   };
 
   function closeFileReader() {
@@ -568,7 +570,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
         aria-controls="conversation-history" aria-expanded={historyOpen}
         onClick={() => { setHistoryOpen(!historyOpen); if (narrow) setDetailsOpen(false); }}><PanelLeft size={18} /></button>
       <h1 title={showChat ? detail?.conversation.title : undefined}>
-        {workspacePage === 'qq' ? 'QQ 会话' : workspacePage === 'skills' ? '技能市场' : workspacePage === 'tasks' ? '定时任务' : workspacePage === 'announcements' ? '站内公告' : detail?.conversation.title ?? (selected ? '云端对话' : '新对话')}
+        {workspacePage === 'qq' ? 'QQ 会话' : workspacePage === 'skills' ? '技能市场' : workspacePage === 'tasks' ? '定时任务' : workspacePage === 'files' ? '文件库' : workspacePage === 'announcements' ? '站内公告' : detail?.conversation.title ?? (selected ? '云端对话' : '新对话')}
       </h1>
       <div className="tools">
         {showChat && detail && <ConversationShareControls key={detail.conversation.id}
@@ -616,6 +618,15 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
               if (narrow) setHistoryOpen(false);
               requestAnimationFrame(() => document.getElementById('workspace-main')?.focus());
             }}><CalendarClock size={16} aria-hidden="true" /> 定时任务</button>}
+          <button type="button" className="history-schedules" aria-current={workspacePage === 'files' ? 'page' : undefined}
+            onClick={() => {
+              setCreatingTask(false);
+              if (narrow) setDetailsOpen(false);
+              if (activeReader) closeFileReader();
+              setWorkspacePage('files');
+              if (narrow) setHistoryOpen(false);
+              requestAnimationFrame(() => document.getElementById('workspace-main')?.focus());
+            }}><FolderOpen size={16} aria-hidden="true" /> 文件库</button>
           <button type="button" className="history-schedules" aria-current={workspacePage === 'skills' ? 'page' : undefined}
             onClick={() => {
               setCreatingTask(false);
@@ -642,7 +653,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     <main id="workspace-main" tabIndex={-1} className={showChat && !selected ? 'main main-welcome' : 'main'} inert={modalDrawer}>
       {(failure || error) && <p role="alert" className="error workspace-error"><CircleAlert size={16} /> {failure || error}</p>}
       {workspacePage === 'qq' ? <QQSessions api={api} /> : workspacePage === 'skills' ? <SkillMarket api={api} onChange={refreshSkills} /> : workspacePage === 'tasks' ? <ScheduledTasks api={api} conversations={list} models={models} preferredModel={modelId} openConversation={openConversation}
-        linkedRun={linkedRun} closeLinkedRun={() => { clearTaskRunLocation(); setLinkedRun(undefined); }} /> : workspacePage === 'announcements' ? <div className="announcement-area"><Announcements client={announcements} onReadChange={setUnreadAnnouncements} /></div> : <>
+        linkedRun={linkedRun} closeLinkedRun={() => { clearTaskRunLocation(); setLinkedRun(undefined); }} /> : workspacePage === 'files' ? <FileLibrary api={api} openConversation={openConversation} openFileReader={openFileReader} activeFileId={activeReader?.file.id} /> : workspacePage === 'announcements' ? <div className="announcement-area"><Announcements client={announcements} onReadChange={setUnreadAnnouncements} /></div> : <>
         {detail || !selected ? <>
           {detailNotice && <p role="status" className="workspace-notice">{detailNotice}</p>}
           <ConversationMessages api={api} onSkillSaved={refreshSkills} selected={selected} messages={detail?.messages} highlighted={highlighted}
@@ -737,8 +748,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     <ConversationSidebar selected={selected} api={api} messages={detail?.messages} error={detailError}
       hidden={!sidebarVisible} drawer={narrow} close={closeDetails} locate={locateSourceMessage} documentTarget={documentTarget}
       openFileReader={openFileReader} activeFileId={activeReader?.file.id} />
-    {activeReader && <FileReader key={activeReader.file.id} file={activeReader.file}
-      path={'/v1/conversations/' + selected + '/files/' + activeReader.file.id}
+    {activeReader && <FileReader key={activeReader.conversation + ':' + activeReader.file.id} file={activeReader.file}
+      path={'/v1/conversations/' + activeReader.conversation + '/files/' + activeReader.file.id}
       api={api} request={request} narrow={narrow} close={closeFileReader} />}
   </div>;
 }

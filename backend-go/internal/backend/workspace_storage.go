@@ -19,6 +19,7 @@ func (s *Service) storageRoutes(handle func(string, string, endpoint)) {
 	handle("GET", "/v1/profile/avatar/{id}", s.getAvatar)
 	handle("POST", "/v1/attachments/drafts", s.limitUploads(s.stageAttachment))
 	handle("DELETE", "/v1/attachments/drafts/{uploadID}", s.discardAttachment)
+	handle("GET", "/v1/files", s.listAccountFiles)
 	handle("GET", "/v1/conversations/{id}/files", s.listFiles)
 	handle("POST", "/v1/conversations/{id}/files", s.limitUploads(s.addFile))
 	handle("GET", "/v1/conversations/{id}/files/{fileID}", s.getFile)

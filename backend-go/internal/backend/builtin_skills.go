@@ -293,6 +293,12 @@ func finishSkill(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError, pay
 			if _, err := tx.Exec(ctx, "UPDATE conversation_turns SET export_body=$2 WHERE id=$1", t.TurnID, verified); err != nil {
 				return err
 			}
+			if t.exportResult != nil && t.exportResult.Status == "failed" && t.exportFromAnswer {
+				if _, err := tx.Exec(ctx, "UPDATE conversation_messages SET content=$2 WHERE id=$1", t.AssistantID, verified); err != nil {
+					return err
+				}
+				payload["content"] = verified
+			}
 		} else if verified != answer {
 			if _, err := tx.Exec(ctx, "UPDATE conversation_messages SET content=$2 WHERE id=$1", t.AssistantID, verified); err != nil {
 				return err
@@ -407,7 +413,7 @@ func (h *turnHarness) trySkill(ctx context.Context, storage *objectStorage, budg
 		}
 	}
 	input.skillCoverage = object{}
-	input.skillLocalOnly = skillSourceOnly(question.Content)
+	input.skillLocalOnly = len(files) > 0 && skillSourceOnly(question.Content)
 	revision, _ := ctx.Value(skillRevisionKey{}).(int64)
 	ids := turnAttachmentIDs(files)
 	metadata := object{"id": definition.ID, "version": definition.Version, "name": definition.Name, "activation": activation, "status": "running"}

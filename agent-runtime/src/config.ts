@@ -20,6 +20,7 @@ export const providerModelSchema = z.strictObject({
   webTools: z.boolean().optional(),
   webThinking: z.boolean().optional(),
   chatEnabled: z.boolean().optional(),
+  vision: z.boolean().optional(),
   visionPriority: z.number().int().min(1).max(1000).optional(),
   ocrPriority: z.number().int().min(1).max(1000).optional(),
   intentPriority: z.number().int().min(1).max(1000).optional(),
@@ -57,6 +58,7 @@ export interface ModelSummary {
   webTools?: boolean;
   webToolsProtocol?: 'openai';
   chatEnabled?: boolean;
+  vision?: boolean;
   visionPriority?: number;
   ocrPriority?: number;
   intentPriority?: number;
@@ -109,6 +111,7 @@ export function compileModelCatalog(input: unknown, policy: OutboundPolicy): Mod
         const { contextWindow, outputReserve, tokenizer } = budget;
         const summary = { contextWindow, outputReserve, tokenizer, id, name: model.name, providerId: provider.id, providerName: provider.name, ...(webTools ? { webTools, ...(responses ? { webToolsProtocol: 'openai' as const } : {}) } : {}),
           ...(model.chatEnabled === false ? { chatEnabled: false } : {}),
+          ...(model.vision ? { vision: true } : {}),
           ...(model.visionPriority ? { visionPriority: model.visionPriority } : {}),
           ...(model.ocrPriority ? { ocrPriority: model.ocrPriority } : {}),
           ...(model.intentPriority ? { intentPriority: model.intentPriority } : {}),
