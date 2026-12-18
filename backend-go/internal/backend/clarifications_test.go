@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
 
@@ -20,6 +21,7 @@ func TestClarificationContinuation(t *testing.T) {
 	db := integrationDB(t)
 	conversationID, otherID, fileID := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	root := "Compare the two sets of quarterly sales figures."
+	const attachmentText = "Quarterly sales figures: 12345"
 	if _, err := db.Exec(ctx, "INSERT INTO accounts(id) VALUES ('clarification-test')"); err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +63,7 @@ func TestClarificationContinuation(t *testing.T) {
 			if input.Question != root || len(input.Attachments) != 1 || input.Attachments[0].Name != "sales.txt" {
 				t.Errorf("original question or attachment lost: %q %+v", input.Question, input.Attachments)
 			}
-			result := turnIntent{Web: "none", Links: []int{}}
+			result := turnIntent{Web: "none", Links: []int{}, Attachment: true}
 			switch current := input.Clarification; {
 			case current == nil:
 				result.Questions = []clarificationQuestion{city, period}
@@ -92,7 +94,7 @@ func TestClarificationContinuation(t *testing.T) {
 				t.Error(err)
 			}
 			messages, _ := json.Marshal(input.Messages)
-			for _, want := range []string{root, "This quarter", "exclude refunds", "West Coast", "USD"} {
+			for _, want := range []string{root, "This quarter", "exclude refunds", "West Coast", "USD", attachmentText} {
 				if !strings.Contains(string(messages), want) {
 					t.Errorf("answer model missing %q", want)
 				}
@@ -158,6 +160,15 @@ func TestClarificationContinuation(t *testing.T) {
 	}
 
 	first, err := submit(conversationID, "original", root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO attachment_documents(attachment_id,status,page_count,segment_count) VALUES ($1,'ready',1,1) ON CONFLICT (attachment_id) DO UPDATE SET status='ready',page_count=1,segment_count=1", fileID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO attachment_document_segments VALUES ($1,1,'p1-1',1,NULL,NULL,$2)", fileID, attachmentText); err != nil {
+		t.Fatal(err)
+	}
 	run(first, err)
 	check(first.TurnID, 1, false, "region", "period")
 	answer := &clarificationReply{TurnID: first.TurnID, Answers: []clarificationAnswer{{QuestionID: "period", OptionID: "quarter", Text: "exclude refunds"}}}
@@ -184,7 +195,8 @@ func TestClarificationContinuation(t *testing.T) {
 	if chats.Load() != 0 {
 		t.Fatal("main model ran while required information was missing")
 	}
-	run(submit(conversationID, "natural", "USD", &clarificationReply{TurnID: fourth.TurnID}))
+	final, err := submit(conversationID, "natural", "USD", &clarificationReply{TurnID: fourth.TurnID})
+	run(final, err)
 	if chats.Load() != 1 {
 		t.Fatalf("main model calls: %d", chats.Load())
 	}
@@ -206,5 +218,21 @@ func TestClarificationContinuation(t *testing.T) {
 			data.Clarification != nil && data.Clarification.Deferred
 	}) {
 		t.Fatalf("missing deferred completion event: %v", err)
+	}
+	var recorded bool
+	if err := db.QueryRow(ctx, `SELECT $2::uuid=ANY(skill_attachment_ids) AND submitted_messages IS NOT NULL
+		FROM conversation_turns WHERE id=$1`, final.TurnID, fileID).Scan(&recorded); err != nil || !recorded {
+		t.Fatalf("inherited attachment evidence was not recorded: %v", err)
+	}
+	req = withTestID(httptest.NewRequest("DELETE", "/", nil), conversationID)
+	chi.RouteContext(req.Context()).URLParams.Add("fileID", fileID)
+	res = httptest.NewRecorder()
+	if err := service.deleteFile(&request{Request: req, ResponseWriter: res, account: account{ID: "clarification-test"}}); err != nil || res.Code != http.StatusNoContent {
+		t.Fatalf("delete file: status=%d error=%v", res.Code, err)
+	}
+	var invalidated bool
+	if err := db.QueryRow(ctx, `SELECT submitted_messages IS NULL AND skill_evidence_invalid
+		FROM conversation_turns WHERE id=$1`, final.TurnID).Scan(&invalidated); err != nil || !invalidated {
+		t.Fatalf("inherited attachment evidence survived deletion: %v", err)
 	}
 }

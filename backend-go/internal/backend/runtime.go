@@ -96,6 +96,7 @@ type chatInput struct {
 	exportWorkbook              bool
 	exportDocument              bool
 	webSubmissions              []webSubmission
+	clarificationEvidenceIDs    []string
 	turnMessages                []message
 	skillCoverage               object
 	skillLocalOnly              bool

@@ -129,7 +129,7 @@ func (h *turnHarness) selectedSkill(ctx context.Context, proposed *skillSelectio
 	return pinnedSkill{}, skillSelection{}, "", err
 }
 
-func addSkillHistoryDependencies(ctx context.Context, db *pgxpool.Pool, t *turn, revision int64, history bool) error {
+func recordContextDependencies(ctx context.Context, db *pgxpool.Pool, t *turn, revision int64, history bool, clarificationIDs []string) error {
 	_, err := transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
 		var empty struct{}
 		if err := lockContextEvidence(ctx, tx, t.conversationID); err != nil {
@@ -149,7 +149,7 @@ func addSkillHistoryDependencies(ctx context.Context, db *pgxpool.Pool, t *turn,
 		if current != revision {
 			return empty, contextEvidenceChanged
 		}
-		// Conservatively retain dependencies from eligible historical skill answers.
+		// Retain dependencies from clarification attachments and eligible historical answers.
 		// A compressed summary may contain their evidence even after raw turns leave the window.
 		_, err = tx.Exec(ctx, `WITH dependencies AS (
 			SELECT DISTINCT source.id
@@ -159,11 +159,11 @@ func addSkillHistoryDependencies(ctx context.Context, db *pgxpool.Pool, t *turn,
 		)
 		UPDATE conversation_turns t
 		SET skill_attachment_ids=ARRAY(SELECT DISTINCT id FROM (
-			SELECT unnest(t.skill_attachment_ids || t.attachment_ids) AS id
+			SELECT unnest(t.skill_attachment_ids || t.attachment_ids || COALESCE($5::text[]::uuid[],'{}')) AS id
 			UNION ALL SELECT id FROM dependencies
 		) sources),
 		skill_evidence_revision=$4
-		WHERE t.id=$1 AND (t.skill IS NOT NULL OR EXISTS (SELECT 1 FROM dependencies))`, t.TurnID, t.conversationID, history, revision)
+		WHERE t.id=$1 AND (t.skill IS NOT NULL OR cardinality($5::text[])>0 OR EXISTS (SELECT 1 FROM dependencies))`, t.TurnID, t.conversationID, history, revision, clarificationIDs)
 		return empty, err
 	})
 	return err
@@ -409,10 +409,7 @@ func (h *turnHarness) trySkill(ctx context.Context, storage *objectStorage, budg
 	input.skillCoverage = object{}
 	input.skillLocalOnly = skillSourceOnly(question.Content)
 	revision, _ := ctx.Value(skillRevisionKey{}).(int64)
-	ids := make([]string, 0, len(files))
-	for _, file := range files {
-		ids = append(ids, file.id)
-	}
+	ids := turnAttachmentIDs(files)
 	metadata := object{"id": definition.ID, "version": definition.Version, "name": definition.Name, "activation": activation, "status": "running"}
 	if err := h.saveSkill(ctx, metadata, ids, revision); err != nil {
 		return true, err

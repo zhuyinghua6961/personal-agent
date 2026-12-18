@@ -314,7 +314,11 @@ func (h *turnHarness) attachments(ctx context.Context, storage *objectStorage, b
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	excerpts, err := attachedDocumentExcerpts(ctx, h.db, h.turn, question.Content)
+	if h.answers != nil {
+		// Track inherited evidence for replays, summaries, and attachment removal.
+		input.clarificationEvidenceIDs = turnAttachmentIDs(files)
+	}
+	excerpts, err := attachedDocumentExcerpts(ctx, h.db, h.turn, files, question.Content)
 	if err != nil {
 		return err
 	}
@@ -335,13 +339,16 @@ func (h *turnHarness) attachments(ctx context.Context, storage *objectStorage, b
 	if expired || ocrFailed || (len(excerpts) == 0 && needsText) {
 		h.reasons = append(h.reasons, "attachment_unavailable")
 	}
-	input.Messages, err = documentQuestion(budget, *input, question, excerpts)
+	messages, err := documentQuestion(budget, *input, excerpts)
 	if errors.Is(err, contextTooLarge) {
-		input.Messages = []message{question}
 		h.reasons = append(h.reasons, "context_limit")
 		return nil
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	input.Messages = messages
+	return nil
 }
 
 type webRead struct {
@@ -383,6 +390,7 @@ func (h *turnHarness) research(ctx context.Context, intent turnIntent, links []i
 				return err
 			}
 		}
+		searchWithoutText = len(sources) > 0 && !slices.ContainsFunc(sources, func(source builtinSource) bool { return trim(source.Text) != "" })
 		if oneOf(intent.Web, "search_then_read", "search_then_read_multiple") {
 			limit := 1
 			if intent.Web == "search_then_read_multiple" {
@@ -393,11 +401,13 @@ func (h *turnHarness) research(ctx context.Context, intent turnIntent, links []i
 			for _, source := range selected[:min(len(selected), limit)] {
 				targets = append(targets, webRead{source.URL, "search"})
 			}
+			before := len(h.sources)
 			if _, err := h.readPages(ctx, webCtx, targets, []string{search.ID}); err != nil {
 				return err
 			}
+			// Search titles are sufficient to locate a page when its body was retrieved.
+			searchWithoutText = searchWithoutText && len(h.sources) == before
 		}
-		searchWithoutText = len(sources) > 0 && !slices.ContainsFunc(sources, func(source builtinSource) bool { return trim(source.Text) != "" })
 	} else if intent.searches() {
 		h.reasons = append(h.reasons, "tool_timeout")
 	}
