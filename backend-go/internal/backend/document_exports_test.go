@@ -16,14 +16,65 @@ import (
 func TestExportAnswerExplainsFileDelivery(t *testing.T) {
 	input := chatInput{SkillInstructions: "Preserve source citations."}
 	configureExportAnswer(&turn{exportPlan: &documentExport{Format: "pdf"}}, &input)
+	if !input.exportDocument {
+		t.Fatal("expected exportDocument to be enabled for PDF generation")
+	}
 	for _, want := range []string{
 		"Preserve source citations.",
 		"PDF",
 		"The application will render your response and attach the downloadable file",
+		"File description: ",
 		"Start directly with the document content",
 	} {
 		if !strings.Contains(input.SkillInstructions, want) {
 			t.Errorf("missing %q in the instructions sent to the model", want)
+		}
+	}
+}
+
+func TestResearchSkillExportSuppressesRedundantChatBody(t *testing.T) {
+	pdfInput := chatInput{SkillInstructions: "Research brief instructions."}
+	configureExportAnswer(&turn{exportPlan: &documentExport{Format: "pdf"}, exportFromAnswer: true}, &pdfInput)
+	if !pdfInput.exportDocument {
+		t.Fatal("expected exportDocument=true for skill-backed PDF export to avoid redundant chat body")
+	}
+	if !strings.Contains(pdfInput.SkillInstructions, exportDescriptionPrefix) {
+		t.Fatalf("expected file description prefix instruction, got %q", pdfInput.SkillInstructions)
+	}
+
+	xlsxInput := chatInput{SkillInstructions: "Research brief instructions."}
+	configureExportAnswer(&turn{exportPlan: &documentExport{Format: "xlsx"}, exportFromAnswer: true}, &xlsxInput)
+	if xlsxInput.exportDocument || xlsxInput.exportWorkbook {
+		t.Fatal("expected skill-backed xlsx export to keep table-in-answer mode")
+	}
+}
+
+func TestShouldInheritPriorExportOnContinuation(t *testing.T) {
+	cases := []struct {
+		name           string
+		question       string
+		requestedSkill string
+		priorFormat    string
+		intent         turnIntent
+		want           bool
+	}{
+		{"continue_novel", "再写10000字续写", "", "pdf", turnIntent{Web: "none"}, true},
+		{"merge_earlier_turns", "我的意思是把最开始的1000字和后面续写的形成一个完整版", "", "pdf", turnIntent{Web: "none"}, true},
+		{"merge_with_unspecified_export", "把最开始的1000字和后面续写的形成一个文件", "", "pdf", turnIntent{Web: "none", Export: &intentExport{Format: "unspecified", Target: "current"}}, true},
+		{"revise_document", "帮我把第二章改写得更有悬念", "", "docx", turnIntent{Web: "none"}, true},
+		{"new_novel_unspecified_must_clarify", "生成 10000 字的小说", "", "markdown", turnIntent{Web: "none", Export: &intentExport{Format: "unspecified", Target: "current"}}, false},
+		{"new_generate_skill_without_format_must_clarify", "写一份经营简报", "generate-file", "pdf", turnIntent{Web: "none"}, false},
+		{"new_downloadable_brief_unspecified_must_clarify", "请生成一份可下载的经营简报", "", "markdown", turnIntent{Web: "none", Export: &intentExport{Format: "unspecified", Target: "current"}}, false},
+		{"explicit_format_switch_preserved", "把最开始的1000字和后面续写的合并成 Word", "", "pdf", turnIntent{Web: "none", Export: &intentExport{Format: "docx", Target: "current"}}, false},
+		{"latest_target_unspecified_must_clarify", "把上一条合并后的回复导出成文件", "", "pdf", turnIntent{Web: "none", Export: &intentExport{Format: "unspecified", Target: "latest"}}, false},
+		{"explicit_decline", "再续写10000字，直接输出到对话框，不要生成PDF", "", "pdf", turnIntent{Web: "none"}, false},
+		{"commentary_question", "你觉得刚才那段结局合理吗？", "", "pdf", turnIntent{Web: "none"}, false},
+		{"no_prior_export", "再写10000字续写", "", "", turnIntent{Web: "none"}, false},
+		{"table_transform_skill", "帮我合并这两张表", "table-transform", "pdf", turnIntent{Web: "none"}, false},
+	}
+	for _, tc := range cases {
+		if got := shouldInheritPriorExport(tc.question, tc.requestedSkill, tc.priorFormat, tc.intent); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }

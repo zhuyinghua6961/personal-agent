@@ -16,6 +16,7 @@ export interface Model extends MinimumInput {
   webTools?: boolean;
   webThinking?: boolean;
   chatEnabled?: boolean;
+  vision?: boolean;
   visionPriority?: number;
   ocrPriority?: number;
   intentPriority?: number;

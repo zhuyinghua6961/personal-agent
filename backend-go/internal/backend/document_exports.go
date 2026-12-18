@@ -281,14 +281,13 @@ func configureExportAnswer(t *turn, input *chatInput) {
 	} else if t.exportPlan.Format == "xlsx" {
 		input.exportWorkbook = true
 		input.SkillInstructions += ` Emit only JSON: {"title":"Descriptive workbook title","sheets":[{"name":"Sheet1","headers":["Name"],"rows":[[{"text":"Example"}]]}]}. Each cell is null or an object with exactly one key: text (string), number (JSON number), boolean (boolean), or date (YYYY-MM-DD). No formulas. No Markdown fences.`
-	} else if t.exportFromAnswer {
-		input.SkillInstructions += "\nStart directly with the document content."
 	} else {
 		input.exportDocument = true
 		input.SkillInstructions += "\nEmit one plain-text line starting with exactly \"" + exportDescriptionPrefix + "\". " +
 			"After the prefix, describe the document in one or two short sentences in the user's language, at most 240 characters, without links, Markdown, or file delivery claims. " +
 			"For fiction, introduce the premise without spoilers. For other documents, give the scope or the main topics. " +
 			"Leave a blank line after the description. Start directly with the document content after that blank line and write the complete document. " +
+			"If the user is continuing, expanding, revising, or combining content from earlier turns in this conversation, keep prior names, plot, and facts consistent and output the complete updated or combined document rather than starting an unrelated piece. " +
 			"The first line is shown beside the download and excluded from the file."
 	}
 }
@@ -594,6 +593,8 @@ func finishExport(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError, pa
 			if document.description != "" {
 				content = document.description
 			}
+		} else if t.exportFromAnswer {
+			content = document.body
 		}
 		if _, err := tx.Exec(ctx, "UPDATE conversation_messages SET content=$2 WHERE id=$1", t.AssistantID, content); err != nil {
 			return err
@@ -631,6 +632,31 @@ func availableExportFormats() []string {
 }
 
 const exportFormatQuestionID = "export_format"
+
+var (
+	declineExportPattern        = regexp.MustCompile(`(?i)(?:不要|不用|别|无需|不必|不再)(?:再)?(?:生成|导出|输出成|做成|保存为|转成)?\s*(?:文件|文档|pdf|word|docx|markdown|md|excel|xlsx)|(?:直接|只)(?:发|写|输出|回复)(?:在|到)?(?:对话框|聊天框|聊天里|页面里)|(?:输出到对话框|发到对话框)|\b(?:do not|don't|no need to|without)\s+(?:export|generate|create)\s+(?:a\s+)?(?:file|document|pdf|docx|word|markdown|excel|xlsx)\b|\b(?:reply|respond|output)\s+(?:directly\s+)?in\s+chat\b`)
+	documentContinuationPattern = regexp.MustCompile(`(?i)续写|接着写|继续写|往下写|扩写|加长|重写|改写|修改|修订|润色|补充|合并|整合|拼成|合成一个|合为一个|并成一个|形成一个|完整版|再写\s*\d+|继续(?:生成|补全|完善|展开)|\b(?:continue|keep)\s+writing\b|\b(?:expand|extend|rewrite|revise|polish|merge|combine)\b`)
+)
+
+func shouldInheritPriorExport(question, requestedSkill, priorFormat string, intent turnIntent) bool {
+	if priorFormat == "" {
+		return false
+	}
+	if intent.Export != nil && (intent.Export.Format != "unspecified" || intent.Export.Target != "current") {
+		return false
+	}
+	if requestedSkill == skills.TableTransformID || requestedSkill == skills.CreatorID {
+		return false
+	}
+	if intent.Skill != nil && (intent.Skill.ID == skills.TableTransformID || intent.Skill.ID == skills.CreatorID) {
+		return false
+	}
+	text := quotedText.ReplaceAllString(question, "")
+	if declineExportPattern.MatchString(text) {
+		return false
+	}
+	return documentContinuationPattern.MatchString(text)
+}
 
 func clarifyExportFormat(intent *turnIntent, requestedSkill string, answers *clarificationContext) bool {
 	formats := availableExportFormats()

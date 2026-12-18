@@ -42,6 +42,7 @@ type providerModel struct {
 	WebTools             *bool                  `json:"webTools,omitempty"`
 	WebThinking          *bool                  `json:"webThinking,omitempty"`
 	ChatEnabled          *bool                  `json:"chatEnabled,omitempty"`
+	Vision               *bool                  `json:"vision,omitempty"`
 	VisionPriority       *int                   `json:"visionPriority,omitempty"`
 	OCRPriority          *int                   `json:"ocrPriority,omitempty"`
 	IntentPriority       *int                   `json:"intentPriority,omitempty"`
@@ -261,7 +262,7 @@ func parseProviderModels(value any) ([]providerModel, error) {
 		body, ok := item.(map[string]any)
 		id, name, upstream := textValue(body["id"]), modelText(body["name"], 200), modelText(body["upstreamModel"], 200)
 		enabled, hasEnabled := body["enabled"].(bool)
-		if !ok || !allowedFields(body, "id", "name", "upstreamModel", "enabled", "contextWindow", "outputReserve", "defaultOutputReserve", "tokenizer", "minimumInputTokens", "minimumInputScope", "webTools", "webThinking", "chatEnabled", "ocrPriority", "intentPriority", "visionPriority", "embedding", "rerank", "asr", "thinking", "reasoning", "reasoningEfforts", "billingPrice") ||
+		if !ok || !allowedFields(body, "id", "name", "upstreamModel", "enabled", "contextWindow", "outputReserve", "defaultOutputReserve", "tokenizer", "minimumInputTokens", "minimumInputScope", "webTools", "webThinking", "chatEnabled", "vision", "ocrPriority", "intentPriority", "visionPriority", "embedding", "rerank", "asr", "thinking", "reasoning", "reasoningEfforts", "billingPrice") ||
 			!hasEnabled || !stableIDPattern.MatchString(id) || seen[id] || name == "" || upstream == "" {
 			return nil, modelInvalid
 		}
@@ -276,7 +277,7 @@ func parseProviderModels(value any) ([]providerModel, error) {
 			return nil, modelInvalid
 		}
 		flags := make(map[string]*bool)
-		for _, key := range []string{"webTools", "webThinking", "chatEnabled", "embedding", "rerank", "asr"} {
+		for _, key := range []string{"webTools", "webThinking", "chatEnabled", "vision", "embedding", "rerank", "asr"} {
 			if raw, found := body[key]; found {
 				flag, ok := raw.(bool)
 				if !ok {
@@ -306,7 +307,7 @@ func parseProviderModels(value any) ([]providerModel, error) {
 		out = append(out, providerModel{BillingPrice: price, ID: id, Name: name, UpstreamModel: upstream, Enabled: enabled,
 			ContextWindow: window, OutputReserve: reserve, DefaultOutputReserve: defaultReserve, ReasoningEfforts: efforts,
 			Tokenizer: tokenizer, WebTools: flags["webTools"], WebThinking: flags["webThinking"], ChatEnabled: flags["chatEnabled"],
-			OCRPriority: ocr, IntentPriority: intent, VisionPriority: vision, Embedding: flags["embedding"], Rerank: flags["rerank"], ASR: flags["asr"], inputMinimum: minimum})
+			Vision: flags["vision"], OCRPriority: ocr, IntentPriority: intent, VisionPriority: vision, Embedding: flags["embedding"], Rerank: flags["rerank"], ASR: flags["asr"], inputMinimum: minimum})
 	}
 	return out, nil
 }

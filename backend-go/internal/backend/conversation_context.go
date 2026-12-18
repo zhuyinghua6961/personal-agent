@@ -369,13 +369,14 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	compressionBefore, attachmentTokens, webTokens, historyTokens := 0, 0, 0, 0
 	baseTokens := budget.inputTokens(nil)
 	defer func() {
-		input.billingInput, input.billingOutput = meteredInputBound(budget, input.Messages), budget.OutputReserve
+		imageTokens := len(input.Images) * estimatedImageTokens
+		input.billingInput, input.billingOutput = meteredInputBound(budget, input.Messages)+imageTokens, budget.OutputReserve
 		trace := object{"contextWindow": budget.ContextWindow, "inputLimit": budget.inputLimit(),
-			"outputReserve": budget.OutputReserve, "inputTokensEstimate": budget.inputTokens(input.Messages),
+			"outputReserve": budget.OutputReserve, "inputTokensEstimate": budget.inputTokens(input.Messages) + imageTokens,
 			"messageCount": len(input.Messages) + 1, "tokenizer": budget.Tokenizer, "upstreamModel": budget.UpstreamModel,
 			"minimumInputTokens": budget.MinimumInput, "minimumInputScope": budget.MinimumInputScope,
 			"summaryStatus": summaryStatus, "baseTokens": baseTokens, "historyTokens": historyTokens,
-			"attachmentTokens": attachmentTokens, "webTokens": webTokens}
+			"attachmentTokens": attachmentTokens + imageTokens, "webTokens": webTokens}
 		if compressionBefore > 0 {
 			trace["compressionBeforeTokens"] = compressionBefore
 		}

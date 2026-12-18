@@ -27,6 +27,7 @@ function save() {
   }
   const { contextWindow, outputReserve, minimumInputTokens } = model;
   emit('save', props.provider.id, { ...model, name: model.name.trim(), upstreamModel,
+    vision: model.vision ? true : undefined,
     contextWindow: typeof contextWindow === 'number' ? contextWindow : undefined,
     outputReserve: typeof outputReserve === 'number' ? outputReserve : undefined,
     minimumInputTokens: typeof minimumInputTokens === 'number' ? minimumInputTokens : undefined,
@@ -78,6 +79,9 @@ function save() {
           </div>
         </fieldset>
       </template>
+      <label v-if="purpose.key === 'chatEnabled'" class="checkbox-row">
+        <input v-model="model.vision" type="checkbox" switch />具备视觉能力（未配置专用图片理解模型时直接看图）
+      </label>
       <label v-if="purpose.key === 'visionPriority'">图片理解优先级<input v-model="model.visionPriority" type="number" required min="1" max="1000" /></label>
       <label v-if="purpose.key === 'ocrPriority'">OCR 优先级<input v-model="model.ocrPriority" type="number" required min="1" max="1000" /></label>
       <label v-if="purpose.key === 'intentPriority'">意图识别优先级<input v-model="model.intentPriority" type="number" required min="1" max="1000" /></label>
