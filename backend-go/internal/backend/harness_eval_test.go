@@ -496,7 +496,7 @@ func TestHarnessEval(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			claimed, err := claimTurn(ctx, db, time.Minute)
+			claimed, err := claimTurn(ctx, db, turnLease())
 			if err != nil || claimed.turn == nil || claimed.turn.TurnID != ids.TurnID {
 				t.Fatalf("claim turn: %v", err)
 			}
