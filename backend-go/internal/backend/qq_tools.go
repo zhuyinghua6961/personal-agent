@@ -249,7 +249,13 @@ func (s *Service) qqVision(ctx context.Context, id string, config contextInput, 
 	if err != nil {
 		return ""
 	}
-	for attempt, model := range orderedCandidates(models, func(m modelSummary) int { return m.VisionPriority }) {
+	candidates := orderedCandidates(models, func(m modelSummary) int { return m.VisionPriority })
+	if len(candidates) == 0 {
+		if active, ok := findModelSummary(models, config.ModelID); ok && modelSupportsDirectVision(active) {
+			candidates = []modelSummary{active}
+		}
+	}
+	for attempt, model := range candidates {
 		start := time.Now()
 		var output struct{ Text string }
 		call, stop := context.WithTimeout(ctx, 10*time.Second)

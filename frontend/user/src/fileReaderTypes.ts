@@ -1,6 +1,6 @@
 import { ApiError } from './conversations';
 
-export type ReaderFile = { id: string; name: string; size?: number; format?: string };
+export type ReaderFile = { id: string; name: string; size?: number; format?: string; conversationId?: string };
 export type OpenFileReader = (file: ReaderFile, trigger: HTMLButtonElement) => void;
 
 export function readerFormat({ name, format }: ReaderFile) {

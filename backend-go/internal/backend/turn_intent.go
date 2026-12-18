@@ -42,8 +42,9 @@ type intentLink struct {
 
 type intentQuestion struct {
 	Clarification   *clarificationContext `json:"clarification,omitempty"`
-	ExportFormats   []string              `json:"exportFormats,omitempty"`
-	HasExportSource bool                  `json:"hasExportSource,omitempty"`
+	ExportFormats     []string              `json:"exportFormats,omitempty"`
+	HasExportSource   bool                  `json:"hasExportSource,omitempty"`
+	PriorExportFormat string                `json:"priorExportFormat,omitempty"`
 	Question        string                `json:"question"`
 	HasAttachments  bool                  `json:"hasAttachments"`
 	WebAllowed      bool                  `json:"webAllowed"`
@@ -311,19 +312,40 @@ func (e turnExecution) classifyTurn(ctx context.Context, question string, files 
 		formats = availableExportFormats()
 	}
 	hasSource := false
+	priorExportFormat := ""
 	if len(formats) > 0 {
 		_, lookupErr := latestExportSource(ctx, e.db, e.turn.conversationID, position)
 		if lookupErr != nil && !errors.Is(lookupErr, pgx.ErrNoRows) {
 			return turnIntent{}, nil, false, lookupErr
 		}
 		hasSource = lookupErr == nil
+		if e.turn.exportPlan == nil {
+			var previousExport *string
+			lookupErr = e.db.QueryRow(ctx, `SELECT CASE WHEN t.export_result->>'status'='completed' THEN t.export_plan->>'format' END
+				FROM conversation_turns t JOIN conversation_messages u ON u.id=t.user_message_id
+				WHERE t.conversation_id=$1 AND t.status='completed' AND u.position<$2 AND t.clarification IS NULL
+				ORDER BY u.position DESC LIMIT 1`, e.turn.conversationID, position).Scan(&previousExport)
+			if lookupErr != nil && !errors.Is(lookupErr, pgx.ErrNoRows) {
+				return turnIntent{}, nil, false, lookupErr
+			}
+			if previousExport != nil && slices.Contains(formats, *previousExport) {
+				priorExportFormat = *previousExport
+			}
+		}
 	}
 	intent, err := e.recognizeIntent(intentCtx, intentQuestion{
-		ExportFormats: formats, HasExportSource: hasSource, Clarification: clarification,
+		ExportFormats: formats, HasExportSource: hasSource, PriorExportFormat: priorExportFormat, Clarification: clarification,
 		Question: question, HasAttachments: len(files) > 0, WebAllowed: !noWeb.MatchString(quotedText.ReplaceAllString(question, "")) && clarificationAllowsWeb(clarification),
 		Skills: skillCatalog, RequestedSkill: e.turn.requestedSkill, PriorSkill: prior,
 		Links: links, Date: now.Format(time.DateOnly), ReferenceTime: now.Format(time.RFC3339), TimeZone: loc.String(), Attachments: attachments,
 	}, models)
+	if err == nil && priorExportFormat != "" {
+		if intent.Export == nil && shouldInheritPriorExport(question, e.turn.requestedSkill, priorExportFormat, intent) {
+			intent.Export = &intentExport{Format: priorExportFormat, Target: "current"}
+		} else if intent.Export != nil && intent.Export.Format == "unspecified" && !declineExportPattern.MatchString(quotedText.ReplaceAllString(question, "")) {
+			intent.Export.Format = priorExportFormat
+		}
+	}
 	if err == nil {
 		err = ctx.Err()
 	}

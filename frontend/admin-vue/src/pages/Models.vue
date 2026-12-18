@@ -472,7 +472,12 @@ function shortVersion(id: string) {
               <th scope="col">状态</th><th scope="col" v-if="editable || (data.billingCurrency && purpose.key === 'chatEnabled')">操作</th></tr></thead>
             <tbody>
               <tr v-for="row in rows" :key="row.id">
-                <td><strong class="table-model-id">{{ row.model.name }}</strong><small class="mono">{{ row.model.upstreamModel }}</small></td>
+                <td>
+                  <strong class="table-model-id">{{ row.model.name }}
+                    <span v-if="purpose.key === 'chatEnabled' && row.model.vision" class="status">视觉</span>
+                  </strong>
+                  <small class="mono">{{ row.model.upstreamModel }}</small>
+                </td>
                 <td>{{ row.provider.name }}<small v-if="row.provider.name !== row.provider.id" class="mono">{{ row.provider.id }}</small></td>
                 <td v-if="purpose.priority">{{ row.model[purpose.key] }}</td>
                 <template v-if="data.billingCurrency && purpose.key === 'chatEnabled'">
@@ -493,6 +498,9 @@ function shortVersion(id: string) {
                     <button v-if="purpose.connected" class="compact" :title="purpose.key === 'visionPriority' ? '发送样图并核对识别结果' : '发送文本请求测试聊天接口'"
                       :disabled="locked || dirty || !row.model.enabled || row.provider.enabled === false"
                       @click="test(row.id, purpose.key === 'visionPriority')"><FlaskConical :size="14" />{{ purpose.key === 'visionPriority' ? '验证图片输入' : '测试连接' }}</button>
+                    <button v-if="purpose.key === 'chatEnabled' && row.model.vision" class="compact" title="发送样图核对当前模型的视觉识别能力"
+                      :disabled="locked || dirty || !row.model.enabled || row.provider.enabled === false"
+                      @click="test(row.id, true)"><FlaskConical :size="14" />验证视觉</button>
                     <button class="icon-button danger-text" :disabled="locked"
                       :aria-label="'从' + purpose.label + '移除 ' + row.id" :title="'从' + purpose.label + '移除'"
                       @click="removeFromGroup(row, purpose)"><Trash2 :size="15" /></button>
