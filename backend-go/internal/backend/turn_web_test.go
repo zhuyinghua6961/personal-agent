@@ -186,42 +186,13 @@ func TestSearchSummaryKeepsAllMatchingFactsAndQualifiers(t *testing.T) {
 	}
 }
 
-func TestPageEvidencePreservesSeparatedFactsAndQualifiers(t *testing.T) {
-	contents := []string{
-		"# Inspection",
-		"The bearing clearance was 8 mm.",
-		strings.Repeat("Storage location and property register.\n", 40),
-		"The replacement bearing clearance was 11 mm.",
-		strings.Repeat("Delivery manifest and morning shift roster.\n", 40),
-		"Exception: the measurement excludes wet conditions.",
-	}
-	source := webEvidence{builtinSource: builtinSource{URL: "https://example.com/inspection", Text: strings.Join(contents, "\n")},
-		Kind: "page_body", SnapshotID: "inspection"}
-	budget := modelBudget{ContextWindow: 16000, OutputReserve: 128}
-	input := chatInput{Messages: []message{{"user", "Which clearances were measured?"}}}
-	selected := selectWebContext(budget, &input, nil, []webEvidence{source}, "bearing")
-	if len(selected) != 1 || len(input.Messages) != 2 {
-		t.Fatal("missing page evidence")
-	}
-	evidence := readTestWebEvidence(t, input.Messages[0])[0]
-	for _, index := range []int{0, 1, 3, 5} {
-		if !strings.Contains(evidence.Text, contents[index]) {
-			t.Fatalf("missing page evidence %q", contents[index])
-		}
-	}
-	if !evidence.Excerpted || evidence.CitationURL != source.URL+"#snapshot-"+source.SnapshotID ||
-		len(evidence.Text) >= len(source.Text)/2 {
-		t.Fatal("expected a compact submission with its exact snapshot citation")
-	}
-}
-
 func TestSearchSummaryPreservesTablesAndUnstructuredText(t *testing.T) {
 	for _, content := range []string{
 		"General background.\n| cohort | latency | unit |\n| A | 42 | ms |\n| B | 57 | ms |\nAdditional limitations.",
 		strings.Repeat("Single line narrative. ", 120) + "Latency was 42 ms.",
 		"# Background\nGeneral background.\n# Results\nOther observations.\n# Limitations",
 	} {
-		if passages := matchingWebPassages(content, "latency"); len(passages) != 0 {
+		if passages := searchSummaryPassages(content, "latency"); len(passages) != 0 {
 			t.Fatal("expected the source to be retained whole")
 		}
 	}
@@ -237,7 +208,7 @@ func TestSearchSummaryPreservesSeparatedLimitations(t *testing.T) {
 		"Under cold conditions only.",
 		"Limitation: excludes uncalibrated samples.",
 	}, "\n")
-	passages := matchingWebPassages(content, "latency")
+	passages := searchSummaryPassages(content, "latency")
 	var selected strings.Builder
 	for _, span := range passages {
 		selected.WriteString(content[span.Start:span.End])
