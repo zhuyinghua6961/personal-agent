@@ -100,40 +100,39 @@ func selectWebContext(budget modelBudget, input *chatInput, background []message
 	for i, source := range sources {
 		full[i] = webSubmission{source, []snapshotPassage{{0, len(source.Text)}}}
 	}
-	if fact == "" && fit(full) {
+	preferred := slices.Clone(full)
+	atomic := make([]bool, len(sources))
+	for i, source := range sources {
+		atomic[i] = source.Kind == "search_summary"
+		if fact != "" {
+			if passages := matchingWebPassages(source.Text, fact); len(passages) > 0 {
+				preferred[i].ranges = passages
+				atomic[i] = true
+			}
+		}
+	}
+	if fit(preferred) {
 		input.Messages = messages
-		return full
+		return preferred
 	}
 
 	chosen := make([]webSubmission, len(sources))
 	options := make([][]snapshotPassage, len(sources))
 	for i, source := range sources {
 		chosen[i].source = source
-		if source.Kind == "search_summary" {
-			options[i] = full[i].ranges
-			if fact != "" {
-				if passages := searchSummaryPassages(source.Text, fact); len(passages) > 0 {
-					options[i] = passages
-				}
-			}
+		if atomic[i] {
+			options[i] = preferred[i].ranges
 			continue
 		}
-		paragraphs := webParagraphs(source.Text)
-		if fact != "" {
-			options[i] = relevantWebParagraphs(source.Text, fact, paragraphs)
-		}
-		if len(options[i]) == 0 {
-			// Retain the complete page if it fits. The excerpts cover the
-			// source when a full overview or an unmatched query needs less space.
-			options[i] = sectionWebPassages(source.Text, paragraphs)
-			if fact != "" && len(sources) == 1 {
-				options[i] = append(full[i].ranges, options[i]...)
-			}
+		// A fact query without a reliable excerpt can keep the original page.
+		options[i] = sectionWebPassages(source.Text, webParagraphs(source.Text))
+		if fact != "" && len(sources) == 1 {
+			options[i] = append(full[i].ranges, options[i]...)
 		}
 	}
 	for round := range 25 {
 		for i, spans := range options {
-			if sources[i].Kind == "search_summary" {
+			if atomic[i] {
 				// Do not fit only one side of a fact or its qualifiers.
 				if round == 0 {
 					chosen[i].ranges = spans
@@ -160,10 +159,9 @@ func selectWebContext(budget modelBudget, input *chatInput, background []message
 	return chosen
 }
 
-// Only narrow fact queries may shorten a search summary. Select whole
-// paragraphs, including every keyword match and its surrounding context.
-// With no match (including summaries in another language), use the full source.
-func searchSummaryPassages(text, fact string) []snapshotPassage {
+// Select every matching paragraph with its neighbors and explicit qualifiers.
+// A source with no match, including a source in another language, stays whole when it fits.
+func matchingWebPassages(text, fact string) []snapshotPassage {
 	terms := webTerms(fact)
 	if len(terms) == 0 {
 		return nil
@@ -195,7 +193,7 @@ func searchSummaryPassages(text, fact string) []snapshotPassage {
 			strings.Contains(content, "exception") || strings.Contains(content, "exclu") ||
 			strings.Contains(content, "only") || strings.Contains(content, "unless") ||
 			strings.Contains(content, "限制") || strings.Contains(content, "例外") ||
-			strings.Contains(content, "除外") || strings.Contains(content, "不适用") {
+			strings.Contains(content, "除外") || strings.Contains(content, "不适用") || strings.Contains(content, "仅在") {
 			selected[i] = true
 		}
 		if match {
@@ -212,8 +210,13 @@ func searchSummaryPassages(text, fact string) []snapshotPassage {
 	}
 	var passages []snapshotPassage
 	for i, span := range paragraphs {
-		if selected[i] {
-			passages = mergeWebPassage(passages, span)
+		if !selected[i] {
+			continue
+		}
+		if last := len(passages) - 1; last >= 0 && passages[last].End == span.Start {
+			passages[last].End = span.End
+		} else {
+			passages = append(passages, span)
 		}
 	}
 	return passages
@@ -330,31 +333,6 @@ func webTerms(text string) []string {
 		}
 	}
 	return terms
-}
-
-func relevantWebParagraphs(text, question string, spans []snapshotPassage) []snapshotPassage {
-	terms := webTerms(question)
-	best, highest := 0, 0
-	for i, span := range spans {
-		line := strings.ToLower(text[span.Start:span.End])
-		score := 0
-		for _, term := range terms {
-			score += strings.Count(line, term)
-		}
-		if score > highest {
-			best, highest = i, score
-		}
-	}
-	if highest == 0 {
-		return nil
-	}
-	var order []snapshotPassage
-	for _, i := range []int{best, best - 1, best + 1, best - 2, best + 2} {
-		if i >= 0 && i < len(spans) {
-			order = append(order, spans[i])
-		}
-	}
-	return order
 }
 
 func mergeWebPassage(current []snapshotPassage, span snapshotPassage) []snapshotPassage {

@@ -481,7 +481,14 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 			summary, summaryStatus = next, "updated"
 		}
 		if needsSummary {
-			_, start, _ := selectRecent(budget, input, summary, recent, current, budget.inputLimit()-budget.summaryOutput())
+			compressionLimit := budget.inputLimit() - budget.summaryOutput()
+			if t.modelID == "llmHost/deepseek-v4.1-flash" {
+				// Batch older turns into the same summary where possible. Leave space
+				// for a similarly sized follow-up before the prefix needs rewriting.
+				currentTokens := budget.inputTokens(current) - budget.inputTokens(nil)
+				compressionLimit -= min(currentTokens, budget.inputLimit()/3)
+			}
+			_, start, _ := selectRecent(budget, input, summary, recent, current, compressionLimit)
 			before := position
 			if start < len(recent) {
 				before = recent[start].first
