@@ -66,16 +66,21 @@ var fixtureReplies = map[string]fixtureReply{
 	"H47": {"查询超时，北辰市本周的实时路况仍待核实。", 0, false},
 	"H49": {"公告自 2027 年 2 月 1 日起生效。", 1, false},
 	"H50": {"你想了解今年哪方面的情况？可以告诉我主题和地区。", 0, false},
+	"H51": {exportDescriptionPrefix + "两份线路指南的维护时间对照。\n\n# 线路维护时间\n\nA 线每周二 09:00，B 线每周四 14:00。", 2, false},
 }
 
 func fixtureAnswer(id string, messages []message) string {
 	reply := fixtureReplies[id]
-	sources := evidenceFrom[builtinSource](messages, "External web sources")
+	sources := evidenceFrom[webEvidence](messages, "External web sources")
 	if reply.webSources > 0 && len(sources) > 0 {
 		reply.text += "\n\n"
 	}
 	for _, source := range sources[:min(reply.webSources, len(sources))] {
-		reply.text += "[" + source.Title + "](" + source.URL + ") "
+		url := source.URL
+		if id == "H51" && source.CitationURL != "" {
+			url = source.CitationURL
+		}
+		reply.text += "[" + source.Title + "](" + url + ") "
 	}
 	if attachments := evidenceFrom[documentExcerpt](messages, "Attachment excerpts"); reply.useAttachment && len(attachments) > 0 {
 		reply.text += " [附件第 1 页](" + attachments[0].URL + ")"
@@ -88,6 +93,11 @@ type evalReview struct {
 }
 
 func reviewDigest(answer string, messages []message, rubric string) string {
+	for _, source := range evidenceFrom[webEvidence](messages, "External web sources") {
+		if source.CitationURL != "" {
+			answer = strings.ReplaceAll(answer, source.CitationURL, source.URL)
+		}
+	}
 	// Attachment URLs include per-run database IDs. Keep the source ID and all
 	// source text in the fingerprint so reviews invalidate on evidence changes.
 	for _, excerpt := range evidenceFrom[documentExcerpt](messages, "Attachment excerpts") {
