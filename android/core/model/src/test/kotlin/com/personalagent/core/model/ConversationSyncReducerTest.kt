@@ -159,4 +159,55 @@ class ConversationSyncReducerTest {
         assertEquals(FileReaderFormat.UNSUPPORTED, resolveFileReaderFormat("legacy.xls"))
         assertNull(resolveFileReaderFormat("readme.md"))
     }
+
+    @Test
+    fun preservesLongMultilineReasoningSummaryAcrossEmptyStepAndCompletionUpdates() {
+        val longSummary = buildString {
+            append("第一段：核对前文人物关系与时间线。\n\n")
+            repeat(40) { idx ->
+                append("细节${idx + 1}：保留原始章节设定并检查连贯性。")
+            }
+        }
+        assertTrue(longSummary.length > 600)
+
+        val detail = ConversationDetail(
+            conversation = ConversationSummary("conv-1", "思考过程", "2026-12-18T14:00:00.000Z"),
+            messages = listOf(
+                Message(id = "u-1", turnId = "t-1", role = "user", content = "分析这个问题"),
+                Message(id = "a-1", turnId = "t-1", role = "assistant", status = "generating"),
+            ),
+            lastEventId = "40",
+        )
+
+        val escapedSummary = longSummary.replace("\n", "\\n")
+        val initialReasoning = ConversationSyncReducer.parse(
+            SseEventType.TURN_STEP,
+            """{"conversationId":"conv-1","turnId":"t-1","assistantMessageId":"a-1","step":{"id":"step-r1","stepKey":"reasoning:1","kind":"reasoning","status":"running","summary":"$escapedSummary","startedAt":"2026-12-18T14:00:01.000Z"}}""",
+        )!!
+        var next = ConversationSyncReducer.applyToDetail(detail, "41", initialReasoning)!!
+        assertEquals(longSummary, next.messages[1].steps?.single()?.summary)
+
+        val statusOnlyUpdate = ConversationSyncReducer.parse(
+            SseEventType.TURN_STEP,
+            """{"conversationId":"conv-1","turnId":"t-1","assistantMessageId":"a-1","step":{"id":"step-r1","stepKey":"reasoning:1","kind":"reasoning","status":"running","summary":"","startedAt":"2026-12-18T14:00:01.000Z"}}""",
+        )!!
+        next = ConversationSyncReducer.applyToDetail(next, "42", statusOnlyUpdate)!!
+        assertEquals(longSummary, next.messages[1].steps?.single()?.summary)
+
+        val completedWithBlankSummary = ConversationSyncReducer.parse(
+            SseEventType.TURN_COMPLETED,
+            """{"conversationId":"conv-1","turnId":"t-1","assistantMessageId":"a-1","updatedAt":"2026-12-18T14:00:05.000Z","content":"最终回答","steps":[{"id":"step-r1","stepKey":"reasoning:1","kind":"reasoning","status":"completed","startedAt":"2026-12-18T14:00:01.000Z","finishedAt":"2026-12-18T14:00:04.000Z","durationMs":3000}]}""",
+        )!!
+        next = ConversationSyncReducer.applyToDetail(next, "43", completedWithBlankSummary)!!
+        assertEquals("completed", next.messages[1].steps?.single()?.status)
+        assertEquals(longSummary, next.messages[1].steps?.single()?.summary)
+
+        val finalAuthoritative = "最终完整思考摘要\n第二行"
+        val updatedWithAuthoritative = ConversationSyncReducer.parse(
+            SseEventType.TURN_STEP,
+            """{"conversationId":"conv-1","turnId":"t-1","assistantMessageId":"a-1","step":{"id":"step-r1","stepKey":"reasoning:1","kind":"reasoning","status":"completed","summary":"最终完整思考摘要\n第二行"}}""",
+        )!!
+        next = ConversationSyncReducer.applyToDetail(next, "44", updatedWithAuthoritative)!!
+        assertEquals(finalAuthoritative, next.messages[1].steps?.single()?.summary)
+    }
 }

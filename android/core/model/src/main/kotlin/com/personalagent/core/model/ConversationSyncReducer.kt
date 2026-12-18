@@ -395,7 +395,7 @@ object ConversationSyncReducer {
                         if (msg.id != event.data.assistantMessageId) return@map msg
                         val existing = msg.steps.orEmpty()
                         val updatedSteps = if (existing.any { it.id == step.id }) {
-                            existing.map { if (it.id == step.id) step else it }
+                            existing.map { if (it.id == step.id) mergeTurnStep(it, step) else it }
                         } else {
                             existing + step
                         }
@@ -453,7 +453,7 @@ object ConversationSyncReducer {
                             artifacts = d.artifacts ?: msg.artifacts,
                             export = d.export ?: msg.export,
                             skill = d.skill ?: msg.skill,
-                            steps = d.steps ?: msg.steps,
+                            steps = mergeTurnSteps(msg.steps, d.steps),
                             error = null,
                         )
                     },
@@ -480,7 +480,7 @@ object ConversationSyncReducer {
                             artifacts = msg.artifacts,
                             export = d.export ?: msg.export,
                             skill = d.skill ?: msg.skill,
-                            steps = d.steps ?: msg.steps,
+                            steps = mergeTurnSteps(msg.steps, d.steps),
                             error = d.error,
                         )
                     },
@@ -488,6 +488,26 @@ object ConversationSyncReducer {
             }
 
             is ParsedSyncEvent.BillingUpdated -> applyBillingUpdate(detail, event.data)
+        }
+    }
+
+    private fun mergeTurnStep(previous: TurnStep, incoming: TurnStep): TurnStep {
+        if (incoming.kind == "reasoning" && incoming.summary.isNullOrBlank() && !previous.summary.isNullOrBlank()) {
+            return incoming.copy(summary = previous.summary)
+        }
+        return incoming
+    }
+
+    private fun mergeTurnSteps(existing: List<TurnStep>?, incoming: List<TurnStep>?): List<TurnStep>? {
+        if (incoming == null) return existing
+        if (existing.isNullOrEmpty()) return incoming
+        val byId = existing.associateBy { it.id }
+        val byKey = existing.mapNotNull { step ->
+            step.stepKey?.takeIf { it.isNotBlank() }?.let { key -> key to step }
+        }.toMap()
+        return incoming.map { step ->
+            val previous = byId[step.id] ?: step.stepKey?.takeIf { it.isNotBlank() }?.let { byKey[it] }
+            if (previous != null) mergeTurnStep(previous, step) else step
         }
     }
 }

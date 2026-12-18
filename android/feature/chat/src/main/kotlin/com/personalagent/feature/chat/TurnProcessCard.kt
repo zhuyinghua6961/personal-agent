@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
@@ -435,7 +436,13 @@ private fun TurnStepRow(
                 Text(text = it, style = MaterialTheme.typography.bodySmall, color = colors.secondary)
             }
             if (step.kind == "reasoning" && !step.summary.isNullOrBlank()) {
-                Text(text = step.summary!!, style = MaterialTheme.typography.bodySmall, color = colors.secondary)
+                SelectionContainer(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = step.summary!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.secondary,
+                    )
+                }
             }
             if (activity?.beforeTokens != null && activity.afterTokens != null) {
                 Text(
