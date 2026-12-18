@@ -135,9 +135,10 @@ export async function openDeepSeekWebStream(options: ModelStreamOptions) {
           const choice = chunk.choices[0];
           if (!choice) continue;
           const { delta, server_tool_event: event, finish_reason: reason } = choice;
-          const reasoning = !answering && !delta?.content && publicReasoning(delta, provider.apiKey);
-          if (reasoning && (reasoning.summary ?? '') !== reportedReasoning) {
-            reportedReasoning = reasoning.summary ?? '';
+          const reasoning = !answering && !delta?.content ? publicReasoning(delta, provider.apiKey) : undefined;
+          const summary = reasoning?.summary ?? reportedReasoning ?? '';
+          if (reasoning && summary !== reportedReasoning) {
+            reportedReasoning = summary;
             send('reasoning', reasoning);
           }
           if (delta?.content) {
