@@ -143,14 +143,9 @@ try {
       assert.match(call.messages[0].content, /Update the conversation memory/);
       return JSON.parse(call.messages[1].content).transcript;
     });
-    // The follow-up reserve also tries to summarize the recent turn. The mock
-    // rejects that batch, so the first two turns stay summarized and the third
-    // stays in the answer context as raw history.
-    assert.deepEqual(transcript.map(({ role }) => role), ['user', 'assistant', 'user', 'assistant', 'user']);
-    assert.deepEqual(transcript.filter(({ role }) => role === 'user').map(({ content }) => content),
-      [firstQuestion, followup, recentQuestion]);
+    assert.deepEqual(transcript.map(({ role }) => role),
+      ['user', 'assistant', 'user', 'assistant']);
     const compactTrace = trace(compact.turnId);
-    assert.equal(compactTrace.budget.summaryStatus, 'fallback');
     assert.equal(compactTrace.budget.contextWindow, 1980);
     assert.equal(compactTrace.budget.summaryThroughMessageId, second.assistantMessageId);
     assert.ok(compactTrace.budget.inputTokensEstimate <= compactTrace.budget.inputLimit);

@@ -485,8 +485,14 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 			// Leave room for a similarly sized follow-up before the summary needs rewriting.
 			currentTokens := budget.inputTokens(current) - budget.inputTokens(nil)
 			followUpReserve := min(currentTokens, budget.inputLimit()/3)
-			compressionLimit := budget.inputLimit() - budget.summaryOutput() - followUpReserve
-			_, start, _ := selectRecent(budget, input, summary, recent, current, compressionLimit)
+			compressionLimit := budget.inputLimit() - budget.summaryOutput()
+			_, start, _ := selectRecent(budget, input, summary, recent, current, compressionLimit-followUpReserve)
+			if len(recent) > 0 && start == len(recent) {
+				// Keep the newest raw turn when it fits without the optional reserve.
+				last := len(recent) - 1
+				_, skipped, _ := selectRecent(budget, input, summary, recent[last:], current, compressionLimit)
+				start = last + skipped
+			}
 			before := position
 			if start < len(recent) {
 				before = recent[start].first
