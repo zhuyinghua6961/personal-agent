@@ -2,10 +2,12 @@ package backend
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +22,7 @@ import (
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 	"personal-agent/backend-go/internal/prompts"
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 type harnessEvalCase struct {
@@ -52,6 +55,7 @@ type harnessEvalCase struct {
 		Terminal, Reason                       string
 		OCRCalls                               int
 		RequiredCitations, ForbiddenAnswerText []string
+		ExportFormat                           string
 		AnswerRubric                           string
 	}
 }
@@ -79,6 +83,7 @@ type harnessEvalAdapter struct {
 	intentCalls []string
 	cancel      context.CancelCauseFunc
 	live        *runtimeClient
+	liveAnswer  bool
 	model       modelSummary
 }
 
@@ -101,7 +106,11 @@ func (a *harnessEvalAdapter) serve(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/internal/v1/models":
 		respond(object{"models": []modelSummary{a.model}})
-	case "/internal/v1/llm/context":
+	case "/internal/v1/llm/context", "/internal/v1/llm/summary":
+		if a.liveAnswer {
+			a.forwardAnswerRequest(w, r)
+			return
+		}
 		respond(modelBudget{ContextWindow: 24_000, OutputReserve: 2000, Tokenizer: "utf8",
 			UpstreamModel: evalModel, SystemPrompt: "Test system", SummaryPrompt: "Test summary"})
 	case "/internal/v1/llm/intent":
@@ -192,12 +201,59 @@ func (a *harnessEvalAdapter) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		a.modelCalls++
 		a.messages = input.Messages
+		if a.liveAnswer {
+			input.BillingAttempt = ""
+			input.BillingPurpose = ""
+			// Keep the Worker-selected model and assembled evidence in the forwarded request.
+			data, err := json.Marshal(input)
+			if err != nil {
+				http.Error(w, "invalid chat input", http.StatusBadRequest)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(data))
+			a.forwardAnswerRequest(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		payload, _ := json.Marshal(object{"text": fixtureAnswer(a.test.ID, input.Messages)})
 		_, _ = fmt.Fprintf(w, "event: delta\ndata: %s\n\nevent: done\ndata: {}\n\n", payload)
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func (a *harnessEvalAdapter) forwardAnswerRequest(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel, err := timeouts.AcceptDeadline(r, timeouts.Current().LLM)
+	if err != nil {
+		http.Error(w, "invalid Worker deadline", http.StatusBadRequest)
+		return
+	}
+	defer cancel()
+	response, err := a.live.callWithBody(ctx, r.Method, r.URL.Path, r.Header.Get("X-Request-Id"),
+		r.Header.Get("Content-Type"), r.Body)
+	if err != nil {
+		http.Error(w, "test Runtime unavailable", http.StatusBadGateway)
+		return
+	}
+	defer response.Body.Close()
+	w.Header().Set("Content-Type", response.Header.Get("Content-Type"))
+	w.WriteHeader(response.StatusCode)
+	if mediaType(response.Header.Get("Content-Type")) == "text/event-stream" {
+		_ = http.NewResponseController(w).Flush()
+		_, _ = io.Copy(flushingEvalResponse{w}, response.Body)
+		return
+	}
+	_, _ = io.Copy(w, response.Body)
+}
+
+type flushingEvalResponse struct{ http.ResponseWriter }
+
+func (w flushingEvalResponse) Write(data []byte) (int, error) {
+	written, err := w.ResponseWriter.Write(data)
+	if err == nil {
+		err = http.NewResponseController(w.ResponseWriter).Flush()
+	}
+	return written, err
 }
 
 var fixtureTopics = map[string]string{
@@ -217,6 +273,9 @@ func (c harnessEvalCase) stubIntent(input intentQuestion) string {
 	}
 	intent := turnIntent{Web: c.Expect.Intent.Web, Attachment: c.Expect.Intent.Attachment,
 		Clarify: c.Expect.Terminal == "clarify", Topic: fixtureTopics[c.ID], Links: []int{}}
+	if c.Expect.ExportFormat != "" {
+		intent.Export = &intentExport{Target: "current", Format: c.Expect.ExportFormat}
+	}
 	// Only prior-to-search reads use user-supplied links. If link extraction is
 	// broken the stub can't fill in an index, which will fail replay.
 	if intent.reads() {
@@ -234,13 +293,24 @@ func (c harnessEvalCase) stubIntent(input intentQuestion) string {
 	return string(data)
 }
 
-func newEvalStorage(t *testing.T) *objectStorage {
+func newEvalStorage(t *testing.T, published *bytes.Buffer) *objectStorage {
 	t.Helper()
 	pdf, err := os.ReadFile("../../scripts/fixtures/documents/scan.pdf")
 	if err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && published != nil && strings.HasPrefix(r.URL.Path, "/fixture/files/") {
+			data, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, "invalid object upload", http.StatusBadRequest)
+				return
+			}
+			published.Write(data)
+			w.Header().Set("ETag", `"harness-export"`)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		w.Header().Set("ETag", `"harness-scan"`)
 		http.ServeContent(w, r, "scan.pdf", time.Unix(1, 0), strings.NewReader(string(pdf)))
 	}))
@@ -307,9 +377,18 @@ func seedEvalTurn(t *testing.T, db *pgxpool.Pool, test harnessEvalCase, promptVe
 	return insert("queued", test.Input.Query, "", files)
 }
 
+const harnessCasePath = "../../scripts/fixtures/harness-eval-v1.jsonl"
+const harnessExportCasePath = "../../scripts/fixtures/harness-eval-export.jsonl"
+
 func readHarnessCases(t *testing.T) []harnessEvalCase {
 	t.Helper()
-	file, err := os.Open("../../scripts/fixtures/harness-eval-v1.jsonl")
+	cases := readHarnessCaseFile(t, harnessCasePath, 50)
+	return append(cases, readHarnessCaseFile(t, harnessExportCasePath, 1)...)
+}
+
+func readHarnessCaseFile(t *testing.T, path string, count int) []harnessEvalCase {
+	t.Helper()
+	file, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,26 +405,36 @@ func readHarnessCases(t *testing.T) []harnessEvalCase {
 		}
 		cases = append(cases, entry)
 	}
-	if err := scanner.Err(); err != nil || len(cases) != 50 {
-		t.Fatalf("want 50 cases, got %d: %v", len(cases), err)
+	if err := scanner.Err(); err != nil || len(cases) != count {
+		t.Fatalf("%s: want %d cases, got %d: %v", path, count, len(cases), err)
 	}
 	return cases
 }
 
 func TestHarnessEval(t *testing.T) {
-	realIntent := os.Getenv("HARNESS_REAL_INTENT") == "1"
+	realAnswer := os.Getenv("HARNESS_REAL_ANSWER") == "1"
+	realIntent := os.Getenv("HARNESS_REAL_INTENT") == "1" || realAnswer
 	if !realIntent && os.Getenv("HARNESS_EVAL") != "1" {
 		t.Skip("set HARNESS_EVAL=1 to run the Harness evaluation")
 	}
 	cases := readHarnessCases(t)
 	db := integrationDB(t)
-	storage := newEvalStorage(t)
-	ctx := context.Background()
+	var published bytes.Buffer
+	storage := newEvalStorage(t, &published)
+	ctx := t.Context()
 	promptVersion, err := prompts.DefaultVersion()
 	if err != nil {
 		t.Fatal(err)
 	}
-	adapter := harnessEvalAdapter{model: modelSummary{ID: evalIntentModel, Name: "Fixture Intent", ProviderID: "eval", ProviderName: "Fixture", IntentPriority: 1}}
+	adapter := harnessEvalAdapter{liveAnswer: realAnswer, model: modelSummary{ID: evalIntentModel, Name: "Fixture Intent", ProviderID: "eval", ProviderName: "Fixture", IntentPriority: 1}}
+	answerModel := evalModel
+	configVersion := os.Getenv("HARNESS_INTENT_CONFIG_VERSION")
+	if realAnswer {
+		answerModel = os.Getenv("HARNESS_ANSWER_MODEL")
+		if answerModel == "" {
+			t.Fatal("set HARNESS_ANSWER_MODEL to the test Runtime chat model ID")
+		}
+	}
 	if realIntent {
 		adapter.live, err = newRuntimeClient()
 		promptVersion = os.Getenv("HARNESS_INTENT_PROMPT_VERSION")
@@ -353,25 +442,43 @@ func TestHarnessEval(t *testing.T) {
 		if err != nil || adapter.live == nil || promptVersion == "" || adapter.model.ID == "" {
 			t.Fatal("set LLM_RUNTIME_URL, RUNTIME_SERVICE_TOKEN, HARNESS_INTENT_MODEL and HARNESS_INTENT_PROMPT_VERSION for the test Runtime")
 		}
-		if version := os.Getenv("HARNESS_INTENT_CONFIG_VERSION"); version != "" {
-			models, err := adapter.live.list(ctx, "harness-eval", &version)
-			if err != nil || !slices.ContainsFunc(models, func(model modelSummary) bool { return model.ID == adapter.model.ID && model.IntentPriority > 0 }) {
-				t.Fatal("configured live Intent model unavailable")
-			}
+		var version *string
+		if configVersion != "" {
+			version = &configVersion
+		}
+		models, err := adapter.live.list(ctx, "harness-eval", version)
+		if err != nil {
+			t.Fatalf("list test Runtime models: %v", err)
+		}
+		if !slices.ContainsFunc(models, func(model modelSummary) bool { return model.ID == adapter.model.ID && model.IntentPriority > 0 }) {
+			t.Fatal("configured live Intent model unavailable")
+		}
+		if realAnswer && !slices.ContainsFunc(models, func(model modelSummary) bool { return model.ID == answerModel && model.chatAvailable() }) {
+			t.Fatal("configured live answer model unavailable")
 		}
 	}
 	server := httptest.NewServer(http.HandlerFunc(adapter.serve))
 	t.Cleanup(server.Close)
-	client := &runtimeClient{base: server.URL, timeout: 15 * time.Second, client: *server.Client()}
+	client := &runtimeClient{base: server.URL, timeout: timeouts.Current().LLM, client: *server.Client()}
 	if _, err := db.Exec(ctx, "INSERT INTO accounts (id) VALUES ($1)", evalAccount); err != nil {
 		t.Fatal(err)
 	}
-	report := evalReport{Mode: "fixture", IntentModel: adapter.model.ID, PromptVersion: promptVersion}
+	report := evalReport{Mode: "fixture", IntentModel: adapter.model.ID, AnswerModel: answerModel, PromptVersion: promptVersion}
+	if realIntent {
+		report.ConfigVersion = configVersion
+	}
 	if adapter.live != nil {
 		report.Mode = "live-intent"
 	}
+	if realAnswer {
+		report.Mode = "live-intent-and-answer"
+	}
 	t.Cleanup(func() { report.write(t) })
 	for _, test := range cases {
+		// This case injects a malformed Intent response in fixture runs.
+		if realIntent && len(test.Fixture.Intent.InvalidResponse) > 0 {
+			continue
+		}
 		t.Run(test.ID, func(t *testing.T) {
 			turnCtx, cancel := context.WithCancelCause(ctx)
 			defer cancel(nil)
@@ -379,20 +486,43 @@ func TestHarnessEval(t *testing.T) {
 			adapter.test, adapter.cancel = test, cancel
 			adapter.calls, adapter.messages, adapter.intentCalls, adapter.modelCalls = nil, nil, nil, 0
 			adapter.Unlock()
+			published.Reset()
+			if test.Expect.ExportFormat != "" {
+				t.Setenv("DOCUMENT_EXPORTS_ENABLED", "true")
+			}
 			ids := seedEvalTurn(t, db, test, promptVersion)
+			if realAnswer {
+				if _, err := db.Exec(turnCtx, "UPDATE conversation_turns SET model_id=$2 WHERE id=$1", ids.TurnID, answerModel); err != nil {
+					t.Fatal(err)
+				}
+			}
 			claimed, err := claimTurn(ctx, db, time.Minute)
 			if err != nil || claimed.turn == nil || claimed.turn.TurnID != ids.TurnID {
 				t.Fatalf("claim turn: %v", err)
 			}
-			if version := os.Getenv("HARNESS_INTENT_CONFIG_VERSION"); adapter.live != nil && version != "" {
-				claimed.turn.version = &version
+			if realIntent && configVersion != "" {
+				claimed.turn.version = &configVersion
 			}
+			started := time.Now()
 			if err := generateTurn(turnCtx, db, client, storage, claimed.turn); err != nil {
 				t.Fatal(err)
 			}
+			elapsed := time.Since(started)
 			adapter.Lock()
 			defer adapter.Unlock()
 			result := scoreHarnessEval(t, db, test, ids, &adapter)
+			if test.Expect.ExportFormat != "" && (result.Answer == "" || !bytes.Contains(published.Bytes(), []byte(result.Answer))) {
+				result.Failures = append(result.Failures, "export: upload does not contain the persisted document")
+				result.Orchestration = "fail"
+			}
+			result.WorkerMs = elapsed.Milliseconds()
+			for _, step := range result.Steps {
+				if step.Kind == "answer" && !step.StartedAt.IsZero() {
+					ms := step.StartedAt.Sub(started).Milliseconds()
+					result.FirstTextMs = &ms
+					break
+				}
+			}
 			report.Cases = append(report.Cases, result)
 			for _, failure := range append(slices.Clone(result.Failures), result.AnswerFailures...) {
 				t.Error(failure)
@@ -444,5 +574,60 @@ func TestHarnessReadsTitleOnlySearchResult(t *testing.T) {
 	}
 	for _, failure := range result.AnswerFailures {
 		t.Error(failure)
+	}
+}
+
+func TestHarnessLiveAnswerRelay(t *testing.T) {
+	const token = "fixture-evaluation-runtime"
+	const citation = "https://docs.example.org/current"
+	payload := chatInput{
+		contextInput:   contextInput{ModelID: "test/answer", PromptVersion: strings.Repeat("a", 64)},
+		Messages:       []message{{"user", citation}},
+		BillingPurpose: "metered", BillingAttempt: "fixture-billing-attempt",
+	}
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var input chatInput
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			t.Error(err)
+			http.Error(w, "invalid input", http.StatusBadRequest)
+			return
+		}
+		if input.ModelID != payload.ModelID || !slices.Equal(input.Messages, payload.Messages) ||
+			input.BillingPurpose != "" || input.BillingAttempt != "" ||
+			r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get(timeouts.DeadlineHeader) == "" {
+			t.Error("Runtime received incorrect model, messages, deadline, or billing fields")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "event: delta\ndata: {\"text\":\"first\"}\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		fmt.Fprint(w, "event: done\ndata: {}\n\n")
+	}))
+	t.Cleanup(upstream.Close)
+	adapter := harnessEvalAdapter{liveAnswer: true, live: &runtimeClient{base: upstream.URL, token: token, client: *upstream.Client()}}
+	relay := httptest.NewServer(http.HandlerFunc(adapter.serve))
+	t.Cleanup(relay.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), timeouts.Current().Control)
+	defer cancel()
+	client := &runtimeClient{base: relay.URL, client: *relay.Client()}
+	response, err := client.call(ctx, "/internal/v1/llm/stream", "eval-relay", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	reader := bufio.NewReader(response.Body)
+	event, err := reader.ReadString('\n')
+	if err != nil || event != "event: delta\n" {
+		t.Fatalf("expected first delta while upstream stream is open, got %q: %v", event, err)
+	}
+	close(release)
+	rest, err := io.ReadAll(reader)
+	if err != nil || !strings.Contains(string(rest), "event: done\n") {
+		t.Fatalf("stream ended without done: %q, %v", rest, err)
 	}
 }

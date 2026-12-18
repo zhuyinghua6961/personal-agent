@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -18,6 +20,7 @@ import (
 type evalStep struct {
 	ID, StepKey, Kind, Status, Summary, ErrorCode string
 	DurationMs                                    *int
+	StartedAt                                     time.Time
 }
 
 type evalResult struct {
@@ -29,6 +32,10 @@ type evalResult struct {
 	Steps                                           []evalStep
 	IntentCalls                                     []string
 	ModelCalls                                      int
+	ToolCalls                                       int
+	WorkerMs                                        int64
+	FirstTextMs                                     *int64
+	ClarificationQuestions                          []clarificationQuestion
 	Answer, AnswerRubric, ReviewDigest, ReviewNotes string
 	WebEvidence, AttachmentEvidence                 []string
 	SubmittedWeb                                    []builtinSource
@@ -36,23 +43,31 @@ type evalResult struct {
 }
 
 type evalReport struct {
-	Mode, IntentModel, PromptVersion string
-	Cases                            []evalResult
-	Groups                           map[string]evalGroup
+	Mode, IntentModel, AnswerModel, PromptVersion, ConfigVersion string
+	Cases                                                        []evalResult
+	Groups                                                       map[string]evalGroup
 }
 
 type evalGroup struct {
 	Total, OrchestrationPassed, IntentPassed, AnswerChecksPassed, AnswerReviewedPassed int
 	OrchestrationRate, IntentRate, AnswerChecksRate, AnswerReviewedRate                float64
 	IntentErrors                                                                       map[string]int
+	FirstTextSamples                                                                   int
+	FirstTextP50Ms, FirstTextP95Ms                                                     *int64
+	ToolCalls, AnswerReviewsPending                                                    int
 }
 
 func (report *evalReport) write(t *testing.T) {
 	report.Groups = make(map[string]evalGroup)
 	cases := readHarnessCases(t)
+	firstText := make(map[string][]int64)
 	for _, result := range report.Cases {
 		group := report.Groups[result.Group]
 		group.Total++
+		group.ToolCalls += result.ToolCalls
+		if result.FirstTextMs != nil {
+			firstText[result.Group] = append(firstText[result.Group], *result.FirstTextMs)
+		}
 		if group.IntentErrors == nil {
 			group.IntentErrors = make(map[string]int)
 		}
@@ -62,8 +77,11 @@ func (report *evalReport) write(t *testing.T) {
 		if result.AnswerChecks == "pass" {
 			group.AnswerChecksPassed++
 		}
-		if result.AnswerReview == "pass" {
+		switch result.AnswerReview {
+		case "pass":
 			group.AnswerReviewedPassed++
+		case "pending":
+			group.AnswerReviewsPending++
 		}
 		index := slices.IndexFunc(cases, func(c harnessEvalCase) bool { return c.ID == result.ID })
 		expected := cases[index].Expect.Intent
@@ -76,10 +94,20 @@ func (report *evalReport) write(t *testing.T) {
 		group.OrchestrationRate = float64(group.OrchestrationPassed) / total
 		group.IntentRate = float64(group.IntentPassed) / total
 		group.AnswerChecksRate = float64(group.AnswerChecksPassed) / total
-		group.AnswerReviewedRate = float64(group.AnswerReviewedPassed) / total
+		if reviewed := group.Total - group.AnswerReviewsPending; reviewed > 0 {
+			group.AnswerReviewedRate = float64(group.AnswerReviewedPassed) / float64(reviewed)
+		}
 		report.Groups[result.Group] = group
 	}
-	t.Logf("%s Intent model=%s prompt=%s", report.Mode, report.IntentModel, report.PromptVersion)
+	for name, samples := range firstText {
+		slices.Sort(samples)
+		group := report.Groups[name]
+		group.FirstTextSamples = len(samples)
+		group.FirstTextP50Ms = &samples[int(math.Ceil(0.50*float64(len(samples))))-1]
+		group.FirstTextP95Ms = &samples[int(math.Ceil(0.95*float64(len(samples))))-1]
+		report.Groups[name] = group
+	}
+	t.Logf("%s Intent model=%s answer model=%s prompt=%s", report.Mode, report.IntentModel, report.AnswerModel, report.PromptVersion)
 	data, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
 		t.Error(err)
@@ -93,7 +121,7 @@ func (report *evalReport) write(t *testing.T) {
 	for name, group := range report.Groups {
 		t.Logf("%s orchestration %d/%d, Intent %d/%d, answer checks %d/%d, rubric %d/%d; route errors=%v",
 			name, group.OrchestrationPassed, group.Total, group.IntentPassed, group.Total,
-			group.AnswerChecksPassed, group.Total, group.AnswerReviewedPassed, group.Total, group.IntentErrors)
+			group.AnswerChecksPassed, group.Total, group.AnswerReviewedPassed, group.Total-group.AnswerReviewsPending, group.IntentErrors)
 	}
 }
 
@@ -101,7 +129,7 @@ func scoreHarnessEval(t *testing.T, db *pgxpool.Pool, test harnessEvalCase, ids 
 	t.Helper()
 	result := evalResult{ID: test.ID, Group: test.Group, Orchestration: "pass", AnswerChecks: "pass",
 		AnswerReview: "pending", AnswerRubric: test.Expect.AnswerRubric, ModelCalls: adapter.modelCalls,
-		Calls: slices.Clone(adapter.calls), IntentCalls: slices.Clone(adapter.intentCalls)}
+		Calls: slices.Clone(adapter.calls), IntentCalls: slices.Clone(adapter.intentCalls), ToolCalls: len(adapter.calls)}
 	fail := func(stage, format string, args ...any) {
 		result.Failures = append(result.Failures, stage+": "+fmt.Sprintf(format, args...))
 		result.Orchestration = "fail"
@@ -111,12 +139,23 @@ func scoreHarnessEval(t *testing.T, db *pgxpool.Pool, test harnessEvalCase, ids 
 		result.AnswerChecks = "fail"
 	}
 	var rawSteps, rawWeb []byte
-	var status, code string
-	err := db.QueryRow(context.Background(), `SELECT a.content,t.status,COALESCE(t.failure_code,''), a.web,`+turnStepsJSON+`
+	var clarification *turnClarification
+	var status, code, exportStatus string
+	var artifactCount int
+	err := db.QueryRow(context.Background(), `SELECT COALESCE(t.export_body,a.content),t.status,COALESCE(t.failure_code,''), a.web,t.clarification,`+turnStepsJSON+`,
+			COALESCE(t.export_result->>'status',''),(SELECT count(*) FROM conversation_files f WHERE f.message_id=a.id AND f.generated)
 		FROM conversation_turns t JOIN conversation_messages a ON a.id=t.assistant_message_id WHERE t.id=$1`, ids.TurnID).
-		Scan(&result.Answer, &status, &code, &rawWeb, &rawSteps)
+		Scan(&result.Answer, &status, &code, &rawWeb, &clarification, &rawSteps, &exportStatus, &artifactCount)
 	if err != nil || json.Unmarshal(rawSteps, &result.Steps) != nil {
 		t.Fatalf("read persisted trace: %v", err)
+	}
+	if clarification != nil {
+		result.ClarificationQuestions = clarification.Questions
+	}
+	if test.Expect.ExportFormat != "" {
+		if exportStatus != "completed" || artifactCount != 1 {
+			fail("export", "status=%q generated files=%d", exportStatus, artifactCount)
+		}
 	}
 	var harness struct {
 		Terminal, Reason string
@@ -125,6 +164,7 @@ func scoreHarnessEval(t *testing.T, db *pgxpool.Pool, test harnessEvalCase, ids 
 			Attachment   bool
 			CandidateIDs []int
 		}
+		Skill string
 	}
 	var web struct {
 		Sources []struct{ URL, StepKey string }
@@ -135,6 +175,7 @@ func scoreHarnessEval(t *testing.T, db *pgxpool.Pool, test harnessEvalCase, ids 
 	}
 	var webSteps []evalStep
 	var validIntents, ocrSteps int
+	var intentLinks []int
 	seen := make(map[string]bool)
 	for _, step := range result.Steps {
 		if step.StepKey == "" || seen[step.StepKey] || step.Status == "running" || step.DurationMs == nil || *step.DurationMs < 0 {
@@ -152,7 +193,7 @@ func scoreHarnessEval(t *testing.T, db *pgxpool.Pool, test harnessEvalCase, ids 
 				if json.Unmarshal([]byte(step.Summary), &intent) != nil {
 					fail("intent", "invalid persisted intent")
 				}
-				result.Route, result.Attachment = intent.Web, intent.Attachment
+				result.Route, result.Attachment, intentLinks = intent.Web, intent.Attachment, intent.Links
 				validIntents++
 			}
 		case "web_search", "web_fetch":
@@ -160,6 +201,14 @@ func scoreHarnessEval(t *testing.T, db *pgxpool.Pool, test harnessEvalCase, ids 
 		case "ocr":
 			ocrSteps++
 		}
+	}
+	if harness.Skill != "" && test.Expect.ExportFormat != "" {
+		// The generate-file Skill prepares its own resources before the common answer stream.
+		harness.Terminal, harness.Plan.Web, harness.Plan.Attachment = "answer", result.Route, result.Attachment
+		harness.Plan.CandidateIDs = intentLinks
+	}
+	if clarification != nil {
+		harness.Plan.Web, harness.Plan.Attachment, harness.Plan.CandidateIDs = result.Route, result.Attachment, intentLinks
 	}
 	if validIntents == 0 {
 		result.Route, result.Attachment = "unknown", harness.Plan.Attachment
@@ -292,8 +341,14 @@ func scoreHarnessEval(t *testing.T, db *pgxpool.Pool, test harnessEvalCase, ids 
 		if adapter.modelCalls != 0 || status != "failed" || code != "TURN_CANCELLED" || result.Answer != "" {
 			fail("cancel", "cancelled turn had answer or wrong worker terminal")
 		}
-	} else if adapter.modelCalls != 1 || status != "completed" {
-		fail("model", "got %d streams and final status %s (%s)", adapter.modelCalls, status, code)
+	} else {
+		wantStreams := 1
+		if clarification != nil && test.Expect.Terminal == "clarify" {
+			wantStreams = 0
+		}
+		if adapter.modelCalls != wantStreams || status != "completed" {
+			fail("model", "got %d streams and final status %s (%s), want %d streams", adapter.modelCalls, status, code, wantStreams)
+		}
 	}
 	attached := evidenceFrom[documentExcerpt](adapter.messages, "Attachment excerpts")
 	for _, excerpt := range attached {
@@ -359,12 +414,20 @@ func scoreHarnessEval(t *testing.T, db *pgxpool.Pool, test harnessEvalCase, ids 
 	}
 	result.SubmittedWeb = evidenceFrom[builtinSource](adapter.messages, "External web sources")
 	result.SubmittedAttachments = attached
-	result.ReviewDigest = reviewDigest(result.Answer, adapter.messages, test.Expect.AnswerRubric)
+	reviewAnswer := result.Answer
+	if clarification != nil {
+		questions, err := json.Marshal(clarification.Questions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reviewAnswer += "\n" + string(questions)
+	}
+	result.ReviewDigest = reviewDigest(reviewAnswer, adapter.messages, test.Expect.AnswerRubric)
 	reviews, err := fixtureReviews()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if review := reviews[test.ID]; review.Digest == result.ReviewDigest && (review.Verdict == "pass" || review.Verdict == "fail") {
+	if review := reviews[test.ID]; (!adapter.liveAnswer || os.Getenv("HARNESS_REVIEWS") != "") && review.Digest == result.ReviewDigest && (review.Verdict == "pass" || review.Verdict == "fail") {
 		result.AnswerReview, result.ReviewNotes = review.Verdict, review.Notes
 	}
 	if result.AnswerChecks == "fail" {

@@ -66,6 +66,7 @@ var fixtureReplies = map[string]fixtureReply{
 	"H47": {"查询超时，北辰市本周的实时路况仍待核实。", 0, false},
 	"H49": {"公告自 2027 年 2 月 1 日起生效。", 1, false},
 	"H50": {"你想了解今年哪方面的情况？可以告诉我主题和地区。", 0, false},
+	"H51": {exportDescriptionPrefix + "两份线路指南的维护时间对照。\n\n# 线路维护时间\n\nA 线每周二 09:00，B 线每周四 14:00。", 2, false},
 }
 
 func fixtureAnswer(id string, messages []message) string {
