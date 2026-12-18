@@ -24,6 +24,14 @@ type turnAttachment struct {
 	pages                             int
 }
 
+func turnAttachmentIDs(files []turnAttachment) []string {
+	ids := make([]string, 0, len(files))
+	for _, file := range files {
+		ids = append(ids, file.id)
+	}
+	return ids
+}
+
 func turnAttachments(ctx context.Context, db database, t *turn) ([]turnAttachment, error) {
 	return conversationAttachments(ctx, db, t.conversationID, t.TurnID, nil)
 }
@@ -284,7 +292,12 @@ func (e turnExecution) saveOCRPage(ctx context.Context, file turnAttachment, pag
 		}
 		var one int
 		err = tx.QueryRow(ctx, `SELECT 1 FROM conversation_files f JOIN conversation_turns t ON t.conversation_id=f.conversation_id
-            WHERE f.object_id=$1 AND t.id=$2 AND f.object_id=ANY(t.attachment_ids) FOR UPDATE OF f`, file.id, e.turn.TurnID).Scan(&one)
+            WHERE f.object_id=$1 AND t.id=$2 AND NOT f.generated
+              AND (f.object_id=ANY(t.attachment_ids) OR EXISTS (
+                SELECT 1 FROM conversation_turns prior
+                WHERE prior.conversation_id=t.conversation_id AND prior.id::text=t.clarification_reply->>'turnId'
+                  AND prior.status='completed' AND prior.clarification->'attachmentIds' ? f.object_id::text
+              )) FOR UPDATE OF f`, file.id, e.turn.TurnID).Scan(&one)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return zero, nil
 		}

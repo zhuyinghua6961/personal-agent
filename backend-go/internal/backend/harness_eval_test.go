@@ -400,3 +400,49 @@ func TestHarnessEval(t *testing.T) {
 		})
 	}
 }
+
+func TestHarnessReadsTitleOnlySearchResult(t *testing.T) {
+	ctx := t.Context()
+	db := integrationDB(t)
+	test := harnessEvalCase{ID: "H26", Group: "composite"}
+	for _, candidate := range readHarnessCases(t) {
+		if candidate.ID == test.ID {
+			test = candidate
+			break
+		}
+	}
+	if test.Fixture.Search == nil {
+		t.Fatal("missing H26 search fixture")
+	}
+	for i := range test.Fixture.Search.Results {
+		test.Fixture.Search.Results[i].Text = ""
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO accounts (id) VALUES ($1)", evalAccount); err != nil {
+		t.Fatal(err)
+	}
+	version, err := prompts.DefaultVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := seedEvalTurn(t, db, test, version)
+	claimed, err := claimTurn(ctx, db, time.Minute)
+	if err != nil || claimed.turn == nil || claimed.turn.TurnID != ids.TurnID {
+		t.Fatalf("claim turn: %v", err)
+	}
+	adapter := harnessEvalAdapter{test: test, model: modelSummary{ID: evalIntentModel, Name: "Fixture Intent", ProviderID: "eval", ProviderName: "Fixture", IntentPriority: 1}}
+	server := httptest.NewServer(http.HandlerFunc(adapter.serve))
+	t.Cleanup(server.Close)
+	client := &runtimeClient{base: server.URL, timeout: 15 * time.Second, client: *server.Client()}
+	if err := generateTurn(ctx, db, client, nil, claimed.turn); err != nil {
+		t.Fatal(err)
+	}
+	adapter.Lock()
+	defer adapter.Unlock()
+	result := scoreHarnessEval(t, db, test, ids, &adapter)
+	for _, failure := range result.Failures {
+		t.Error(failure)
+	}
+	for _, failure := range result.AnswerFailures {
+		t.Error(failure)
+	}
+}

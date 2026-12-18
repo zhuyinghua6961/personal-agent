@@ -211,7 +211,7 @@ func (s turnSummarizer) generate(ctx context.Context, input summaryInput) (json.
 	if !s.budget.summaryFits(input) || !minimumSummaryInput(s.budget, input) {
 		return nil, summaryTooLarge
 	}
-	if err := addSkillHistoryDependencies(ctx, s.db, s.turn, s.revision, true); err != nil {
+	if err := recordContextDependencies(ctx, s.db, s.turn, s.revision, true, nil); err != nil {
 		return nil, err
 	}
 	var result struct{ Summary string }
@@ -423,7 +423,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 			return input, inputTooShort
 		}
 		budget.applyWebEvidenceThinking(&input)
-		return input, addSkillHistoryDependencies(ctx, db, t, summary.Revision, false)
+		return input, recordContextDependencies(ctx, db, t, summary.Revision, false, input.clarificationEvidenceIDs)
 	}
 	recent, hasOlder, err := readHistoryTurns(ctx, db, t.conversationID, summary.Through, position, maxModelMessages/2+1, internalContextBodyLimit, true)
 	if err != nil {
@@ -534,7 +534,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	if revision != summary.Revision {
 		return input, contextEvidenceChanged
 	}
-	return input, addSkillHistoryDependencies(ctx, db, t, summary.Revision, true)
+	return input, recordContextDependencies(ctx, db, t, summary.Revision, true, input.clarificationEvidenceIDs)
 }
 
 // Avoid sending a second copy of the same evidence when the retained prefix
