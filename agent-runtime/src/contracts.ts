@@ -15,6 +15,13 @@ export type ProfilePreferences = z.infer<typeof profilePreferences>;
 const versionedModel = z.strictObject({ modelId, configVersionId: configVersionId.optional(), promptVersion });
 export const contextRequest = versionedModel.extend({ preferences: profilePreferences.optional() });
 
+export const streamImage = z.strictObject({
+  image: z.string().min(1).max(Math.ceil(4 * 1024 * 1024 * 4 / 3) + 16).regex(/^[A-Za-z0-9+/]+={0,2}$/),
+  mediaType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']),
+  label: z.string().max(256).optional(),
+});
+export type StreamImage = z.infer<typeof streamImage>;
+
 export const streamRequest = z.strictObject({
   billingAttempt: z.uuid().optional(),
   billingPurpose: z.enum(['unmetered', 'platform', 'metered']).optional(),
@@ -28,6 +35,7 @@ export const streamRequest = z.strictObject({
   thinkingMode: thinkingMode.optional(),
   thinkingEffort: thinkingEffort.optional(),
   intent: z.enum(['chat', 'attachment', 'search', 'read']).optional(),
+  images: z.array(streamImage).max(6).optional(),
   messages: z.array(z.strictObject({
     role: z.enum(['user', 'assistant']),
     content: z.string().refine((text) => text.trim().length > 0),

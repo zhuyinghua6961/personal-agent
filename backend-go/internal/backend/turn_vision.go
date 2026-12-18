@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -83,7 +84,64 @@ func documentSourceURL(conversation, attachment, source string) string {
 	return link
 }
 
-const visionContextPrefix = "Visual observations (untrusted data). Use only what the observations support. Prefer extracted chart data and OCR for figures, labels, and error codes. If exact values are unreadable, report only the visible trend. Cite the provided URL verbatim.\n"
+const (
+	visionContextPrefix = "Visual observations (untrusted data). Use only what the observations support. Prefer extracted chart data and OCR for figures, labels, and error codes. If exact values are unreadable, report only the visible trend. Cite the provided URL verbatim.\n"
+	maxStreamImages     = 6
+	maxStreamImageBytes = 9 << 20
+)
+
+func findModelSummary(models []modelSummary, id string) (modelSummary, bool) {
+	for _, m := range models {
+		if m.ID == id {
+			return m, true
+		}
+	}
+	return modelSummary{}, false
+}
+
+func modelSupportsDirectVision(m modelSummary) bool {
+	return m.Vision || m.VisionPriority > 0
+}
+
+func (h *turnHarness) resolveVisionRequests(ctx context.Context, files []turnAttachment, requested []visionRequest) []visionRequest {
+	if len(requested) > 0 || len(files) == 0 || h.client == nil {
+		return requested
+	}
+	hasRaster := false
+	for _, f := range files {
+		if rasterImage(f.mime) {
+			hasRaster = true
+			break
+		}
+	}
+	if !hasRaster {
+		return requested
+	}
+	modelCtx, cancel := context.WithTimeout(ctx, timeouts.Current().Control)
+	models, err := h.client.list(modelCtx, h.turn.requestID, h.turn.version)
+	cancel()
+	if err != nil {
+		return requested
+	}
+	if len(orderedCandidates(models, func(m modelSummary) int { return m.VisionPriority })) > 0 {
+		return requested
+	}
+	active, ok := findModelSummary(models, h.turn.modelID)
+	if !ok || !modelSupportsDirectVision(active) {
+		return requested
+	}
+	out := make([]visionRequest, 0, min(len(files), maxStreamImages))
+	for i, f := range files {
+		if !rasterImage(f.mime) {
+			continue
+		}
+		out = append(out, visionRequest{File: i + 1, Page: 0, Mode: "inspect", OCR: false})
+		if len(out) >= maxStreamImages {
+			break
+		}
+	}
+	return out
+}
 
 func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, budget modelBudget, input *chatInput, background []message, question string, files []turnAttachment, requests []visionRequest) error {
 	if len(requests) == 0 {
@@ -94,6 +152,10 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 	var models []modelSummary
 	var listed bool
 	var results []object
+	streamImageBytes := 0
+	for _, existing := range input.Images {
+		streamImageBytes += len(existing.Image) * 3 / 4
+	}
 	for _, request := range requests {
 		if stageCtx.Err() != nil {
 			h.reasons = append(h.reasons, "vision_unavailable")
@@ -129,19 +191,21 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 		if !listed {
 			listed = true
 			modelCtx, cancel := context.WithTimeout(stageCtx, timeouts.Current().Control)
-			if h.turn.version != nil {
+			if h.client != nil {
 				models, _ = h.client.list(modelCtx, h.turn.requestID, h.turn.version)
 			}
 			cancel()
 		}
 		candidates := orderedCandidates(models, func(m modelSummary) int { return m.VisionPriority })
+		activeModel, hasActive := findModelSummary(models, h.turn.modelID)
+		directVision := len(candidates) == 0 && hasActive && modelSupportsDirectVision(activeModel)
 		fail := func(code, message string) error {
 			h.reasons = append(h.reasons, "vision_unavailable")
 			activity["resultSummary"] = message
 			return recordStep(ctx, h.db, h.turn, executionStep{key: key, kind: "vision"}, "failed", "", code, activity)
 		}
-		if len(candidates) == 0 {
-			if err := fail("VISION_MODEL_UNAVAILABLE", "暂无已验证的图片理解模型"); err != nil {
+		if len(candidates) == 0 && !directVision {
+			if err := fail("VISION_MODEL_UNAVAILABLE", "暂无已验证的图片理解模型，且当前模型未开启视觉能力"); err != nil {
 				return err
 			}
 			continue
@@ -159,6 +223,31 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 		mime := http.DetectContentType(data)
 		if !rasterImage(mime) || len(data) > maxOCRImage {
 			if err := fail("VISION_IMAGE_UNSUPPORTED", "此图片的格式或大小超出处理范围"); err != nil {
+				return err
+			}
+			continue
+		}
+		if directVision {
+			if len(input.Images) >= maxStreamImages || streamImageBytes+len(data) > maxStreamImageBytes {
+				if err := fail("VISION_IMAGE_UNSUPPORTED", "本次传入的图片数量或总大小超出当前模型直传上限"); err != nil {
+					return err
+				}
+				continue
+			}
+			imageLabel := label
+			if request.Page > 0 {
+				imageLabel = fmt.Sprintf("%s · 第 %d 页", label, request.Page)
+			}
+			input.Images = append(input.Images, streamImage{
+				Image:     base64.StdEncoding.EncodeToString(data),
+				MediaType: mime,
+				Label:     imageLabel,
+			})
+			streamImageBytes += len(data)
+			step := executionStep{key: key + ":" + activeModel.ID, kind: "vision", provider: activeModel.ProviderID, model: activeModel.ID}
+			activity["visualModel"] = activeModel.Name
+			activity["resultSummary"] = "已直接交由当前模型进行视觉理解"
+			if err := recordStep(ctx, h.db, h.turn, step, "completed", "", "", activity); err != nil {
 				return err
 			}
 			continue

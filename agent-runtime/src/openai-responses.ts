@@ -1,13 +1,14 @@
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { z } from 'zod';
 import type { ConfiguredModel } from './config.js';
-import type { ChatMessage, Usage } from './contracts.js';
+import type { ChatMessage, StreamImage, Usage } from './contracts.js';
 import { completeUsage, mergeUsage, providerUsage, type ModelMeasurement } from './model-usage.js';
 import { safeSource } from './public-web.js';
 import type { OutboundPolicy } from './outbound.js';
 
 type Image = { image: string; mediaType: string; question?: string };
-type ResponsesInput = ChatMessage | { role: 'user'; content: string | Image };
+type MultimodalText = { text: string; images: StreamImage[] };
+type ResponsesInput = ChatMessage | { role: 'user'; content: string | Image | MultimodalText };
 type Reasoning = { effort?: string; summary?: 'auto' };
 
 const responseSchema = z.object({
@@ -71,10 +72,23 @@ async function request(model: ConfiguredModel, policy: OutboundPolicy, input: Re
     body: JSON.stringify({
       model: model.upstreamModel,
       instructions,
-      input: input.map(({ role, content }) => ({ role, content: typeof content === 'string' ? content : [
-        ...(content.question ? [{ type: 'input_text', text: content.question }] : []), {
-        type: 'input_image', image_url: `data:${content.mediaType};base64,${content.image}`, detail: 'auto',
-      }] })),
+      input: input.map(({ role, content }) => ({
+        role,
+        content: typeof content === 'string'
+          ? content
+          : 'images' in content
+            ? [
+                { type: 'input_text', text: content.text },
+                ...content.images.flatMap((img) => [
+                  ...(img.label ? [{ type: 'input_text', text: `[Image: ${img.label}]` }] : []),
+                  { type: 'input_image', image_url: `data:${img.mediaType};base64,${img.image}`, detail: 'auto' },
+                ]),
+              ]
+            : [
+                ...(content.question ? [{ type: 'input_text', text: content.question }] : []),
+                { type: 'input_image', image_url: `data:${content.mediaType};base64,${content.image}`, detail: 'auto' },
+              ],
+      })),
       stream,
       store: false,
       max_output_tokens: maxOutputTokens,
@@ -152,8 +166,14 @@ export type ResponsesStreamPart =
   | { type: 'responses-completed'; usage: Usage | null; billingUsage?: Usage | null };
 
 export async function streamResponses(model: ConfiguredModel, policy: OutboundPolicy, messages: ChatMessage[],
-  system: string | undefined, signal: AbortSignal, webEnabled: boolean, reasoning?: Reasoning, cache = {}, measurement?: ModelMeasurement) {
-  const response = await request(model, policy, messages, system, model.budget.outputReserve, signal, true, reasoning, webEnabled, cache);
+  system: string | undefined, signal: AbortSignal, webEnabled: boolean, reasoning?: Reasoning, cache = {}, measurement?: ModelMeasurement,
+  images?: StreamImage[]) {
+  const input: ResponsesInput[] = images?.length
+    ? messages.map((message, index) => (index === messages.length - 1 && message.role === 'user'
+      ? { role: 'user' as const, content: { text: message.content, images } }
+      : message))
+    : messages;
+  const response = await request(model, policy, input, system, model.budget.outputReserve, signal, true, reasoning, webEnabled, cache);
   if (!response.body || response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'text/event-stream') {
     void response.body?.cancel().catch(() => {});
     throw new ResponsesError();

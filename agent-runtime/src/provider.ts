@@ -3,7 +3,7 @@ import { publicReasoning } from './public-reasoning.js';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { ConfiguredModel } from './config.js';
 import { apiError, upstreamErrorCode } from './contracts.js';
-import type { ChatMessage, Usage, UpstreamErrorCode } from './contracts.js';
+import type { ChatMessage, StreamImage, Usage, UpstreamErrorCode } from './contracts.js';
 import type { OutboundPolicy } from './outbound.js';
 import { thinkingParameters, usesLucooFlash, type ThinkingMode, type ThinkingEffort } from './thinking.js';
 import { generateResponsesText, ResponsesError, streamResponses } from './openai-responses.js';
@@ -119,6 +119,7 @@ export interface ModelStreamOptions {
   model: ConfiguredModel;
   policy: OutboundPolicy;
   messages: ChatMessage[];
+  images?: StreamImage[];
   system?: string;
   webEnabled?: boolean;
   thinkingMode?: ThinkingMode;
@@ -139,19 +140,33 @@ function sdkUsage(usage: { inputTokens: { total?: number }; outputTokens: { tota
 
 export async function openModelStream(options: ModelStreamOptions) {
   if (options.webEnabled && options.model.provider.protocol === 'openai-compatible') return openDeepSeekWebStream(options);
-  const { model, policy, messages, system, requestId, callerSignal, deadline, onEnd, measurement, conversationId } = options;
+  const { model, policy, messages, images, system, requestId, callerSignal, deadline, onEnd, measurement, conversationId } = options;
   const cancel = new AbortController();
   const abortSignal = AbortSignal.any([callerSignal, deadline, cancel.signal]);
   const parameters = thinkingParameters(model, options.thinkingMode, options.thinkingEffort);
   const cache = openAICacheParameters(model, conversationId);
   const stream = model.provider.protocol === 'openai-responses'
     ? await streamResponses(model, policy, messages, system, abortSignal, options.webEnabled === true,
-      parameters.responses, cache, measurement)
+      parameters.responses, cache, measurement, images)
     : (await chatCompletions(model, policy, true, { ...parameters.chat, ...cache }).doStream({
       includeRawChunks: true,
       prompt: [
         ...(system ? [{ role: 'system' as const, content: system }] : []),
-        ...messages.map(({ role, content }) => ({ role, content: [{ type: 'text' as const, text: content }] })),
+        ...messages.map(({ role, content }, index) => {
+          if (role === 'user' && index === messages.length - 1 && images?.length) {
+            return {
+              role: 'user' as const,
+              content: [
+                { type: 'text' as const, text: content },
+                ...images.flatMap((img) => [
+                  ...(img.label ? [{ type: 'text' as const, text: `[Image: ${img.label}]` }] : []),
+                  { type: 'file' as const, data: { type: 'data' as const, data: img.image }, mediaType: img.mediaType },
+                ]),
+              ],
+            };
+          }
+          return { role, content: [{ type: 'text' as const, text: content }] };
+        }),
       ],
       maxOutputTokens: model.budget.outputReserve,
       abortSignal,

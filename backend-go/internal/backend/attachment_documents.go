@@ -36,20 +36,13 @@ var documentErrorMessages = map[documentError]string{
 	parseFailed:        "文档解析失败，请重试。",
 }
 
-func scanAttachmentFile(row rowScanner) (storedFile, error) {
-	var file storedFile
-	var doc attachmentDocument
-	var status, code *string
-	if err := row.Scan(&file.ID, &file.Name, &file.ContentType, &file.Size, &file.key,
-		&status, &code, &doc.PageCount, &doc.SegmentCount, &file.MessageID, &file.Generated); err != nil {
-		return file, err
-	}
+func populateAttachmentDocument(file *storedFile, doc attachmentDocument, status, code *string) {
 	doc.Kind = documentKind(file.Name, file.ContentType)
 	if doc.Kind == "" && status != nil && rasterImage(file.ContentType) {
 		doc.Kind = "image"
 	}
 	if doc.Kind == "" {
-		return file, nil
+		return
 	}
 	doc.Status = "unparsed"
 	if status != nil {
@@ -59,6 +52,17 @@ func scanAttachmentFile(row rowScanner) (storedFile, error) {
 		doc.ErrorCode, doc.ErrorMessage = *code, documentErrorMessages[documentError(*code)]
 	}
 	file.Document = &doc
+}
+
+func scanAttachmentFile(row rowScanner) (storedFile, error) {
+	var file storedFile
+	var doc attachmentDocument
+	var status, code *string
+	if err := row.Scan(&file.ID, &file.Name, &file.ContentType, &file.Size, &file.key,
+		&status, &code, &doc.PageCount, &doc.SegmentCount, &file.MessageID, &file.Generated); err != nil {
+		return file, err
+	}
+	populateAttachmentDocument(&file, doc, status, code)
 	return file, nil
 }
 

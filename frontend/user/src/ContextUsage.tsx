@@ -53,10 +53,31 @@ export function ContextUsage({ model, messages, prompt, hasAttachments }: {
     };
   }, [open]);
 
+  const matchSnapshot = (message: Message | undefined) => {
+    if (!message || message.role !== 'assistant' || message.modelId !== model?.id) return undefined;
+    const candidate = message.contextBudget;
+    return candidate?.contextWindow === model?.contextWindow && candidate?.outputReserve === model?.outputReserve &&
+      candidate?.tokenizer === model?.tokenizer ? candidate : undefined;
+  };
   const latest = messages?.at(-1)?.role === 'assistant' ? messages.at(-1) : undefined;
-  const candidate = latest?.modelId === model?.id ? latest?.contextBudget : undefined;
-  const snapshot = candidate?.contextWindow === model?.contextWindow && candidate?.outputReserve === model?.outputReserve &&
-    candidate?.tokenizer === model?.tokenizer ? candidate : undefined;
+  const inFlight = latest != null && (latest.status === 'queued' || latest.status === 'generating');
+  const latestSnapshot = matchSnapshot(latest);
+  let fallbackMessage: Message | undefined;
+  let fallbackSnapshot: ContextBudget | undefined;
+  if (messages && (!latestSnapshot || (inFlight && latestSnapshot.inputTokensActual == null))) {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const candidateMessage = messages[i];
+      if (candidateMessage === latest) continue;
+      const candidateSnapshot = matchSnapshot(candidateMessage);
+      if (candidateSnapshot && (candidateSnapshot.submitted || candidateSnapshot.inputTokensActual != null)) {
+        fallbackMessage = candidateMessage;
+        fallbackSnapshot = candidateSnapshot;
+        break;
+      }
+    }
+  }
+  const snapshot = latestSnapshot ?? fallbackSnapshot;
+  const reference = latestSnapshot ? latest : (fallbackMessage ?? latest);
   const window = model?.contextWindow;
   const reserve = model?.outputReserve;
   const limit = window != null && reserve != null ? window - reserve : undefined;
@@ -64,13 +85,21 @@ export function ContextUsage({ model, messages, prompt, hasAttachments }: {
   const draft = prompt.trim();
   const estimate = draft && limit != null && tokenizer ? draftTokens(draft, tokenizer) + 4 : undefined;
   const priorInput = snapshot?.inputTokensEstimate;
-  const responseTokens = estimate != null && latest?.status === 'completed' && latest.content
-    ? draftTokens(latest.content, tokenizer) + 4 : 0;
+  const responseTokens = estimate != null && reference?.status === 'completed' && reference.content
+    ? draftTokens(reference.content, tokenizer) + 4 : 0;
   const draftInput = estimate == null ? undefined : priorInput == null ? estimate : priorInput + responseTokens + estimate;
   const submitted = snapshot?.submitted ? snapshot : undefined;
   const input = submitted?.inputTokensActual;
   const output = submitted?.outputTokensActual;
-  const used = input != null && output != null ? input + output : undefined;
+  const actualUsed = input != null && output != null ? input + output : undefined;
+  const fallbackSubmitted = fallbackSnapshot?.submitted ? fallbackSnapshot : undefined;
+  const fallbackActual = fallbackSubmitted?.inputTokensActual != null && fallbackSubmitted?.outputTokensActual != null
+    ? fallbackSubmitted.inputTokensActual + fallbackSubmitted.outputTokensActual : undefined;
+  const generatingEstimate = inFlight && actualUsed == null
+    ? (submitted?.inputTokensEstimate ?? fallbackActual ?? fallbackSubmitted?.inputTokensEstimate)
+    : undefined;
+  const used = actualUsed ?? generatingEstimate;
+  const isEstimatedDisplay = actualUsed == null && generatingEstimate != null;
   const fraction = used != null && window != null && window > 0 ? used / window : undefined;
 
   return <div className="context-usage" ref={root}
@@ -99,10 +128,12 @@ export function ContextUsage({ model, messages, prompt, hasAttachments }: {
       <section className="context-panel" id={panelId} aria-labelledby={panelId + '-title'} tabIndex={0}>
         <header className="context-heading">
           <h2 id={panelId + '-title'}>上下文窗口</h2>
-          <span id={panelId + '-status'}>{fraction != null ? '已用 ' + percent.format(fraction) : '暂无实际用量'}</span>
+          <span id={panelId + '-status'}>
+            {fraction != null ? (isEstimatedDisplay ? '生成中 · 约 ' : '已用 ') + percent.format(fraction) : '暂无实际用量'}
+          </span>
         </header>
         {window != null && <p className="context-total">{used == null ? '窗口容量 ' + quantity.format(window)
-          : quantity.format(used) + ' / ' + quantity.format(window)} tokens</p>}
+          : (isEstimatedDisplay ? '约 ' : '') + quantity.format(used) + ' / ' + quantity.format(window)} tokens</p>}
         {window == null && <p>所选模型未提供窗口容量。</p>}
         <dl>
           {input != null && <><dt>实际输入</dt><dd>{quantity.format(input)}</dd></>}
