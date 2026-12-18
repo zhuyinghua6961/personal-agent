@@ -94,18 +94,18 @@ npm exec --prefix agent-runtime -- tsx agent-runtime/scripts/cache-eval.ts --liv
 - 通过 API 环境变量 `MODEL_CACHE_PRICES_USD` 配置费率，键为“供应商 ID/上游模型”。例如 `{"provider/model":{"input":2,"cachedInput":0.5,"output":8,"cacheWrite":0}}`。输入费率应用于全部输入，写入费率是附加费。未知费率保留为空。
 - 统计一行对应一次实际派发。真实重试各自留一行。上报重试复用同一调用 ID。聚合只用同时有实际输入和缓存命中量的记录计算加权比例，并展示覆盖。历史主回答可用的输入与输出通过迁移回填，历史缓存字段保留为空。
 - 主回答、Intent、压缩、视觉、OCR 模型和标题生成均可统计。未流式返回可见文本的请求只记录总耗时。应用步骤状态可反映响应通过模型调用后才发现的业务校验错误。
-- Worker 保存本轮实际组装的增量消息，在读取历史正文前按累计字节限制批次。历史网页通过已有快照和选段记录恢复。历史附件与工具文本只在有提交记录时精确回放。删除附件时清除关联轮次的增量上下文，并使覆盖这些轮次的摘要失效。超预算时使用已有压缩和最近历史回退，命中会随前缀变化而下降。
+- Worker 保存本轮实际组装的增量消息，在读取历史正文前按累计字节限制批次。历史网页通过已有快照和选段记录恢复。历史附件与工具文本只在有提交记录时精确回放。删除附件时清除关联轮次的增量上下文，并使覆盖这些轮次的摘要失效。超预算时使用已有压缩和最近历史回退，命中会随前缀变化而下降。触发历史压缩后，按本轮新增消息的估算 Token 预留下一轮空间，最多为模型输入预算的三分之一。若预留空间会压缩最后一条本来可保留的原始轮次，则优先保留该轮。该规则复用各模型已有的预算和分词配置。
 - OpenAI 官方域名使用按会话及模型派生的路由键和供应商默认缓存保留。DeepSeek 与兼容网关沿用各自自动缓存与用量能力。模型、凭据、提示词或偏好变更会影响匹配。短请求也可能低于上游的缓存门槛。 [Manus](https://manus.im/blog/Context-Engineering-for-AI-Agents-Lessons-from-Building-Manus) · [DeepSeek](https://api-docs.deepseek.com/zh-cn/guides/kv_cache/) · [OpenAI](https://developers.openai.com/api/docs/guides/prompt-caching)
 
-## LLMhost DeepSeek 多轮配对回放
+## 多供应商多轮配对回放
 
-`TestLLMHostMultiturnCache` 默认创建 100 个独立会话，每个会话 10 轮。普通追问、复用网页、分轮新增网页、计算工具及压缩各 20 个会话，中英文各半。每个会话通过 Go Worker 的入队、领取、上下文组装、流式生成和落库流程串行执行，后一轮读取实际完成的历史。Intent 和外部网页结果使用合成夹具，计算器、压缩和主回答走实际实现。两版使用相同的题目、资料及并发数，分别生成独立的会话和快照标识。
+`TestMultiturnModelCache` 默认创建 100 个独立会话，每个会话 10 轮。普通追问、复用网页、分轮新增网页、计算工具及压缩各 20 个会话，中英文各半。每个会话通过 Go Worker 的入队、领取、上下文组装、流式生成和落库流程串行执行，后一轮读取实际完成的历史。Intent 和外部网页结果使用合成夹具，计算器、压缩和主回答走实际实现。两版使用相同的题目、资料及并发数，分别生成独立的会话和快照标识。
 
-向测试进程注入 `TEST_DATABASE_URL`、`LLM_RUNTIME_URL`、`RUNTIME_SERVICE_TOKEN` 和 `LLMHOST_CACHE_CONFIG_VERSION`。Runtime 需解析仓库默认提示词版本，配置 `llmHost/deepseek-v4.1-flash`。另在 `LLMHOST_CACHE_COMPRESSION_VERSION` 指定同一模型使用较小窗口的配置，以便在十轮内触发压缩。两版使用相同配置。报告路径使用新文件。
+向测试进程注入 `TEST_DATABASE_URL`、`LLM_RUNTIME_URL`、`RUNTIME_SERVICE_TOKEN`、`MODEL_CACHE_REPLAY_CONFIG_VERSION` 和 `MODEL_CACHE_REPLAY_MODEL_ID`。Runtime 需解析仓库默认提示词版本，且该配置版本须包含选定的供应商与模型，例如 `llmHost/deepseek-v4.1-flash` 或 `lucoo/deepseek-v4.1-flash`。另在 `MODEL_CACHE_REPLAY_COMPRESSION_VERSION` 指定同一模型使用较小窗口的配置，以便在十轮内触发压缩。两版使用相同配置。报告路径使用新文件。
 
 ```sh
-(cd backend-go && LLMHOST_CACHE_REPORT=/tmp/llmhost-baseline.jsonl LLMHOST_CACHE_PARALLEL=12 \
-  go test -timeout=45m -parallel=16 -count=1 -run '^TestLLMHostMultiturnCache$' ./internal/backend)
+(cd backend-go && MODEL_CACHE_REPLAY_REPORT=/tmp/model-cache-baseline.jsonl MODEL_CACHE_REPLAY_PARALLEL=12 \
+  go test -timeout=45m -parallel=16 -count=1 -run '^TestMultiturnModelCache$' ./internal/backend)
 ```
 
-优化版更换输出路径后用同一命令复测。报告逐轮记录供应商用量、压缩状态、预期事实代码和源快照引用的匹配情况。先核对 100 个会话各有 10 行、完成率和用量字段覆盖，再汇总命中 Token 除以输入 Token。按全部轮次、追问及各轮次计算，并同时观察每轮和各会话加权命中率的第 10 百分位。单轮失败仍计入完成率，后续轮次按实际落库历史继续运行。
+优化版更换输出路径后用同一命令复测。切换供应商时填写对应的模型和配置版本，使用相同题集逐路由比较。报告逐轮记录供应商用量、压缩状态、预期事实代码和源快照引用的匹配情况。先核对 100 个会话各有 10 行、完成率和用量字段覆盖，再汇总命中 Token 除以输入 Token。按全部轮次、追问及各轮次计算，并同时观察每轮和各会话加权命中率的第 10 百分位。单轮失败仍计入完成率，后续轮次按实际落库历史继续运行。

@@ -20,8 +20,6 @@ import (
 	"personal-agent/backend-go/internal/prompts"
 )
 
-const replayModel = "llmHost/deepseek-v4.1-flash"
-
 type cacheReplayTurn struct {
 	question  string
 	intent    turnIntent
@@ -31,10 +29,10 @@ type cacheReplayTurn struct {
 	tool      bool
 }
 
-func TestLLMHostMultiturnCache(t *testing.T) {
-	report := os.Getenv("LLMHOST_CACHE_REPORT")
+func TestMultiturnModelCache(t *testing.T) {
+	report := os.Getenv("MODEL_CACHE_REPLAY_REPORT")
 	if report == "" {
-		t.Skip("set LLMHOST_CACHE_REPORT, TEST_DATABASE_URL, LLM_RUNTIME_URL and RUNTIME_SERVICE_TOKEN to run the live replay")
+		t.Skip("set MODEL_CACHE_REPLAY_REPORT to run the live replay")
 	}
 	if os.Getenv("TEST_DATABASE_URL") == "" {
 		t.Fatal("set TEST_DATABASE_URL to an isolated test database")
@@ -47,8 +45,13 @@ func TestLLMHostMultiturnCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	version := os.Getenv("LLMHOST_CACHE_CONFIG_VERSION")
-	narrow := os.Getenv("LLMHOST_CACHE_COMPRESSION_VERSION")
+	modelID := os.Getenv("MODEL_CACHE_REPLAY_MODEL_ID")
+	providerID, modelName, found := strings.Cut(modelID, "/")
+	if !found || !modelIDPattern.MatchString(modelID) {
+		t.Fatal("set MODEL_CACHE_REPLAY_MODEL_ID to a configured provider/model")
+	}
+	version := os.Getenv("MODEL_CACHE_REPLAY_CONFIG_VERSION")
+	narrow := os.Getenv("MODEL_CACHE_REPLAY_COMPRESSION_VERSION")
 	_, versionErr := uuid.Parse(version)
 	_, narrowErr := uuid.Parse(narrow)
 	if versionErr != nil || narrowErr != nil {
@@ -77,7 +80,7 @@ func TestLLMHostMultiturnCache(t *testing.T) {
 		if r.URL.Path == "/internal/v1/models" {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(object{"models": []modelSummary{
-				{ID: replayModel, Name: "LLMhost DeepSeek", ProviderID: "llmHost", ProviderName: "LLMhost"},
+				{ID: modelID, Name: modelName, ProviderID: providerID, ProviderName: providerID},
 				{ID: intentModel, Name: "Fixture Intent", ProviderID: "eval", ProviderName: "Fixture", IntentPriority: 1},
 			}})
 			return
@@ -126,17 +129,17 @@ func TestLLMHostMultiturnCache(t *testing.T) {
 	output := json.NewEncoder(file)
 	var queue, write sync.Mutex
 	count := 100
-	if raw := os.Getenv("LLMHOST_CACHE_SESSIONS"); raw != "" {
+	if raw := os.Getenv("MODEL_CACHE_REPLAY_SESSIONS"); raw != "" {
 		count, err = strconv.Atoi(raw)
 		if err != nil || count < 1 || count > 100 {
-			t.Fatal("LLMHOST_CACHE_SESSIONS must be between 1 and 100")
+			t.Fatal("MODEL_CACHE_REPLAY_SESSIONS must be between 1 and 100")
 		}
 	}
 	parallel := 8
-	if raw := os.Getenv("LLMHOST_CACHE_PARALLEL"); raw != "" {
+	if raw := os.Getenv("MODEL_CACHE_REPLAY_PARALLEL"); raw != "" {
 		parallel, err = strconv.Atoi(raw)
 		if err != nil || parallel < 1 || parallel > 16 {
-			t.Fatal("invalid LLMHOST_CACHE_PARALLEL")
+			t.Fatal("invalid MODEL_CACHE_REPLAY_PARALLEL")
 		}
 	}
 	sem := make(chan struct{}, parallel)
@@ -161,7 +164,7 @@ func TestLLMHostMultiturnCache(t *testing.T) {
 				queue.Lock()
 				ids, err := transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (turnIDs, error) {
 					return queueTurn(ctx, tx, evalAccount, session, requestID, turnSubmission{
-						key: uuid.NewString(), model: replayModel, content: fixture.question, thinkingMode: "default",
+						key: uuid.NewString(), model: modelID, content: fixture.question, thinkingMode: "default",
 					}, turnConfig{&modelVersion, prompt})
 				})
 				if err != nil {
@@ -198,7 +201,7 @@ func TestLLMHostMultiturnCache(t *testing.T) {
 						toolOK = true
 					}
 				}
-				row := object{"session": index + 1, "group": group, "language": map[bool]string{true: "zh", false: "en"}[(index/len(groups))%2 == 0],
+				row := object{"session": index + 1, "modelId": modelID, "group": group, "language": map[bool]string{true: "zh", false: "en"}[(index/len(groups))%2 == 0],
 					"round": round + 1, "requestId": requestID, "status": status, "failure": failure, "facts": facts, "citations": links,
 					"checks": len(fixture.expected), "citationChecks": len(fixture.citations), "tool": toolOK, "budget": budget,
 					"elapsedMs": time.Since(started).Milliseconds()}
