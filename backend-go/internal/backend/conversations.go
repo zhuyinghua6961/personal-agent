@@ -45,31 +45,37 @@ type turnIDs struct {
 
 type turn struct {
 	turnIDs
-	conversationID, accountID, modelID, requestID string
-	version                                       *string
-	promptVersion                                 string
-	preferences                                   *chatPreferences
-	hasAttachments                                bool
-	requestedSkill                                string
-	skillDraft                                    *skillDraft
-	queuedAt                                      time.Time
-	timeZone                                      string
-	thinkingMode, thinkingEffort                  string
-	retryOf                                       *string
-	dispatchKind                                  string
-	requestedExport, exportPlan                   *documentExport
-	stagedExport                                  *exportArtifact
-	exportRevision                                *int64
-	exportCanKeepAnswer                           bool
-	exportFromAnswer                              bool
-	exportResult                                  *exportResult
-	clarificationReply                            *clarificationReply
-	clarification                                 *turnClarification
-	transformConfirm                              *transformConfirm
-	stagedTransform                               *stagedTransformArtifact
-	stagedTransformDraft                          *stagedTransformDraft
-	failedTransformAudit                          object
-	directReply                                   string
+	conversationID, accountID, modelID, requestID       string
+	version                                             *string
+	promptVersion                                       string
+	preferences                                         *chatPreferences
+	hasAttachments                                      bool
+	requestedSkill                                      string
+	skillDraft                                          *skillDraft
+	queuedAt                                            time.Time
+	timeZone                                            string
+	thinkingMode, thinkingEffort                        string
+	retryOf                                             *string
+	dispatchKind                                        string
+	requestedExport, exportPlan                         *documentExport
+	stagedExport                                        *exportArtifact
+	exportRevision                                      *int64
+	exportCanKeepAnswer                                 bool
+	exportFromAnswer                                    bool
+	exportResult                                        *exportResult
+	clarificationReply                                  *clarificationReply
+	mcpSelection                                        *mcpSelection
+	mcpSnapshot                                         []mcpRevision
+	mcpCatalog                                          map[string]mcpInvocation
+	mcpPlan                                             *mcpPlan
+	mcpConnectionChanged, mcpNeedsSource, mcpDispatched bool
+	mcpMode                                             string
+	clarification                                       *turnClarification
+	transformConfirm                                    *transformConfirm
+	stagedTransform                                     *stagedTransformArtifact
+	stagedTransformDraft                                *stagedTransformDraft
+	failedTransformAudit                                object
+	directReply                                         string
 }
 
 func (t turn) event() object {
@@ -275,6 +281,11 @@ func (s *Service) updateConversation(r *request) error {
 			id, next.Title, next.Pinned, next.Archived); err != nil {
 			return current, err
 		}
+		if next.Archived {
+			if err := updateMCPConfirmation(ctx, tx, id, "", nil); err != nil {
+				return current, err
+			}
+		}
 		return next, appendEvent(ctx, tx, r.account.ID, "conversation.updated", object{"conversation": next})
 	})
 	if err != nil {
@@ -445,15 +456,19 @@ func checkSubmission(ctx context.Context, db database, c conversation, submissio
 	var requestedExport *documentExport
 	var reply *clarificationReply
 	var confirm *transformConfirm
-	err := db.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.model_id,m.content,t.attachment_ids::text[],t.thinking_mode,t.thinking_effort,COALESCE(t.retry_of::text,''),t.time_zone,t.requested_skill_id,t.requested_export,t.clarification_reply,t.transform_confirm,COALESCE(t.billing_quote_version::text,''),COALESCE(t.follow_up_from_message_id::text,'')
+	var mcpRequest *mcpSelection
+	err := db.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.model_id,m.content,t.attachment_ids::text[],t.thinking_mode,t.thinking_effort,COALESCE(t.retry_of::text,''),t.time_zone,t.requested_skill_id,t.requested_export,t.clarification_reply,t.transform_confirm,COALESCE(t.billing_quote_version::text,''),COALESCE(t.follow_up_from_message_id::text,''),t.mcp_selection
 		FROM conversation_turns t JOIN conversation_messages m ON m.id=t.user_message_id
 		WHERE t.conversation_id=$1 AND t.idempotency_key=$2`, c.ID, submission.key).
-		Scan(&ids.TurnID, &ids.UserID, &ids.AssistantID, &savedModel, &savedContent, &attachments, &mode, &effort, &retryOf, &timeZone, &requestedSkill, &requestedExport, &reply, &confirm, &quoteVersion, &followUpFrom)
+		Scan(&ids.TurnID, &ids.UserID, &ids.AssistantID, &savedModel, &savedContent, &attachments, &mode, &effort, &retryOf, &timeZone, &requestedSkill, &requestedExport, &reply, &confirm, &quoteVersion, &followUpFrom, &mcpRequest)
 	if err == nil {
-		if (reply != nil && len(reply.Answers) > 0) || (confirm != nil && retryOf == "") {
+		if (mcpRequest != nil && mcpRequest.Reply != nil) || (reply != nil && len(reply.Answers) > 0) || (confirm != nil && retryOf == "") {
 			savedContent = ""
 		}
-		if followUpFrom != submission.followUpFrom || quoteVersion != submission.billingQuoteVersion || savedModel != submission.model || savedContent != submission.content || !sameClarificationReply(reply, submission.clarificationReply) || !sameTransformConfirm(confirm, submission.transformConfirm) || mode != submission.thinkingMode || effort != submission.thinkingEffort || retryOf != submission.retryOf || timeZone != submission.timeZone || requestedSkill != submission.skillID || !sameExport(requestedExport, submission.export) || !slices.Equal(attachments, submission.attachments) {
+		if mcpRequest != nil && mcpRequest.Reply != nil {
+			attachments = nil
+		}
+		if !sameMCPSelection(mcpRequest, submission.mcpSelection) || followUpFrom != submission.followUpFrom || quoteVersion != submission.billingQuoteVersion || savedModel != submission.model || savedContent != submission.content || !sameClarificationReply(reply, submission.clarificationReply) || !sameTransformConfirm(confirm, submission.transformConfirm) || mode != submission.thinkingMode || effort != submission.thinkingEffort || retryOf != submission.retryOf || timeZone != submission.timeZone || requestedSkill != submission.skillID || !sameExport(requestedExport, submission.export) || !slices.Equal(attachments, submission.attachments) {
 			return nil, problem(409, "IDEMPOTENCY_CONFLICT", "Idempotency key was used with different input")
 		}
 		return &ids, nil
@@ -516,6 +531,7 @@ func (s *Service) prepareTurn(ctx context.Context, requestID string, submission 
 }
 
 type turnSubmission struct {
+	mcpSelection                 *mcpSelection
 	billingQuoteVersion          string
 	followUpFrom                 string
 	key, model, content          string
@@ -544,11 +560,15 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 			return submission, conversationInvalid
 		}
 	}
-	if key == "" || textLength(key) > 200 || strings.ContainsRune(key, 0) || !allowedFields(input, "content", "modelId", "webEnabled", "attachmentIds", "thinkingMode", "thinkingEffort", "retryOf", "timeZone", "skillId", "export", "clarificationReply", "transformConfirm", "billingQuoteVersion", "followUpFromMessageId") ||
+	if key == "" || textLength(key) > 200 || strings.ContainsRune(key, 0) || !allowedFields(input, "content", "modelId", "webEnabled", "attachmentIds", "thinkingMode", "thinkingEffort", "retryOf", "timeZone", "skillId", "export", "clarificationReply", "transformConfirm", "billingQuoteVersion", "followUpFromMessageId", "mcpMode", "mcpConnectionIds", "mcpConfirmationReply") ||
 		!modelIDPattern.MatchString(model) || (content != "" && !validText(content, runtimeBodyLimit)) {
 		return submission, conversationInvalid
 	}
 	submission = turnSubmission{key: key, model: model, content: content, attachments: []string{}, thinkingMode: "default"}
+	submission.mcpSelection, err = parseMCPSelection(input)
+	if err != nil {
+		return submission, err
+	}
 	if raw, found := input["billingQuoteVersion"]; found {
 		submission.billingQuoteVersion = modelVersionID(raw)
 		if submission.billingQuoteVersion == "" {
@@ -638,8 +658,11 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 		if err != nil {
 			return submission, err
 		}
-	} else if content == "" {
+	} else if content == "" && (submission.mcpSelection == nil || submission.mcpSelection.Reply == nil) {
 		return submission, conversationInvalid
+	}
+	if submission.mcpSelection != nil && (submission.clarificationReply != nil || submission.transformConfirm != nil || submission.mcpSelection.Reply != nil && (content != "" || len(submission.attachments) > 0 || submission.retryOf != "" || submission.export != nil || submission.skillID != "" || submission.followUpFrom != "")) {
+		return submission, mcpInvalid
 	}
 	return submission, nil
 }
@@ -683,7 +706,7 @@ func (s *Service) createConversation(r *request) error {
 	if err != nil {
 		return err
 	}
-	if submission.followUpFrom != "" || submission.retryOf != "" || submission.clarificationReply != nil || submission.transformConfirm != nil || submission.export != nil && submission.export.SourceMessageID != "" {
+	if submission.mcpSelection != nil && submission.mcpSelection.Reply != nil || submission.followUpFrom != "" || submission.retryOf != "" || submission.clarificationReply != nil || submission.transformConfirm != nil || submission.export != nil && submission.export.SourceMessageID != "" {
 		return conversationInvalid
 	}
 	ctx, accountID := r.Context(), r.account.ID
@@ -748,7 +771,7 @@ func (s *Service) enqueueTurn(r *request) error {
 		if err != nil {
 			return nil, err
 		}
-		if c.Archived && (submission.clarificationReply != nil || submission.transformConfirm != nil) {
+		if c.Archived && (submission.clarificationReply != nil || submission.transformConfirm != nil || submission.mcpSelection != nil && submission.mcpSelection.Reply != nil) {
 			return nil, conversationMissing
 		}
 		var internal bool
@@ -843,6 +866,13 @@ func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, 
 		}
 		config = pinned
 	}
+	if err := prepareMCPReply(ctx, tx, accountID, id, &submission); err != nil {
+		return turnIDs{}, err
+	}
+	mcpRevisions, err := snapshotMCP(ctx, tx, accountID, id, submission)
+	if err != nil {
+		return turnIDs{}, err
+	}
 	preferences, err := readProfilePreferences(ctx, tx, accountID)
 	if err != nil {
 		return turnIDs{}, err
@@ -929,6 +959,16 @@ func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, 
 		submission.model, config.modelVersion, requestID, config.promptVersion, submission.attachments, submission.thinkingMode, submission.thinkingEffort, submission.retryOf, personalization, submission.timeZone, kind, submission.skillID, catalog, namedSkill, submission.export, plan, submission.clarificationReply, submission.transformConfirm, submission.followUpFrom); err != nil {
 		return turnIDs{}, err
 	}
+	if submission.mcpSelection != nil || mcpRevisions != nil {
+		if _, err := tx.Exec(ctx, "UPDATE conversation_turns SET mcp_selection=$2,mcp_snapshot=$3 WHERE id=$1", ids.TurnID, submission.mcpSelection, mcpRevisions); err != nil {
+			return turnIDs{}, err
+		}
+	}
+	if kind == "interactive" {
+		if err := updateMCPConfirmation(ctx, tx, id, ids.TurnID, submission.mcpSelection); err != nil {
+			return turnIDs{}, err
+		}
+	}
 	if submission.billingQuoteVersion != "" {
 		if _, err := tx.Exec(ctx, "UPDATE conversation_turns SET billing_quote_version=$2 WHERE id=$1", ids.TurnID, submission.billingQuoteVersion); err != nil {
 			return turnIDs{}, err
@@ -958,7 +998,7 @@ func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, 
 		VALUES ($1,$2,$3,'user',$4),($5,$2,$3,'assistant','')`, ids.UserID, id, ids.TurnID, submission.content, ids.AssistantID); err != nil {
 		return turnIDs{}, err
 	}
-	if submission.retryOf == "" {
+	if submission.retryOf == "" && (submission.mcpSelection == nil || submission.mcpSelection.Reply == nil) {
 		if err := linkDraftAttachments(ctx, tx, accountID, id, ids.UserID, submission.attachments); err != nil {
 			return turnIDs{}, err
 		}

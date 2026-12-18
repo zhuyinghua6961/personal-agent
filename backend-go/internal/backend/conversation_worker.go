@@ -49,9 +49,9 @@ func selectTurn(ctx context.Context, tx pgx.Tx, filter string, args ...any) (*tu
 	var t turn
 	var promptVersion *string
 	err := tx.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.conversation_id,c.account_id,
-		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.queued_at,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences,(cardinality(t.attachment_ids)>0 OR t.clarification_reply IS NOT NULL),t.time_zone,t.dispatch_kind,COALESCE(NULLIF(t.requested_skill_id,''),t.named_skill_id,''),t.requested_export,t.export_plan,t.clarification_reply,t.transform_confirm FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
+		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.queued_at,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences,(cardinality(t.attachment_ids)>0 OR t.clarification_reply IS NOT NULL),t.time_zone,t.dispatch_kind,COALESCE(NULLIF(t.requested_skill_id,''),t.named_skill_id,''),t.requested_export,t.export_plan,t.clarification_reply,t.transform_confirm,t.mcp_selection,t.mcp_snapshot FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
 		`+filter, args...).
-		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.queuedAt, &t.thinkingMode, &t.thinkingEffort, &t.retryOf, &t.preferences, &t.hasAttachments, &t.timeZone, &t.dispatchKind, &t.requestedSkill, &t.requestedExport, &t.exportPlan, &t.clarificationReply, &t.transformConfirm)
+		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.queuedAt, &t.thinkingMode, &t.thinkingEffort, &t.retryOf, &t.preferences, &t.hasAttachments, &t.timeZone, &t.dispatchKind, &t.requestedSkill, &t.requestedExport, &t.exportPlan, &t.clarificationReply, &t.transformConfirm, &t.mcpSelection, &t.mcpSnapshot)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -179,6 +179,12 @@ func appendDelta(ctx context.Context, db *pgxpool.Pool, t *turn, delta string, f
 }
 
 func finishLocked(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) error {
+	if err := persistMCPPlan(ctx, tx, t, failure); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "UPDATE mcp_confirmations SET plan=NULL WHERE continuation_id=$1", t.TurnID); err != nil {
+		return err
+	}
 	if err := closeTurnSteps(ctx, tx, t, failure); err != nil {
 		return err
 	}
@@ -189,7 +195,7 @@ func finishLocked(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) er
 		code, detail = &failure.Code, &failure.Message
 	}
 	var followUpBudget int64
-	if failure == nil && t.dispatchKind == "interactive" && followUpsEnabled() {
+	if failure == nil && t.mcpPlan == nil && t.dispatchKind == "interactive" && followUpsEnabled() {
 		followUpBudget = followUpWindow().Milliseconds()
 	}
 	if _, err := tx.Exec(ctx, `UPDATE conversation_turns SET status=$2,lease_expires_at=NULL,failure_code=$3,failure_message=$4,
@@ -420,7 +426,7 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 			return
 		}
 		input, err := buildTurnContext(ctx, db, client, t, storage)
-		if errors.Is(err, contextEvidenceChanged) && ctx.Err() == nil {
+		if errors.Is(err, contextEvidenceChanged) && ctx.Err() == nil && !t.mcpDispatched {
 			input, err = buildTurnContext(ctx, db, client, t, storage)
 		}
 		if err == nil && (t.clarification != nil || t.directReply != "" || t.exportPlan != nil && t.exportPlan.SourceMessageID != "") {

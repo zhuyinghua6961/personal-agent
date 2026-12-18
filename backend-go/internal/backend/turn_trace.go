@@ -13,6 +13,8 @@ const stepJSON = `jsonb_build_object('id',s.id::text,'stepKey',s.step_key,'kind'
     'summary',s.summary,'activity',s.activity,'errorCode',s.error_code,'startedAt',s.started_at,'finishedAt',s.finished_at,
     'durationMs',floor(extract(epoch FROM (s.finished_at-s.started_at))*1000))`
 const publicStep = `(CASE WHEN item->'activity'='null'::jsonb THEN item-'activity' ELSE item END - ARRAY['providerId','modelId','summary'] ||
+    CASE WHEN item#>'{activity,mcp}' IS NOT NULL THEN jsonb_build_object('activity',
+       jsonb_set(item->'activity','{mcp}',(item#>'{activity,mcp}') - ARRAY['requestId','httpStatus','phase'])) ELSE '{}'::jsonb END ||
     CASE WHEN item->>'kind' IN ('reasoning','retry') THEN jsonb_build_object('summary',item->'summary') ELSE '{}'::jsonb END ||
     CASE WHEN item->>'providerId'='builtin-deepseek' THEN jsonb_build_object('providerId','builtin-deepseek') ELSE '{}'::jsonb END)`
 const publicTurnStepsJSON = `(SELECT COALESCE(jsonb_agg(` + publicStep + ` ORDER BY ord),'[]'::jsonb)
@@ -51,6 +53,13 @@ func writeStep(ctx context.Context, tx pgx.Tx, t *turn, step executionStep, stat
 		return err
 	}
 	delete(visible, "modelId")
+	if activity, ok := visible["activity"].(map[string]any); ok {
+		if details, ok := activity["mcp"].(map[string]any); ok {
+			delete(details, "requestId")
+			delete(details, "httpStatus")
+			delete(details, "phase")
+		}
+	}
 	if visible["activity"] == nil {
 		delete(visible, "activity")
 	}

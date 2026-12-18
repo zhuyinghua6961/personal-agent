@@ -379,13 +379,15 @@ func (s *Service) saveSpooledObjectWithExpiry(ctx context.Context, file storedFi
 }
 
 func (s *Service) MaintainObjectStorage(ctx context.Context) {
-	if s.storage == nil {
-		return
-	}
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
-		for i := 0; i < 20 && ctx.Err() == nil; i++ {
+		maintenance, cancel := context.WithTimeout(ctx, timeouts.Current().Control)
+		if _, err := s.db.Exec(maintenance, "UPDATE mcp_confirmations SET plan=NULL WHERE plan IS NOT NULL AND expires_at<=now()"); err != nil && ctx.Err() == nil {
+			log.Printf("MCP confirmation cleanup failed: %T", err)
+		}
+		cancel()
+		for i := 0; s.storage != nil && i < 20 && ctx.Err() == nil; i++ {
 			removed, err := s.cleanupObject(ctx)
 			if err != nil && ctx.Err() == nil {
 				log.Printf("object cleanup failed: %T", err)

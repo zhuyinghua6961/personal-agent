@@ -16,6 +16,7 @@ import { clearTaskRunLocation, readTaskRunLocation } from './taskRunLocation';
 import { ScheduledTasks } from './ScheduledTasks';
 import { SkillMarket } from './SkillMarket';
 import { Composer } from './Composer';
+import { MCPConnections, MCPConfirmation, type MCPReply, type MCPSelection, type MCPSettings } from './MCP';
 import { ContextUsage, type ModelContext } from './ContextUsage';
 import { trackSessionActivity } from '../../session-activity';
 import { AccountForm, selfServiceEnabled } from './account';
@@ -159,6 +160,31 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     return { request, api, announcements: createAnnouncementsClient(api) };
   }, [authFailed]);
   useEffect(() => trackSessionActivity(() => void authFailed('登录已过期，请重新登录。')), [authFailed]);
+  const [mcpSettings, setMCPSettings] = useState<MCPSettings>();
+  const updateMCPSettings = useCallback((settings: MCPSettings) => {
+    setMCPSettings(settings);
+    setMCPSelection((current) => {
+      const ids = current.ids.filter((id) => settings.items.some((item) => item.id === id && item.enabled));
+      return ids.length === current.ids.length ? current : { mode: current.mode, ids };
+    });
+  }, []);
+  const [mcpSelection, setMCPSelection] = useState<MCPSelection>({ mode: 'auto', ids: [] });
+  const [mcpDialogOpen, setMCPDialogOpen] = useState(false);
+  const [mcpTarget, setMCPTarget] = useState<string>();
+  const mcpDialog = useRef<HTMLDialogElement>(null);
+  const mcpReturnFocus = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const request = new AbortController();
+    void api<MCPSettings>('/v1/mcp/connections', { signal: request.signal })
+      .then(setMCPSettings).catch(() => undefined);
+    return () => request.abort();
+  }, [api]);
+  function openMCPSettings(connectionId?: string) {
+    mcpReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setMCPTarget(connectionId);
+    mcpDialog.current?.showModal();
+    setMCPDialogOpen(true);
+  }
   const [documentTarget, setDocumentTarget] = useState(readDocumentLocation);
   const [selected, select] = useState(linkedConversation);
   const [targetMessage, setTargetMessage] = useState(() => linkedConversation() ? linkedMessage() : '');
@@ -462,6 +488,10 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   async function submit(event: FormEvent) {
     event.preventDefault();
     if ((selected && !detail) || !canSend || inFlight.current) return;
+    if (mcpSelection.mode === 'manual' && !mcpSelection.ids.length && !replyToClarification) {
+      setFailure('请为本轮选择一个 MCP 连接。');
+      return;
+    }
     if (activeClarification && activeClarification.turnId === replyToClarification) {
       await enqueue(prompt.trim(), drafts.files.flatMap(({ remote }) => remote ? [remote] : []),
         undefined, undefined, undefined, { turnId: replyToClarification });
@@ -506,8 +536,11 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   }
 
   async function enqueue(content: string, attachmentIds: string[], retryOf?: string, exportRequest?: ExportRequest, skillId?: string, clarificationReply?: ClarificationReply, transformConfirm?: TransformConfirm,
-    followUp?: { messageId: string; dismiss: () => void }) {
-    const body = JSON.stringify({ content: content || undefined, modelId, billingQuoteVersion: currentModel?.billingQuote?.version, skillId, export: exportRequest, clarificationReply, transformConfirm, followUpFromMessageId: followUp?.messageId,
+    followUp?: { messageId: string; dismiss: () => void }, mcpConfirmationReply?: MCPReply) {
+    const body = JSON.stringify({ content: content || undefined, modelId, billingQuoteVersion: currentModel?.billingQuote?.version, skillId, export: exportRequest, clarificationReply, transformConfirm, followUpFromMessageId: followUp?.messageId, mcpConfirmationReply,
+      ...(!clarificationReply && !transformConfirm && !mcpConfirmationReply && mcpSettings?.available && {
+        mcpMode: mcpSelection.mode, mcpConnectionIds: mcpSelection.mode === 'manual' ? mcpSelection.ids : undefined,
+      }),
       thinkingMode: mode !== 'default' ? mode : undefined, thinkingEffort: effort || undefined, attachmentIds, retryOf, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
     const prior = pendingSubmission.current;
     const key = prior?.body === body ? prior.key : crypto.randomUUID();
@@ -529,14 +562,14 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       }
       pendingSubmission.current = null;
       followUp?.dismiss();
-      if (!followUp && !retryOf && !exportRequest?.sourceMessageId && !clarificationReply?.answers?.length && !transformConfirm) {
+      if (!followUp && !retryOf && !exportRequest?.sourceMessageId && !clarificationReply?.answers?.length && !transformConfirm && !mcpConfirmationReply) {
         setPrompt('');
         drafts.clear(false);
       }
       if (!followUp) setReplyToClarification('');
       return;
     } catch (error) {
-      if (!clarificationReply?.answers?.length && !transformConfirm) setFailure(error instanceof ApiError ? error.message : '发送未获确认，请重试。');
+      if (!clarificationReply?.answers?.length && !transformConfirm && !mcpConfirmationReply) setFailure(error instanceof ApiError ? error.message : '发送未获确认，请重试。');
       if (error instanceof ApiError) {
         if (followUp && (['FOLLOW_UP_STALE', 'TURN_IN_PROGRESS'].includes(error.code) ||
             (error.status === 400 && error.code === 'INVALID_REQUEST'))) {
@@ -646,8 +679,15 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       </div>
       <ConversationHistory list={list} selected={selected} disabled={sending} api={api}
         open={(id, messageId) => { setFailure(''); openConversation(id, messageId); }} />
-      <AccountMenu toggleRef={accountToggle} api={api} signOut={signOut} changePassword={() => setShowPassword(true)} />
+      <AccountMenu toggleRef={accountToggle} api={api} openMCP={() => openMCPSettings()} signOut={signOut} changePassword={() => setShowPassword(true)} />
     </aside>
+    <MCPConnections api={api} dialog={mcpDialog} visible={mcpDialogOpen} target={mcpTarget} onChange={updateMCPSettings}
+      onClose={() => {
+        setMCPDialogOpen(false);
+        const trigger = mcpReturnFocus.current;
+        if (trigger?.isConnected) trigger.focus();
+        else accountToggle.current?.focus();
+      }} />
     {!narrow && historyOpen && <SidebarResize side="left" width={widths.left} maximum={widths.limit('left')} change={(width) => widths.set('left', width)} />}
     {!narrow && sidebarVisible && !activeReader && <SidebarResize side="right" width={widths.right} maximum={widths.limit('right')} change={(width) => widths.set('right', width)} />}
     <main id="workspace-main" tabIndex={-1} className={showChat && !selected ? 'main main-welcome' : 'main'} inert={modalDrawer}>
@@ -660,7 +700,18 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
             unreadMessageId={list.find(({ id }) => id === selected)?.unreadResult?.messageId} canRead={!modalDrawer && !activeReader} openFileReader={openFileReader} activeFileId={activeReader?.file.id}
             canRetry={!!currentModel && !generating && !sending} retryTurn={retryTurn}
             exportFormats={detail?.scheduledExecution || detail?.conversation.archived ? [] : exportFormats} exportReply={exportReply}
-            onConfirmTransform={confirmTransform}
+            onConfirmTransform={confirmTransform} openMCP={openMCPSettings}
+            retryMCP={(turnId) => {
+              const original = chatMessages.find((message) => message.role === 'user' && message.turnId === turnId);
+              if (!original) return;
+              if (original.attachments?.length) {
+                setPrompt(original.content);
+                setFailure('请重新添加原问题的附件后发送。');
+              } else {
+                setPrompt(original.content);
+              }
+              requestAnimationFrame(() => composer.current?.focus());
+            }}
             followUp={followUpMessage && { messageId: followUpMessage.id, available: canSendFollowUp, send: sendFollowUp }}
             onSelectStarter={(text) => { setPrompt(text); requestAnimationFrame(() => composer.current?.focus()); }}
             scrollRegion={messageList} following={following}
@@ -678,6 +729,15 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
               if (inFlight.current) return Promise.resolve('正在提交，请稍候。');
               return enqueue('', [], undefined, undefined, undefined, { turnId: activeClarification.turnId, answers });
             }} />}
+          {selected && !detail?.hasNewer && !detail?.conversation.archived && latestAssistant?.status === 'completed' &&
+            latestAssistant.steps?.some(({ activity }) => activity?.mcp?.confirmation === 'pending') &&
+            <MCPConfirmation key={latestAssistant.turnId} api={api} conversationId={selected} turnId={latestAssistant.turnId}
+              disabled={!currentModel || sending || generating} onDecide={async (reply) => {
+                if (inFlight.current) return '正在提交，请稍候。';
+                const error = await enqueue('', [], undefined, undefined, undefined, undefined, undefined, undefined, reply);
+                if (!error) composer.current?.focus({ preventScroll: true });
+                return error;
+              }} />}
           {scheduleNotice && <p role="status" className="schedule-notice">{scheduleNotice}</p>}
           {creatingTask && detail && !detail.conversation.archived && <ScheduledTasks key={`schedule-${selected}`} api={api} conversations={list} models={models}
             preferredModel={modelId} openConversation={openConversation} inConversation={{ id: selected, title: detail.conversation.title, description: prompt,
@@ -688,7 +748,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
               } }} />}
           {!detail?.scheduledExecution && <Composer key={selected || `new-${newDraft}`} composer={composer} prompt={prompt} onPromptChange={setPrompt}
             api={api} onTranscript={(text) => setPrompt((draft) => draft + (draft && !/\s$/u.test(draft) ? '\n' : '') + text)}
-            sending={sending} canSend={canSend} skills={skills}
+            sending={sending} canSend={canSend && (mcpSelection.mode !== 'manual' || mcpSelection.ids.length > 0)} skills={skills}
+            mcp={mcpSettings?.available ? { selection: mcpSelection, items: mcpSettings.items, change: setMCPSelection, manage: () => openMCPSettings() } : undefined}
             onStop={activeTurn && !activeTurn.scheduledRunId ? () => void stopTurn(activeTurn.turnId) : undefined} stopping={!!activeTurn && stoppingTurn === activeTurn.turnId}
             usage={<ContextUsage key={modelId} model={currentModel} messages={detail?.messages} prompt={prompt} hasAttachments={drafts.files.length > 0} />}
             onSubmit={(event) => void submit(event)} drafts={drafts}>

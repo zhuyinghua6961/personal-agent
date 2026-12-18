@@ -33,6 +33,7 @@ const html = computed(() => props.event.type === 'answer' && props.complete && p
   ? markdown.render(props.event.text) : '');
 const metadata = computed(() => {
   const { event, turn } = props;
+  const mcp = event.step?.activity?.mcp;
   const ids = [
     { label: '对话 ID', value: turn.conversationId, copy: true },
     { label: '轮次 ID', value: turn.id, copy: true },
@@ -44,6 +45,18 @@ const metadata = computed(() => {
       ? { label: '能力来源', value: 'DeepSeek 官方' }
       : { label: '供应商 ID', value: event.step.providerId, copy: true },
     { label: '模型 ID', value: event.step.modelId, copy: true },
+    ...(mcp ? [
+      { label: 'MCP 服务', value: mcp.name },
+      { label: 'MCP 工具', value: mcp.tool },
+      { label: '选择方式', value: mcp.mode === 'auto' ? '自动匹配' : mcp.mode === 'manual' ? '手动选择' : undefined },
+      { label: '确认', value: ({ pending: '已发起', allowed: '已允许', skipped: '已跳过' } as Record<string, string>)[mcp.confirmation ?? ''] },
+      { label: '阶段', value: ({ prepare: '准备连接', discover: '检查工具', call: '调用工具', selection: '选择连接' } as Record<string, string>)[mcp.phase ?? ''] },
+      { label: '上游 HTTP 状态', value: mcp.httpStatus?.toString() },
+      { label: '重试时间', value: mcp.retryAt ? dateTime(mcp.retryAt, true) : undefined },
+      { label: '返回条数', value: mcp.resultCount?.toString() },
+      { label: '请求 ID', value: mcp.requestId, copy: true },
+      { label: '源轮次 ID', value: mcp.sourceTurnId, copy: true },
+    ].filter(({ value }) => value !== undefined) : []),
     { label: '开始时间', value: dateTime(event.start, true) },
     { label: '结束时间', value: dateTime(event.finish, true) },
     { label: '耗时', value: durationLabel(event.duration) },

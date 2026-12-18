@@ -23,6 +23,7 @@ import ConversationTraces from './pages/ConversationTraces.vue';
 import Audit from './pages/Audit.vue';
 import Models from './pages/Models.vue';
 import BuiltinTools from './pages/BuiltinTools.vue';
+import MCPTemplates from './pages/MCPTemplates.vue';
 import ModelMonitoring from './pages/ModelMonitoring.vue';
 import ScheduledWork from './pages/ScheduledWork.vue';
 import MailSettings from './pages/MailSettings.vue';
@@ -48,6 +49,7 @@ export const pages = [
   { path: '/conversation-sharing', label: '会话分享', icon: Link2, group: 'account' as NavGroupId, component: ConversationShareSettings, ownerOnly: true },
   { path: '/models', label: '模型配置', icon: Layers3, group: 'ai' as NavGroupId, component: Models, ownerOnly: false },
   { path: '/builtin-tools', label: '内置能力', icon: Wrench, group: 'ai' as NavGroupId, component: BuiltinTools, ownerOnly: false },
+  { path: '/mcp-templates', label: 'MCP 模板', icon: Wrench, group: 'ai' as NavGroupId, component: MCPTemplates, ownerOnly: true },
   { path: '/model-cache', label: '模型监测', icon: Gauge, group: 'ai' as NavGroupId, component: ModelMonitoring, ownerOnly: true },
   { path: '/redemption-codes', label: '兑换码', icon: Ticket, group: 'billing' as NavGroupId, component: RedemptionCodes, ownerOnly: true },
   { path: '/billing', label: '计费', icon: ReceiptText, group: 'billing' as NavGroupId, component: PriceSync, ownerOnly: true },

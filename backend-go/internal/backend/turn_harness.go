@@ -63,6 +63,23 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	question message, position int64, background []message) error {
 	h := turnHarness{turnExecution: e, calls: []harnessCall{}}
 	e.turn.clarification = nil
+	if e.turn.mcpSelection != nil && e.turn.mcpSelection.Reply != nil {
+		reply := e.turn.mcpSelection.Reply
+		plan, err := readMCPPlan(ctx, e.db, e.turn.accountID, e.turn.conversationID, reply.TurnID, true)
+		if err != nil {
+			return err
+		}
+		if plan.Attachments {
+			files, err := turnAttachments(ctx, h.db, h.turn)
+			if err != nil {
+				return err
+			}
+			if err := h.attachments(ctx, storage, budget, input, question, files, nil); err != nil {
+				return err
+			}
+		}
+		return h.runMCP(ctx, budget, input, background, plan, reply.Decision)
+	}
 	var prior turnClarification
 	var answers *clarificationContext
 	if e.turn.clarificationReply != nil {
@@ -169,6 +186,12 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	if input.createSkill {
 		return nil
 	}
+	if (definition.ID != "" || intent.Skill != nil || e.turn.exportPlan != nil) && len(intent.MCP) > 0 {
+		if err := h.noteMCPFailure(ctx, budget, input, background, "MCP_SKILL_UNSUPPORTED"); err != nil {
+			return err
+		}
+		intent.MCP = nil
+	}
 	if !customSkill {
 		if e.turn.exportPlan != nil && definition.ID == "" && intent.Skill == nil {
 			intent.Skill = &skillSelection{ID: skills.GenerateID}
@@ -211,6 +234,19 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 		}
 	}
 	if terminal == "answer" {
+		if len(intent.MCP) > 0 {
+			mcpPlan, err := h.planMCP(ctx, intent)
+			if err != nil || h.turn.mcpPlan != nil {
+				return err
+			}
+			if err := h.runMCP(ctx, budget, input, background, mcpPlan, ""); err != nil {
+				return err
+			}
+		} else if intent.MCPNeeded {
+			if err := h.noteMCPUnavailable(ctx, budget, input, background); err != nil {
+				return err
+			}
+		}
 		if err := h.runTools(ctx, budget, input, background, files, intent.Tools, questionToolZone(question.Content, h.turn.timeZone)); err != nil {
 			return err
 		}

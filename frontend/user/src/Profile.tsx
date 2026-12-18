@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
-import { ChevronUp, KeyRound, LogOut, Monitor, Moon, Pencil, Radio, Save, SlidersHorizontal, Sun, Upload, UserRound, Wallet, X } from 'lucide-react';
+import { ChevronUp, KeyRound, LogOut, Monitor, Moon, Pencil, Plug, Radio, Save, SlidersHorizontal, Sun, Upload, UserRound, Wallet, X } from 'lucide-react';
 import type { Api } from './conversations';
 import { selfServiceEnabled } from './account';
 import { PreferencesDialog } from './Preferences';
@@ -18,8 +18,8 @@ function Avatar({ src }: { src?: string }) {
   </span>;
 }
 
-export function AccountMenu({ api, changePassword, signOut, toggleRef: toggle }: {
-  toggleRef: RefObject<HTMLButtonElement | null>; api: Api; changePassword: () => void; signOut: () => Promise<void>;
+export function AccountMenu({ api, changePassword, signOut, openMCP, toggleRef: toggle }: {
+  toggleRef: RefObject<HTMLButtonElement | null>; api: Api; changePassword: () => void; signOut: () => Promise<void>; openMCP: () => void;
 }) {
   const [profile, setProfile] = useState<Profile>();
   const [billing, setBilling] = useState<{ wallet: boolean; redemption: boolean }>();
@@ -148,6 +148,7 @@ export function AccountMenu({ api, changePassword, signOut, toggleRef: toggle }:
         <button type="button" onClick={() => { showQQ(); setOpen(false); }}>
           <Radio size={15} aria-hidden="true" /> IM 接入
         </button>
+        <button type="button" onClick={() => { openMCP(); setOpen(false); }}><Plug size={15} aria-hidden="true" /> MCP 连接</button>
         {billing?.wallet && <button type="button" onClick={() => { showWallet(); setOpen(false); }}>
           <Wallet size={15} aria-hidden="true" /> 余额与用量
         </button>}
