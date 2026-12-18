@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type FormEventHandler, type ReactNode, type RefObject } from 'react';
-import { ArrowUp, Mic, Paperclip, Plus, RotateCw, Sparkles, Square, Upload, X } from 'lucide-react';
+import { ArrowUp, Mic, Paperclip, Plug, Plus, RotateCw, Sparkles, Square, Upload, X } from 'lucide-react';
+import type { MCPConnection, MCPSelection } from './MCP';
 import type { Api, Skill } from './conversations';
 import { readSkillCommand, skillCommand, skillNames } from './skillCommand';
 import { useSpeechInput } from './useSpeechInput';
@@ -7,7 +8,7 @@ import { MAX_DRAFT_ATTACHMENTS, type useDraftAttachments } from './useDraftAttac
 import { FileTypeIcon, filePresentation, fileSizeLabel } from './FileTypeIcon';
 import './skills.css';
 
-export function Composer({ composer, prompt, onPromptChange, sending, canSend, onSubmit, drafts, api, onTranscript, usage, skills, onStop, stopping, children }: {
+export function Composer({ composer, prompt, onPromptChange, sending, canSend, onSubmit, drafts, api, onTranscript, usage, skills, onStop, stopping, mcp, children }: {
   composer: RefObject<HTMLTextAreaElement | null>;
   prompt: string;
   onPromptChange: (prompt: string) => void;
@@ -21,15 +22,18 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
   skills: Skill[];
   onStop?: () => void;
   stopping: boolean;
+  mcp?: { selection: MCPSelection; items: MCPConnection[]; change: (selection: MCPSelection) => void; manage: () => void };
   children: ReactNode;
 }) {
-  const [popup, setPopup] = useState<'add' | 'skills' | 'slash'>();
+  const [popup, setPopup] = useState<'add' | 'skills' | 'slash' | 'mcp'>();
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
   const form = useRef<HTMLFormElement>(null);
   const add = useRef<HTMLButtonElement>(null);
+  const mcpButton = useRef<HTMLButtonElement>(null);
+  const mcpPicker = useRef<HTMLDivElement>(null);
   const addChoices = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const command = readSkillCommand(prompt, skills);
@@ -89,6 +93,7 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
   useLayoutEffect(() => {
     if (popup === 'add') addChoices.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
     if (popup === 'skills') search.current?.focus();
+    if (popup === 'mcp') mcpPicker.current?.querySelector<HTMLInputElement>('input:checked')?.focus();
   }, [popup]);
 
   useLayoutEffect(() => {
@@ -160,7 +165,7 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
           if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (popup) {
             event.preventDefault();
-            (popup === 'slash' ? composer : add).current?.focus();
+            (popup === 'slash' ? composer : popup === 'mcp' ? mcpButton : add).current?.focus();
             setPopup(undefined);
           } else if (busy) {
             event.preventDefault();
@@ -177,6 +182,26 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
             picker.current?.click();
           }}><Paperclip size={16} aria-hidden="true" /> 添加文件</button>
           <button type="button" onClick={() => openPopup('skills')}><Sparkles size={16} aria-hidden="true" /> 添加技能</button>
+        </div>}
+        {popup === 'mcp' && mcp && !sending && <div ref={mcpPicker} id="composer-mcp-options" className="composer-popover composer-skill-picker composer-mcp-picker" role="group" aria-label="本轮 MCP">
+          {(['auto', 'manual', 'off'] as const).map((mode) => <label className="mcp-check" key={mode}>
+            <input type="radio" name="mcp-mode" checked={mcp.selection.mode === mode}
+              onChange={() => mcp.change({ mode, ids: mcp.selection.ids })} />
+            <span>{{ auto: '自动匹配', manual: '手动选择', off: '本轮关闭' }[mode]}</span>
+          </label>)}
+          {mcp.selection.mode === 'manual' && (mcp.items.some(({ enabled }) => enabled) ?
+            mcp.items.filter(({ enabled }) => enabled).map((item) => <label className="mcp-check" key={item.id}>
+              <input type="checkbox" checked={mcp.selection.ids.includes(item.id)}
+                disabled={!mcp.selection.ids.includes(item.id) && (mcp.selection.ids.length >= 3 ||
+                  mcp.items.filter(({ id }) => mcp.selection.ids.includes(id)).reduce((sum, { tools }) => sum + tools.length, item.tools.length) > 12)}
+                onChange={(event) => mcp.change({ mode: 'manual', ids: event.target.checked ?
+                  [...mcp.selection.ids, item.id] : mcp.selection.ids.filter((id) => id !== item.id) })} />
+              <span>{item.name}{!item.template && <small>调用前确认</small>}</span>
+            </label>) : <p className="muted">暂无已启用的连接。</p>)}
+          <div className="preferences-actions">
+            <button type="button" onClick={() => { mcpButton.current?.focus(); mcp.manage(); setPopup(undefined); }}>管理连接</button>
+            <button type="button" className="primary" onClick={() => { setPopup(undefined); mcpButton.current?.focus(); }}>完成</button>
+          </div>
         </div>}
         {skillPopup && !sending && <div className="composer-popover composer-skill-picker">
           {popup === 'skills' && <input ref={search} type="search" role="combobox" aria-label="搜索技能" aria-expanded="true"
@@ -267,6 +292,11 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
             aria-label="添加内容" title="添加内容" aria-expanded={popup === 'add' || popup === 'skills'}
             aria-controls={popup === 'add' ? 'composer-add-options' : popup === 'skills' ? 'composer-skill-options' : undefined}
             onClick={() => openPopup(popup === 'add' || popup === 'skills' ? undefined : 'add')}><Plus size={18} aria-hidden="true" /></button>
+          {mcp && <button ref={mcpButton} type="button" className="icon-button add-attachment" disabled={sending}
+            aria-label={'本轮 MCP · ' + ({ auto: '自动匹配', manual: '手动选择', off: '关闭' }[mcp.selection.mode])}
+            title="本轮 MCP" aria-expanded={popup === 'mcp'} aria-controls={popup === 'mcp' ? 'composer-mcp-options' : undefined}
+            onClick={() => setPopup(popup === 'mcp' ? undefined : 'mcp')}><Plug size={16} aria-hidden="true" /></button>}
+
           {children}
           <div className="composer-submit-actions">
             <button ref={mic} type="button" className="icon-button composer-mic" aria-label="语音输入"

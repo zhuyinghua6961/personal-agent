@@ -1,3 +1,4 @@
+import { mcpError } from './MCP';
 import { cacheUsageLabel } from './ContextUsage';
 import { useEffect, useState } from 'react';
 import { AlignLeft, BookOpen, Brain, ChevronDown, Clock3, FileScan, ListTree, Search } from 'lucide-react';
@@ -11,6 +12,8 @@ const styles = {
   harness: ['准备资料', '正在准备资料…', ListTree],
   intent: ['识别请求', '正在识别请求…', ListTree],
   vision: ['图片理解', '正在理解图片…', FileScan],
+  mcp_tool: ['MCP 工具', '正在调用 MCP 工具…', ListTree],
+  mcp_confirmation: ['MCP 调用确认', '等待确认…', ListTree],
   tool: ['运行工具', '正在运行工具…', ListTree],
   ocr: ['OCR', '正在识别图片或文档…', FileScan],
   document: ['读取附件', '正在读取附件…', FileScan],
@@ -52,16 +55,17 @@ const toolLabels: Record<string, string> = {
   table_group: '分组汇总', table_reconcile: '表格对账',
 };
 
-function Step({ step, now, openSource }: { step: TurnStep; now: number; openSource: (source: WebSource, trigger: HTMLButtonElement) => void }) {
+function Step({ step, now, openSource, openMCP, retryMCP }: { step: TurnStep; now: number; openSource: (source: WebSource, trigger: HTMLButtonElement) => void; openMCP?: (connectionId?: string) => void; retryMCP?: () => void }) {
   const [defaultLabel, , Icon] = stepStyle(step);
   const { status, activity, errorCode } = step;
-  const label = toolLabels[activity?.tool ?? ''] ?? activity?.skillStage ?? defaultLabel;
-  const state = errorCode === 'TURN_CANCELLED' ? '已取消' : status === 'running' ? '进行中' : status === 'completed' ? '已完成' : '失败';
+  const mcp = activity?.mcp;
+  const label = mcp?.name && mcp.tool ? mcp.name + ' · ' + mcp.tool : toolLabels[activity?.tool ?? ''] ?? activity?.skillStage ?? defaultLabel;
+  const state = mcp?.confirmation ? { pending: '已发起', allowed: '已允许', skipped: '已跳过' }[mcp.confirmation] : errorCode === 'TURN_CANCELLED' ? '已取消' : status === 'running' ? '进行中' : status === 'completed' ? '已完成' : '失败';
   const elapsed = step.durationMs ?? (status === 'running' ? Math.max(0, now - Date.parse(step.startedAt)) : undefined);
   const count = step.kind === 'web_search' && activity?.returnedCount != null ? '返回 ' + number.format(activity.returnedCount) + ' 条'
     : step.kind === 'web_fetch' && activity?.result === 'ok' ? '已读取正文'
     : activity?.usedCount != null ? number.format(activity.usedCount) + ' 条提交给回答模型' : '';
-  const failure = errorCode?.startsWith('BUILTIN_') || errorCode === 'OCR_OUTPUT_TRUNCATED' ? builtinFailure(errorCode)
+  const failure = errorCode?.startsWith('MCP_') ? mcpError(errorCode) : errorCode?.startsWith('BUILTIN_') || errorCode === 'OCR_OUTPUT_TRUNCATED' ? builtinFailure(errorCode)
     : errorCode === 'CONTEXT_SUMMARY_FALLBACK' ? '压缩未完成，继续使用可用的摘要和近期轮次'
     : errorCode === 'TABLE_VERIFY_FAILED' ? '表格数据核验或公式校验未通过，已阻断输出'
     : errorCode === 'TABLE_WORKER_UNAVAILABLE' ? '表格转换沙箱服务暂时不可用'
@@ -74,6 +78,13 @@ function Step({ step, now, openSource }: { step: TurnStep; now: number; openSour
         {elapsed != null && <span className="turn-time">{duration(elapsed)}</span>}
       </div>
       {failure && <p>{failure}</p>}
+      {mcp?.mode && <p>{mcp.mode === 'auto' ? '自动匹配' : '手动选择'}{mcp.resultCount != null ? ' · 返回 ' + mcp.resultCount + ' 条' : ''}</p>}
+      {mcp?.retryAt && Date.parse(mcp.retryAt) > now && <p>可于 {new Date(mcp.retryAt).toLocaleTimeString('zh-CN')} 后重试</p>}
+      {openMCP && ['MCP_AUTH_FAILED', 'MCP_TOOL_CHANGED', 'MCP_CONNECTION_REQUIRED'].includes(errorCode ?? '') && <p>
+        <button type="button" onClick={() => openMCP(mcp?.connectionId)}>{errorCode === 'MCP_AUTH_FAILED' ? '更新凭证' : '管理连接'}</button>
+      </p>}
+      {retryMCP && errorCode?.startsWith('MCP_') && <p><button type="button"
+        disabled={!!mcp?.retryAt && Date.parse(mcp.retryAt) > now} onClick={retryMCP}>重新查询</button></p>}
       {activity?.sourceRange && <p>{activity.sourceRange}</p>}
       {activity?.visualModel && <p>{activity.visualModel}</p>}
       {activity?.resultSummary && <p>{activity.resultSummary}</p>}
@@ -95,16 +106,16 @@ function Step({ step, now, openSource }: { step: TurnStep; now: number; openSour
   </li>;
 }
 
-export function TurnProcess({ message, openSource }: { message: Message; openSource: (source: WebSource, trigger: HTMLButtonElement) => void }) {
+export function TurnProcess({ message, openSource, openMCP, retryMCP }: { message: Message; openSource: (source: WebSource, trigger: HTMLButtonElement) => void; openMCP?: (connectionId?: string) => void; retryMCP?: () => void }) {
   const { status, steps = [], error, web, skill } = message;
   const active = status === 'queued' || status === 'generating';
   const [now, tick] = useState(Date.now);
   useEffect(() => {
-    if (!active) return;
+    if (!active && !steps.some((step) => Date.parse(step.activity?.mcp?.retryAt ?? "") > Date.now())) return;
     tick(Date.now());
     const timer = setInterval(() => tick(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [active]);
+  }, [active, steps]);
   const running = [...steps].reverse().find((step) => step.status === 'running');
   const completedState = message.clarification ? '待补充信息' : skill?.status === 'needs_input' ? '待补充资料' : skill?.status === 'partial' ? '部分完成' : '已完成';
   const state = status === 'queued' ? '排队中…' : status === 'completed' ? completedState
@@ -125,7 +136,7 @@ export function TurnProcess({ message, openSource }: { message: Message; openSou
     {skill?.status === 'partial' && <p className="turn-empty">已完成可用资料的分析，部分范围待补充。</p>}
     {skill?.coverage?.segmentsPlanned ? <p className="turn-empty">已读取 {skill.coverage.segmentsRead ?? 0} / {skill.coverage.segmentsPlanned} 个资料片段</p> : null}
     {message.contextBudget?.submitted && !active && <p className="turn-empty turn-cache-usage">本轮缓存命中 {cacheUsageLabel(message.contextBudget)}</p>}
-    {steps.length ? <ol className="turn-timeline" role="list">{steps.map((step) => <Step key={step.id} step={step} now={now} openSource={openSource} />)}</ol> :
+    {steps.length ? <ol className="turn-timeline" role="list">{steps.map((step) => <Step key={step.id} step={step} now={now} openSource={openSource} openMCP={openMCP} retryMCP={retryMCP} />)}</ol> :
       <p className="turn-empty">{active ? '开始处理后将在这里显示步骤。' : '暂无执行记录'}</p>}
     {web?.errorCode && <p className="turn-empty">{builtinFailure(web.errorCode)}</p>}
     {!!legacySources?.length && <ul className="turn-sources turn-legacy-sources" aria-label="来源">

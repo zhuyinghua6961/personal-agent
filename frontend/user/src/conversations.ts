@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { MCPStep } from './MCP';
 import { readEvents } from './sse.mjs';
 
 export class ApiError extends Error {
@@ -43,7 +44,7 @@ type WebActivity = {
 };
 export type TurnStep = { id: string; stepKey?: string; kind: string; status: 'running' | 'completed' | 'failed';
   providerId?: string | null; modelId?: string | null; summary?: string | null; errorCode?: string | null;
-  activity?: { skillStage?: string; tool?: string; inputSummary?: string; sourceRange?: string; resultSummary?: string; visualModel?: string; returnedCount?: number; usedCount?: number; sources?: WebSource[]; result?: string; retryOf?: string; beforeTokens?: number; afterTokens?: number } | null;
+  activity?: { mcp?: MCPStep; skillStage?: string; tool?: string; inputSummary?: string; sourceRange?: string; resultSummary?: string; visualModel?: string; returnedCount?: number; usedCount?: number; sources?: WebSource[]; result?: string; retryOf?: string; beforeTokens?: number; afterTokens?: number } | null;
   startedAt: string; finishedAt?: string | null; durationMs?: number | null };
 export type Skill = { id: string; version: string; name: string; description: string; inputHint: string };
 export type SkillDraft = Pick<Skill, 'name' | 'description' | 'inputHint'> & { instructions: string };

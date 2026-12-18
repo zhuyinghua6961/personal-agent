@@ -1,0 +1,21 @@
+.mcp-dialog .account-form { margin-top: 12px; }
+.mcp-connection-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-block: 10px;
+  border-bottom: 1px solid var(--divider);
+  overflow-wrap: anywhere;
+}
+.mcp-connection-row small, .mcp-check small, .mcp-confirmation-call small { display: block; color: var(--secondary); }
+.account-form .mcp-check, .composer .mcp-check { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; }
+.account-form .mcp-check input, .composer .mcp-check input { width: auto; margin-top: 3px; }
+.mcp-tool-list { min-width: 0; max-height: 260px; overflow: auto; border: 1px solid var(--divider); border-radius: var(--control-radius); }
+.mcp-tool-list label + label { margin-top: 8px; }
+.composer-mcp-picker { display: grid; gap: 10px; max-height: min(360px, 45dvh); overflow: auto; }
+.composer-mcp-picker .preferences-actions { padding: 0; }
+.mcp-confirmation { margin-block: 8px; padding: 12px; border: 1px solid var(--divider); border-radius: var(--panel-radius); }
+.mcp-confirmation p { margin-block: 6px; }
+.mcp-confirmation-call { margin-block: 8px; overflow-wrap: anywhere; }
+.mcp-confirmation-call pre { max-height: 140px; overflow: auto; background: var(--surface-subtle); padding: 8px; border-radius: var(--control-radius); font-size: 12px; white-space: pre-wrap; }
