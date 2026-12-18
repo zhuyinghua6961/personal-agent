@@ -74,6 +74,7 @@ data class ContextUsageSummary(
     val inputActual: Int?,
     val outputActual: Int?,
     val usedTotal: Int?,
+    val isEstimatedDisplay: Boolean,
     val fraction: Float?,
     val draftInput: Int?,
     val hasPriorInput: Boolean,
@@ -84,13 +85,34 @@ fun computeContextUsage(
     messages: List<Message>,
     prompt: String,
 ): ContextUsageSummary {
-    val latest = messages.lastOrNull()?.takeIf { it.role == "assistant" }
-    val candidate = if (latest?.modelId == model?.id) latest?.contextBudget else null
-    val snapshot = candidate?.takeIf {
-        it.contextWindow == model?.contextWindow &&
-            it.outputReserve == model?.outputReserve &&
-            it.tokenizer == model?.tokenizer
+    fun matchSnapshot(message: Message?): ContextBudget? {
+        if (message == null || message.role != "assistant" || message.modelId != model?.id) return null
+        return message.contextBudget?.takeIf {
+            it.contextWindow == model?.contextWindow &&
+                it.outputReserve == model?.outputReserve &&
+                it.tokenizer == model?.tokenizer
+        }
     }
+
+    val latest = messages.lastOrNull()?.takeIf { it.role == "assistant" }
+    val inFlight = latest != null && (latest.status == "queued" || latest.status == "generating")
+    val latestSnapshot = matchSnapshot(latest)
+    var fallbackMessage: Message? = null
+    var fallbackSnapshot: ContextBudget? = null
+    if (latestSnapshot == null || (inFlight && latestSnapshot.inputTokensActual == null)) {
+        for (index in messages.lastIndex downTo 0) {
+            val candidateMsg = messages[index]
+            if (candidateMsg === latest) continue
+            val candidateSnap = matchSnapshot(candidateMsg)
+            if (candidateSnap != null && (candidateSnap.submitted == true || candidateSnap.inputTokensActual != null)) {
+                fallbackMessage = candidateMsg
+                fallbackSnapshot = candidateSnap
+                break
+            }
+        }
+    }
+    val snapshot = latestSnapshot ?: fallbackSnapshot
+    val reference = if (latestSnapshot != null) latest else (fallbackMessage ?: latest)
     val window = model?.contextWindow
     val reserve = model?.outputReserve
     val limit = if (window != null && reserve != null) window - reserve else null
@@ -102,8 +124,8 @@ fun computeContextUsage(
         null
     }
     val priorInput = snapshot?.inputTokensEstimate
-    val responseTokens = if (estimate != null && latest?.status == "completed" && latest.content.isNotEmpty()) {
-        estimateDraftTokens(latest.content, tokenizer) + 4
+    val responseTokens = if (estimate != null && reference?.status == "completed" && reference.content.isNotEmpty()) {
+        estimateDraftTokens(reference.content, tokenizer) + 4
     } else {
         0
     }
@@ -115,7 +137,22 @@ fun computeContextUsage(
     val submitted = snapshot?.takeIf { it.submitted == true }
     val inputActual = submitted?.inputTokensActual
     val outputActual = submitted?.outputTokensActual
-    val usedTotal = if (inputActual != null && outputActual != null) inputActual + outputActual else null
+    val actualUsed = if (inputActual != null && outputActual != null) inputActual + outputActual else null
+    val fallbackSubmitted = fallbackSnapshot?.takeIf { it.submitted == true }
+    val fbInput = fallbackSubmitted?.inputTokensActual
+    val fbOutput = fallbackSubmitted?.outputTokensActual
+    val fallbackActual = if (fbInput != null && fbOutput != null) {
+        fbInput + fbOutput
+    } else {
+        null
+    }
+    val generatingEstimate = if (inFlight && actualUsed == null) {
+        submitted?.inputTokensEstimate ?: fallbackActual ?: fallbackSubmitted?.inputTokensEstimate
+    } else {
+        null
+    }
+    val usedTotal = actualUsed ?: generatingEstimate
+    val isEstimatedDisplay = actualUsed == null && generatingEstimate != null
     val fraction = if (usedTotal != null && window != null && window > 0) {
         (usedTotal.toFloat() / window.toFloat()).coerceIn(0f, 1f)
     } else {
@@ -131,6 +168,7 @@ fun computeContextUsage(
         inputActual = inputActual,
         outputActual = outputActual,
         usedTotal = usedTotal,
+        isEstimatedDisplay = isEstimatedDisplay,
         fraction = fraction,
         draftInput = draftInput,
         hasPriorInput = priorInput != null,
@@ -213,7 +251,10 @@ fun ContextUsageRingButton(
                         color = colors.ink,
                     )
                     Text(
-                        text = usage.fraction?.let { "已用 ${zhPercentFormat.format(it.toDouble())}" } ?: "暂无实际用量",
+                        text = usage.fraction?.let {
+                            val prefix = if (usage.isEstimatedDisplay) "生成中 · 约 " else "已用 "
+                            "$prefix${zhPercentFormat.format(it.toDouble())}"
+                        } ?: "暂无实际用量",
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.secondary,
                     )
@@ -223,6 +264,7 @@ fun ContextUsageRingButton(
                     text = when {
                         usage.window == null -> "所选模型未提供窗口容量。"
                         usage.usedTotal == null -> "窗口容量 ${formatQuantity(usage.window)} tokens"
+                        usage.isEstimatedDisplay -> "约 ${formatQuantity(usage.usedTotal)} / ${formatQuantity(usage.window)} tokens"
                         else -> "${formatQuantity(usage.usedTotal)} / ${formatQuantity(usage.window)} tokens"
                     },
                     style = MaterialTheme.typography.bodyMedium.copy(

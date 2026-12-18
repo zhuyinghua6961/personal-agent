@@ -1,11 +1,14 @@
 package com.personalagent.core.network
 
+import com.personalagent.core.model.ApiException
 import com.personalagent.core.model.AppConfig
 import com.personalagent.core.model.AttachmentDocument
 import com.personalagent.core.model.ConversationFile
 import com.personalagent.core.model.DocumentSegment
 import com.personalagent.core.model.DocumentSegmentListResponse
+import com.personalagent.core.model.FileLibraryResponse
 import com.personalagent.core.model.WebSnapshot
+import com.personalagent.core.model.WorkbookPreviewResponse
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -37,6 +40,50 @@ class DocumentRepository @Inject constructor(
             append("&cell=")
             append(cell)
         }
+    }
+
+    suspend fun listAccountFiles(
+        source: String? = null,
+        kind: String? = null,
+        query: String? = null,
+        cursor: String? = null,
+        limit: Int = 40,
+    ): Result<FileLibraryResponse> = runCatching {
+        documentApi.listAccountFiles(
+            source = source?.takeIf { it.isNotBlank() && it != "all" },
+            kind = kind?.takeIf { it.isNotBlank() && it != "all" },
+            query = query?.trim()?.takeIf { it.isNotEmpty() },
+            cursor = cursor?.takeIf { it.isNotBlank() },
+            limit = limit,
+        )
+    }.recoverCatching {
+        throw ApiErrorParser.fromThrowable(it, fallbackMessage = "无法加载文件库，请重试。")
+    }
+
+    suspend fun getWorkbookPreview(
+        conversationId: String,
+        fileId: String,
+        sheet: String? = null,
+        row: Int = 1,
+        column: Int = 1,
+        cell: String? = null,
+    ): Result<WorkbookPreviewResponse> = runCatching {
+        documentApi.getWorkbookPreview(
+            conversationId = conversationId,
+            fileId = fileId,
+            sheet = sheet?.takeIf { it.isNotBlank() },
+            row = row,
+            column = column,
+            cell = cell?.takeIf { it.isNotBlank() },
+        )
+    }.recoverCatching { throwable ->
+        val err = ApiErrorParser.fromThrowable(throwable, fallbackMessage = "无法加载表格预览，请重试或下载原件。")
+        throw ApiException(
+            status = err.status,
+            code = err.code,
+            message = mapFileReaderErrorMessage(err.status, err.message),
+            requestId = err.requestId,
+        )
     }
 
     suspend fun listFiles(conversationId: String): Result<List<ConversationFile>> = runCatching {
@@ -102,4 +149,13 @@ class DocumentRepository @Inject constructor(
     }.recoverCatching {
         throw ApiErrorParser.fromThrowable(it, fallbackMessage = "无法加载这份网页资料。")
     }
+}
+
+internal fun mapFileReaderErrorMessage(status: Int, fallback: String): String = when (status) {
+    413 -> "文件超出在线预览大小限制，请下载原件查看。"
+    415 -> "此文件格式暂不支持在线预览，请下载原件查看。"
+    404 -> "文件不存在或无法访问。"
+    503 -> "预览服务暂时繁忙，请稍后重试。"
+    504 -> "预览加载超时，请重试或下载原件。"
+    else -> fallback.ifBlank { "无法加载预览，请重试或下载原件。" }
 }

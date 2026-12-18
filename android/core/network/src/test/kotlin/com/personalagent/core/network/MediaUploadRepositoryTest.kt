@@ -98,4 +98,51 @@ class MediaUploadRepositoryTest {
         val timeoutErr = repository.transcribeSpeech(ByteArray(44)).exceptionOrNull() as ApiException
         assertEquals("语音识别超时。请缩短录音后重试。", timeoutErr.message)
     }
+
+    @Test
+    fun resolveDownloadMimeTypeAvoidsOctetStreamAndInfersPdfOfficeTypes() {
+        assertEquals(
+            "application/pdf",
+            MediaUploadRepository.resolveDownloadMimeType(
+                fileName = "三楼的窗.pdf",
+                preferredMimeType = null,
+                responseContentType = "application/octet-stream",
+            ),
+        )
+        assertEquals(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            MediaUploadRepository.resolveDownloadMimeType(
+                fileName = "报告.docx",
+                preferredMimeType = "application/octet-stream",
+                responseContentType = "application/octet-stream",
+            ),
+        )
+        assertEquals(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            MediaUploadRepository.resolveDownloadMimeType(
+                fileName = "统计.xlsx",
+                preferredMimeType = null,
+                responseContentType = null,
+            ),
+        )
+    }
+
+    @Test
+    fun deduplicateFileNamePreservesExtensionForRepeatedDownloads() {
+        assertEquals(
+            "三楼的窗.pdf",
+            MediaUploadRepository.deduplicateFileName("三楼的窗.pdf", emptySet()),
+        )
+        assertEquals(
+            "三楼的窗 (1).pdf",
+            MediaUploadRepository.deduplicateFileName("三楼的窗.pdf", setOf("三楼的窗.pdf")),
+        )
+        assertEquals(
+            "三楼的窗 (2).pdf",
+            MediaUploadRepository.deduplicateFileName(
+                "三楼的窗.pdf",
+                setOf("三楼的窗.pdf", "三楼的窗 (1).pdf"),
+            ),
+        )
+    }
 }

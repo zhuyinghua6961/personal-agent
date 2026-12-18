@@ -248,6 +248,7 @@ class WorkspaceRepository @Inject constructor(
         thinkingEffort: String?,
         attachmentIds: List<String> = emptyList(),
         retryOf: String? = null,
+        followUpFromMessageId: String? = null,
         exportRequest: ExportRequest? = null,
         skillId: String? = null,
         clarificationReply: ClarificationReply? = null,
@@ -265,6 +266,7 @@ class WorkspaceRepository @Inject constructor(
             thinkingEffort = thinkingEffort?.takeIf { it.isNotBlank() },
             attachmentIds = attachmentIds,
             retryOf = retryOf,
+            followUpFromMessageId = followUpFromMessageId,
             timeZone = TimeZone.getDefault().id,
         )
         val encoded = json.encodeToString(request)

@@ -2,6 +2,7 @@ package com.personalagent.feature.chat
 
 internal enum class WorkspacePage {
     CHAT,
+    FILES,
     SKILLS,
     TASKS,
     QQ,
@@ -42,6 +43,7 @@ internal fun resolveWorkspaceBackAction(
     when (state.page) {
         WorkspacePage.CHANGELOG -> return WorkspaceBackAction.NavigateToPage(WorkspacePage.SETTINGS)
         WorkspacePage.SETTINGS,
+        WorkspacePage.FILES,
         WorkspacePage.SKILLS,
         WorkspacePage.TASKS,
         WorkspacePage.QQ,

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -58,6 +59,7 @@ import com.personalagent.core.designsystem.theme.PaTheme
 import com.personalagent.core.model.ConversationFile
 import com.personalagent.core.model.DocumentLocation
 import com.personalagent.core.model.Message
+import com.personalagent.core.model.resolveFileReaderFormat
 import com.personalagent.core.network.DocumentRepository
 import com.personalagent.core.ui.FileTypeBadge
 import com.personalagent.core.ui.filePresentation
@@ -87,6 +89,7 @@ fun ConversationDetailsSheet(
     initialTarget: DocumentLocation?,
     documentRepository: DocumentRepository,
     onLocateMessage: (String) -> Unit,
+    onOpenInReader: (ConversationFile) -> Unit = {},
     onDownloadFile: (ConversationFile) -> Unit,
     onToast: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -301,6 +304,10 @@ fun ConversationDetailsSheet(
                                         onDismiss()
                                         onLocateMessage(msgId)
                                     },
+                                    onOpenInReader = {
+                                        onDismiss()
+                                        onOpenInReader(file)
+                                    },
                                     onDownload = { onDownloadFile(file) },
                                     onRequestDelete = { deleteCandidate = file },
                                     onParse = {
@@ -360,6 +367,10 @@ fun ConversationDetailsSheet(
                                     onLocate = { msgId ->
                                         onDismiss()
                                         onLocateMessage(msgId)
+                                    },
+                                    onOpenInReader = {
+                                        onDismiss()
+                                        onOpenInReader(file)
                                     },
                                     onDownload = { onDownloadFile(file) },
                                     onRequestDelete = { deleteCandidate = file },
@@ -478,6 +489,7 @@ private fun FileItemBlock(
     documentRepository: DocumentRepository,
     onTogglePreview: () -> Unit,
     onLocate: (String) -> Unit,
+    onOpenInReader: () -> Unit,
     onDownload: () -> Unit,
     onRequestDelete: () -> Unit,
     onParse: () -> Unit,
@@ -541,6 +553,13 @@ private fun FileItemBlock(
                     icon = Icons.Outlined.MyLocation,
                     label = "定位",
                     onClick = { onLocate(file.messageId!!) },
+                )
+            }
+            if (resolveFileReaderFormat(file.name) != null) {
+                SmallActionChip(
+                    icon = Icons.Outlined.Visibility,
+                    label = "阅读",
+                    onClick = onOpenInReader,
                 )
             }
             if (canPreview) {

@@ -243,15 +243,22 @@ fun LoginScreen(
 
                 if (state.selfServiceEnabled) {
                     HorizontalDivider(color = colors.divider)
+                    val navEnabled = state.phase != LoginPhase.LOGIN
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        TextButton(onClick = onNavigateRegister, enabled = !state.busy) {
-                            Text(text = "注册账号", color = colors.ink)
+                        TextButton(onClick = onNavigateRegister, enabled = navEnabled) {
+                            Text(
+                                text = "注册账号",
+                                color = if (navEnabled) colors.ink else colors.secondary.copy(alpha = 0.45f),
+                            )
                         }
-                        TextButton(onClick = onNavigateForgotPassword, enabled = !state.busy) {
-                            Text(text = "忘记密码", color = colors.ink)
+                        TextButton(onClick = onNavigateForgotPassword, enabled = navEnabled) {
+                            Text(
+                                text = "忘记密码",
+                                color = if (navEnabled) colors.ink else colors.secondary.copy(alpha = 0.45f),
+                            )
                         }
                     }
                 }

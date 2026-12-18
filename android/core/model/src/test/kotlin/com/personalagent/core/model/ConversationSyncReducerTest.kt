@@ -126,4 +126,37 @@ class ConversationSyncReducerTest {
         assertEquals(6, estimateDraftTokens("你好", "utf8"))
         assertTrue(estimateDraftTokens("hello world 你好", "cl100k") > 4)
     }
+
+    @Test
+    fun appliesFollowUpQuestionsOnlyToCompletedAssistantMessage() {
+        val detail = ConversationDetail(
+            conversation = ConversationSummary("conv-1", "小说", "2026-12-18T10:00:00.000Z"),
+            messages = listOf(
+                Message(id = "u-1", turnId = "t-1", role = "user", content = "写一篇短篇"),
+                Message(id = "a-1", turnId = "t-1", role = "assistant", status = "completed", content = "完成"),
+                Message(id = "a-2", turnId = "t-2", role = "assistant", status = "generating", content = "生成中"),
+            ),
+            lastEventId = "30",
+        )
+        val event = ConversationSyncReducer.parse(
+            SseEventType.MESSAGE_FOLLOW_UP_QUESTIONS,
+            """{"conversationId":"conv-1","turnId":"t-1","assistantMessageId":"a-1","followUpQuestions":["继续续写下一章","调整结尾走向","导出成 PDF"]}""",
+        )!!
+        val next = ConversationSyncReducer.applyToDetail(detail, "31", event)!!
+        assertEquals(listOf("继续续写下一章", "调整结尾走向", "导出成 PDF"), next.messages[1].followUpQuestions)
+        assertNull(next.messages[2].followUpQuestions)
+
+        val listBefore = listOf(detail.conversation)
+        assertEquals(listBefore, ConversationSyncReducer.applyToList(listBefore, event))
+    }
+
+    @Test
+    fun resolvesBuiltInFileReaderFormats() {
+        assertEquals(FileReaderFormat.PDF, resolveFileReaderFormat("三楼的窗.pdf"))
+        assertEquals(FileReaderFormat.DOCX, resolveFileReaderFormat("汇报.DOCX"))
+        assertEquals(FileReaderFormat.XLSX, resolveFileReaderFormat("明细.xlsx"))
+        assertEquals(FileReaderFormat.UNSUPPORTED, resolveFileReaderFormat("legacy.doc"))
+        assertEquals(FileReaderFormat.UNSUPPORTED, resolveFileReaderFormat("legacy.xls"))
+        assertNull(resolveFileReaderFormat("readme.md"))
+    }
 }

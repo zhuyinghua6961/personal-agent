@@ -39,13 +39,9 @@ data class AccountSelfServiceUiState(
     val passwordMismatch: Boolean get() = isRegister && password != confirmation
     val showMismatchError: Boolean get() = showMismatch && passwordMismatch
     val canSendCode: Boolean
-        get() = !busy && remainingSeconds <= 0 && email.trim().contains("@")
+        get() = !busy && !loadingEmail && remainingSeconds <= 0
     val canSubmit: Boolean
-        get() = !busy &&
-            email.trim().contains("@") &&
-            code.length == 6 &&
-            password.length in 12..128 &&
-            (!isRegister || (username.trim().length in 3..64 && confirmation.isNotEmpty()))
+        get() = !busy && !loadingEmail
 }
 
 @HiltViewModel
@@ -119,9 +115,14 @@ class AccountSelfServiceViewModel @Inject constructor(
     fun sendCode() {
         val state = _uiState.value
         if (!state.canSendCode) return
+        val normalizedEmail = state.email.trim()
+        if (!normalizedEmail.contains("@") || normalizedEmail.startsWith("@") || normalizedEmail.endsWith("@")) {
+            _uiState.update { it.copy(error = "请输入有效的邮箱地址后再发送验证码。") }
+            return
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(action = AccountAction.SEND, error = "", notice = "") }
-            authRepository.sendVerificationCode(state.purpose, state.email)
+            authRepository.sendVerificationCode(state.purpose, normalizedEmail)
                 .onSuccess { retryAfter ->
                     val seconds = retryAfter.coerceAtLeast(1)
                     _uiState.update {
@@ -165,18 +166,37 @@ class AccountSelfServiceViewModel @Inject constructor(
 
     fun submit() {
         val state = _uiState.value
-        if (state.busy) return
-        if (state.passwordMismatch) {
-            _uiState.update { it.copy(showMismatch = true) }
+        if (!state.canSubmit) return
+        val normalizedUsername = state.username.trim()
+        val normalizedEmail = state.email.trim()
+        if (state.isRegister && !USERNAME_RULE.matches(normalizedUsername)) {
+            _uiState.update {
+                it.copy(error = "用户名须为 3–64 位，以字母或数字开头，仅可包含字母、数字、点、下划线或连字符。")
+            }
             return
         }
-        if (!state.canSubmit) return
+        if (!normalizedEmail.contains("@") || normalizedEmail.startsWith("@") || normalizedEmail.endsWith("@")) {
+            _uiState.update { it.copy(error = "请输入有效的邮箱地址。") }
+            return
+        }
+        if (state.code.length != 6 || !state.code.all { it.isDigit() }) {
+            _uiState.update { it.copy(error = "请输入 6 位数字邮箱验证码。") }
+            return
+        }
+        if (state.password.length !in 12..128) {
+            _uiState.update { it.copy(error = "密码长度须为 12–128 个字符。") }
+            return
+        }
+        if (state.passwordMismatch) {
+            _uiState.update { it.copy(showMismatch = true, error = "两次输入的密码不一致。") }
+            return
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(action = AccountAction.SAVE, error = "", notice = "") }
             authRepository.confirmSelfService(
                 purpose = state.purpose,
-                email = state.email,
-                username = state.username,
+                email = normalizedEmail,
+                username = normalizedUsername,
                 code = state.code,
                 password = state.password,
             ).onSuccess { message ->
@@ -214,5 +234,9 @@ class AccountSelfServiceViewModel @Inject constructor(
                 _uiState.update { it.copy(remainingSeconds = remaining) }
             }
         }
+    }
+
+    companion object {
+        private val USERNAME_RULE = Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]{2,63}$")
     }
 }

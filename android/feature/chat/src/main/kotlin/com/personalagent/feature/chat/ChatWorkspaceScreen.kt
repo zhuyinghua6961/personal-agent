@@ -45,6 +45,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -122,11 +123,13 @@ import com.personalagent.core.model.Attachment
 import com.personalagent.core.model.DocumentLocation
 import com.personalagent.core.model.DocumentLocationParser
 import com.personalagent.core.model.ExportFormatLabels
+import com.personalagent.core.model.FileReaderTarget
 import com.personalagent.core.model.Message
 import com.personalagent.core.model.SKILL_COMMAND_PREFIX
 import com.personalagent.core.model.SkillDraft
 import com.personalagent.core.model.ThemePreference
 import com.personalagent.core.model.WebSource
+import com.personalagent.core.model.resolveFileReaderFormat
 import com.personalagent.core.network.DownloadedFileResult
 import com.personalagent.core.network.SyncConnectionState
 import com.personalagent.core.ui.FileTypeBadge
@@ -141,6 +144,8 @@ import com.personalagent.feature.composer.SpeechPhase
 import com.personalagent.feature.conversations.ConversationDrawerContent
 import com.personalagent.feature.conversations.ConversationPermanentSidebar
 import com.personalagent.feature.documents.ConversationDetailsSheet
+import com.personalagent.feature.documents.FileLibraryScreen
+import com.personalagent.feature.documents.InAppFileReaderDialog
 import com.personalagent.feature.documents.TransformDraftCard
 import com.personalagent.feature.documents.WebSnapshotSheet
 import com.personalagent.feature.profile.AnnouncementsScreen
@@ -229,6 +234,7 @@ fun ChatWorkspaceScreen(
     var lastBackExitPromptAtMs by remember { mutableLongStateOf(0L) }
     var detailsSheetOpen by remember { mutableStateOf(false) }
     var detailsTarget by remember { mutableStateOf<DocumentLocation?>(null) }
+    var readerTarget by remember { mutableStateOf<FileReaderTarget?>(null) }
     var snapshotTarget by remember { mutableStateOf<WebSnapshotTarget?>(null) }
     var shareSheetOpen by remember { mutableStateOf(false) }
     var createTaskInConversation by remember { mutableStateOf(false) }
@@ -324,9 +330,16 @@ fun ChatWorkspaceScreen(
         detailsSheetOpen = true
     }
 
-    fun handleDownloadFile(conversationId: String, fileId: String, fileName: String) {
-        viewModel.downloadConversationFile(conversationId, fileId, fileName) { downloaded ->
-            openDownloadedFile(context, downloaded)
+    fun handleDownloadFile(
+        conversationId: String,
+        fileId: String,
+        fileName: String,
+        preferredMimeType: String? = null,
+    ) {
+        viewModel.downloadConversationFile(conversationId, fileId, fileName, preferredMimeType) { downloaded ->
+            if (!openDownloadedFile(context, downloaded)) {
+                viewModel.notifyMessage("已保存到下载目录：${downloaded.displayName}，未找到可打开此格式的应用")
+            }
         }
     }
 
@@ -360,6 +373,31 @@ fun ChatWorkspaceScreen(
                 .imePadding(),
         ) {
             when (workspacePage) {
+                WorkspacePage.FILES -> {
+                    FileLibraryScreen(
+                        documentRepository = viewModel.documentRepository,
+                        onOpenReader = { target -> readerTarget = target },
+                        onDownloadFile = { file ->
+                            handleDownloadFile(
+                                conversationId = file.conversationId,
+                                fileId = file.id,
+                                fileName = file.name,
+                                preferredMimeType = file.contentType,
+                            )
+                        },
+                        onOpenConversation = { convId, msgId ->
+                            workspacePage = WorkspacePage.CHAT
+                            viewModel.selectConversation(convId)
+                            if (!msgId.isNullOrBlank()) {
+                                locateRequestId = msgId
+                                highlightedMessageId = msgId
+                            }
+                        },
+                        onToast = viewModel::notifyMessage,
+                        onBack = { workspacePage = WorkspacePage.CHAT },
+                    )
+                }
+
                 WorkspacePage.SKILLS -> {
                     SkillMarketScreen(
                         skillMarketRepository = viewModel.skillMarketRepository,
@@ -550,16 +588,20 @@ fun ChatWorkspaceScreen(
                                     onLocateConsumed = { locateRequestId = null },
                                     drawerOpen = (!isWide && drawerState.isOpen) ||
                                         detailsSheetOpen ||
+                                        readerTarget != null ||
                                         snapshotTarget != null ||
                                         shareSheetOpen ||
                                         inspectingBillId != null,
                                     canRetry = state.canRetry,
                                     exportFormats = state.activeExportFormats,
+                                    followUpMessageId = state.followUpMessage?.id,
+                                    canSendFollowUp = state.canSendFollowUp,
                                     savingSkillTurnIds = state.savingSkillTurnIds,
                                     savedSkillTurnIds = state.savedSkillTurnIds,
                                     onMarkResultRead = viewModel::markResultRead,
                                     onRetryTurn = viewModel::retryTurn,
                                     onExportReply = viewModel::exportReply,
+                                    onSelectFollowUp = viewModel::sendFollowUpQuestion,
                                     onSaveSkillDraft = viewModel::saveSkillDraft,
                                     onConfirmTransform = viewModel::confirmTransform,
                                     onOpenExternalUrl = onOpenExternalUrl,
@@ -572,18 +614,52 @@ fun ChatWorkspaceScreen(
                                     },
                                     onOpenDocumentLink = ::handleDocumentLink,
                                     onOpenAttachment = { attachment ->
-                                        if (attachment.previewable == true) {
+                                        if (resolveFileReaderFormat(attachment.name) != null) {
+                                            readerTarget = FileReaderTarget(
+                                                conversationId = state.selectedConversationId,
+                                                fileId = attachment.id,
+                                                fileName = attachment.name,
+                                            )
+                                        } else if (attachment.previewable == true) {
                                             detailsTarget = DocumentLocation(
                                                 conversationId = state.selectedConversationId,
                                                 attachmentId = attachment.id,
                                             )
                                             detailsSheetOpen = true
                                         } else {
-                                            handleDownloadFile(state.selectedConversationId, attachment.id, attachment.name)
+                                            handleDownloadFile(
+                                                state.selectedConversationId,
+                                                attachment.id,
+                                                attachment.name,
+                                            )
                                         }
                                     },
                                     onOpenArtifact = { artifact ->
-                                        handleDownloadFile(state.selectedConversationId, artifact.id, artifact.name)
+                                        if (resolveFileReaderFormat(artifact.name, artifact.format) != null) {
+                                            readerTarget = FileReaderTarget(
+                                                conversationId = state.selectedConversationId,
+                                                fileId = artifact.id,
+                                                fileName = artifact.name,
+                                                size = artifact.size,
+                                                contentType = artifact.contentType,
+                                                format = artifact.format,
+                                            )
+                                        } else {
+                                            handleDownloadFile(
+                                                state.selectedConversationId,
+                                                artifact.id,
+                                                artifact.name,
+                                                artifact.contentType,
+                                            )
+                                        }
+                                    },
+                                    onDownloadArtifact = { artifact ->
+                                        handleDownloadFile(
+                                            state.selectedConversationId,
+                                            artifact.id,
+                                            artifact.name,
+                                            artifact.contentType,
+                                        )
                                     },
                                     onOpenBill = { billId -> inspectingBillId = billId },
                                     onToast = viewModel::notifyMessage,
@@ -739,6 +815,7 @@ fun ChatWorkspaceScreen(
                     onTogglePin = viewModel::togglePin,
                     onToggleArchive = viewModel::toggleArchive,
                     onOpenScheduledTasks = { workspacePage = WorkspacePage.TASKS },
+                    onOpenFileLibrary = { workspacePage = WorkspacePage.FILES },
                     onOpenSkillMarket = { workspacePage = WorkspacePage.SKILLS },
                     onOpenQqSessions = { workspacePage = WorkspacePage.QQ },
                     onOpenSettings = { workspacePage = WorkspacePage.SETTINGS },
@@ -768,6 +845,7 @@ fun ChatWorkspaceScreen(
                         onTogglePin = viewModel::togglePin,
                         onToggleArchive = viewModel::toggleArchive,
                         onOpenScheduledTasks = { workspacePage = WorkspacePage.TASKS },
+                        onOpenFileLibrary = { workspacePage = WorkspacePage.FILES },
                         onOpenSkillMarket = { workspacePage = WorkspacePage.SKILLS },
                         onOpenQqSessions = { workspacePage = WorkspacePage.QQ },
                         onOpenSettings = { workspacePage = WorkspacePage.SETTINGS },
@@ -801,14 +879,40 @@ fun ChatWorkspaceScreen(
                 locateRequestId = msgId
                 highlightedMessageId = msgId
             },
+            onOpenInReader = { file ->
+                readerTarget = FileReaderTarget(
+                    conversationId = state.selectedConversationId,
+                    fileId = file.id,
+                    fileName = file.name,
+                    size = file.size,
+                    contentType = file.contentType,
+                )
+            },
             onDownloadFile = { file ->
-                handleDownloadFile(state.selectedConversationId, file.id, file.name)
+                handleDownloadFile(state.selectedConversationId, file.id, file.name, file.contentType)
             },
             onToast = viewModel::notifyMessage,
             onDismiss = {
                 detailsSheetOpen = false
                 detailsTarget = null
             },
+        )
+    }
+
+    readerTarget?.let { target ->
+        InAppFileReaderDialog(
+            target = target,
+            documentRepository = viewModel.documentRepository,
+            mediaUploadRepository = viewModel.mediaUploadRepository,
+            onDownload = { file ->
+                handleDownloadFile(
+                    conversationId = file.conversationId,
+                    fileId = file.fileId,
+                    fileName = file.fileName,
+                    preferredMimeType = file.contentType,
+                )
+            },
+            onDismiss = { readerTarget = null },
         )
     }
 
@@ -913,13 +1017,13 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-private fun openDownloadedFile(context: Context, file: DownloadedFileResult) {
+private fun openDownloadedFile(context: Context, file: DownloadedFileResult): Boolean {
     val intent = Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(file.uri, file.mimeType)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-    runCatching { context.startActivity(intent) }
+    return runCatching { context.startActivity(intent) }.isSuccess
 }
 
 @Composable
@@ -1138,11 +1242,14 @@ private fun MessageStreamList(
     drawerOpen: Boolean,
     canRetry: Boolean,
     exportFormats: List<String>,
+    followUpMessageId: String?,
+    canSendFollowUp: Boolean,
     savingSkillTurnIds: Set<String>,
     savedSkillTurnIds: Set<String>,
     onMarkResultRead: (String, String) -> Unit,
     onRetryTurn: (String) -> Unit,
     onExportReply: (String, String) -> Unit,
+    onSelectFollowUp: (String, String) -> Unit,
     onSaveSkillDraft: (String) -> Unit,
     onConfirmTransform: suspend (String) -> String?,
     onOpenExternalUrl: (String) -> Unit,
@@ -1150,6 +1257,7 @@ private fun MessageStreamList(
     onOpenDocumentLink: (String) -> Unit,
     onOpenAttachment: (Attachment) -> Unit,
     onOpenArtifact: (Artifact) -> Unit,
+    onDownloadArtifact: (Artifact) -> Unit,
     onOpenBill: (String) -> Unit,
     onToast: (String) -> Unit,
 ) {
@@ -1288,16 +1396,20 @@ private fun MessageStreamList(
                             canRetry = canRetry,
                             hasClarificationReply = hasClarificationReply,
                             exportFormats = exportFormats,
+                            followUpQuestions = if (message.id == followUpMessageId) message.followUpQuestions.orEmpty() else emptyList(),
+                            canSendFollowUp = canSendFollowUp,
                             savingSkill = message.turnId in savingSkillTurnIds,
                             savedSkill = message.skill?.draftSaved == true || message.turnId in savedSkillTurnIds,
                             onRetryTurn = { onRetryTurn(message.turnId) },
                             onExportReply = { format -> onExportReply(message.id, format) },
+                            onSelectFollowUp = { q -> onSelectFollowUp(message.id, q) },
                             onSaveSkillDraft = { onSaveSkillDraft(message.turnId) },
                             onConfirmTransform = onConfirmTransform,
                             onOpenExternalUrl = onOpenExternalUrl,
                             onOpenWebSnapshot = { src -> onOpenWebSnapshot(message, src) },
                             onOpenDocumentLink = onOpenDocumentLink,
                             onOpenArtifact = onOpenArtifact,
+                            onDownloadArtifact = onDownloadArtifact,
                             onOpenBill = onOpenBill,
                             onToast = onToast,
                         )
@@ -1424,16 +1536,20 @@ private fun AssistantMessageBlock(
     canRetry: Boolean,
     hasClarificationReply: Boolean,
     exportFormats: List<String>,
+    followUpQuestions: List<String>,
+    canSendFollowUp: Boolean,
     savingSkill: Boolean,
     savedSkill: Boolean,
     onRetryTurn: () -> Unit,
     onExportReply: (String) -> Unit,
+    onSelectFollowUp: (String) -> Unit,
     onSaveSkillDraft: () -> Unit,
     onConfirmTransform: suspend (String) -> String?,
     onOpenExternalUrl: (String) -> Unit,
     onOpenWebSnapshot: (WebSource) -> Unit,
     onOpenDocumentLink: (String) -> Unit,
     onOpenArtifact: (Artifact) -> Unit,
+    onDownloadArtifact: (Artifact) -> Unit,
     onOpenBill: (String) -> Unit,
     onToast: (String) -> Unit,
 ) {
@@ -1549,12 +1665,17 @@ private fun AssistantMessageBlock(
                                 color = colors.secondary,
                             )
                         }
-                        Icon(
-                            imageVector = Icons.Outlined.Download,
-                            contentDescription = "下载 ${file.name}",
-                            tint = colors.secondary,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        IconButton(
+                            onClick = { onDownloadArtifact(file) },
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Download,
+                                contentDescription = "下载 ${file.name}",
+                                tint = colors.secondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -1648,6 +1769,47 @@ private fun AssistantMessageBlock(
                         enabled = canRetry,
                         onClick = onRetryTurn,
                     )
+                }
+            }
+        }
+
+        if (followUpQuestions.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "推荐追问",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.secondary,
+                )
+                followUpQuestions.forEach { question ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(PaShapeTokens.panel)
+                            .background(colors.surface)
+                            .border(1.dp, colors.divider, PaShapeTokens.panel)
+                            .clickable(enabled = canSendFollowUp) { onSelectFollowUp(question) }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = question,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (canSendFollowUp) colors.ink else colors.secondary.copy(alpha = 0.45f),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                            contentDescription = null,
+                            tint = if (canSendFollowUp) colors.secondary else colors.secondary.copy(alpha = 0.45f),
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
                 }
             }
         }

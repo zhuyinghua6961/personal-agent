@@ -322,6 +322,7 @@ data class Message(
     val sourceConversationId: String? = null,
     val clarification: Clarification? = null,
     val clarificationReplyTo: String? = null,
+    val followUpQuestions: List<String>? = null,
 )
 
 @Serializable
@@ -356,6 +357,7 @@ data class ChatModel(
     val tokenizer: String? = null,
     val thinking: ModelThinkingSpec? = null,
     val billingQuote: BillingQuote? = null,
+    val vision: Boolean? = null,
 )
 
 @Serializable
@@ -381,6 +383,7 @@ data class EnqueueTurnRequest(
     val thinkingEffort: String? = null,
     val attachmentIds: List<String> = emptyList(),
     val retryOf: String? = null,
+    val followUpFromMessageId: String? = null,
     val timeZone: String? = null,
 )
 
@@ -449,6 +452,7 @@ enum class SseEventType(val wireName: String) {
     MESSAGE_DELTA("message.delta"),
     MESSAGE_WEB("message.web"),
     MESSAGE_ATTACHMENT_REMOVED("message.attachment_removed"),
+    MESSAGE_FOLLOW_UP_QUESTIONS("message.follow_up_questions"),
     TURN_COMPLETED("turn.completed"),
     TURN_FAILED("turn.failed"),
     BILLING_UPDATED("billing.updated"),

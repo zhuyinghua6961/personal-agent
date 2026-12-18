@@ -4,7 +4,9 @@ import com.personalagent.core.model.AttachmentDocument
 import com.personalagent.core.model.ConversationFilesResponse
 import com.personalagent.core.model.DocumentSegmentListResponse
 import com.personalagent.core.model.DocumentSegmentSingleResponse
+import com.personalagent.core.model.FileLibraryResponse
 import com.personalagent.core.model.WebSnapshot
+import com.personalagent.core.model.WorkbookPreviewResponse
 import retrofit2.Response
 import retrofit2.http.DELETE
 import retrofit2.http.GET
@@ -16,10 +18,29 @@ interface DocumentApi {
     @DELETE("v1/attachments/drafts/{uploadId}")
     suspend fun discardDraftAttachment(@Path("uploadId") uploadId: String): Response<Unit>
 
+    @GET("v1/files")
+    suspend fun listAccountFiles(
+        @Query("source") source: String? = null,
+        @Query("kind") kind: String? = null,
+        @Query("q") query: String? = null,
+        @Query("cursor") cursor: String? = null,
+        @Query("limit") limit: Int? = null,
+    ): FileLibraryResponse
+
     @GET("v1/conversations/{conversationId}/files")
     suspend fun listConversationFiles(
         @Path("conversationId") conversationId: String,
     ): ConversationFilesResponse
+
+    @GET("v1/conversations/{conversationId}/files/{fileId}/preview/workbook")
+    suspend fun getWorkbookPreview(
+        @Path("conversationId") conversationId: String,
+        @Path("fileId") fileId: String,
+        @Query("sheet") sheet: String? = null,
+        @Query("row") row: Int = 1,
+        @Query("column") column: Int = 1,
+        @Query("cell") cell: String? = null,
+    ): WorkbookPreviewResponse
 
     @DELETE("v1/conversations/{conversationId}/files/{fileId}")
     suspend fun deleteConversationFile(

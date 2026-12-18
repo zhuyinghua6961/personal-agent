@@ -200,7 +200,7 @@ fun AccountSelfServiceScreen(
                         else -> "更新密码"
                     },
                     onClick = viewModel::submit,
-                    enabled = state.canSubmit && !state.passwordMismatch,
+                    enabled = state.canSubmit,
                     loading = state.action == AccountAction.SAVE,
                     modifier = Modifier.fillMaxWidth(),
                 )

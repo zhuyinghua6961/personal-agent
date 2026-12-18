@@ -90,6 +90,14 @@ data class MessageWebEvent(
 )
 
 @Serializable
+data class MessageFollowUpQuestionsEvent(
+    val conversationId: String,
+    val turnId: String,
+    val assistantMessageId: String,
+    val followUpQuestions: List<String> = emptyList(),
+)
+
+@Serializable
 data class TurnCompletedEvent(
     val conversationId: String,
     val turnId: String,
@@ -133,6 +141,7 @@ sealed interface ParsedSyncEvent {
     data class TurnStepUpdated(val data: TurnStepEvent) : ParsedSyncEvent
     data class MessageDelta(val data: MessageDeltaEvent) : ParsedSyncEvent
     data class MessageWeb(val data: MessageWebEvent) : ParsedSyncEvent
+    data class MessageFollowUpQuestions(val data: MessageFollowUpQuestionsEvent) : ParsedSyncEvent
     data class TurnCompleted(val data: TurnCompletedEvent) : ParsedSyncEvent
     data class TurnFailed(val data: TurnFailedEvent) : ParsedSyncEvent
     data class BillingUpdated(val data: BillingUpdateEvent) : ParsedSyncEvent
@@ -161,6 +170,7 @@ object ConversationSyncReducer {
             SseEventType.TURN_STEP -> ParsedSyncEvent.TurnStepUpdated(json.decodeFromString(rawData))
             SseEventType.MESSAGE_DELTA -> ParsedSyncEvent.MessageDelta(json.decodeFromString(rawData))
             SseEventType.MESSAGE_WEB -> ParsedSyncEvent.MessageWeb(json.decodeFromString(rawData))
+            SseEventType.MESSAGE_FOLLOW_UP_QUESTIONS -> ParsedSyncEvent.MessageFollowUpQuestions(json.decodeFromString(rawData))
             SseEventType.TURN_COMPLETED -> ParsedSyncEvent.TurnCompleted(json.decodeFromString(rawData))
             SseEventType.TURN_FAILED -> ParsedSyncEvent.TurnFailed(json.decodeFromString(rawData))
             SseEventType.BILLING_UPDATED -> ParsedSyncEvent.BillingUpdated(json.decodeFromString(rawData))
@@ -400,6 +410,21 @@ object ConversationSyncReducer {
                     lastEventId = eventId,
                     messages = detail.messages.map { msg ->
                         if (msg.id == event.data.assistantMessageId) msg.copy(web = event.data.web) else msg
+                    },
+                )
+            }
+
+            is ParsedSyncEvent.MessageFollowUpQuestions -> {
+                if (event.data.conversationId != detail.conversation.id) return detail
+                val questions = event.data.followUpQuestions.takeIf { it.isNotEmpty() }
+                detail.copy(
+                    lastEventId = eventId,
+                    messages = detail.messages.map { msg ->
+                        if (msg.id == event.data.assistantMessageId && msg.role == "assistant" && msg.status == "completed") {
+                            msg.copy(followUpQuestions = questions)
+                        } else {
+                            msg
+                        }
                     },
                 )
             }

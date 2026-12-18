@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PushPin
@@ -100,6 +101,7 @@ fun ConversationDrawerContent(
     onTogglePin: (ConversationSummary) -> Unit,
     onToggleArchive: (ConversationSummary) -> Unit,
     onOpenScheduledTasks: () -> Unit,
+    onOpenFileLibrary: () -> Unit,
     onOpenSkillMarket: () -> Unit,
     onOpenQqSessions: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -128,6 +130,7 @@ fun ConversationDrawerContent(
             onTogglePin = onTogglePin,
             onToggleArchive = onToggleArchive,
             onOpenScheduledTasks = onOpenScheduledTasks,
+            onOpenFileLibrary = onOpenFileLibrary,
             onOpenSkillMarket = onOpenSkillMarket,
             onOpenQqSessions = onOpenQqSessions,
             onOpenSettings = onOpenSettings,
@@ -152,6 +155,7 @@ fun ConversationPermanentSidebar(
     onTogglePin: (ConversationSummary) -> Unit,
     onToggleArchive: (ConversationSummary) -> Unit,
     onOpenScheduledTasks: () -> Unit,
+    onOpenFileLibrary: () -> Unit,
     onOpenSkillMarket: () -> Unit,
     onOpenQqSessions: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -179,6 +183,7 @@ fun ConversationPermanentSidebar(
             onTogglePin = onTogglePin,
             onToggleArchive = onToggleArchive,
             onOpenScheduledTasks = onOpenScheduledTasks,
+            onOpenFileLibrary = onOpenFileLibrary,
             onOpenSkillMarket = onOpenSkillMarket,
             onOpenQqSessions = onOpenQqSessions,
             onOpenSettings = onOpenSettings,
@@ -204,6 +209,7 @@ private fun ConversationSidebarBody(
     onTogglePin: (ConversationSummary) -> Unit,
     onToggleArchive: (ConversationSummary) -> Unit,
     onOpenScheduledTasks: () -> Unit,
+    onOpenFileLibrary: () -> Unit,
     onOpenSkillMarket: () -> Unit,
     onOpenQqSessions: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -290,6 +296,14 @@ private fun ConversationSidebarBody(
                         },
                     )
                 }
+                DrawerShortcutRow(
+                    icon = Icons.Outlined.FolderOpen,
+                    label = "文件库",
+                    onClick = {
+                        onOpenFileLibrary()
+                        onCloseDrawer()
+                    },
+                )
                 DrawerShortcutRow(
                     icon = Icons.Outlined.Storefront,
                     label = "技能市场",

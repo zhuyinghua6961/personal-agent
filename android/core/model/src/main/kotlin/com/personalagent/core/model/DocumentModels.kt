@@ -41,6 +41,73 @@ data class ConversationFilesResponse(
 )
 
 @Serializable
+data class LibraryFileItem(
+    val id: String,
+    val name: String,
+    val contentType: String = "",
+    val size: Long = 0L,
+    val generated: Boolean = false,
+    val messageId: String? = null,
+    val createdAt: String = "",
+    val conversationId: String,
+    val conversationTitle: String = "",
+    val conversationArchived: Boolean = false,
+    val document: AttachmentDocument? = null,
+)
+
+@Serializable
+data class FileLibraryResponse(
+    val files: List<LibraryFileItem> = emptyList(),
+    val nextCursor: String? = null,
+)
+
+enum class FileReaderFormat {
+    PDF,
+    DOCX,
+    XLSX,
+    UNSUPPORTED,
+}
+
+fun resolveFileReaderFormat(fileName: String, format: String? = null): FileReaderFormat? {
+    val ext = format?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        ?: fileName.substringAfterLast('.', missingDelimiterValue = "").lowercase()
+    return when (ext) {
+        "pdf" -> FileReaderFormat.PDF
+        "docx" -> FileReaderFormat.DOCX
+        "xlsx" -> FileReaderFormat.XLSX
+        "doc", "xls" -> FileReaderFormat.UNSUPPORTED
+        else -> null
+    }
+}
+
+data class FileReaderTarget(
+    val conversationId: String,
+    val fileId: String,
+    val fileName: String,
+    val size: Long = 0L,
+    val contentType: String = "",
+    val format: String? = null,
+)
+
+@Serializable
+data class WorkbookPreviewCell(
+    val formula: String? = null,
+    val cached: Boolean? = null,
+)
+
+@Serializable
+data class WorkbookPreviewResponse(
+    val sheets: List<String> = emptyList(),
+    val sheet: String = "",
+    val row: Int = 1,
+    val column: Int = 1,
+    val values: List<List<String>> = emptyList(),
+    val hasRows: Boolean = false,
+    val columns: Int = 0,
+    val cell: WorkbookPreviewCell? = null,
+)
+
+@Serializable
 data class DocumentCell(
     val address: String,
     val column: String = "",

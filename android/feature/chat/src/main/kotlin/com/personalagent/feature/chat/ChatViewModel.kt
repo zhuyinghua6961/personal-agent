@@ -70,6 +70,19 @@ fun findActiveClarification(detail: ConversationDetail?): Message? {
     }
 }
 
+fun findActiveFollowUpMessage(
+    detail: ConversationDetail?,
+    dismissed: Pair<String, String>?,
+): Message? {
+    if (detail == null || detail.conversation.archived || detail.scheduledExecution == true) return null
+    val interactive = detail.messages.filter { it.scheduledRunId.isNullOrBlank() }
+    val latest = interactive.lastOrNull() ?: return null
+    if (latest.role != "assistant" || latest.status != "completed") return null
+    if (latest.followUpQuestions.isNullOrEmpty()) return null
+    if (dismissed != null && dismissed.first == detail.conversation.id && dismissed.second == latest.id) return null
+    return latest
+}
+
 private data class RepoConversationSnapshot(
     val conversations: List<ConversationSummary>,
     val selectedConversationId: String,
@@ -105,6 +118,7 @@ private data class LocalChatState(
     val workspaceFailure: String? = null,
     val savingSkillTurnIds: Set<String> = emptySet(),
     val savedSkillTurnIds: Set<String> = emptySet(),
+    val dismissedFollowUp: Pair<String, String>? = null,
     val profile: UserProfile? = null,
     val billingCapabilities: BillingCapabilities = BillingCapabilities(),
 )
@@ -136,9 +150,11 @@ data class ChatUiState(
     val activeTurn: Message? = null,
     val activeClarification: Message? = null,
     val latestAssistant: Message? = null,
+    val followUpMessage: Message? = null,
     val unreadResultMessageId: String? = null,
     val savingSkillTurnIds: Set<String> = emptySet(),
     val savedSkillTurnIds: Set<String> = emptySet(),
+    val dismissedFollowUp: Pair<String, String>? = null,
     val profile: UserProfile? = null,
     val billingCapabilities: BillingCapabilities = BillingCapabilities(),
 ) {
@@ -153,6 +169,8 @@ data class ChatUiState(
             (selectedConversationId.isBlank() || detail != null)
     val canRetry: Boolean
         get() = currentModel != null && !generating && !sending
+    val canSendFollowUp: Boolean
+        get() = canRetry && replyToClarificationTurnId.isEmpty() && followUpMessage != null && selectedConversationId.isNotBlank()
     val activeExportFormats: List<String>
         get() = if (detail?.scheduledExecution == true || detail?.conversation?.archived == true) {
             emptyList()
@@ -166,7 +184,7 @@ class ChatViewModel @Inject constructor(
     @ApplicationContext private val appContext: Context,
     private val workspaceRepository: WorkspaceRepository,
     private val preferencesStore: AppPreferencesStore,
-    private val mediaUploadRepository: MediaUploadRepository,
+    val mediaUploadRepository: MediaUploadRepository,
     val documentRepository: DocumentRepository,
     val billingRepository: BillingRepository,
     val sharingRepository: SharingRepository,
@@ -251,6 +269,7 @@ class ChatViewModel @Inject constructor(
         val latestAssistant = messages
             .filter { it.scheduledRunId.isNullOrBlank() && it.role == "assistant" }
             .lastOrNull()
+        val followUpMessage = findActiveFollowUpMessage(repo.detail, local.dismissedFollowUp)
         val unreadResultMessageId = repo.conversations
             .firstOrNull { it.id == repo.selectedConversationId }
             ?.unreadResult
@@ -283,6 +302,7 @@ class ChatViewModel @Inject constructor(
             activeTurn = activeTurn,
             activeClarification = activeClarification,
             latestAssistant = latestAssistant,
+            followUpMessage = followUpMessage,
             unreadResultMessageId = unreadResultMessageId,
             savingSkillTurnIds = local.savingSkillTurnIds,
             savedSkillTurnIds = local.savedSkillTurnIds,
@@ -312,6 +332,7 @@ class ChatViewModel @Inject constructor(
             it.copy(
                 prompt = "",
                 replyToClarificationTurnId = "",
+                dismissedFollowUp = null,
                 workspaceFailure = null,
             )
         }
@@ -329,6 +350,7 @@ class ChatViewModel @Inject constructor(
             it.copy(
                 prompt = if (changing) "" else it.prompt,
                 replyToClarificationTurnId = if (changing) "" else it.replyToClarificationTurnId,
+                dismissedFollowUp = if (changing) null else it.dismissedFollowUp,
                 workspaceFailure = null,
             )
         }
@@ -634,6 +656,7 @@ class ChatViewModel @Inject constructor(
         conversationId: String,
         fileId: String,
         fileName: String,
+        preferredMimeType: String? = null,
         onDownloaded: (DownloadedFileResult) -> Unit,
     ) {
         viewModelScope.launch {
@@ -643,6 +666,7 @@ class ChatViewModel @Inject constructor(
                 conversationId = conversationId,
                 fileId = fileId,
                 fileName = fileName,
+                preferredMimeType = preferredMimeType,
             ).onSuccess { result ->
                 val msg = if (result.savedToDownloads) {
                     "已保存到下载目录：${result.displayName}"
@@ -740,6 +764,30 @@ class ChatViewModel @Inject constructor(
                 content = "将这条回复导出为 $label",
                 exportRequest = ExportRequest(format = format, sourceMessageId = sourceMessageId),
                 clearPromptOnSuccess = false,
+            )
+        }
+    }
+
+    fun sendFollowUpQuestion(messageId: String, question: String) {
+        val state = uiState.value
+        val conversationId = state.selectedConversationId
+        if (conversationId.isBlank() || !state.canSendFollowUp) return
+        val trimmed = question.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            enqueueInternal(
+                content = trimmed,
+                attachmentIds = emptyList(),
+                followUpFromMessageId = messageId,
+                clearPromptOnSuccess = false,
+                onResult = { err ->
+                    if (err == null) {
+                        localState.update { it.copy(dismissedFollowUp = conversationId to messageId) }
+                    } else if (err is ApiException && (err.code == "FOLLOW_UP_STALE" || err.code == "TURN_IN_PROGRESS" || (err.status == 400 && err.code == "INVALID_REQUEST"))) {
+                        localState.update { it.copy(dismissedFollowUp = conversationId to messageId) }
+                        workspaceRepository.requestResync()
+                    }
+                },
             )
         }
     }
@@ -856,12 +904,14 @@ class ChatViewModel @Inject constructor(
         content: String?,
         attachmentIds: List<String> = emptyList(),
         retryOf: String? = null,
+        followUpFromMessageId: String? = null,
         exportRequest: ExportRequest? = null,
         skillId: String? = null,
         clarificationReply: ClarificationReply? = null,
         transformConfirm: TransformConfirm? = null,
         clearPromptOnSuccess: Boolean,
         reportWorkspaceFailure: Boolean = true,
+        onResult: ((Throwable?) -> Unit)? = null,
     ): String? {
         val state = uiState.value
         val model = state.currentModel ?: return "请先选择可用模型。"
@@ -878,6 +928,7 @@ class ChatViewModel @Inject constructor(
             thinkingEffort = effectiveEffort,
             attachmentIds = attachmentIds,
             retryOf = retryOf,
+            followUpFromMessageId = followUpFromMessageId,
             exportRequest = exportRequest,
             skillId = skillId,
             clarificationReply = clarificationReply,
@@ -896,6 +947,7 @@ class ChatViewModel @Inject constructor(
                         workspaceFailure = null,
                     )
                 }
+                onResult?.invoke(null)
                 null
             },
             onFailure = { err ->
@@ -913,6 +965,7 @@ class ChatViewModel @Inject constructor(
                 if (err is ApiException && err.isPriceChanged) {
                     _snackbarEvents.tryEmit("模型报价已刷新，请确认后重发")
                 }
+                onResult?.invoke(err)
                 message
             },
         )
