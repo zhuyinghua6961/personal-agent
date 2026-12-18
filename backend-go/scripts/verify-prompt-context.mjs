@@ -138,14 +138,21 @@ try {
     assert.equal(compactRequest.messages.at(-1).content, compactQuestion);
     const summaryCalls = (await calls()).filter((call) => !call.stream && call.model === 'context-small' &&
       call.messages.at(-1).content.includes(id));
-    const transcript = summaryCalls.flatMap((call) => {
+    const transcripts = summaryCalls.map((call) => {
       assertRoles(call, ['system', 'user']);
       assert.match(call.messages[0].content, /Update the conversation memory/);
       return JSON.parse(call.messages[1].content).transcript;
     });
-    assert.deepEqual(transcript.map(({ role }) => role),
-      ['user', 'assistant', 'user', 'assistant']);
+    // The follow-up reserve also tries to summarize the recent turn. The mock
+    // rejects that batch, so the first two turns stay summarized and the third
+    // stays in the answer context as raw history.
+    assert.equal(transcripts.length, 2);
+    assert.deepEqual(transcripts[0].map(({ role }) => role), ['user', 'assistant', 'user', 'assistant']);
+    assert.equal(transcripts[0][0].content, firstQuestion);
+    assert.equal(transcripts[0][2].content, followup);
+    assert.deepEqual(transcripts[1], [{ role: 'user', content: recentQuestion }]);
     const compactTrace = trace(compact.turnId);
+    assert.equal(compactTrace.budget.summaryStatus, 'fallback');
     assert.equal(compactTrace.budget.contextWindow, 1980);
     assert.equal(compactTrace.budget.summaryThroughMessageId, second.assistantMessageId);
     assert.ok(compactTrace.budget.inputTokensEstimate <= compactTrace.budget.inputLimit);
