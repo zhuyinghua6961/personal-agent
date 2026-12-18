@@ -339,10 +339,10 @@ func (e turnExecution) classifyTurn(ctx context.Context, question string, files 
 		Skills: skillCatalog, RequestedSkill: e.turn.requestedSkill, PriorSkill: prior,
 		Links: links, Date: now.Format(time.DateOnly), ReferenceTime: now.Format(time.RFC3339), TimeZone: loc.String(), Attachments: attachments,
 	}, models)
-	if err == nil && priorExportFormat != "" {
-		if intent.Export == nil && shouldInheritPriorExport(question, e.turn.requestedSkill, priorExportFormat, intent) {
+	if err == nil && priorExportFormat != "" && shouldInheritPriorExport(question, e.turn.requestedSkill, priorExportFormat, intent) {
+		if intent.Export == nil {
 			intent.Export = &intentExport{Format: priorExportFormat, Target: "current"}
-		} else if intent.Export != nil && intent.Export.Format == "unspecified" && !declineExportPattern.MatchString(quotedText.ReplaceAllString(question, "")) {
+		} else {
 			intent.Export.Format = priorExportFormat
 		}
 	}
