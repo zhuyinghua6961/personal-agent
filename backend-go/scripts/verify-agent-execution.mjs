@@ -104,6 +104,7 @@ try {
     await page.goto(user + '/?conversation=' + turn.id + '&attachment=' + file);
     const desktopProcess = page.locator('#message-' + turn.assistantMessageId + ' .turn-process');
     await desktopProcess.locator('.turn-timeline').waitFor();
+    const liveReasoning = await desktopProcess.locator('.turn-stage-reasoning').textContent();
     await mobile.getByRole('button', { name: '会话列表' }).click();
     const conversation = (await detail(writer, turn.id)).conversation;
     await mobile.getByRole('button', { name: conversation.title, exact: true }).click();
@@ -120,7 +121,9 @@ try {
     const ocr = answer.steps.filter(({ kind }) => kind === 'ocr');
     assert.ok(ocr.length > 0 && ocr.every(({ status, providerId }) => status === 'completed' && providerId === 'builtin-deepseek'));
     assert.equal(answer.steps.filter(({ kind }) => kind === 'fallback').length, 1);
-    assert.ok(answer.steps.some(({ kind, summary }) => kind === 'reasoning' && summary.includes('核对')));
+    const { summary: reasoning } = answer.steps.find(({ kind }) => kind === 'reasoning');
+    assert.match(reasoning, /^已核对可用的附件信息。\n\n[A-Z]{702}。摘要结束。$/);
+    assert.equal(liveReasoning, reasoning);
     assert.doesNotMatch(JSON.stringify(answer.steps), /mock-private-reasoning|local-mock-key/);
     assert.match(answer.content, /source=p1-1/);
     assert.equal(answer.contextBudget.cacheHitTokens, 320);
@@ -176,6 +179,10 @@ try {
     await disclosure.press('Enter');
     assert.equal(await disclosure.evaluate((node) => node.parentElement.open), true);
     assert.equal(await disclosure.evaluate((node) => document.activeElement === node), true);
+    const reasoningText = await mobileProcess.locator('.turn-stage-reasoning').textContent();
+    assert.equal(reasoningText, reasoning);
+    assert.ok(await mobileProcess.locator('.turn-stage-reasoning').evaluate((node) =>
+      getComputedStyle(node).whiteSpace === 'pre-wrap' && node.scrollWidth <= node.clientWidth));
     await answerNode.getByText('本轮缓存命中 320 Token（77.67%）', { exact: true }).waitFor();
     assert.equal(await disclosure.evaluate((node) => getComputedStyle(node).outlineStyle), 'solid');
     assert.equal(await answerNode.locator('.turn-stage').filter({ hasText: 'OCR' }).getByText('已完成', { exact: true }).count(), 1);

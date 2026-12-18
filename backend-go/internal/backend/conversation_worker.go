@@ -525,7 +525,7 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 					}
 				}, nil, func(reasoning object) error {
 					summary := strings.ReplaceAll(textValue(reasoning["summary"]), "\x00", "")
-					if !validText(summary, 600) {
+					if trim(summary) == "" {
 						summary = ""
 					}
 					return recordStep(ctx, db, t, executionStep{"reasoning", "reasoning", provider, t.modelID}, "running", summary, "")
