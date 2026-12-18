@@ -27,6 +27,7 @@ interface Step {
   providerId?: string | null;
   modelId?: string | null;
   summary?: string | null;
+  activity?: { mcp?: { name?: string; tool?: string; mode?: string; phase?: string; confirmation?: string; httpStatus?: number; retryAt?: string; resultCount?: number; requestId?: string; sourceTurnId?: string } };
   errorCode?: string | null;
   startedAt?: string | null;
   finishedAt?: string | null;
@@ -48,7 +49,7 @@ export const lanes: { id: Lane; label: string }[] = [
 const stepLabels: Record<string, string> = {
   delivery: 'QQ 投递', skill: '技能', harness: '本轮编排', web_evidence: '采用网页资料', compression: '压缩对话历史', answer: '撰写回答',
   retry: '重试', queue: '排队', model: '问答模型', intent: '意图识别', ocr: 'OCR', vision: '图片理解', tool: '基础工具',
-  document: '文档解析', web_search: '网页搜索', web_fetch: '网页读取', reasoning: '公开推理状态', fallback: '切换备用模型',
+  mcp_tool: 'MCP 工具', mcp_confirmation: 'MCP 调用确认', document: '文档解析', web_search: '网页搜索', web_fetch: '网页读取', reasoning: '公开推理状态', fallback: '切换备用模型',
 };
 const modelSteps = new Set(['model', 'intent', 'reasoning', 'fallback', 'retry', 'queue', 'compression', 'answer']);
 
@@ -97,7 +98,7 @@ export function turnEvents(turn: Turn, detail?: TurnDetail): TraceEvent[] {
   };
   const steps: TraceEvent[] = (detail?.steps ?? []).map(step => ({
     id: turn.id + '-step-' + step.id, lane: modelSteps.has(step.kind) ? 'model' : 'tool', type: 'step',
-    label: stepLabels[step.kind] ?? step.kind, text: step.summary, status: step.status,
+    label: step.activity?.mcp?.name && step.activity.mcp.tool ? step.activity.mcp.name + ' · ' + step.activity.mcp.tool : stepLabels[step.kind] ?? step.kind, text: step.summary, status: step.errorCode === 'TURN_CANCELLED' ? 'cancelled' : step.status,
     start: step.startedAt, finish: step.finishedAt, duration: step.durationMs, errorCode: step.errorCode, step,
   }));
   // Keep untimed steps in their recorded positions and sort the timed steps by start.

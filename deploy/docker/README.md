@@ -169,3 +169,7 @@ Web 聊天的推荐追问默认关闭。完成数据库迁移并更新 Go API、
 旧键在此部署栈中已无效。以毫秒设置过的值在迁移时换算为秒。仓库中的旧版 TypeScript API 有独立的配置入口。
 
 先用 `docker compose --profile table-transform config --quiet` 验证部署，将现有轮次排空后按启用的 profile 重建六个相关服务。回滚时恢复上一版本的服务镜像、Compose 和对应的 `.env`，再用相同的 profiles 重建。数据库 schema 无需迁移。
+
+### MCP 连接
+
+给 Go API 和对话 Worker 配置同一份 `MCP_CREDENTIAL_KEY`。使用 `openssl rand -base64 32` 生成密钥，并保留安全备份。密钥用于保护连接凭证和等待用户确认的参数。配置后，Web 用户可在账号菜单的「MCP 连接」添加公网 HTTPS 服务。站点所有者可在「MCP 模板」发布 GitHub 只读模板。发布前用最小权限 PAT 验证工具目录和实际查询。

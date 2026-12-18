@@ -41,24 +41,28 @@ type intentLink struct {
 }
 
 type intentQuestion struct {
-	Clarification   *clarificationContext `json:"clarification,omitempty"`
+	MCP               []mcpIntentTool       `json:"mcpTools,omitempty"`
+	MCPAuto           bool                  `json:"mcpAuto,omitempty"`
+	Clarification     *clarificationContext `json:"clarification,omitempty"`
 	ExportFormats     []string              `json:"exportFormats,omitempty"`
 	HasExportSource   bool                  `json:"hasExportSource,omitempty"`
 	PriorExportFormat string                `json:"priorExportFormat,omitempty"`
-	Question        string                `json:"question"`
-	HasAttachments  bool                  `json:"hasAttachments"`
-	WebAllowed      bool                  `json:"webAllowed"`
-	Links           []intentLink          `json:"linkCandidates"`
-	Date            string                `json:"date"`
-	ReferenceTime   string                `json:"referenceTime,omitempty"`
-	TimeZone        string                `json:"timeZone,omitempty"`
-	Attachments     []intentAttachment    `json:"attachments,omitempty"`
-	Skills          []skillCandidate      `json:"skills,omitempty"`
-	PriorSkill      string                `json:"priorSkill,omitempty"`
-	RequestedSkill  string                `json:"requestedSkill,omitempty"`
+	Question          string                `json:"question"`
+	HasAttachments    bool                  `json:"hasAttachments"`
+	WebAllowed        bool                  `json:"webAllowed"`
+	Links             []intentLink          `json:"linkCandidates"`
+	Date              string                `json:"date"`
+	ReferenceTime     string                `json:"referenceTime,omitempty"`
+	TimeZone          string                `json:"timeZone,omitempty"`
+	Attachments       []intentAttachment    `json:"attachments,omitempty"`
+	Skills            []skillCandidate      `json:"skills,omitempty"`
+	PriorSkill        string                `json:"priorSkill,omitempty"`
+	RequestedSkill    string                `json:"requestedSkill,omitempty"`
 }
 
 type turnIntent struct {
+	MCP           []toolRequest           `json:"mcp,omitempty"`
+	MCPNeeded     bool                    `json:"mcpNeeded,omitempty"`
 	Questions     []clarificationQuestion `json:"questions,omitempty"`
 	Export        *intentExport           `json:"export,omitempty"`
 	Skill         *skillSelection         `json:"skill,omitempty"`
@@ -137,7 +141,7 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 		return i, invalidIntent
 	}
 	fields := map[string]any{"web": &i.Web, "attachment": &i.Attachment, "clarify": &i.Clarify, "links": &i.Links, "topic": &i.Topic}
-	optional := map[string]any{"evidenceQuery": &i.EvidenceQuery, "tools": &i.Tools, "vision": &i.Vision, "skill": &i.Skill, "export": &i.Export, "questions": &i.Questions}
+	optional := map[string]any{"evidenceQuery": &i.EvidenceQuery, "tools": &i.Tools, "vision": &i.Vision, "skill": &i.Skill, "export": &i.Export, "questions": &i.Questions, "mcp": &i.MCP, "mcpNeeded": &i.MCPNeeded}
 	for decoder.More() {
 		key, err := decoder.Token()
 		if err != nil {
@@ -170,6 +174,13 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 	}
 	if len(i.Tools) > 6 || len(i.Vision) > 6 || slices.ContainsFunc(i.Tools, func(call toolRequest) bool { return !validateToolRequest(call) }) || !validateVisionRequests(i.Vision, question.Attachments) {
 		return i, invalidIntent
+	}
+	if !question.WebAllowed || !question.MCPAuto && len(question.MCP) == 0 {
+		i.MCP = nil
+		i.MCPNeeded = false
+	}
+	if len(i.MCP) > 4 {
+		i.MCP = nil
 	}
 	// Respect the current user's instruction even if a model proposes a web route.
 	if !question.WebAllowed {
@@ -333,7 +344,13 @@ func (e turnExecution) classifyTurn(ctx context.Context, question string, files 
 			}
 		}
 	}
+	mcpTools, err := e.mcpCatalog(intentCtx, question, clarification)
+	if err != nil {
+		return turnIntent{}, nil, false, err
+	}
+	mcpAuto := e.turn.mcpMode == "auto"
 	intent, err := e.recognizeIntent(intentCtx, intentQuestion{
+		MCP: mcpTools, MCPAuto: mcpAuto,
 		ExportFormats: formats, HasExportSource: hasSource, PriorExportFormat: priorExportFormat, Clarification: clarification,
 		Question: question, HasAttachments: len(files) > 0, WebAllowed: !noWeb.MatchString(quotedText.ReplaceAllString(question, "")) && clarificationAllowsWeb(clarification),
 		Skills: skillCatalog, RequestedSkill: e.turn.requestedSkill, PriorSkill: prior,

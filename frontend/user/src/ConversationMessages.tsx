@@ -19,7 +19,7 @@ const starterPrompts = [
   { icon: CalendarClock, title: '规划定期报告', description: '按日历或固定周期自动执行并生成汇报', text: '帮我规划一个每日早报任务，聚焦我关注的技术和行业进展。' },
 ] as const;
 
-export function ConversationMessages({ api, selected, messages, highlighted, canRetry, retryTurn, scrollRegion: messageList, following, onSkillSaved, exportFormats, exportReply, onConfirmTransform, unreadMessageId, canRead, onSelectStarter, followUp, openFileReader, activeFileId,
+export function ConversationMessages({ api, selected, messages, highlighted, canRetry, retryTurn, scrollRegion: messageList, following, onSkillSaved, exportFormats, exportReply, onConfirmTransform, openMCP, retryMCP, unreadMessageId, canRead, onSelectStarter, followUp, openFileReader, activeFileId,
   hasOlder, hasNewer, loadingOlder, loadingNewer, windowError, retryWindow, loadOlder, loadNewer }: {
   api: Api;
   openFileReader: OpenFileReader;
@@ -35,6 +35,8 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
   exportFormats: ExportFormat[];
   exportReply: (id: string, format: ExportFormat) => Promise<void>;
   onConfirmTransform: (draftId: string) => Promise<string | undefined>;
+  openMCP?: (connectionId?: string) => void;
+  retryMCP?: (turnId: string) => void;
   unreadMessageId?: string;
   canRead: boolean;
   onSelectStarter?: (text: string) => void;
@@ -169,7 +171,7 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
             return <article aria-label={role === 'assistant' ? '助手回答' : '用户提问'} key={id} id={'message-' + id} tabIndex={-1} className={role} data-highlighted={highlighted === id}>
               {role === 'assistant' && <div className="answer-meta">
                 <header className="answer-heading"><BrandMark /><span>{message.scheduledRunId ? '定时任务报告' : '助手'}</span></header>
-                <TurnProcess message={message} openSource={openSource} />
+                <TurnProcess message={message} openSource={openSource} openMCP={openMCP} retryMCP={canRetry ? () => retryMCP?.(message.turnId) : undefined} />
               </div>}
               {role === 'user' && !!attachments?.length && <ul className="message-attachments" aria-label="本轮附件">
                 {attachments.map(({ id: fileId, name, previewable }) => {
