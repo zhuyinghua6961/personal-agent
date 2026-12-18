@@ -203,7 +203,7 @@ func (a *harnessEvalAdapter) serve(w http.ResponseWriter, r *http.Request) {
 		a.messages = input.Messages
 		if a.liveAnswer {
 			input.BillingAttempt = ""
-			input.BillingPurpose = ""
+			input.BillingPurpose = "unmetered"
 			// Keep the Worker-selected model and assembled evidence in the forwarded request.
 			data, err := json.Marshal(input)
 			if err != nil {
@@ -594,7 +594,7 @@ func TestHarnessLiveAnswerRelay(t *testing.T) {
 			return
 		}
 		if input.ModelID != payload.ModelID || !slices.Equal(input.Messages, payload.Messages) ||
-			input.BillingPurpose != "" || input.BillingAttempt != "" ||
+			input.BillingPurpose != "unmetered" || input.BillingAttempt != "" ||
 			r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get(timeouts.DeadlineHeader) == "" {
 			t.Error("Runtime received incorrect model, messages, deadline, or billing fields")
 		}

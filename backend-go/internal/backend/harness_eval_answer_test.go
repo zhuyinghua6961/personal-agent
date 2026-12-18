@@ -71,12 +71,16 @@ var fixtureReplies = map[string]fixtureReply{
 
 func fixtureAnswer(id string, messages []message) string {
 	reply := fixtureReplies[id]
-	sources := evidenceFrom[builtinSource](messages, "External web sources")
+	sources := evidenceFrom[webEvidence](messages, "External web sources")
 	if reply.webSources > 0 && len(sources) > 0 {
 		reply.text += "\n\n"
 	}
 	for _, source := range sources[:min(reply.webSources, len(sources))] {
-		reply.text += "[" + source.Title + "](" + source.URL + ") "
+		url := source.URL
+		if id == "H51" && source.CitationURL != "" {
+			url = source.CitationURL
+		}
+		reply.text += "[" + source.Title + "](" + url + ") "
 	}
 	if attachments := evidenceFrom[documentExcerpt](messages, "Attachment excerpts"); reply.useAttachment && len(attachments) > 0 {
 		reply.text += " [附件第 1 页](" + attachments[0].URL + ")"
@@ -89,6 +93,11 @@ type evalReview struct {
 }
 
 func reviewDigest(answer string, messages []message, rubric string) string {
+	for _, source := range evidenceFrom[webEvidence](messages, "External web sources") {
+		if source.CitationURL != "" {
+			answer = strings.ReplaceAll(answer, source.CitationURL, source.URL)
+		}
+	}
 	// Attachment URLs include per-run database IDs. Keep the source ID and all
 	// source text in the fingerprint so reviews invalidate on evidence changes.
 	for _, excerpt := range evidenceFrom[documentExcerpt](messages, "Attachment excerpts") {

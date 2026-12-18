@@ -38,7 +38,7 @@ type evalResult struct {
 	ClarificationQuestions                          []clarificationQuestion
 	Answer, AnswerRubric, ReviewDigest, ReviewNotes string
 	WebEvidence, AttachmentEvidence                 []string
-	SubmittedWeb                                    []builtinSource
+	SubmittedWeb                                    []webEvidence
 	SubmittedAttachments                            []documentExcerpt
 }
 
@@ -366,12 +366,18 @@ func scoreHarnessEval(t *testing.T, db *pgxpool.Pool, test harnessEvalCase, ids 
 		}
 	}
 	expectedRefs := make(map[string]bool)
-	for _, source := range evidenceFrom[builtinSource](adapter.messages, "External web sources") {
+	citationSources := make(map[string]string)
+	submittedWeb := evidenceFrom[webEvidence](adapter.messages, "External web sources")
+	for _, source := range submittedWeb {
 		actual, ok := validEvidence[source.URL]
 		if !ok || !strings.HasPrefix(actual.Text, source.Text) || source.Text == "" || expectedRefs[source.URL] {
 			fail("evidence", "invalid or duplicate context source %q", source.URL)
 		}
 		expectedRefs[source.URL] = true
+		citationSources[source.URL] = source.URL
+		if source.CitationURL != "" {
+			citationSources[source.CitationURL] = source.URL
+		}
 		result.WebEvidence = append(result.WebEvidence, source.URL)
 	}
 	for _, source := range web.Sources {
@@ -382,11 +388,18 @@ func scoreHarnessEval(t *testing.T, db *pgxpool.Pool, test harnessEvalCase, ids 
 	if len(web.Sources) != len(expectedRefs) {
 		fail("evidence", "persisted references and answer context differ")
 	}
+	citations := markdownCitation.FindAllStringSubmatch(result.Answer, -1)
+	citedSources := make(map[string]bool)
+	for _, match := range citations {
+		if source := citationSources[match[1]]; source != "" {
+			citedSources[source] = true
+		}
+	}
 	for _, url := range test.Expect.RequiredCitations {
 		if !expectedRefs[normalizeWebURL(url)] {
 			fail("evidence", "required source %q was not submitted to the answer", url)
 		}
-		if !strings.Contains(result.Answer, "]("+url+")") {
+		if !citedSources[normalizeWebURL(url)] {
 			answerFail("missing citation %q", url)
 		}
 	}
@@ -395,9 +408,9 @@ func scoreHarnessEval(t *testing.T, db *pgxpool.Pool, test harnessEvalCase, ids 
 			answerFail("contains forbidden text %q", unwanted)
 		}
 	}
-	for _, match := range markdownCitation.FindAllStringSubmatch(result.Answer, -1) {
+	for _, match := range citations {
 		url := match[1]
-		if strings.HasPrefix(url, "http") && !expectedRefs[normalizeWebURL(url)] &&
+		if strings.HasPrefix(url, "http") && citationSources[url] == "" &&
 			test.ID != "H05" && test.ID != "H06" {
 			answerFail("web citation missing from submitted evidence %q", url)
 		}
@@ -412,7 +425,7 @@ func scoreHarnessEval(t *testing.T, db *pgxpool.Pool, test harnessEvalCase, ids 
 	if test.Expect.Terminal != "cancelled" && trim(result.Answer) == "" {
 		answerFail("empty answer")
 	}
-	result.SubmittedWeb = evidenceFrom[builtinSource](adapter.messages, "External web sources")
+	result.SubmittedWeb = submittedWeb
 	result.SubmittedAttachments = attached
 	reviewAnswer := result.Answer
 	if clarification != nil {
