@@ -63,6 +63,12 @@ type message struct {
 	Content string `json:"content"`
 }
 
+type streamImage struct {
+	Image     string `json:"image"`
+	MediaType string `json:"mediaType"`
+	Label     string `json:"label,omitempty"`
+}
+
 type modelSummary struct {
 	BillingQuote     *publishedBillingQuote `json:"billingQuote,omitempty"`
 	ID               string                 `json:"id"`
@@ -72,6 +78,7 @@ type modelSummary struct {
 	WebTools         bool                   `json:"webTools,omitempty"`
 	WebToolsProtocol string                 `json:"webToolsProtocol,omitempty"`
 	ChatEnabled      *bool                  `json:"chatEnabled,omitempty"`
+	Vision           bool                   `json:"vision,omitempty"`
 	VisionPriority   int                    `json:"visionPriority,omitempty"`
 	OCRPriority      int                    `json:"ocrPriority,omitempty"`
 	IntentPriority   int                    `json:"intentPriority,omitempty"`
@@ -94,6 +101,7 @@ type chatInput struct {
 	BillingAttempt              string `json:"billingAttempt,omitempty"`
 	billingInput, billingOutput int
 	exportWorkbook              bool
+	exportDocument              bool
 	webSubmissions              []webSubmission
 	turnMessages                []message
 	skillCoverage               object
@@ -103,6 +111,7 @@ type chatInput struct {
 	contextInput
 	Preferences       *chatPreferences `json:"preferences,omitempty"`
 	Messages          []message        `json:"messages"`
+	Images            []streamImage    `json:"images,omitempty"`
 	createSkill       bool
 	SkillInstructions string `json:"skillInstructions,omitempty"`
 	ThinkingMode      string `json:"thinkingMode,omitempty"`

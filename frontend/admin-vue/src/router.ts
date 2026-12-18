@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import {
   CalendarClock,
+  ClipboardList,
   Gauge,
   GitBranch,
   Layers3,
@@ -9,12 +10,15 @@ import {
   Megaphone,
   ReceiptText,
   ScrollText,
+  Smartphone,
   Ticket,
   UserRound,
   Wrench,
 } from 'lucide-vue-next';
 import Accounts from './pages/Accounts.vue';
 import Announcements from './pages/Announcements.vue';
+import AppRelease from './pages/AppRelease.vue';
+import Requirements from './pages/Requirements.vue';
 import ConversationTraces from './pages/ConversationTraces.vue';
 import Audit from './pages/Audit.vue';
 import Models from './pages/Models.vue';
@@ -39,6 +43,8 @@ export const navGroups: ReadonlyArray<{ id: NavGroupId; label: string }> = [
 export const pages = [
   { path: '/accounts', label: '账号', icon: UserRound, group: 'account' as NavGroupId, component: Accounts, ownerOnly: false },
   { path: '/announcements', label: '站内公告', icon: Megaphone, group: 'account' as NavGroupId, component: Announcements, ownerOnly: false },
+  { path: '/app-release', label: 'App 发版', icon: Smartphone, group: 'account' as NavGroupId, component: AppRelease, ownerOnly: true },
+  { path: '/requirements', label: '需求池', icon: ClipboardList, group: 'account' as NavGroupId, component: Requirements, ownerOnly: false },
   { path: '/conversation-sharing', label: '会话分享', icon: Link2, group: 'account' as NavGroupId, component: ConversationShareSettings, ownerOnly: true },
   { path: '/models', label: '模型配置', icon: Layers3, group: 'ai' as NavGroupId, component: Models, ownerOnly: false },
   { path: '/builtin-tools', label: '内置能力', icon: Wrench, group: 'ai' as NavGroupId, component: BuiltinTools, ownerOnly: false },

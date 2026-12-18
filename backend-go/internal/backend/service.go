@@ -85,6 +85,7 @@ type Service struct {
 	models        *modelConfig
 	self          *selfService
 	storage       *objectStorage
+	wordPreviews  wordPreviewCache
 	prompts       prompts.Store
 	qq            *qqBindings
 }

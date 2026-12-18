@@ -617,7 +617,7 @@ func (m *modelConfig) test(r *request) error {
 				continue
 			}
 			p.Models = []providerModel{model}
-			if vision && model.VisionPriority == nil {
+			if vision && model.VisionPriority == nil && (model.Vision == nil || !*model.Vision) {
 				return modelInvalid
 			}
 			out := m.runTest(ctx, r.id, id, p, effort, vision)

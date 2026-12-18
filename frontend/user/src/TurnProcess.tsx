@@ -77,7 +77,7 @@ function Step({ step, now, openSource }: { step: TurnStep; now: number; openSour
       {activity?.sourceRange && <p>{activity.sourceRange}</p>}
       {activity?.visualModel && <p>{activity.visualModel}</p>}
       {activity?.resultSummary && <p>{activity.resultSummary}</p>}
-      {step.kind === 'reasoning' && step.summary && <p>{step.summary}</p>}
+      {step.kind === 'reasoning' && step.summary && <p className="turn-stage-reasoning">{step.summary}</p>}
       {activity?.beforeTokens != null && activity.afterTokens != null &&
         <p>估算 {number.format(activity.beforeTokens)} → {number.format(activity.afterTokens)} token</p>}
       {!!activity?.sources?.length && <ul className="turn-sources" aria-label="网页资料">

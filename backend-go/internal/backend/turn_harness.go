@@ -204,8 +204,9 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	if err := recordStep(ctx, e.db, e.turn, stage, "running", string(plan), ""); err != nil {
 		return err
 	}
-	if intent.Attachment || (terminal == "answer" && (len(intent.Vision) > 0 || slices.ContainsFunc(intent.Tools, func(call toolRequest) bool { return strings.HasPrefix(call.Name, "table_") }))) {
-		if err := h.attachments(ctx, storage, budget, input, question, files, intent.Vision); err != nil {
+	visionRequests := h.resolveVisionRequests(ctx, files, intent.Vision)
+	if intent.Attachment || ((terminal == "answer" || reason == "intent_invalid") && (len(visionRequests) > 0 || slices.ContainsFunc(intent.Tools, func(call toolRequest) bool { return strings.HasPrefix(call.Name, "table_") }))) {
+		if err := h.attachments(ctx, storage, budget, input, question, files, visionRequests); err != nil {
 			return err
 		}
 	}
@@ -213,7 +214,11 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 		if err := h.runTools(ctx, budget, input, background, files, intent.Tools, questionToolZone(question.Content, h.turn.timeZone)); err != nil {
 			return err
 		}
-		if err := h.runVision(ctx, storage, budget, input, background, question.Content, files, intent.Vision); err != nil {
+		if err := h.runVision(ctx, storage, budget, input, background, question.Content, files, visionRequests); err != nil {
+			return err
+		}
+	} else if reason == "intent_invalid" && len(visionRequests) > 0 {
+		if err := h.runVision(ctx, storage, budget, input, background, question.Content, files, visionRequests); err != nil {
 			return err
 		}
 	}

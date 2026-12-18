@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Download, FileImage, FileText, Files, FolderOpen, List, LocateFixed, MessageSquare, PanelRightClose, RefreshCw, RotateCw, Trash2 } from 'lucide-react';
 import { FileTypeIcon, filePresentation } from './FileTypeIcon';
 import { keepDrawerFocus } from './drawerFocus';
+import { readerFormat, type OpenFileReader } from './fileReaderTypes';
 import type { Api, Message } from './conversations';
 import { DocumentPreview, type AttachmentDocument, type DocumentLocation } from './DocumentPreview';
 
@@ -14,8 +15,9 @@ function fileSize(size: number) {
   return size < 1024 ** 2 ? `${(size / 1024).toFixed(1)} KiB` : `${(size / 1024 ** 2).toFixed(1)} MiB`;
 }
 
-function ConversationFiles({ conversationId, api, active, target, messageRevision, locate }: {
+function ConversationFiles({ conversationId, api, active, target, messageRevision, locate, openFileReader, activeFileId }: {
   conversationId: string; api: Api; active: boolean; target?: DocumentLocation; messageRevision?: string; locate: (id: string) => void;
+  openFileReader: OpenFileReader; activeFileId?: string;
 }) {
   const [files, setFiles] = useState<ConversationFile[]>([]);
   const [loading, setLoading] = useState(true);
@@ -100,7 +102,10 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
         <div className="attachment-row">
           <FileTypeIcon type={filePresentation(name, document?.kind)} />
           <div className="attachment-info">
-            <span title={name}>{name}</span>
+            {readerFormat({ id, name }) ? <button type="button" className="reader-file-button" title={name}
+              aria-expanded={activeFileId === id}
+              onClick={(event) => openFileReader({ id, name, size }, event.currentTarget)}>{name}</button>
+              : <span title={name}>{name}</span>}
             <small className="muted"><span>{fileSize(size)}</span>{document && <> · <span aria-live="polite">{documentStatus[document.status]}</span></>}</small>
           </div>
           <div className="attachment-actions">
@@ -164,10 +169,10 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
   </>;
 }
 
-export function ConversationSidebar({ selected, api, messages, error, close, locate, hidden, drawer, documentTarget }: {
+export function ConversationSidebar({ selected, api, messages, error, close, locate, hidden, drawer, documentTarget, openFileReader, activeFileId }: {
   selected: string; api: Api; messages?: Message[]; error: string;
   close: () => void; locate: (id: string) => void; hidden: boolean; drawer: boolean;
-  documentTarget?: DocumentLocation;
+  documentTarget?: DocumentLocation; openFileReader: OpenFileReader; activeFileId?: string;
 }) {
   const [tab, setTab] = useState<'files' | 'questions'>('files');
   const questions = messages?.filter(({ role }) => role === 'user');
@@ -196,7 +201,7 @@ export function ConversationSidebar({ selected, api, messages, error, close, loc
       </div>
     </div>
     <div id="sidebar-files" className="sidebar-content" role="tabpanel" aria-labelledby="sidebar-tab-files" hidden={tab !== 'files'}>
-      {selected ? <ConversationFiles key={selected} conversationId={selected} api={api} active={!hidden && tab === 'files'}
+      {selected ? <ConversationFiles key={selected} conversationId={selected} api={api} active={!hidden && tab === 'files'} openFileReader={openFileReader} activeFileId={activeFileId}
         messageRevision={messages?.flatMap(({ attachments, artifacts, steps }) => [
           ...(attachments?.map(({ id }) => id) ?? []),
           ...(artifacts?.map(({ id }) => id) ?? []),

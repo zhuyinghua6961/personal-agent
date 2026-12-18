@@ -5,6 +5,7 @@ import { timeouts } from './timeouts.js';
 
 const bundleSchema = z.object({ 'system.txt': z.string().min(1), 'context-summary.txt': z.string().min(1),
   'conversation-title.txt': z.string().min(1).optional(), 'intent.txt': z.string().min(1).optional(), 'ocr.txt': z.string().min(1).optional(),
+  'follow-up-questions.txt': z.string().min(1).optional(),
   'profile-preferences.txt': z.string().min(1).optional(),
   'profile-style-concise.txt': z.string().min(1).optional(),
   'profile-style-professional.txt': z.string().min(1).optional(),

@@ -21,6 +21,8 @@ Nginx 用同一个 HTTPS 地址提供用户端（`/`）和 Vue 管理端（`/adm
 
 浏览器的写请求必须携带与配置站点完全匹配的 `Origin`。网关覆盖转发来源和客户端地址头，API 通过容器网络访问。Nginx 对 SSE 禁用代理缓冲和压缩。
 
+Android 客户端的 `API_BASE_URL` 使用同一个公开 HTTPS 源，保留站点使用的非默认端口。网关通过现有 `/v1/` 路由转发移动端会话请求。Go API 的 3000 端口保持仅容器网络可达。移动端通过 Bearer 令牌访问用户功能，管理员继续用浏览器登录管理后台。
+
 `SESSION_IDLE_TTL` 默认 `30m`，`SESSION_ABSOLUTE_TTL` 默认 `24h`。页面内点击、键盘或滚动触发同源续期，续期受每次登录的绝对时间限制。后台请求和 SSE 只校验。Redis 中每次登录均有独立记录。账号停用、角色变更、密码重置或修改会递增 PostgreSQL 会话版本。旧会话立即失去 API 权限，活跃 SSE 连接在下一次校验时关闭。
 
 ## 会话分享
@@ -120,6 +122,8 @@ docker compose exec -T api prompts rollback <version>
 
 每个对话 Worker 默认最多同时处理 10 个交互式会话轮次。可在 `deploy/docker/.env` 中设置 `CONVERSATION_WORKER_CONCURRENCY=10`，将值改为所需的正整数。已部署支持此配置的版本后，在该目录执行 `docker compose up -d --no-deps --no-build conversation-worker`，由新启动的 Worker 读取设置。PostgreSQL 和 RabbitMQ 两种调度模式都使用这个设置。
 
+Web 聊天的推荐追问默认关闭。完成数据库迁移并更新 Go API、Runtime、Web 和对话 Worker 后，可在 `deploy/docker/.env` 设置 `CHAT_FOLLOW_UP_QUESTIONS_ENABLED=true`，再执行 `docker compose up -d --no-deps --no-build conversation-worker` 启用生成。设回 `false` 并重建 Worker 后停止生成，已经发布的问题仍可点击。
+
 ## RabbitMQ 和定时任务
 
 默认使用 PostgreSQL 对话队列。要验证 RabbitMQ 模式，在部署环境设置 `RABBITMQ_USER`、`RABBITMQ_PASSWORD` 和 `RABBITMQ_URL`，由应用进程连接内部 `queue` 网络上的 broker。这三个值须指向同一个账号，URL 中的凭据需编码。RabbitMQ 使用 `rabbitmq-data` 数据卷和独立的 `personal-agent` vhost。
@@ -128,9 +132,17 @@ docker compose exec -T api prompts rollback <version>
 
 回滚可先关闭定时功能并停止 Publisher，等待运行中的 Worker 收尾，然后由包含 0210 迁移适配的兼容 Worker 以 `postgres` 模式领取交互轮次。保留数据库与 RabbitMQ 卷。恢复 RabbitMQ 后重新启用对应角色和定时功能，由业务状态及截止时间收敛待处理记录。
 
+### 定时任务邮件通知
+
+先执行 `0440_scheduled_task_email.sql` 迁移，再部署包含邮件支持的 API、会话 Worker 和 Web。已有任务的成功和失败通知都默认为关闭。保持 RabbitMQ 调度与 `SCHEDULED_TASKS_ENABLED=true`，并开启 `ACCOUNT_SELF_SERVICE=true`。在管理后台的发件邮箱设置中配置并测试 SMTP，确保所有 API 副本都可访问 SMTP 主机和端口、读取对应凭证。邮件链接使用 API 的 `PUBLIC_USER_ORIGIN`。
+
+在部署环境中设置 `SCHEDULED_TASK_EMAIL_ENABLED=true`，替换所有 API 副本，再用受控已验证邮箱验收一次成功和一次失败通知。管理后台的「定时任务监控」显示待发送、失败、跳过、结果未知和最早积压时间。邮件服务器接收后，站内状态显示「邮件服务器已接收」。
+
+关闭时将开关设回 `false` 并替换所有启用了邮件的 API 副本。已经授权的 SMTP 提交会尝试写回结果。保留数据库记录及任务设置。再次启用时，发送窗口及授权版本仍有效的记录可以继续处理。
+
 ### 聊天文件导出
 
-迁移数据库并部署 API、会话 Worker、Runtime 和 `document-renderer` 后，通过 `DOCUMENT_EXPORTS_ENABLED=true` 启用 Web 聊天文件导出，启动 Compose 时加上 `--profile document-exports`。渲染服务以非 root 身份运行，通过共享卷内的 Unix socket 接收 Word 和 PDF 渲染请求，使用镜像内的简体中文 A4 模板。Markdown 和 Excel 在会话 Worker 中生成。回滚时先关闭新导出入口，让在途轮次结束后再移除渲染服务。已生成的文件继续使用现有下载接口。
+迁移数据库并部署 API、会话 Worker、Runtime 和 `document-renderer` 后，通过 `DOCUMENT_EXPORTS_ENABLED=true` 启用 Web 聊天文件导出。文件预览使用同一个渲染器，Compose 默认启动它。渲染服务以非 root 身份运行，通过共享卷内的 Unix socket 接收 Word 和 PDF 渲染请求，使用镜像内的简体中文 A4 模板。Markdown 和 Excel 在会话 Worker 中生成。回滚时先关闭新导出入口，让在途轮次结束。已生成的文件可继续从聊天卡片下载。
 
 排版镜像使用 Debian Bookworm 的 Pandoc 与 Writer。Pandoc 接收 Go 从已校验 Markdown 节点生成的静态 HTML。Bookworm 的 Pandoc 沙箱无法读取 DOCX writer 所需的包数据，因此文件与网络隔离由独立容器、只读根文件系统、固定转换参数及无网络运行提供。
 
@@ -156,4 +168,4 @@ docker compose exec -T api prompts rollback <version>
 
 旧键在此部署栈中已无效。以毫秒设置过的值在迁移时换算为秒。仓库中的旧版 TypeScript API 有独立的配置入口。
 
-先用 `docker compose --profile table-transform --profile document-exports config --quiet` 验证部署，将现有轮次排空后按启用的 profile 重建六个相关服务。回滚时恢复上一版本的服务镜像、Compose 和对应的 `.env`，再用相同的 profiles 重建。数据库 schema 无需迁移。
+先用 `docker compose --profile table-transform config --quiet` 验证部署，将现有轮次排空后按启用的 profile 重建六个相关服务。回滚时恢复上一版本的服务镜像、Compose 和对应的 `.env`，再用相同的 profiles 重建。数据库 schema 无需迁移。

@@ -3,12 +3,12 @@ import { publicReasoning } from './public-reasoning.js';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { ConfiguredModel } from './config.js';
 import { apiError, upstreamErrorCode } from './contracts.js';
-import type { ChatMessage, Usage, UpstreamErrorCode } from './contracts.js';
+import type { ChatMessage, StreamImage, Usage, UpstreamErrorCode } from './contracts.js';
 import type { OutboundPolicy } from './outbound.js';
-import { thinkingParameters, type ThinkingMode, type ThinkingEffort } from './thinking.js';
+import { thinkingParameters, usesLucooFlash, type ThinkingMode, type ThinkingEffort } from './thinking.js';
 import { generateResponsesText, ResponsesError, streamResponses } from './openai-responses.js';
 import { openDeepSeekWebStream } from './deepseek-web.js';
-import { completeUsage, mergeUsage, openAICacheParameters, providerUsage, type ModelMeasurement } from './model-usage.js';
+import { completeUsage, mergeUsage, openAICacheParameters, providerUsage, reportsCacheHit, type ModelMeasurement } from './model-usage.js';
 
 function chatCompletions(model: ConfiguredModel, policy: OutboundPolicy, streaming = false, parameters: object = {}) {
   const { provider } = model;
@@ -119,6 +119,7 @@ export interface ModelStreamOptions {
   model: ConfiguredModel;
   policy: OutboundPolicy;
   messages: ChatMessage[];
+  images?: StreamImage[];
   system?: string;
   webEnabled?: boolean;
   thinkingMode?: ThinkingMode;
@@ -139,19 +140,33 @@ function sdkUsage(usage: { inputTokens: { total?: number }; outputTokens: { tota
 
 export async function openModelStream(options: ModelStreamOptions) {
   if (options.webEnabled && options.model.provider.protocol === 'openai-compatible') return openDeepSeekWebStream(options);
-  const { model, policy, messages, system, requestId, callerSignal, deadline, onEnd, measurement, conversationId } = options;
+  const { model, policy, messages, images, system, requestId, callerSignal, deadline, onEnd, measurement, conversationId } = options;
   const cancel = new AbortController();
   const abortSignal = AbortSignal.any([callerSignal, deadline, cancel.signal]);
   const parameters = thinkingParameters(model, options.thinkingMode, options.thinkingEffort);
   const cache = openAICacheParameters(model, conversationId);
   const stream = model.provider.protocol === 'openai-responses'
     ? await streamResponses(model, policy, messages, system, abortSignal, options.webEnabled === true,
-      parameters.responses, cache, measurement)
+      parameters.responses, cache, measurement, images)
     : (await chatCompletions(model, policy, true, { ...parameters.chat, ...cache }).doStream({
       includeRawChunks: true,
       prompt: [
         ...(system ? [{ role: 'system' as const, content: system }] : []),
-        ...messages.map(({ role, content }) => ({ role, content: [{ type: 'text' as const, text: content }] })),
+        ...messages.map(({ role, content }, index) => {
+          if (role === 'user' && index === messages.length - 1 && images?.length) {
+            return {
+              role: 'user' as const,
+              content: [
+                { type: 'text' as const, text: content },
+                ...images.flatMap((img) => [
+                  ...(img.label ? [{ type: 'text' as const, text: `[Image: ${img.label}]` }] : []),
+                  { type: 'file' as const, data: { type: 'data' as const, data: img.image }, mediaType: img.mediaType },
+                ]),
+              ],
+            };
+          }
+          return { role, content: [{ type: 'text' as const, text: content }] };
+        }),
       ],
       maxOutputTokens: model.budget.outputReserve,
       abortSignal,
@@ -162,6 +177,8 @@ export async function openModelStream(options: ModelStreamOptions) {
   let answering = false;
   let rawUsage: Usage | null = null;
   let billingUsage: Usage | null = null;
+  let sawCacheHitField = false;
+  const omitsZeroCacheHits = model.provider.includeUsage !== false && usesLucooFlash(model.provider, model.upstreamModel);
   let reportedReasoning: string | undefined;
 
   async function end(outcome: StreamOutcome) {
@@ -186,7 +203,9 @@ export async function openModelStream(options: ModelStreamOptions) {
           abortSignal.throwIfAborted();
           if (done) throw new Error('Provider stream closed prematurely.');
           if (value.type === 'raw' && value.rawValue && typeof value.rawValue === 'object') {
-            const observed = providerUsage(Reflect.get(value.rawValue, 'usage'), true);
+            const raw = Reflect.get(value.rawValue, 'usage');
+            const observed = providerUsage(raw, true);
+            sawCacheHitField ||= reportsCacheHit(raw);
             rawUsage = mergeUsage(rawUsage, observed);
             const choices: unknown = Reflect.get(value.rawValue, 'choices');
             if (Array.isArray(choices) && (choices.length === 0 ||
@@ -206,8 +225,9 @@ export async function openModelStream(options: ModelStreamOptions) {
               if (Array.isArray(choices)) delta = choices[0]?.delta;
             }
             const update = publicReasoning(delta, model.provider.apiKey);
-            if (update && (update.summary ?? '') !== reportedReasoning) {
-              reportedReasoning = update.summary ?? '';
+            const summary = update?.summary ?? reportedReasoning ?? '';
+            if (update && summary !== reportedReasoning) {
+              reportedReasoning = summary;
               controller.enqueue(event('reasoning', update));
               return;
             }
@@ -223,6 +243,16 @@ export async function openModelStream(options: ModelStreamOptions) {
             return;
           }
           if (value.type === 'finish' || value.type === 'responses-completed') {
+            const finalUsage = completeUsage(billingUsage);
+            if (!sawCacheHitField && finalUsage?.inputTokens != null && finalUsage.outputTokens != null &&
+                !finalUsage.cacheWriteTokens && (finalUsage.cacheMissTokens === finalUsage.inputTokens ||
+                  (finalUsage.cacheMissTokens == null && omitsZeroCacheHits))) {
+              // Lucoo Flash omits zero hits from final usage. Wait for all frames so a split cache counter wins.
+              billingUsage = completeUsage({ ...finalUsage, cacheHitTokens: 0 });
+              if (rawUsage?.inputTokens === finalUsage.inputTokens && rawUsage.cacheHitTokens == null) {
+                rawUsage = completeUsage({ ...rawUsage, cacheHitTokens: 0 });
+              }
+            }
             const usage = value.type === 'responses-completed' ? value.usage : completeUsage(mergeUsage(sdkUsage(value.usage), rawUsage));
             if (measurement) measurement.usage = usage;
             if (value.type === 'finish' && value.finishReason.unified === 'error') throw new Error('Provider stream failed.');

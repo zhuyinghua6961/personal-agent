@@ -141,6 +141,7 @@ func (s *Service) conversationRoutes(handle func(string, string, endpoint)) {
 	handle("POST", "/v1/conversations/{id}/title-suggestion", s.suggestTitle)
 	handle("POST", "/v1/conversations", s.createConversation)
 	handle("GET", "/v1/conversations", s.listConversations)
+	handle("GET", "/v1/conversations/search", s.searchConversations)
 	handle("GET", "/v1/conversations/{id}", s.conversationDetail)
 	handle("GET", "/v1/conversations/{id}/web-snapshots/{snapshotID}", s.getWebSnapshot)
 	handle("PATCH", "/v1/conversations/{id}", s.updateConversation)
@@ -287,6 +288,10 @@ func (s *Service) conversationDetail(r *request) error {
 	if !uuidPattern.MatchString(id) {
 		return conversationMissing
 	}
+	window, err := parseMessageWindow(r)
+	if err != nil {
+		return err
+	}
 	out, err := transaction(ctx, s.db, snapshot, func(tx pgx.Tx) (object, error) {
 		c, err := ownedConversation(ctx, tx, r.account.ID, id, false)
 		if err != nil {
@@ -296,7 +301,24 @@ func (s *Service) conversationDetail(r *request) error {
 		if err := tx.QueryRow(ctx, "SELECT scheduled_execution FROM conversations WHERE id=$1", id).Scan(&scheduledExecution); err != nil {
 			return nil, err
 		}
-		messages, err := queryRows(ctx, tx, `SELECT m.id,m.turn_id,m.role,m.content,t.model_id,t.status,t.failure_code,t.failure_message,m.web,t.retry_of,t.queued_at,
+		windowed := window.limit > 0
+		var positions []int64
+		hasOlder, hasNewer := false, false
+		if windowed {
+			positions, hasOlder, hasNewer, err = loadMessageWindow(ctx, tx, id, window)
+			if err != nil {
+				return nil, err
+			}
+		}
+		messages := make([]object, 0)
+		if !windowed || len(positions) > 0 {
+			bounds := ""
+			args := []any{id, r.account.ID}
+			if windowed {
+				bounds = " WHERE m.position >= $3 AND m.position <= $4"
+				args = append(args, positions[0], positions[len(positions)-1])
+			}
+			messages, err = queryRows(ctx, tx, `SELECT m.id,m.turn_id,m.role,m.content,t.model_id,t.status,t.failure_code,t.failure_message,m.web,t.retry_of,t.queued_at,
             CASE WHEN m.role='user' THEN (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',f.object_id,'name',o.filename,'previewable',
                     o.content_type IN ('application/pdf','image/png','image/jpeg','image/gif','image/webp')
                     OR o.filename ~* '\.(pdf|txt|md|markdown)$')
@@ -314,7 +336,8 @@ func (s *Service) conversationDetail(r *request) error {
             CASE WHEN m.role='assistant' AND m.source_conversation IS NULL THEN t.clarification - 'resolved' - 'notes' - 'attachmentIds' END,
             CASE WHEN m.role='user' THEN t.clarification_reply->>'turnId' END,
             CASE WHEN m.role='assistant' THEN (SELECT id FROM billing_requests b
-              WHERE b.turn_id=t.id AND b.account_id=$2 AND b.phase='live') END
+              WHERE b.turn_id=t.id AND b.account_id=$2 AND b.phase='live') END,
+            CASE WHEN m.role='assistant' AND m.source_conversation IS NULL THEN t.follow_up_questions END
 			FROM (
     SELECT m.id,m.turn_id,m.role,m.content,m.web,m.position,m.conversation_id,r.id AS scheduled_run_id,NULL::uuid AS source_conversation
      FROM conversation_messages m LEFT JOIN scheduled_task_runs r ON r.turn_id=m.turn_id
@@ -325,63 +348,88 @@ func (s *Service) conversationDetail(r *request) error {
      JOIN conversation_turns original ON original.id=r.turn_id
      JOIN conversation_messages a ON a.id=original.assistant_message_id
      WHERE d.destination_id=$1 AND d.status='delivered'
-   ) m JOIN conversation_turns t ON t.id=m.turn_id ORDER BY m.position`, func(row rowScanner) (object, error) {
-			var id, turnID, role, content, model, status string
-			var code, failure, retryOf, scheduledRun, sourceConversation *string
-			var queuedAt time.Time
-			var web, attachments, steps, budget, skill, artifacts, exportResult, clarification json.RawMessage
-			var clarificationReplyTo, billingID *string
-			err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure, &web, &retryOf, &queuedAt, &attachments, &steps, &budget, &skill, &scheduledRun, &sourceConversation, &exportResult, &artifacts, &clarification, &clarificationReplyTo, &billingID)
-			out := object{"id": id, "turnId": turnID, "role": role, "content": content}
-			if billingID != nil {
-				out["billingId"] = *billingID
-			}
-			if len(clarification) > 0 {
-				out["clarification"] = clarification
-			}
-			if clarificationReplyTo != nil {
-				out["clarificationReplyTo"] = *clarificationReplyTo
-			}
-			if role == "user" && len(attachments) > 0 {
-				out["attachments"] = attachments
-			}
-			if scheduledRun != nil {
-				out["scheduledRunId"] = *scheduledRun
-			}
-			if sourceConversation != nil {
-				out["sourceConversationId"] = *sourceConversation
-			}
-			if role == "assistant" {
-				out["modelId"], out["status"], out["steps"], out["queuedAt"] = model, status, steps, isoTime(queuedAt)
-				if len(exportResult) > 0 {
-					out["export"] = exportResult
+   ) m JOIN conversation_turns t ON t.id=m.turn_id`+bounds+` ORDER BY m.position`, func(row rowScanner) (object, error) {
+				var id, turnID, role, content, model, status string
+				var code, failure, retryOf, scheduledRun, sourceConversation *string
+				var queuedAt time.Time
+				var web, attachments, steps, budget, skill, artifacts, exportResult, clarification, followUps json.RawMessage
+				var clarificationReplyTo, billingID *string
+				err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure, &web, &retryOf, &queuedAt, &attachments, &steps, &budget, &skill, &scheduledRun, &sourceConversation, &exportResult, &artifacts, &clarification, &clarificationReplyTo, &billingID, &followUps)
+				out := object{"id": id, "turnId": turnID, "role": role, "content": content}
+				if billingID != nil {
+					out["billingId"] = *billingID
 				}
-				if len(artifacts) > 0 {
-					out["artifacts"] = artifacts
+				if len(clarification) > 0 {
+					out["clarification"] = clarification
 				}
-				if len(skill) > 0 {
-					out["skill"] = skill
+				if clarificationReplyTo != nil {
+					out["clarificationReplyTo"] = *clarificationReplyTo
 				}
-				if len(budget) > 0 {
-					out["contextBudget"] = budget
+				if role == "user" && len(attachments) > 0 {
+					out["attachments"] = attachments
 				}
-				if retryOf != nil {
-					out["retryOf"] = *retryOf
+				if scheduledRun != nil {
+					out["scheduledRunId"] = *scheduledRun
 				}
-				if len(web) != 0 {
-					out["web"] = web
+				if sourceConversation != nil {
+					out["sourceConversationId"] = *sourceConversation
 				}
-				if code != nil && failure != nil {
-					out["error"] = object{"code": *code, "message": *failure}
+				if role == "assistant" {
+					out["modelId"], out["status"], out["steps"], out["queuedAt"] = model, status, steps, isoTime(queuedAt)
+					if len(exportResult) > 0 {
+						out["export"] = exportResult
+					}
+					if len(artifacts) > 0 {
+						out["artifacts"] = artifacts
+					}
+					if len(skill) > 0 {
+						out["skill"] = skill
+					}
+					if len(budget) > 0 {
+						out["contextBudget"] = budget
+					}
+					if retryOf != nil {
+						out["retryOf"] = *retryOf
+					}
+					if len(followUps) > 0 {
+						out["followUpQuestions"] = followUps
+					}
+					if len(web) != 0 {
+						out["web"] = web
+					}
+					if code != nil && failure != nil {
+						out["error"] = object{"code": *code, "message": *failure}
+					}
 				}
-			}
-			return out, err
-		}, id, r.account.ID)
+				return out, err
+			}, args...)
+		}
 		if err != nil {
 			return nil, err
 		}
 		latest, _, err := eventCursor(ctx, tx, r.account.ID)
-		return object{"conversation": c, "messages": messages, "lastEventId": strconv.FormatInt(latest, 10), "scheduledExecution": scheduledExecution}, err
+		result := object{"conversation": c, "messages": messages, "lastEventId": strconv.FormatInt(latest, 10), "scheduledExecution": scheduledExecution}
+		if windowed {
+			result["hasOlder"] = hasOlder
+			result["hasNewer"] = hasNewer
+			if hasNewer {
+				var model string
+				err := tx.QueryRow(ctx, `SELECT t.model_id FROM conversation_messages m
+					JOIN conversation_turns t ON t.id=m.turn_id
+					WHERE m.conversation_id=$1 AND m.role='assistant' ORDER BY m.position DESC LIMIT 1`, id).Scan(&model)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return nil, err
+				}
+				if model != "" {
+					result["latestModelId"] = model
+				}
+			}
+			if len(positions) > 0 {
+				result["oldestPosition"] = positions[0]
+				result["newestPosition"] = positions[len(positions)-1]
+			}
+		}
+		return result, err
 	})
 	if err != nil {
 		return err
@@ -389,23 +437,23 @@ func (s *Service) conversationDetail(r *request) error {
 	return r.json(200, out)
 }
 
-func checkSubmission(ctx context.Context, db database, id string, submission turnSubmission) (*turnIDs, error) {
+func checkSubmission(ctx context.Context, db database, c conversation, submission turnSubmission) (*turnIDs, error) {
 	var ids turnIDs
 	var savedModel, savedContent, mode, effort string
-	var retryOf, timeZone, requestedSkill, quoteVersion string
+	var retryOf, timeZone, requestedSkill, quoteVersion, followUpFrom string
 	var attachments []string
 	var requestedExport *documentExport
 	var reply *clarificationReply
 	var confirm *transformConfirm
-	err := db.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.model_id,m.content,t.attachment_ids::text[],t.thinking_mode,t.thinking_effort,COALESCE(t.retry_of::text,''),t.time_zone,t.requested_skill_id,t.requested_export,t.clarification_reply,t.transform_confirm,COALESCE(t.billing_quote_version::text,'')
+	err := db.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.model_id,m.content,t.attachment_ids::text[],t.thinking_mode,t.thinking_effort,COALESCE(t.retry_of::text,''),t.time_zone,t.requested_skill_id,t.requested_export,t.clarification_reply,t.transform_confirm,COALESCE(t.billing_quote_version::text,''),COALESCE(t.follow_up_from_message_id::text,'')
 		FROM conversation_turns t JOIN conversation_messages m ON m.id=t.user_message_id
-		WHERE t.conversation_id=$1 AND t.idempotency_key=$2`, id, submission.key).
-		Scan(&ids.TurnID, &ids.UserID, &ids.AssistantID, &savedModel, &savedContent, &attachments, &mode, &effort, &retryOf, &timeZone, &requestedSkill, &requestedExport, &reply, &confirm, &quoteVersion)
+		WHERE t.conversation_id=$1 AND t.idempotency_key=$2`, c.ID, submission.key).
+		Scan(&ids.TurnID, &ids.UserID, &ids.AssistantID, &savedModel, &savedContent, &attachments, &mode, &effort, &retryOf, &timeZone, &requestedSkill, &requestedExport, &reply, &confirm, &quoteVersion, &followUpFrom)
 	if err == nil {
 		if (reply != nil && len(reply.Answers) > 0) || (confirm != nil && retryOf == "") {
 			savedContent = ""
 		}
-		if quoteVersion != submission.billingQuoteVersion || savedModel != submission.model || savedContent != submission.content || !sameClarificationReply(reply, submission.clarificationReply) || !sameTransformConfirm(confirm, submission.transformConfirm) || mode != submission.thinkingMode || effort != submission.thinkingEffort || retryOf != submission.retryOf || timeZone != submission.timeZone || requestedSkill != submission.skillID || !sameExport(requestedExport, submission.export) || !slices.Equal(attachments, submission.attachments) {
+		if followUpFrom != submission.followUpFrom || quoteVersion != submission.billingQuoteVersion || savedModel != submission.model || savedContent != submission.content || !sameClarificationReply(reply, submission.clarificationReply) || !sameTransformConfirm(confirm, submission.transformConfirm) || mode != submission.thinkingMode || effort != submission.thinkingEffort || retryOf != submission.retryOf || timeZone != submission.timeZone || requestedSkill != submission.skillID || !sameExport(requestedExport, submission.export) || !slices.Equal(attachments, submission.attachments) {
 			return nil, problem(409, "IDEMPOTENCY_CONFLICT", "Idempotency key was used with different input")
 		}
 		return &ids, nil
@@ -413,7 +461,12 @@ func checkSubmission(ctx context.Context, db database, id string, submission tur
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
-	active, err := conversationTurnActive(ctx, db, id)
+	if submission.followUpFrom != "" {
+		if err := validateFollowUpSubmission(ctx, db, c, submission); err != nil {
+			return nil, err
+		}
+	}
+	active, err := conversationTurnActive(ctx, db, c.ID)
 	if active {
 		return nil, problem(409, "TURN_IN_PROGRESS", "A turn is already in progress")
 	}
@@ -464,6 +517,7 @@ func (s *Service) prepareTurn(ctx context.Context, requestID string, submission 
 
 type turnSubmission struct {
 	billingQuoteVersion          string
+	followUpFrom                 string
 	key, model, content          string
 	attachments                  []string
 	thinkingMode, thinkingEffort string
@@ -490,7 +544,7 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 			return submission, conversationInvalid
 		}
 	}
-	if key == "" || textLength(key) > 200 || strings.ContainsRune(key, 0) || !allowedFields(input, "content", "modelId", "webEnabled", "attachmentIds", "thinkingMode", "thinkingEffort", "retryOf", "timeZone", "skillId", "export", "clarificationReply", "transformConfirm", "billingQuoteVersion") ||
+	if key == "" || textLength(key) > 200 || strings.ContainsRune(key, 0) || !allowedFields(input, "content", "modelId", "webEnabled", "attachmentIds", "thinkingMode", "thinkingEffort", "retryOf", "timeZone", "skillId", "export", "clarificationReply", "transformConfirm", "billingQuoteVersion", "followUpFromMessageId") ||
 		!modelIDPattern.MatchString(model) || (content != "" && !validText(content, runtimeBodyLimit)) {
 		return submission, conversationInvalid
 	}
@@ -557,6 +611,14 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 			submission.attachments = append(submission.attachments, id)
 		}
 	}
+	if raw, exists := input["followUpFromMessageId"]; exists {
+		submission.followUpFrom = strings.ToLower(textValue(raw))
+		if !uuidPattern.MatchString(submission.followUpFrom) || content == "" || len(submission.attachments) > 0 ||
+			submission.retryOf != "" || submission.skillID != "" || submission.export != nil ||
+			input["transformConfirm"] != nil || input["clarificationReply"] != nil {
+			return submission, conversationInvalid
+		}
+	}
 	if raw, exists := input["transformConfirm"]; exists {
 		if submission.retryOf != "" || submission.skillID != "" || submission.export != nil || len(submission.attachments) > 0 {
 			return submission, invalidTransformConfirm
@@ -597,7 +659,7 @@ func findFirstTurn(ctx context.Context, db database, accountID string, submissio
 	if err != nil {
 		return nil, err
 	}
-	ids, err := checkSubmission(ctx, db, id, submission)
+	ids, err := checkSubmission(ctx, db, conversation{ID: id}, submission)
 	if err != nil {
 		return nil, err
 	}
@@ -621,7 +683,7 @@ func (s *Service) createConversation(r *request) error {
 	if err != nil {
 		return err
 	}
-	if submission.retryOf != "" || submission.clarificationReply != nil || submission.transformConfirm != nil || submission.export != nil && submission.export.SourceMessageID != "" {
+	if submission.followUpFrom != "" || submission.retryOf != "" || submission.clarificationReply != nil || submission.transformConfirm != nil || submission.export != nil && submission.export.SourceMessageID != "" {
 		return conversationInvalid
 	}
 	ctx, accountID := r.Context(), r.account.ID
@@ -696,7 +758,7 @@ func (s *Service) enqueueTurn(r *request) error {
 		if internal {
 			return nil, conversationMissing
 		}
-		return checkSubmission(ctx, tx, id, submission)
+		return checkSubmission(ctx, tx, c, submission)
 	}
 	ids, err := transaction(ctx, s.db, snapshot, func(tx pgx.Tx) (*turnIDs, error) { return check(tx, false) })
 	if err != nil {
@@ -862,9 +924,9 @@ func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, 
 	}
 	ids := turnIDs{uuid.NewString(), uuid.NewString(), uuid.NewString()}
 	if _, err := tx.Exec(ctx, `INSERT INTO conversation_turns
-		(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,prompt_version,status,attachment_ids,thinking_mode,thinking_effort,retry_of,profile_preferences,time_zone,dispatch_kind,requested_skill_id,skill_catalog,named_skill_id,requested_export,export_plan,clarification_reply,transform_confirm)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,''),'queued',COALESCE($10::text[]::uuid[],'{}'),$11,$12,NULLIF($13,'')::uuid,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`, ids.TurnID, id, submission.key, ids.UserID, ids.AssistantID,
-		submission.model, config.modelVersion, requestID, config.promptVersion, submission.attachments, submission.thinkingMode, submission.thinkingEffort, submission.retryOf, personalization, submission.timeZone, kind, submission.skillID, catalog, namedSkill, submission.export, plan, submission.clarificationReply, submission.transformConfirm); err != nil {
+		(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,prompt_version,status,attachment_ids,thinking_mode,thinking_effort,retry_of,profile_preferences,time_zone,dispatch_kind,requested_skill_id,skill_catalog,named_skill_id,requested_export,export_plan,clarification_reply,transform_confirm,follow_up_from_message_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,''),'queued',COALESCE($10::text[]::uuid[],'{}'),$11,$12,NULLIF($13,'')::uuid,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,NULLIF($24,'')::uuid)`, ids.TurnID, id, submission.key, ids.UserID, ids.AssistantID,
+		submission.model, config.modelVersion, requestID, config.promptVersion, submission.attachments, submission.thinkingMode, submission.thinkingEffort, submission.retryOf, personalization, submission.timeZone, kind, submission.skillID, catalog, namedSkill, submission.export, plan, submission.clarificationReply, submission.transformConfirm, submission.followUpFrom); err != nil {
 		return turnIDs{}, err
 	}
 	if submission.billingQuoteVersion != "" {

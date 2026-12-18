@@ -188,7 +188,14 @@ func finishLocked(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) er
 		status = "failed"
 		code, detail = &failure.Code, &failure.Message
 	}
-	if _, err := tx.Exec(ctx, "UPDATE conversation_turns SET status=$2,lease_expires_at=NULL,failure_code=$3,failure_message=$4 WHERE id=$1", t.TurnID, status, code, detail); err != nil {
+	var followUpBudget int64
+	if failure == nil && t.dispatchKind == "interactive" && followUpsEnabled() {
+		followUpBudget = followUpWindow().Milliseconds()
+	}
+	if _, err := tx.Exec(ctx, `UPDATE conversation_turns SET status=$2,lease_expires_at=NULL,failure_code=$3,failure_message=$4,
+		follow_up_state=CASE WHEN $5::bigint>0 THEN 'pending' END,
+		follow_up_deadline_at=CASE WHEN $5>0 THEN clock_timestamp()+($5*interval '1 millisecond') END WHERE id=$1`,
+		t.TurnID, status, code, detail, followUpBudget); err != nil {
 		return err
 	}
 	if err := finishScheduledTurn(ctx, tx, t, failure); err != nil {
@@ -481,6 +488,7 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 			if err == nil {
 				var draftReply strings.Builder
 				var workbookReply strings.Builder
+				var documentReply strings.Builder
 				err = readTurnStream(body, func(text string) error {
 					if input.exportWorkbook {
 						if workbookReply.Len()+len(text) > maxWorkbookPayload {
@@ -496,6 +504,16 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 						draftReply.WriteString(text)
 						return nil
 					}
+					if input.exportDocument {
+						if documentReply.Len()+len(text) > maxReportBytes+exportDescriptionAllowance {
+							return exportTooLarge
+						}
+						if strings.ContainsRune(text, 0) {
+							return exportInvalidContent
+						}
+						documentReply.WriteString(text)
+						return nil
+					}
 					if text == "" {
 						return nil
 					}
@@ -507,7 +525,7 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 					}
 				}, nil, func(reasoning object) error {
 					summary := strings.ReplaceAll(textValue(reasoning["summary"]), "\x00", "")
-					if !validText(summary, 600) {
+					if trim(summary) == "" {
 						summary = ""
 					}
 					return recordStep(ctx, db, t, executionStep{"reasoning", "reasoning", provider, t.modelID}, "running", summary, "")
@@ -522,6 +540,9 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 				})
 				if err == nil && input.exportWorkbook {
 					t.exportPlan.workbook = workbookReply.String()
+				}
+				if err == nil && input.exportDocument {
+					t.exportPlan.document, err = parseGeneratedDocument(documentReply.String())
 				}
 				if err == nil && input.createSkill {
 					var draft *skillDraft
@@ -751,12 +772,21 @@ func RunConversationWorker(ctx context.Context, db *pgxpool.Pool) error {
 		return err
 	}
 	log.Printf("Conversation worker started (interactive concurrency: %d)", concurrency)
-	titleDone := make(chan struct{})
+	auxiliary, stopAuxiliary := context.WithCancel(ctx)
+	titleDone, followUpDone := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(titleDone)
-		runTitleWorker(ctx, db, client)
+		runTitleWorker(auxiliary, db, client)
 	}()
-	defer func() { <-titleDone }()
+	go func() {
+		defer close(followUpDone)
+		runFollowUpWorker(auxiliary, db, client, followUpsEnabled())
+	}()
+	defer func() {
+		stopAuxiliary()
+		<-titleDone
+		<-followUpDone
+	}()
 	if os.Getenv("CONVERSATION_DISPATCH_MODE") == "rabbitmq" {
 		url := os.Getenv("RABBITMQ_URL")
 		if url == "" {

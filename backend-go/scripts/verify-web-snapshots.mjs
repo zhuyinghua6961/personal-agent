@@ -172,7 +172,7 @@ try {
   // Simulate a turn written before source versions existed.
   const legacy = await ask('snapshot paper open');
   const legacyAnswer = page.locator('#message-' + legacy.assistantMessageId);
-  await page.route('**/v1/conversations/' + legacy.id, async (route) => {
+  await page.route((url) => url.pathname === '/v1/conversations/' + legacy.id, async (route) => {
     const response = await route.fetch();
     const detail = await response.json();
     const answer = detail.messages.find(({ id }) => id === legacy.assistantMessageId);

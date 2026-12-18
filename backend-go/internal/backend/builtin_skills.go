@@ -279,14 +279,27 @@ func finishSkill(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError, pay
 	}
 	if failure == nil && status != "needs_input" && metadata.ID != skills.CreatorID && metadata.ID != skills.TableTransformID && knownSkill(metadata.ID) {
 		var answer string
-		if err := tx.QueryRow(ctx, "SELECT content FROM conversation_messages WHERE id=$1", t.AssistantID).Scan(&answer); err != nil {
+		var fileOnly bool
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(t.export_body,m.content),t.export_body IS NOT NULL
+			FROM conversation_turns t JOIN conversation_messages m ON m.id=t.assistant_message_id WHERE t.id=$1`,
+			t.TurnID).Scan(&answer, &fileOnly); err != nil {
 			return err
 		}
 		verified, unverified := verifySkillCitations(answer, metadata.CitationURLs)
 		if unverified {
 			status = "partial"
 		}
-		if verified != answer {
+		if verified != answer && fileOnly {
+			if _, err := tx.Exec(ctx, "UPDATE conversation_turns SET export_body=$2 WHERE id=$1", t.TurnID, verified); err != nil {
+				return err
+			}
+			if t.exportResult != nil && t.exportResult.Status == "failed" && t.exportFromAnswer {
+				if _, err := tx.Exec(ctx, "UPDATE conversation_messages SET content=$2 WHERE id=$1", t.AssistantID, verified); err != nil {
+					return err
+				}
+				payload["content"] = verified
+			}
+		} else if verified != answer {
 			if _, err := tx.Exec(ctx, "UPDATE conversation_messages SET content=$2 WHERE id=$1", t.AssistantID, verified); err != nil {
 				return err
 			}
@@ -400,7 +413,7 @@ func (h *turnHarness) trySkill(ctx context.Context, storage *objectStorage, budg
 		}
 	}
 	input.skillCoverage = object{}
-	input.skillLocalOnly = skillSourceOnly(question.Content)
+	input.skillLocalOnly = len(files) > 0 && skillSourceOnly(question.Content)
 	revision, _ := ctx.Value(skillRevisionKey{}).(int64)
 	ids := make([]string, 0, len(files))
 	for _, file := range files {

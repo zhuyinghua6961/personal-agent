@@ -18,6 +18,8 @@ jobs:
     timeout-minutes: 25
     env:
       LOCAL_PG_BIN: /usr/lib/postgresql/16/bin
+      # Keep the auth-test database and cache above the default Linux ephemeral port range.
+      LOCAL_AUTH_TEST_PORT_SHIFT: '1900'
       VITE_ACCOUNT_SELF_SERVICE: 'true'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -38,7 +40,7 @@ jobs:
 
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: '1.24.x'
+          go-version-file: backend-go/go.mod
           cache-dependency-path: backend-go/go.sum
 
       - name: Install JavaScript dependencies
@@ -51,7 +53,7 @@ jobs:
       - name: Install test services and Chromium
         run: |
           sudo apt-get update
-          sudo apt-get install -y postgresql-16 redis-server redis-tools poppler-utils poppler-data libreoffice-impress libreoffice-calc fonts-noto-cjk python3-venv
+          sudo apt-get install -y postgresql-16 redis-server redis-tools poppler-utils poppler-data libreoffice-impress libreoffice-calc libreoffice-writer pandoc fonts-noto-cjk python3-venv
           npx playwright install --with-deps chromium
 
           tools_dir="$RUNNER_TEMP/personal-agent-tools"
@@ -80,7 +82,15 @@ jobs:
         run: sh deploy/docker/verify-gateway.sh
 
       - name: Build the production gateway
-        run: docker build -f deploy/docker/gateway.Dockerfile -t personal-agent-gateway:test .
+        run: |
+          docker build -f deploy/docker/gateway.Dockerfile -t personal-agent-gateway:test .
+          docker run --rm --entrypoint sh personal-agent-gateway:test -ec '
+            cd /usr/share/nginx/user/assets
+            test -s pdf.worker*.js
+            test -s pdfjs-*/cmaps/Adobe-GB1-UCS2.bcmap
+            test -s pdfjs-*/standard_fonts/LiberationSans-Regular.ttf
+            test -s pdfjs-*/wasm/openjpeg.wasm
+          '
 
       - name: Verify Go, frontend builds, login and model administration
         run: npm run local:verify
@@ -110,11 +120,14 @@ jobs:
           export TEST_RABBITMQ_URL="amqp://schedule_ci:schedule_ci@127.0.0.1:$port/personal-agent-test"
           export RABBITMQ_URL="amqp://schedule_ci:schedule_ci@127.0.0.1:$port/personal-agent"
           export CONVERSATION_DISPATCH_MODE=rabbitmq
-          export SCHEDULED_TASKS_ENABLED=true
+          export SCHEDULED_TASKS_ENABLED=true SCHEDULED_TASK_EMAIL_ENABLED=true LOCAL_SCHEDULED_EMAIL_REPLICA=1
+          export BILLING_CURRENCY=CNY BILLING_METERING_MODE=live BILLING_METERING_ACCOUNTS=local-user
+          export BILLING_METERING_TOKEN=local-scheduled-mail-metering-token-only
           node backend-go/scripts/stack.mjs start auth-test
           export TEST_DATABASE_URL=$(node --input-type=module -e "import { localConfig } from './backend-go/scripts/local-config.mjs'; console.log(localConfig('auth-test').dsn)")
-          (cd backend-go && go test -race -count=1 -run 'Test(ScheduledTaskRoundTrip|InteractiveWorkRecovery|CalendarScheduleAcrossDST|QQRabbitDispatch|ConversationWorkerConcurrency)$' ./internal/backend)
+          (cd backend-go && go test -race -count=1 -run 'Test(ScheduledEmail.*|ScheduledTaskRoundTrip|InteractiveWorkRecovery|CalendarScheduleAcrossDST|QQRabbitDispatch|ConversationWorkerConcurrency)$' ./internal/backend)
           node backend-go/scripts/verify-scheduled-tasks.mjs
+          node backend-go/scripts/verify-scheduled-task-email.mjs
 
       - name: Verify Runtime, workspace storage, documents and conversation history
         run: |
@@ -122,8 +135,10 @@ jobs:
           export CONVERSATION_SHARE_KEY="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')"
           node backend-go/scripts/stack.mjs start auth-test
           TEST_DATABASE_URL=$(node --input-type=module -e "import { localConfig } from './backend-go/scripts/local-config.mjs'; console.log(localConfig('auth-test').dsn)")
-          export TEST_DATABASE_URL
+          TEST_REDIS_URL=$(node --input-type=module -e "import { localConfig } from './backend-go/scripts/local-config.mjs'; console.log('redis://127.0.0.1:' + localConfig('auth-test').ports.redis)")
+          export TEST_DATABASE_URL TEST_REDIS_URL
           (cd backend-go && go test -race -count=1 ./internal/im ./internal/qqbot)
+          (cd backend-go && go test -race -count=1 -run '^TestMobileAuth' ./internal/backend)
           npm run check --prefix agent-runtime
           npm run verify:local --prefix agent-runtime
           npm run verify:responses --prefix agent-runtime
@@ -131,10 +146,13 @@ jobs:
           npm run verify:builtin-tools --prefix agent-runtime
           npm exec --prefix agent-runtime -- tsx agent-runtime/scripts/cache-eval.ts
           node backend-go/scripts/verify-ui-review.mjs
+          node backend-go/scripts/verify-requirements.mjs
+          node backend-go/scripts/verify-app-release.mjs
           node backend-go/scripts/verify-workspace-storage.mjs
           node backend-go/scripts/verify-attachment-documents.mjs
           node backend-go/scripts/verify-attachment-qa.mjs
           node backend-go/scripts/verify-conversation-history.mjs
+          node backend-go/scripts/verify-conversation-search.mjs
           node backend-go/scripts/verify-conversation-sharing.mjs
           node backend-go/scripts/verify-builtin-tools.mjs
           node backend-go/scripts/verify-speech-input.mjs
@@ -142,18 +160,37 @@ jobs:
           node backend-go/scripts/verify-web-snapshots.mjs
           node backend-go/scripts/verify-agent-execution.mjs
           node backend-go/scripts/verify-multi-provider.mjs
-          node backend-go/scripts/verify-openai-responses.mjs
-          node backend-go/scripts/verify-profile-preferences.mjs
           node backend-go/scripts/verify-qq-settings.mjs
           node backend-go/scripts/verify-adaptive-reasoning.mjs
 
-      - name: Verify downloadable Markdown and Excel from Web chat
+      - name: Verify profile preferences and queued prompt snapshots
+        env:
+          CONVERSATION_WORKER_CONCURRENCY: '1'
+        run: |
+          trap 'node backend-go/scripts/stack.mjs stop auth-test' EXIT
+          node backend-go/scripts/stack.mjs start auth-test
+          node backend-go/scripts/verify-profile-preferences.mjs
+
+      - name: Verify follow-up questions from Web chat
+        env:
+          CHAT_FOLLOW_UP_QUESTIONS_ENABLED: 'true'
+        run: |
+          trap 'node backend-go/scripts/stack.mjs stop auth-test' EXIT
+          node backend-go/scripts/stack.mjs start auth-test
+          export TEST_DATABASE_URL=$(node --input-type=module -e "import { localConfig } from './backend-go/scripts/local-config.mjs'; console.log(localConfig('auth-test').dsn)")
+          (cd backend-go && go test -race -count=1 -run '^TestFollowUp' ./internal/backend)
+          node backend-go/scripts/verify-follow-up-questions.mjs
+          node backend-go/scripts/verify-openai-responses.mjs
+
+      - name: Verify document exports and the Web file reader
         env:
           DOCUMENT_EXPORTS_ENABLED: 'true'
+          LOCAL_DOCUMENT_RENDERER: '1'
         run: |
           trap 'node backend-go/scripts/stack.mjs stop auth-test' EXIT
           node backend-go/scripts/stack.mjs start auth-test
           node backend-go/scripts/verify-document-exports.mjs
+          node backend-go/scripts/verify-file-reader.mjs
 
       - name: Build and test the table worker
         run: |
@@ -188,7 +225,7 @@ jobs:
       - name: Show test service logs on failure
         if: failure()
         run: |
-          for log in backend-go/.local/auth-test/stack.log backend-go/.local/auth-test/postgres.log; do
+          for log in backend-go/.local/auth-test*/stack.log backend-go/.local/auth-test*/postgres.log; do
             if [ -f "$log" ]; then
               tail -n 100 "$log"
             fi

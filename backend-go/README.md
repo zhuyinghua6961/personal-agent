@@ -4,7 +4,7 @@ Go API 管理应用账号、登录与权限。PostgreSQL 保存账号、密码�
 
 ## 本地启动
 
-需要 Go 1.24.3+、Node.js 24、PostgreSQL 14+、Redis 和 OpenSSL。若 `pg_config --bindir` 缺少服务端二进制文件，可设置 `LOCAL_PG_BIN`。在工作区根目录运行。
+Go 版本见 [go.mod](go.mod)。还需要 Node.js 24、PostgreSQL 14+、Redis 和 OpenSSL。若 `pg_config --bindir` 缺少服务端二进制文件，可设置 `LOCAL_PG_BIN`。在工作区根目录运行。
 
 ```sh
 npm run local:install
@@ -84,13 +84,21 @@ VITE_ACCOUNT_SELF_SERVICE=true npm run build --prefix frontend/user
 
 `POST /v1/conversations` 接收首条消息的 `content` 和 `modelId`，要求 `Idempotency-Key`，成功时返回 HTTP 202、对话 ID 和首轮消息 ID。变更标题、置顶或归档时使用 `PATCH /v1/conversations/{id}`。迁移 `0080_conversation_history.sql` 由现有迁移器应用，已有对话默认未置顶、未归档。
 
+### 对话全文搜索
+
+`GET /v1/conversations/search?q={关键词}&limit=20&cursor={cursor}` 搜索当前账号在 Web 会话中可见的标题、用户提问和助手回答，包含已归档会话，不包含附件正文、工具轨迹和推理过程。多个空白分隔的关键词按 AND 匹配，`nextCursor` 用于加载下一页。结果只返回命中片段和定位信息；消息命中可通过 `GET /v1/conversations/{id}?limit=40&around={messageId}` 只加载目标附近的窗口，`before` 和 `after` 用于继续按需加载更早或更新的消息。
+
+迁移 `0460_conversation_search.sql` 启用 `pg_trgm` 并为 `conversation_messages.content`、`conversations.title` 建立 GIN 三元组索引。索引覆盖已有历史行，新消息定稿时由 PostgreSQL 随正文更新自动维护；搜索结果始终关联 `conversations` 的账号与存在性，删除会话后不会残留命中。部署数据库账号需要能够启用受信任扩展，或由 DBA 预先在 `public` 安装 `pg_trgm`。
+
+在 `auth-test` 环境启动后可运行 `node backend-go/scripts/verify-conversation-search.mjs`，从 Web 入口验证中英文正文、标题、归档、分页、旧消息定位、链接复开、继续追问、删除、权限隔离、快速输入、失败重试、键盘与窄屏定位。
+
 ## 个人偏好
 
 `GET /v1/profile/preferences` 读取当前账号的 `formOfAddress`、`responseStyle` 和 `replyLanguage`。`PATCH` 只更新传入字段，称呼传空字符串即可清除。默认值依次为空字符串、`default`、`follow`。可用风格为 `default`、`concise`、`professional`、`detailed`、`casual`，可用语言为 `follow`、`zh-CN`、`en`。
 
 迁移 `0130_profile_preferences.sql` 扩展账号资料，并为每个新轮次保存提交时的偏好。旧轮次与全默认偏好省略渲染。主对话的上下文预算和模型请求共同使用生效的 `profile-*.txt` 文件。发布自定义文案时，把这些文件整组放入现有提示词目录。历史版本缺少整组文件时，Runtime 使用本轮固定的内置偏好文案版本。
 
-在已启动的 `auth-test` 环境运行 `node backend-go/scripts/verify-profile-preferences.mjs`，验证浏览器设置、跨会话同步和模拟供应商收到的主对话请求。
+用 `CONVERSATION_WORKER_CONCURRENCY=1 node backend-go/scripts/stack.mjs start auth-test` 启动测试环境，再运行 `node backend-go/scripts/verify-profile-preferences.mjs`。单槽位让测试可以挂起第一个请求，确认排队中的第二轮仍使用提交时的偏好和提示词版本。
 
 ## 提示词和模型上下文
 

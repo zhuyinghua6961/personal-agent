@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { CircleAlert, LogIn, RefreshCw } from 'lucide-react';
+import { readTaskRunLocation } from './taskRunLocation';
 import { PasswordField } from './PasswordField';
 
 export function Login({ signedIn }: { signedIn: () => void }) {
@@ -41,7 +42,7 @@ export function Login({ signedIn }: { signedIn: () => void }) {
       });
       const result = await response.json().catch(() => null);
       if (!response.ok || !result) throw new Error(result?.error?.message || '登录失败，请重试。');
-      if (result.path.startsWith('/admin/')) {
+      if (!readTaskRunLocation() && result.path.startsWith('/admin/')) {
         location.replace(result.path);
         return;
       }

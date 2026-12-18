@@ -25,7 +25,7 @@ server {
     listen 3001;
     client_max_body_size 0;
     location = /internal/v1/model-config/capabilities { return 204; }
-    location ~ ^/internal/v1/llm/(stream|summary|skill-analysis|context|vision|intent)$ { return 204; }
+    location ~ ^/internal/v1/llm/(stream|summary|skill-analysis|context|vision|intent|follow-up-questions)$ { return 204; }
     location ~ ^/internal/v1/builtin-tools/(ocr|search|fetch|asr)$ { return 204; }
     location / { return 404; }
 }
@@ -38,6 +38,7 @@ server {
     location = /v1/public/conversation-share { return 204; }
     location = /v1/public/conversation-share/files/1 { return 204; }
     location = /v1/me { return 204; }
+    location = /download { return 204; }
     location = /v1/admin/billing/price-sync/runs { return 204; }
     location = /v1/attachments/drafts { return 204; }
     location = /v1/conversations/1/files/1 { return 204; }
@@ -81,6 +82,14 @@ printf '%s\n' 'PASS capabilities route is forwarded internally and returns 404 p
 route=/internal/v1/model-calls
 [ "$(status "$internal" POST)" = 204 ] && [ "$(status "$public" POST)" = 404 ]
 printf '%s\n' 'PASS model call ingestion is forwarded internally and returns 404 publicly'
+route=/internal/v1/llm/follow-up-questions
+internal_status=$(status "$internal" POST)
+public_status=$(status "$public" POST)
+if [ "$internal_status" != 204 ] || [ "$public_status" != 404 ]; then
+    printf 'Follow-up questions route returned internal %s and public %s, expected 204 and 404\n' "$internal_status" "$public_status" >&2
+    exit 1
+fi
+printf '%s\n' 'PASS follow-up questions are forwarded internally and return 404 publicly'
 for tool in credential ocr search fetch asr; do
     route=/internal/v1/builtin-tools/$tool
     method=POST
@@ -148,6 +157,9 @@ for host in localhost share.test; do
     printf '%s\n' "$headers" | awk 'tolower($0) ~ /^cache-control: no-store/ { found=1 } END { exit !found }'
     printf '%s\n' "$headers" | awk 'tolower($0) ~ /^content-security-policy:.*frame-ancestors/ { found=1 } END { exit !found }'
 done
+[ "$(share_status localhost /download)" = 204 ]
+[ "$(share_status localhost '/download?versionCode=1')" = 204 ]
+[ "$(share_status share.test /download)" = 404 ]
 [ "$(share_status localhost /v1/me)" = 204 ]
 [ "$(share_status share.test /v1/me)" = 404 ]
 [ "$(share_status share.test /v1/admin/conversation-share-settings)" = 404 ]
