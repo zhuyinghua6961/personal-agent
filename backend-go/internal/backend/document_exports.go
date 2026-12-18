@@ -639,7 +639,10 @@ var (
 )
 
 func shouldInheritPriorExport(question, requestedSkill, priorFormat string, intent turnIntent) bool {
-	if priorFormat == "" || intent.Export != nil {
+	if priorFormat == "" {
+		return false
+	}
+	if intent.Export != nil && (intent.Export.Format != "unspecified" || intent.Export.Target != "current") {
 		return false
 	}
 	if requestedSkill == skills.TableTransformID || requestedSkill == skills.CreatorID {
@@ -651,9 +654,6 @@ func shouldInheritPriorExport(question, requestedSkill, priorFormat string, inte
 	text := quotedText.ReplaceAllString(question, "")
 	if declineExportPattern.MatchString(text) {
 		return false
-	}
-	if intent.Skill != nil && intent.Skill.ID == skills.GenerateID {
-		return true
 	}
 	return documentContinuationPattern.MatchString(text)
 }

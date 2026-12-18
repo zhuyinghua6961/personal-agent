@@ -60,7 +60,13 @@ func TestShouldInheritPriorExportOnContinuation(t *testing.T) {
 	}{
 		{"continue_novel", "再写10000字续写", "", "pdf", turnIntent{Web: "none"}, true},
 		{"merge_earlier_turns", "我的意思是把最开始的1000字和后面续写的形成一个完整版", "", "pdf", turnIntent{Web: "none"}, true},
+		{"merge_with_unspecified_export", "把最开始的1000字和后面续写的形成一个文件", "", "pdf", turnIntent{Web: "none", Export: &intentExport{Format: "unspecified", Target: "current"}}, true},
 		{"revise_document", "帮我把第二章改写得更有悬念", "", "docx", turnIntent{Web: "none"}, true},
+		{"new_novel_unspecified_must_clarify", "生成 10000 字的小说", "", "markdown", turnIntent{Web: "none", Export: &intentExport{Format: "unspecified", Target: "current"}}, false},
+		{"new_generate_skill_without_format_must_clarify", "写一份经营简报", "generate-file", "pdf", turnIntent{Web: "none"}, false},
+		{"new_downloadable_brief_unspecified_must_clarify", "请生成一份可下载的经营简报", "", "markdown", turnIntent{Web: "none", Export: &intentExport{Format: "unspecified", Target: "current"}}, false},
+		{"explicit_format_switch_preserved", "把最开始的1000字和后面续写的合并成 Word", "", "pdf", turnIntent{Web: "none", Export: &intentExport{Format: "docx", Target: "current"}}, false},
+		{"latest_target_unspecified_must_clarify", "把上一条合并后的回复导出成文件", "", "pdf", turnIntent{Web: "none", Export: &intentExport{Format: "unspecified", Target: "latest"}}, false},
 		{"explicit_decline", "再续写10000字，直接输出到对话框，不要生成PDF", "", "pdf", turnIntent{Web: "none"}, false},
 		{"commentary_question", "你觉得刚才那段结局合理吗？", "", "pdf", turnIntent{Web: "none"}, false},
 		{"no_prior_export", "再写10000字续写", "", "", turnIntent{Web: "none"}, false},
