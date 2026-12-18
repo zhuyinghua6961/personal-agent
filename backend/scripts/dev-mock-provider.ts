@@ -224,7 +224,8 @@ app.post('/:provider/v1/chat/completions', async (c) => {
         await send({ reasoning_content: 'mock-private-reasoning' });
         await delay(250);
         if (request.thinking?.type === 'enabled') {
-          await send({ reasoning_summary: '已核对可用的附件信息。' });
+          await send({ reasoning_summary: '已核对可用的附件信息。\n\n' + wide.repeat(3) + '。摘要结束。' });
+          await send({ reasoning_status: 'in_progress' });
           await delay(800);
         }
         for (const content of texts) {

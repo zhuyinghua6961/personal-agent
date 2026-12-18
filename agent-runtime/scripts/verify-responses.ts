@@ -10,6 +10,7 @@ import { thinkingParameters } from '../src/thinking.js';
 import { createOutboundPolicy } from '../src/outbound.js';
 
 const key = 'responses-test-secret';
+const publicSummary = 'Public summary.\n\n' + '这是供应商提供的公开推理摘要。'.repeat(44) + '核对完成。';
 const calls: { url: string | undefined; body: Record<string, unknown> }[] = [];
 const logs: RuntimeLog[] = [];
 const cancelled = Promise.withResolvers<void>();
@@ -43,7 +44,7 @@ const mock = createServer(async (request, response) => {
   if (input === 'normal') {
     send('response.reasoning_text.delta', { delta: 'private reasoning' });
     send('response.reasoning_summary_text.done', { text: 'private upstream diagnostic ' + key });
-    send('response.reasoning_summary_text.done', { text: 'Public summary.' });
+    send('response.reasoning_summary_text.done', { text: publicSummary });
   }
   send('response.output_text.delta', { delta: 'First' });
   if (input === 'cancel' || input === 'timeout') {
@@ -190,7 +191,8 @@ try {
     assert.fail('Answer completion waited for model call delivery');
   })]);
   releaseReport.resolve();
-  assert.match(frames, /event: reasoning\ndata: {"summary":"Public summary\."}/);
+  assert.ok(frames.includes(`event: reasoning\ndata: ${JSON.stringify({ summary: publicSummary })}\n\n`),
+    'The public reasoning event must retain the complete multiline summary');
   assert.match(frames, /event: delta\ndata: {"text":"First"}[\s\S]*event: delta\ndata: {"text":" second"}/);
   assert.match(frames, /event: done\ndata: {"usage":{"inputTokens":17,"outputTokens":9,"cacheHitTokens":12,"cacheMissTokens":5}}/);
   assert.doesNotMatch(frames, /private reasoning|private upstream diagnostic|responses-test-secret/);

@@ -210,8 +210,9 @@ export async function openModelStream(options: ModelStreamOptions) {
               if (Array.isArray(choices)) delta = choices[0]?.delta;
             }
             const update = publicReasoning(delta, model.provider.apiKey);
-            if (update && (update.summary ?? '') !== reportedReasoning) {
-              reportedReasoning = update.summary ?? '';
+            const summary = update?.summary ?? reportedReasoning ?? '';
+            if (update && summary !== reportedReasoning) {
+              reportedReasoning = summary;
               controller.enqueue(event('reasoning', update));
               return;
             }

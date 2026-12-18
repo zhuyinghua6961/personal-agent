@@ -757,6 +757,7 @@ details[open] > summary .disclosure-chevron { transform: rotate(180deg); }
 .turn-stage-line { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 9px; }
 .turn-stage-line strong { color: var(--ink); font-weight: 600; }
 .turn-stage-content p, .turn-empty { margin: 3px 0; }
+.turn-stage-reasoning { white-space: pre-wrap; overflow-wrap: anywhere; }
 .turn-cache-usage { color: var(--muted-ink); font-variant-numeric: tabular-nums; }
 .turn-empty, .turn-legacy-sources { padding: 6px 12px; }
 .turn-sources { list-style: none; margin: 4px 0 0; padding-left: 0; }
