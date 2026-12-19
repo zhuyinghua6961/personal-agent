@@ -103,7 +103,7 @@ type chatInput struct {
 	exportWorkbook              bool
 	exportDocument              bool
 	webSubmissions              []webSubmission
-	clarificationEvidenceIDs    []string
+	reusedAttachmentIDs         []string
 	turnMessages                []message
 	skillCoverage               object
 	skillLocalOnly              bool

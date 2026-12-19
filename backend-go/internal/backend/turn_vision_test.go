@@ -1,7 +1,12 @@
 package backend
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 func TestParseModelsPreservesVisionCapabilityFlag(t *testing.T) {
@@ -69,5 +74,33 @@ func TestModelBudgetFitsAccountsForStreamImages(t *testing.T) {
 	)
 	if budget.fits(base) {
 		t.Fatal("expected 4 images (4096 estimated tokens) to exceed 3072 input limit")
+	}
+}
+
+func TestImageIdentificationUsesConfiguredVision(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		model modelSummary
+		want  int
+	}{
+		{"dedicated vision", modelSummary{ID: evalIntentModel, VisionPriority: 1}, 1},
+		{"active vision", modelSummary{ID: evalModel, Vision: true}, 1},
+		{"text only uses OCR fallback", modelSummary{ID: evalModel}, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			model := test.model
+			model.Name, model.ProviderID, model.ProviderName = "Fixture", "eval", "Fixture provider"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(object{"models": []modelSummary{model}})
+			}))
+			defer server.Close()
+			client := &runtimeClient{base: server.URL, timeout: timeouts.Current().LLM, client: *server.Client()}
+			harness := turnHarness{turnExecution: turnExecution{client: client, turn: &turn{modelID: evalModel}}}
+			request := documentRequestFor("请问这是什么？")
+			got := harness.resolveVisionRequests(t.Context(), []turnAttachment{{mime: "image/png"}}, nil, request.identify)
+			if len(got) != test.want || (len(got) > 0 && got[0] != (visionRequest{File: 1, Mode: "inspect"})) {
+				t.Fatalf("identification vision requests=%+v", got)
+			}
+		})
 	}
 }
