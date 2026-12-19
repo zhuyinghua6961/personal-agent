@@ -2,7 +2,28 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, Check, Mail } from 'lucide-react';
 import { PasswordField } from './PasswordField';
 
-export const selfServiceEnabled = import.meta.env.VITE_ACCOUNT_SELF_SERVICE === 'true';
+export function useAccountCapabilities() {
+  const [enabled, setEnabled] = useState<boolean>();
+  useEffect(() => {
+    let pending: AbortController | undefined;
+    function refresh() {
+      pending?.abort();
+      const controller = new AbortController();
+      pending = controller;
+      void fetch('/v1/account/capabilities', { signal: controller.signal, cache: 'no-store' })
+        .then(async (response) => response.ok && (await response.json()).selfServiceEnabled === true)
+        .then((available) => { if (!controller.signal.aborted) setEnabled(available); })
+        .catch(() => { if (!controller.signal.aborted) setEnabled(false); });
+    }
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => {
+      pending?.abort();
+      window.removeEventListener('focus', refresh);
+    };
+  }, []);
+  return enabled;
+}
 export const passwordUpdated = '密码已更新，请重新登录';
 const titles = { register: '注册账号', reset: '找回密码', change: '修改密码' } as const;
 

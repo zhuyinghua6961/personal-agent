@@ -116,7 +116,7 @@ type WindowMessage = Message & { snapshotEventId?: string };
 type Detail = { conversation: Summary; messages: WindowMessage[]; lastEventId: string; scheduledExecution?: boolean;
   hasOlder?: boolean; hasNewer?: boolean; oldestPosition?: number; newestPosition?: number; latestModelId?: string;
   newerEventId?: string };
-type List = { conversations: Summary[]; lastEventId: string; scheduledTasksEnabled?: boolean; exportFormats?: ExportFormat[] };
+type List = { conversations: Summary[]; lastEventId: string; scheduledTasksEnabled?: boolean; hasScheduledTasks?: boolean; exportFormats?: ExportFormat[] };
 type TurnEvent = { conversationId: string; turnId: string; assistantMessageId: string };
 type Event =
   | { type: 'conversation.created'; data: { conversation: Summary } }
@@ -244,6 +244,7 @@ const knownEvents = new Set(['conversation.created', 'conversation.updated', 'co
 export function useConversations(api: Api, request: Request, selected: string, targetMessage = '') {
   const [exportFormats, setExportFormats] = useState<ExportFormat[]>([]);
   const [scheduledTasksEnabled, setScheduledTasksEnabled] = useState(false);
+  const [hasScheduledTasks, setHasScheduledTasks] = useState(false);
   const [list, setList] = useState<Summary[]>([]);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [connection, setConnection] = useState('正在同步…');
@@ -257,6 +258,11 @@ export function useConversations(api: Api, request: Request, selected: string, t
   const windowInFlight = useRef<'' | 'older' | 'newer'>('');
   const [syncRevision, setSyncRevision] = useState(0);
   const resync = () => setSyncRevision((revision) => revision + 1);
+  useEffect(() => {
+    const refresh = () => setSyncRevision((revision) => revision + 1);
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -299,6 +305,7 @@ export function useConversations(api: Api, request: Request, selected: string, t
           signal.throwIfAborted();
           setList(snapshot.conversations);
           setScheduledTasksEnabled(snapshot.scheduledTasksEnabled === true);
+          setHasScheduledTasks(snapshot.hasScheduledTasks === true);
           setExportFormats(snapshot.exportFormats ?? []);
           setDetail(current);
           setDetailError('');
@@ -427,7 +434,7 @@ export function useConversations(api: Api, request: Request, selected: string, t
   }
 
   return {
-    list, scheduledTasksEnabled, exportFormats, detail: detail?.conversation.id === selected ? detail : null,
+    list, scheduledTasksEnabled, hasScheduledTasks, exportFormats, detail: detail?.conversation.id === selected ? detail : null,
     detailError, detailNotice, connection, error, resync,
     windowLoading, windowError, loadOlder: () => loadMessageWindow('older'), loadNewer: () => loadMessageWindow('newer'), retryWindow,
   };

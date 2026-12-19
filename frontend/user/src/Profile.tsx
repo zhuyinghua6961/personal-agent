@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { ChevronUp, KeyRound, LogOut, Monitor, Moon, Pencil, Plug, Radio, Save, SlidersHorizontal, Sun, Upload, UserRound, Wallet, X } from 'lucide-react';
 import type { Api } from './conversations';
-import { selfServiceEnabled } from './account';
 import { PreferencesDialog } from './Preferences';
 import { QQSettings } from './QQSettings';
 import { WalletDialog } from './WalletDialog';
@@ -18,8 +17,8 @@ function Avatar({ src }: { src?: string }) {
   </span>;
 }
 
-export function AccountMenu({ api, changePassword, signOut, openMCP, toggleRef: toggle }: {
-  toggleRef: RefObject<HTMLButtonElement | null>; api: Api; changePassword: () => void; signOut: () => Promise<void>; openMCP: () => void;
+export function AccountMenu({ api, selfServiceEnabled, changePassword, signOut, openMCP, toggleRef: toggle }: {
+  toggleRef: RefObject<HTMLButtonElement | null>; api: Api; selfServiceEnabled: boolean; changePassword: () => void; signOut: () => Promise<void>; openMCP: () => void;
 }) {
   const [profile, setProfile] = useState<Profile>();
   const [billing, setBilling] = useState<{ wallet: boolean; redemption: boolean }>();

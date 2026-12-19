@@ -142,7 +142,7 @@ func (p *Publisher) Send(ctx context.Context, work Work) error {
 	}
 }
 
-func Consume(ctx context.Context, conn *amqp.Connection, topic string, handle func(context.Context, Work, func() error) error) error {
+func Consume(ctx context.Context, conn *amqp.Connection, topic string, handle func(context.Context, Work, func() error) error, ready ...func() func()) error {
 	ch, err := conn.Channel()
 	if err != nil {
 		return err
@@ -159,6 +159,9 @@ func Consume(ctx context.Context, conn *amqp.Connection, topic string, handle fu
 	deliveries, err := ch.ConsumeWithContext(ctx, queue(topic), "", false, false, false, false, nil)
 	if err != nil {
 		return err
+	}
+	if len(ready) > 0 {
+		defer ready[0]()()
 	}
 	for delivery := range deliveries {
 		var work Work

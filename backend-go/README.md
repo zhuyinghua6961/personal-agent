@@ -78,7 +78,7 @@ Go API 在附件上传完成后异步解析有文本层的 PDF、UTF-8 TXT 和 M
 
 ```sh
 node backend-go/scripts/verify-conversation-history.mjs
-VITE_ACCOUNT_SELF_SERVICE=true npm run build --prefix frontend/user
+npm run build --prefix frontend/user
 (cd backend-go && TEST_DATABASE_URL=postgresql://personal_agent@127.0.0.1:60732/postgres go test -race -count=1 ./...)
 ```
 

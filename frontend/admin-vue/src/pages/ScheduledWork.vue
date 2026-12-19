@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FeatureSettings from '../components/FeatureSettings.vue';
 import { onBeforeUnmount, ref } from 'vue';
 import { RefreshCw } from 'lucide-vue-next';
 import { dateLabel, errorMessage } from '../api';
@@ -48,6 +49,8 @@ onBeforeUnmount(() => controller.abort());
         <RefreshCw :size="16" :class="{ spin: loading }" aria-hidden="true" />{{ loading ? '刷新中…' : '刷新' }}
       </button>
     </PageHeading>
+
+    <FeatureSettings :features="['scheduled_tasks', 'scheduled_task_email']" @changed="load" />
 
     <section v-if="report" class="surface schedule-overview" aria-labelledby="schedule-overview-title" :aria-busy="loading || undefined">
       <h2 id="schedule-overview-title">任务状态</h2>

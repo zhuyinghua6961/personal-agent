@@ -339,7 +339,10 @@ func (e turnExecution) classifyTurn(ctx context.Context, question string, files 
 	}
 	var formats []string
 	if e.turn.dispatchKind == "interactive" && (e.turn.exportPlan == nil || e.turn.exportPlan.Format == "xlsx" && e.turn.exportPlan.Table == nil) {
-		formats = availableExportFormats()
+		formats, err = availableExportFormats(ctx, e.db)
+		if err != nil {
+			return turnIntent{}, nil, false, err
+		}
 	}
 	hasSource := false
 	priorExportFormat := ""

@@ -87,7 +87,8 @@ function taskDraft(preferredModel: string, task?: Pick<Task, 'name' | 'instructi
   };
 }
 
-export function ScheduledTasks({ api, conversations, models, preferredModel, inConversation, openConversation, linkedRun, closeLinkedRun }: {
+export function ScheduledTasks({ enabled, refreshCapability, api, conversations, models, preferredModel, inConversation, openConversation, linkedRun, closeLinkedRun }: {
+  enabled: boolean; refreshCapability: () => void;
   api: Api; conversations: Summary[]; models: { id: string; name: string }[]; preferredModel: string;
   inConversation?: ConversationCreation;
   linkedRun?: TaskRunLocation;
@@ -229,7 +230,10 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
     setError('');
     setWorking(true);
     try { await action(); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : '请求失败。'); }
+    catch (failure) {
+      if (failure instanceof ApiError && failure.code === 'FEATURE_UNAVAILABLE') refreshCapability();
+      setError(failure instanceof Error ? failure.message : '请求失败。');
+    }
     finally { setWorking(false); }
   }
 
@@ -244,7 +248,7 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!draft || working) return;
+    if (!draft || working || !enabled) return;
     void execute(async () => {
       const target = editing ? `${endpoint}/${editing.id}` : contextID ? `/v1/conversations/${contextID}/scheduled-tasks` : endpoint;
       await api(target, {
@@ -279,7 +283,7 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
         {run.executionConversationId && (run.status === 'succeeded' || !linked) && <button type="button" onClick={() => openConversation(run.executionConversationId!, run.assistantMessageId)}><Eye size={14} aria-hidden="true" /> 查看执行</button>}
         {run.deliveryStatus === 'delivered' && run.destinationConversationId && <button type="button" onClick={() => openConversation(run.destinationConversationId!, run.assistantMessageId)}><MessagesSquare size={14} aria-hidden="true" /> 查看报告</button>}
         {['queued', 'ready', 'running'].includes(run.status) && <button type="button" disabled={working} onClick={() => command(taskID, `/runs/${run.id}/cancel`)}><X size={14} aria-hidden="true" /> 取消运行</button>}
-        {['failed', 'skipped', 'cancelled'].includes(run.status) && <button type="button" disabled={working} onClick={() => command(taskID, `/runs/${run.id}/retry`)}><RotateCcw size={14} aria-hidden="true" /> 重跑</button>}
+        {enabled && ['failed', 'skipped', 'cancelled'].includes(run.status) && <button type="button" disabled={working} onClick={() => command(taskID, `/runs/${run.id}/retry`)}><RotateCcw size={14} aria-hidden="true" /> 重跑</button>}
         {run.deliveryStatus === 'failed' && <button type="button" disabled={working} onClick={() => command(taskID, `/runs/${run.id}/redeliver`)}><RotateCcw size={14} aria-hidden="true" /> 重试交付</button>}
       </div>
     </div>;
@@ -293,7 +297,7 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
       setPreview(result.times);
     })}><Eye size={14} aria-hidden="true" /> 预览执行时间</button>
     <button type="button" disabled={working} onClick={() => inConversation ? inConversation.close(false) : closeForm()}>取消</button>
-    <button type="submit" form={formId} className="primary" disabled={working}><Save size={15} aria-hidden="true" /> 保存任务</button>
+    <button type="submit" form={formId} className="primary" disabled={working || !enabled}><Save size={15} aria-hidden="true" /> 保存任务</button>
   </div>;
 
   const formContent = draft && <form id={formId} className="schedule-form" onSubmit={save}>
@@ -395,8 +399,9 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
         <h2>任务计划</h2>
         <p className="muted">按计划自动唤醒助手执行任务并投递报告</p>
       </div>
-      <button type="button" ref={createTrigger} className="primary" onClick={(event) => edit(event.currentTarget)} disabled={working}><Plus size={16} aria-hidden="true" /> 新建任务</button>
+      <button type="button" ref={createTrigger} className="primary" onClick={(event) => edit(event.currentTarget)} disabled={working || !enabled}><Plus size={16} aria-hidden="true" /> 新建任务</button>
     </div>
+    {!enabled && <p role="status" className="muted">定时任务已关闭。仍可查看历史或取消运行。</p>}
     {error && <p role="alert" className="error">{error}</p>}
     {linkedRun && <section className="schedule-item schedule-linked-run" aria-labelledby="schedule-run-heading">
       <div className="schedule-bar">
@@ -432,10 +437,10 @@ export function ScheduledTasks({ api, conversations, models, preferredModel, inC
         task.conversationId ? '已关联对话' : '首次运行时创建对话'}</p>
       <div className="schedule-actions">
         {task.conversationId && <button type="button" onClick={() => openConversation(task.conversationId!)}><MessagesSquare size={14} aria-hidden="true" /> 打开对话</button>}
-        {['active', 'paused'].includes(task.state) && <button type="button" disabled={working} onClick={(event) => edit(event.currentTarget, task)}><Pencil size={14} aria-hidden="true" /> 编辑</button>}
+        {enabled && ['active', 'paused'].includes(task.state) && <button type="button" disabled={working} onClick={(event) => edit(event.currentTarget, task)}><Pencil size={14} aria-hidden="true" /> 编辑</button>}
         {task.state === 'active' && <button type="button" disabled={working} onClick={() => command(task.id, '/pause', 'POST', '任务已暂停')}><Pause size={14} aria-hidden="true" /> 暂停</button>}
-        {task.state === 'paused' && <button type="button" disabled={working} onClick={() => command(task.id, '/resume', 'POST', '任务已恢复')}><Play size={14} aria-hidden="true" /> 恢复</button>}
-        <button type="button" disabled={working} onClick={() => { setInspecting(task.id); setRuns([]); setOlderRuns([]); setRunCursor(null); command(task.id, '/runs', 'POST', '已触发立即运行'); }}><Zap size={14} aria-hidden="true" /> 立即运行</button>
+        {enabled && task.state === 'paused' && <button type="button" disabled={working} onClick={() => command(task.id, '/resume', 'POST', '任务已恢复')}><Play size={14} aria-hidden="true" /> 恢复</button>}
+        <button type="button" disabled={working || !enabled} onClick={() => { setInspecting(task.id); setRuns([]); setOlderRuns([]); setRunCursor(null); command(task.id, '/runs', 'POST', '已触发立即运行'); }}><Zap size={14} aria-hidden="true" /> 立即运行</button>
         <button type="button" aria-expanded={inspecting === task.id} onClick={() => { setRuns([]); setOlderRuns([]); setRunCursor(null); setInspecting(inspecting === task.id ? '' : task.id); }}><History size={14} aria-hidden="true" /> 运行历史</button>
         <button type="button" className="danger-button" disabled={working} onClick={(event) => {
           deleteTrigger.current = event.currentTarget;

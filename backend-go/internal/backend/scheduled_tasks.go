@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -50,14 +49,16 @@ func scanTask(row rowScanner) (scheduledTask, error) {
 
 func (s *Service) scheduledTaskRoutes(handle func(string, string, endpoint)) {
 	const root = "/v1/scheduled-tasks"
-	if os.Getenv("SCHEDULED_TASKS_ENABLED") != "true" {
-		return
-	}
 	handle("GET", root, s.listTasks)
 	handle("POST", root, s.saveTask)
 	handle("POST", "/v1/conversations/{conversationID}/scheduled-tasks", s.saveTask)
 	handle("POST", root+"/preview", previewTask)
-	handle("POST", root+"/draft", s.draftScheduledTask)
+	handle("POST", root+"/draft", func(r *request) error {
+		if err := requireScheduled(r.Context(), s.db, false); err != nil {
+			return err
+		}
+		return s.draftScheduledTask(r)
+	})
 	handle("PATCH", root+"/{id}", s.saveTask)
 	handle("POST", root+"/{id}/pause", s.transitionTask("paused"))
 	handle("POST", root+"/{id}/resume", s.transitionTask("active"))
@@ -152,6 +153,10 @@ func (s *Service) saveTask(r *request) error {
 	status := http.StatusOK
 	task, err := transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (scheduledTask, error) {
 		var current scheduledTask
+		admission := requireScheduled(ctx, tx, true)
+		if admission != nil && (admission != featureUnavailable || id != "") {
+			return current, admission
+		}
 		var err error
 		if id != "" {
 			current, err = s.taskForUpdate(r, tx)
@@ -174,6 +179,9 @@ func (s *Service) saveTask(r *request) error {
 			if !errors.Is(err, taskMissing) {
 				return scheduledTask{}, err
 			}
+		}
+		if admission != nil {
+			return current, admission
 		}
 		next, err := input.Schedule.next(time.Now())
 		if err != nil || next.IsZero() {
@@ -252,6 +260,11 @@ func (s *Service) transitionTask(state string) endpoint {
 	return func(r *request) error {
 		ctx := r.Context()
 		changed, err := transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (scheduledTask, error) {
+			if state == "active" {
+				if err := requireScheduled(ctx, tx, true); err != nil {
+					return scheduledTask{}, err
+				}
+			}
 			task, err := s.taskForUpdate(r, tx)
 			if err != nil || task.State == state {
 				return task, err
@@ -293,6 +306,10 @@ func (s *Service) requestTaskRun(r *request) error {
 	}
 	ctx := r.Context()
 	id, err := transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (string, error) {
+		admission := requireScheduled(ctx, tx, true)
+		if admission != nil && admission != featureUnavailable {
+			return "", admission
+		}
 		task, err := s.taskForUpdate(r, tx)
 		if err != nil {
 			return "", err
@@ -320,6 +337,9 @@ func (s *Service) requestTaskRun(r *request) error {
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return "", err
+		}
+		if admission != nil {
+			return "", admission
 		}
 		busy, err := taskHasActiveRun(ctx, tx, task.ID)
 		if err != nil {

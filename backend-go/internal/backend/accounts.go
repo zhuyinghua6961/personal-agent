@@ -117,6 +117,20 @@ func asOwner[T any](r *request, db *pgxpool.Pool, run func(pgx.Tx) (T, error)) (
 func (s *Service) accountRoutes(handle func(string, string, endpoint)) {
 	handle("GET", "/v1/admin/me", func(r *request) error {
 		result := object{"id": r.account.ID, "email": r.account.Email, "role": r.account.Role}
+		setting, err := readFeature(r.Context(), s.db, featureAccounts, false)
+		if err != nil {
+			return err
+		}
+		if setting.Revision > 0 {
+			setting, err = s.featureStatus(r.Context(), s.db, setting, featureDependencies{})
+			if err != nil {
+				return err
+			}
+		} else {
+			setting.Effective = setting.Enabled && s.self != nil
+		}
+		result["selfServiceEnabled"] = setting.Effective
+		result["mailAvailable"] = s.self != nil && r.account.Role == "owner"
 		if s.billing != nil && r.account.Role == "owner" {
 			result["billing"] = s.billingCapabilities()
 		}

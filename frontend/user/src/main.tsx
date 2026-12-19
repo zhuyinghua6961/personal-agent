@@ -19,7 +19,7 @@ import { Composer } from './Composer';
 import { MCPConnections, MCPConfirmation, type MCPReply, type MCPSelection, type MCPSettings } from './MCP';
 import { ContextUsage, type ModelContext } from './ContextUsage';
 import { trackSessionActivity } from '../../session-activity';
-import { AccountForm, selfServiceEnabled } from './account';
+import { AccountForm, useAccountCapabilities } from './account';
 import { AccountMenu } from './Profile';
 import { QQSessions } from './QQSessions';
 import { ConversationSidebar } from './ConversationSidebar';
@@ -58,7 +58,7 @@ function linkedMessage() {
   return /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(id) ? id : '';
 }
 
-const publicAccountPurpose = selfServiceEnabled && ({ '/register': 'register', '/forgot-password': 'reset' } as const)
+const publicAccountPurpose = ({ '/register': 'register', '/forgot-password': 'reset' } as const)
   [location.pathname as '/register' | '/forgot-password'];
 
 function AccountLayout({ children }: { children: ReactNode }) {
@@ -71,6 +71,7 @@ function AccountLayout({ children }: { children: ReactNode }) {
 }
 
 function App() {
+  const selfServiceEnabled = useAccountCapabilities();
   const [user, setUser] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -109,13 +110,17 @@ function App() {
     setAccountNotice(message);
   }
 
+  if (publicAccountPurpose && !selfServiceEnabled) return <AccountLayout>
+    <p role="status">{selfServiceEnabled === undefined ? '正在读取账号服务状态…' : '此账号服务暂不可用。'}</p>
+    <a href="/">返回登录</a>
+  </AccountLayout>;
   if (publicAccountPurpose) return <AccountLayout>
     <AccountForm purpose={publicAccountPurpose} finished={(message) => {
       sessionStorage.setItem('personal-agent:account-notice', message);
       location.replace('/');
     }} />
   </AccountLayout>;
-  if (user) return <Workspace authFailed={clearSession} passwordChanged={passwordChanged} signOut={async () => {
+  if (user) return <Workspace selfServiceEnabled={selfServiceEnabled === true} authFailed={clearSession} passwordChanged={passwordChanged} signOut={async () => {
     const response = await fetch('/v1/session/logout', { method: 'POST' });
     if (!response.ok) throw new Error('退出失败，请重试。');
     await clearSession();
@@ -137,7 +142,8 @@ function App() {
   </AccountLayout>;
 }
 
-function Workspace({ signOut, authFailed, passwordChanged }: {
+function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }: {
+  selfServiceEnabled: boolean;
   signOut: () => Promise<void>; authFailed: (message: string) => Promise<void>;
   passwordChanged: (message: string) => Promise<void>;
 }) {
@@ -191,7 +197,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [models, setModels] = useState<Model[]>([]);
   const [defaultModel, setDefaultModel] = useState('');
   const [conversationModels, setConversationModels] = useState<Record<string, string>>({});
-  const { list, scheduledTasksEnabled, exportFormats, detail, detailError, detailNotice, connection, error, resync,
+  const { list, scheduledTasksEnabled, hasScheduledTasks, exportFormats, detail, detailError, detailNotice, connection, error, resync,
     windowLoading, windowError, loadOlder, loadNewer, retryWindow } = useConversations(api, request, selected, targetMessage);
   const previousModel = detail?.hasNewer ? detail.latestModelId
     : [...(detail?.messages ?? [])].reverse().find(({ role, modelId, scheduledRunId }) => role === 'assistant' && !!modelId && !scheduledRunId)?.modelId;
@@ -642,7 +648,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
           <SquarePen size={16} aria-hidden="true" /><span>新建对话</span><kbd className="shortcut-hint" aria-hidden="true">⌘⇧O</kbd>
         </button>
         <div className="history-features">
-          {scheduledTasksEnabled && <button type="button" className="history-schedules" aria-current={workspacePage === 'tasks' ? 'page' : undefined}
+          {(scheduledTasksEnabled || hasScheduledTasks || workspacePage === 'tasks') && <button type="button" className="history-schedules" aria-current={workspacePage === 'tasks' ? 'page' : undefined}
             onClick={() => {
               setCreatingTask(false);
               if (narrow) setDetailsOpen(false);
@@ -679,7 +685,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       </div>
       <ConversationHistory list={list} selected={selected} disabled={sending} api={api}
         open={(id, messageId) => { setFailure(''); openConversation(id, messageId); }} />
-      <AccountMenu toggleRef={accountToggle} api={api} openMCP={() => openMCPSettings()} signOut={signOut} changePassword={() => setShowPassword(true)} />
+      <AccountMenu selfServiceEnabled={selfServiceEnabled} toggleRef={accountToggle} api={api} openMCP={() => openMCPSettings()} signOut={signOut} changePassword={() => setShowPassword(true)} />
     </aside>
     <MCPConnections api={api} dialog={mcpDialog} visible={mcpDialogOpen} target={mcpTarget} onChange={updateMCPSettings}
       onClose={() => {
@@ -692,7 +698,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     {!narrow && sidebarVisible && !activeReader && <SidebarResize side="right" width={widths.right} maximum={widths.limit('right')} change={(width) => widths.set('right', width)} />}
     <main id="workspace-main" tabIndex={-1} className={showChat && !selected ? 'main main-welcome' : 'main'} inert={modalDrawer}>
       {(failure || error) && <p role="alert" className="error workspace-error"><CircleAlert size={16} /> {failure || error}</p>}
-      {workspacePage === 'qq' ? <QQSessions api={api} /> : workspacePage === 'skills' ? <SkillMarket api={api} onChange={refreshSkills} /> : workspacePage === 'tasks' ? <ScheduledTasks api={api} conversations={list} models={models} preferredModel={modelId} openConversation={openConversation}
+      {workspacePage === 'qq' ? <QQSessions api={api} /> : workspacePage === 'skills' ? <SkillMarket api={api} onChange={refreshSkills} /> : workspacePage === 'tasks' ? <ScheduledTasks enabled={scheduledTasksEnabled} refreshCapability={resync} api={api} conversations={list} models={models} preferredModel={modelId} openConversation={openConversation}
         linkedRun={linkedRun} closeLinkedRun={() => { clearTaskRunLocation(); setLinkedRun(undefined); }} /> : workspacePage === 'files' ? <FileLibrary api={api} openConversation={openConversation} openFileReader={openFileReader} activeFileId={activeReader?.file.id} /> : workspacePage === 'announcements' ? <div className="announcement-area"><Announcements client={announcements} onReadChange={setUnreadAnnouncements} /></div> : <>
         {detail || !selected ? <>
           {detailNotice && <p role="status" className="workspace-notice">{detailNotice}</p>}
@@ -739,7 +745,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
                 return error;
               }} />}
           {scheduleNotice && <p role="status" className="schedule-notice">{scheduleNotice}</p>}
-          {creatingTask && detail && !detail.conversation.archived && <ScheduledTasks key={`schedule-${selected}`} api={api} conversations={list} models={models}
+          {creatingTask && detail && !detail.conversation.archived && <ScheduledTasks key={`schedule-${selected}`} enabled={scheduledTasksEnabled} refreshCapability={resync} api={api} conversations={list} models={models}
             preferredModel={modelId} openConversation={openConversation} inConversation={{ id: selected, title: detail.conversation.title, description: prompt,
               close: (saved) => {
                 setCreatingTask(false);

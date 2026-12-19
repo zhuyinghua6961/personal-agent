@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FeatureSettings from '../components/FeatureSettings.vue';
 import { computed, onMounted, ref } from 'vue';
 import {
   AlertCircle,
@@ -83,6 +84,7 @@ onMounted(load);
 <template>
   <section>
     <PageHeading title="内置能力" />
+    <FeatureSettings v-if="owner" :features="['chat_follow_ups', 'document_exports', 'table_transform']" />
     <Feedback :error="error" :notice="notice" />
     <p v-if="!settings && busy" class="list-state" role="status"><LoaderCircle class="spin" :size="18" aria-hidden="true" />正在加载内置能力…</p>
     <button v-if="!settings && !busy" type="button" @click="load"><RefreshCw :size="15" aria-hidden="true" />重新加载</button>

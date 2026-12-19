@@ -68,6 +68,9 @@ func TestCalendarScheduleAcrossDST(t *testing.T) {
 }
 
 func TestScheduledTaskRoundTrip(t *testing.T) {
+	t.Setenv("SCHEDULED_TASKS_ENABLED", "true")
+	t.Setenv("CONVERSATION_DISPATCH_MODE", "rabbitmq")
+	t.Setenv("RABBITMQ_URL", "amqp://unused")
 	db := integrationDB(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()

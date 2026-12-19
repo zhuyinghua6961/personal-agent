@@ -338,8 +338,6 @@ services:
     build:
       context: ../..
       dockerfile: deploy/docker/gateway.Dockerfile
-      args:
-        ACCOUNT_SELF_SERVICE: ${ACCOUNT_SELF_SERVICE:-true}
     restart: unless-stopped
     env_file: *timeout-env
     environment:

@@ -67,7 +67,9 @@ func sameTransformConfirm(a, b *transformConfirm) bool {
 }
 
 func validateTransformConfirm(ctx context.Context, tx pgx.Tx, conversationID, accountID string, submission *turnSubmission) error {
-	if !tableTransformEnabled() {
+	if enabled, err := tableTransformEnabled(ctx, tx, true); err != nil {
+		return err
+	} else if !enabled {
 		return tableWorkerUnavailable
 	}
 	draftID := submission.transformConfirm.DraftID
@@ -371,7 +373,9 @@ func (h *turnHarness) runTableTransformPlan(
 	prior turnClarification,
 	continuing bool,
 ) error {
-	if !tableTransformEnabled() {
+	if enabled, err := tableTransformEnabled(ctx, h.db, false); err != nil {
+		return err
+	} else if !enabled {
 		return tableWorkerUnavailable
 	}
 	revision, _ := ctx.Value(skillRevisionKey{}).(int64)
@@ -653,7 +657,7 @@ func (h *turnHarness) runTableTransformPlan(
 }
 
 func runTableTransformExecute(ctx context.Context, db *pgxpool.Pool, storage *objectStorage, t *turn) error {
-	if !tableTransformEnabled() {
+	if tableWorkerSocket() == "" {
 		return tableWorkerUnavailable
 	}
 	draftID := t.transformConfirm.DraftID

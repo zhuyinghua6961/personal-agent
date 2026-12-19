@@ -200,10 +200,6 @@ func TestTableWorkerUDSMultipartResponseParsing(t *testing.T) {
 	defer srv.Close()
 
 	t.Setenv("TABLE_WORKER_SOCKET", sock)
-	t.Setenv("TABLE_TRANSFORM_ENABLED", "true")
-	if !tableTransformEnabled() {
-		t.Fatalf("expected tableTransformEnabled() == true")
-	}
 
 	client, cleanup := newTableWorkerHTTPClient()
 	defer cleanup()

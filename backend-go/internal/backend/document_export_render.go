@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"net/http"
 	"os"
 	"slices"
@@ -111,11 +110,8 @@ func requestDocumentRender(ctx context.Context, format string, data io.Reader, l
 	if path == "" {
 		return nil, exportFailed
 	}
-	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{Timeout: timeouts.Current().Control}).DialContext(ctx, "unix", path)
-	}, DisableKeepAlives: true}
-	defer transport.CloseIdleConnections()
-	client := http.Client{Transport: transport}
+	client, closeIdle := newUnixHTTPClient(path)
+	defer closeIdle()
 	wait, cancel, deadline := timeouts.Downstream(ctx, timeouts.Current().Standard)
 	defer cancel()
 	req, err := http.NewRequestWithContext(wait, http.MethodPost, "http://renderer/"+format, data)

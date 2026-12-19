@@ -95,11 +95,9 @@ const publicArtifactsSQL = `(SELECT jsonb_agg(jsonb_build_object('id',o.id,'name
 	'contentType',o.content_type,'size',o.size_bytes)) FROM conversation_files f JOIN stored_objects o ON o.id=f.object_id
 	WHERE f.conversation_id=m.conversation_id AND f.message_id=m.id AND f.generated)`
 
-func exportsEnabled() bool { return os.Getenv("DOCUMENT_EXPORTS_ENABLED") == "true" }
-
-func exportAvailable(format string) bool {
+func exportFormatConfigured(format string) bool {
 	_, known := exportTypes[format]
-	return known && exportsEnabled() && (!oneOf(format, "docx", "pdf") || os.Getenv("DOCUMENT_RENDER_SOCKET") != "")
+	return known && (!oneOf(format, "docx", "pdf") || os.Getenv("DOCUMENT_RENDER_SOCKET") != "")
 }
 
 func parseDocumentExport(raw any) (*documentExport, error) {
@@ -621,10 +619,10 @@ func (export intentExport) valid(question intentQuestion) bool {
 	return export.Target == "current" || export.Target == "latest" && export.Format != "xlsx"
 }
 
-func availableExportFormats() []string {
+func exportFormatsForDeployment() []string {
 	var formats []string
 	for _, format := range []string{"markdown", "docx", "pdf", "xlsx"} {
-		if exportAvailable(format) {
+		if exportFormatConfigured(format) {
 			formats = append(formats, format)
 		}
 	}
@@ -658,8 +656,48 @@ func shouldInheritPriorExport(question, requestedSkill, priorFormat string, inte
 	return documentContinuationPattern.MatchString(text)
 }
 
-func clarifyExportFormat(intent *turnIntent, requestedSkill string, answers *clarificationContext) bool {
-	formats := availableExportFormats()
+func admitExport(ctx context.Context, tx pgx.Tx, format string) error {
+	if !exportFormatConfigured(format) {
+		return exportUnavailable
+	}
+	setting, err := readFeature(ctx, tx, featureExports, true)
+	if err != nil {
+		return err
+	}
+	if !setting.Enabled {
+		return exportUnavailable
+	}
+	if setting.Revision > 0 && oneOf(format, "docx", "pdf") {
+		ready, err := featureRolesReady(ctx, tx, featureRendererRole)
+		if err != nil {
+			return err
+		}
+		if !ready {
+			return exportUnavailable
+		}
+	}
+	return nil
+}
+
+func availableExportFormats(ctx context.Context, db database) ([]string, error) {
+	setting, err := readFeature(ctx, db, featureExports, false)
+	if err != nil || !setting.Enabled {
+		return []string{}, err
+	}
+	formats := exportFormatsForDeployment()
+	if setting.Revision > 0 {
+		renderer, err := featureRolesReady(ctx, db, featureRendererRole)
+		if err != nil {
+			return nil, err
+		}
+		if !renderer {
+			formats = []string{"markdown", "xlsx"}
+		}
+	}
+	return formats, nil
+}
+
+func clarifyExportFormat(intent *turnIntent, requestedSkill string, answers *clarificationContext, formats []string) bool {
 	if len(formats) == 0 {
 		return false
 	}
@@ -736,12 +774,20 @@ func (h *turnHarness) pinExport(ctx context.Context, proposal *intentExport, bef
 			return err
 		}
 	}
-	tag, err := h.db.Exec(ctx, `UPDATE conversation_turns SET export_plan=$2 WHERE id=$1 AND status='generating' AND (export_plan IS NULL OR (export_plan->>'format'='xlsx' AND NOT export_plan ? 'table'))`, h.turn.TurnID, plan)
+	err := pgx.BeginFunc(ctx, h.db, func(tx pgx.Tx) error {
+		if existing == nil {
+			if err := admitExport(ctx, tx, plan.Format); err != nil {
+				return err
+			}
+		}
+		tag, err := tx.Exec(ctx, `UPDATE conversation_turns SET export_plan=$2 WHERE id=$1 AND status='generating' AND (export_plan IS NULL OR (export_plan->>'format'='xlsx' AND NOT export_plan ? 'table'))`, h.turn.TurnID, plan)
+		if err == nil && tag.RowsAffected() != 1 {
+			return generationInterrupted
+		}
+		return err
+	})
 	if err != nil {
 		return err
-	}
-	if tag.RowsAffected() != 1 {
-		return generationInterrupted
 	}
 	h.turn.exportPlan = plan
 	return nil

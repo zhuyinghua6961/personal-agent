@@ -38,6 +38,7 @@ func TestFollowUpValidation(t *testing.T) {
 }
 
 func TestFollowUpClaimAndExpiry(t *testing.T) {
+	t.Setenv("CHAT_FOLLOW_UP_QUESTIONS_ENABLED", "true")
 	db := integrationDB(t)
 	ctx := t.Context()
 	id := uuid.NewString()
