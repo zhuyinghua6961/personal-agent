@@ -2,6 +2,7 @@ package backend
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -71,5 +72,57 @@ func TestBroadSearchReadsSources(t *testing.T) {
 		if err != nil || result.Web != test.want {
 			t.Errorf("%q: got %s (%v), want %s", test.question, result.Web, err, test.want)
 		}
+	}
+}
+
+func TestHarnessKeepsEvidenceWhenPDFVisionIsProposed(t *testing.T) {
+	question := intentQuestion{
+		HasAttachments: true,
+		WebAllowed:     true,
+		Attachments:    []intentAttachment{{ID: 1, Kind: "pdf", Pages: 1}, {ID: 2, Kind: "image"}},
+		Links:          []intentLink{{ID: 1, URL: "https://docs.example.org/online-deadline"}},
+	}
+	raw := `{"web":"read","attachment":true,"clarify":false,"links":[1],"topic":"","vision":[{"file":1,"page":1,"mode":"inspect","ocr":true},{"file":2,"page":0,"mode":"inspect","ocr":true}]}`
+	got, err := parseTurnIntent(raw, question)
+	if err != nil || got.Web != "read" || !got.Attachment || !slices.Equal(got.Links, []int{1}) ||
+		!slices.Equal(got.Vision, []visionRequest{{File: 2, Mode: "inspect", OCR: true}}) {
+		t.Fatalf("intent: %+v, %v", got, err)
+	}
+}
+
+func TestHarnessSnapshotRequiresSavedEvidenceOrExplicitRead(t *testing.T) {
+	links := []intentLink{
+		{ID: 1, URL: "https://docs.example.org/trial"},
+		{ID: 2, URL: "https://docs.example.org/prior", SnapshotID: "saved"},
+	}
+	for _, tc := range []struct {
+		name, question, route, wantWeb string
+		allowed, clarify               bool
+		linkID, wantLink               int
+		wantClarify                    bool
+	}{
+		{"first read", "再打开刚才那个链接，只告诉我试用期有几天。", "reuse_snapshot", "read", true, false, 1, 1, false},
+		{"offline", "不要联网。", "reuse_snapshot", "none", false, false, 1, 0, false},
+		{"existing snapshot", "不要联网。", "refresh_snapshot", "reuse_snapshot", false, false, 2, 2, false},
+		{"ambiguous", "再打开刚才那个链接。", "reuse_snapshot", "reuse_snapshot", true, true, 1, 0, true},
+		{"old version", "打开之前的版本。", "reuse_snapshot", "reuse_snapshot", true, false, 1, 0, true},
+		{"declined read", "Don't open it again.", "reuse_snapshot", "reuse_snapshot", true, false, 1, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := turnIntent{Web: tc.route, Clarify: tc.clarify, Links: []int{tc.linkID}}
+			raw, err := json.Marshal(plan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			question := intentQuestion{Question: tc.question, WebAllowed: tc.allowed, Links: links}
+			got, err := parseTurnIntent(string(raw), question)
+			var wantLinks []int
+			if tc.wantLink != 0 {
+				wantLinks = []int{tc.wantLink}
+			}
+			if err != nil || got.Web != tc.wantWeb || !slices.Equal(got.Links, wantLinks) || got.Clarify != tc.wantClarify {
+				t.Fatalf("intent: %+v, %v", got, err)
+			}
+		})
 	}
 }

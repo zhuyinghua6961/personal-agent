@@ -25,29 +25,34 @@ type visionRequest struct {
 	OCR  bool   `json:"ocr"`
 }
 
-func validateVisionRequests(requests []visionRequest, files []intentAttachment) bool {
+func validateVisionRequests(requests []visionRequest, files []intentAttachment) ([]visionRequest, bool) {
 	seen := map[[2]int]bool{}
+	accepted := requests[:0]
 	for _, v := range requests {
 		key := [2]int{v.File, v.Page}
 		if v.File < 1 || v.File > len(files) || seen[key] || !oneOf(v.Mode, "inspect", "chart") {
-			return false
+			return nil, false
 		}
+		seen[key] = true
 		file := files[v.File-1]
 		switch file.Kind {
 		case "image":
 			if v.Page != 0 {
-				return false
+				return nil, false
 			}
 		case "pptx":
 			if v.Page < 1 || v.Page > file.Pages || v.OCR {
-				return false
+				return nil, false
 			}
+		case "pdf":
+			// PDF extraction and OCR run through the attachment path.
+			continue
 		default:
-			return false
+			return nil, false
 		}
-		seen[key] = true
+		accepted = append(accepted, v)
 	}
-	return true
+	return accepted, true
 }
 
 func visionFingerprint(p provider, m providerModel) string {
