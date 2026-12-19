@@ -108,7 +108,7 @@ func modelSupportsDirectVision(m modelSummary) bool {
 	return m.Vision || m.VisionPriority > 0
 }
 
-func (h *turnHarness) resolveVisionRequests(ctx context.Context, files []turnAttachment, requested []visionRequest) []visionRequest {
+func (h *turnHarness) resolveVisionRequests(ctx context.Context, files []turnAttachment, requested []visionRequest, identify bool) []visionRequest {
 	if len(requested) > 0 || len(files) == 0 || h.client == nil {
 		return requested
 	}
@@ -128,11 +128,12 @@ func (h *turnHarness) resolveVisionRequests(ctx context.Context, files []turnAtt
 	if err != nil {
 		return requested
 	}
-	if len(orderedCandidates(models, func(m modelSummary) int { return m.VisionPriority })) > 0 {
-		return requested
-	}
-	active, ok := findModelSummary(models, h.turn.modelID)
-	if !ok || !modelSupportsDirectVision(active) {
+	candidates := orderedCandidates(models, func(m modelSummary) int { return m.VisionPriority })
+	if len(candidates) > 0 {
+		if !identify {
+			return requested
+		}
+	} else if active, ok := findModelSummary(models, h.turn.modelID); !ok || !modelSupportsDirectVision(active) {
 		return requested
 	}
 	out := make([]visionRequest, 0, min(len(files), maxStreamImages))

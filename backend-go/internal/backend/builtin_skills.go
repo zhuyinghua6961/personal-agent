@@ -138,7 +138,7 @@ func (h *turnHarness) selectedSkill(ctx context.Context, proposed *skillSelectio
 	return pinnedSkill{}, skillSelection{}, "", err
 }
 
-func recordContextDependencies(ctx context.Context, db *pgxpool.Pool, t *turn, revision int64, history bool, clarificationIDs []string) error {
+func recordContextDependencies(ctx context.Context, db *pgxpool.Pool, t *turn, revision int64, history bool, reusedAttachmentIDs []string) error {
 	_, err := transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
 		var empty struct{}
 		if err := lockContextEvidence(ctx, tx, t.conversationID); err != nil {
@@ -158,7 +158,7 @@ func recordContextDependencies(ctx context.Context, db *pgxpool.Pool, t *turn, r
 		if current != revision {
 			return empty, contextEvidenceChanged
 		}
-		// Retain dependencies from clarification attachments and eligible historical answers.
+		// Retain dependencies from reused attachments and eligible historical answers.
 		// A compressed summary may contain their evidence even after raw turns leave the window.
 		_, err = tx.Exec(ctx, `WITH dependencies AS (
 			SELECT DISTINCT source.id
@@ -172,7 +172,7 @@ func recordContextDependencies(ctx context.Context, db *pgxpool.Pool, t *turn, r
 			UNION ALL SELECT id FROM dependencies
 		) sources),
 		skill_evidence_revision=$4
-		WHERE t.id=$1 AND (t.skill IS NOT NULL OR cardinality($5::text[])>0 OR EXISTS (SELECT 1 FROM dependencies))`, t.TurnID, t.conversationID, history, revision, clarificationIDs)
+		WHERE t.id=$1 AND (t.skill IS NOT NULL OR cardinality($5::text[])>0 OR EXISTS (SELECT 1 FROM dependencies))`, t.TurnID, t.conversationID, history, revision, reusedAttachmentIDs)
 		return empty, err
 	})
 	return err

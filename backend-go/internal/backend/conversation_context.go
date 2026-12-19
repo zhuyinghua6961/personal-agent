@@ -409,7 +409,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 		switch {
 		case strings.HasPrefix(m.Content, webContextPrefix):
 			webTokens += budget.messageTokens(m)
-		case strings.HasPrefix(m.Content, attachmentContextPrefix), strings.HasPrefix(m.Content, visionContextPrefix), strings.HasPrefix(m.Content, toolContextPrefix):
+		case strings.HasPrefix(m.Content, attachmentContextPrefix), strings.HasPrefix(m.Content, attachmentCoveragePrefix), strings.HasPrefix(m.Content, visionContextPrefix), strings.HasPrefix(m.Content, toolContextPrefix):
 			attachmentTokens += budget.messageTokens(m)
 		default:
 			baseTokens += budget.messageTokens(m)
@@ -424,7 +424,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 			return input, inputTooShort
 		}
 		budget.applyWebEvidenceThinking(&input)
-		return input, recordContextDependencies(ctx, db, t, summary.Revision, false, input.clarificationEvidenceIDs)
+		return input, recordContextDependencies(ctx, db, t, summary.Revision, false, input.reusedAttachmentIDs)
 	}
 	recent, hasOlder, err := readHistoryTurns(ctx, db, t.conversationID, summary.Through, position, maxModelMessages/2+1, internalContextBodyLimit, true)
 	if err != nil {
@@ -545,7 +545,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	if revision != summary.Revision {
 		return input, contextEvidenceChanged
 	}
-	return input, recordContextDependencies(ctx, db, t, summary.Revision, true, input.clarificationEvidenceIDs)
+	return input, recordContextDependencies(ctx, db, t, summary.Revision, true, input.reusedAttachmentIDs)
 }
 
 // Avoid sending a second copy of the same evidence when the retained prefix

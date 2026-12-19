@@ -74,7 +74,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 			if err != nil {
 				return err
 			}
-			if err := h.attachments(ctx, storage, budget, input, question, files, nil); err != nil {
+			if err := h.attachments(ctx, storage, budget, input, question, files, nil, false); err != nil {
 				return err
 			}
 		}
@@ -133,6 +133,12 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	tableTransform := definition.ID == skills.TableTransformID || intent.Skill != nil && intent.Skill.ID == skills.TableTransformID
 	if tableTransform {
 		intent.Export = nil
+	}
+	request := documentRequestFor(question.Content)
+	if request.identify && len(files) == 1 && oneOf(intent.Web, "none", "", "unknown") &&
+		(documentKind(files[0].name, files[0].mime) != "" || rasterImage(files[0].mime)) {
+		// The demonstrative refers to the single uploaded attachment.
+		intent.Web, intent.Attachment, intent.Clarify, intent.Questions = "none", true, false, nil
 	}
 	if e.turn.dispatchKind == "interactive" && !input.createSkill {
 		if answers != nil && oneOf(intent.Web, "", "unknown") {
@@ -236,17 +242,26 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	} else if reason = clarification(intent, links, unsupported); reason != "" {
 		terminal = "clarify"
 	}
+	documentFiles := files
+	if len(files) == 0 && e.turn.exportPlan == nil && terminal == "answer" && oneOf(intent.Web, "none", "unknown") && e.turn.dispatchKind == "interactive" &&
+		request.referencesAttachment {
+		documentFiles, err = e.previousParsedAttachments(ctx, position)
+		if err != nil {
+			return err
+		}
+	}
+	reopened := len(files) == 0 && len(documentFiles) > 0
 	search := terminal == "answer" && intent.searches()
 	read := terminal == "answer" && intent.reads()
-	plan, _ := marshalJSON(object{"web": intent.Web, "attachment": intent.Attachment, "candidateIds": intent.Links,
+	plan, _ := marshalJSON(object{"web": intent.Web, "attachment": intent.Attachment, "attachmentReread": reopened, "candidateIds": intent.Links,
 		"toolCount": len(intent.Tools), "visionCount": len(intent.Vision), "search": search, "read": read || (search && oneOf(intent.Web, "search_then_read", "search_then_read_multiple"))})
 	stage := executionStep{key: "harness", kind: "harness"}
 	if err := recordStep(ctx, e.db, e.turn, stage, "running", string(plan), ""); err != nil {
 		return err
 	}
-	visionRequests := h.resolveVisionRequests(ctx, files, intent.Vision)
-	if intent.Attachment || ((terminal == "answer" || reason == "intent_invalid") && (len(visionRequests) > 0 || slices.ContainsFunc(intent.Tools, func(call toolRequest) bool { return strings.HasPrefix(call.Name, "table_") }))) {
-		if err := h.attachments(ctx, storage, budget, input, question, files, visionRequests); err != nil {
+	visionRequests := h.resolveVisionRequests(ctx, files, intent.Vision, request.identify)
+	if reopened || intent.Attachment || ((terminal == "answer" || reason == "intent_invalid") && (len(visionRequests) > 0 || slices.ContainsFunc(intent.Tools, func(call toolRequest) bool { return strings.HasPrefix(call.Name, "table_") }))) {
+		if err := h.attachments(ctx, storage, budget, input, question, documentFiles, visionRequests, reopened); err != nil {
 			return err
 		}
 	}
@@ -346,37 +361,38 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	return h.finish(ctx, stage, string(summary), webUsed)
 }
 
-func (h *turnHarness) attachments(ctx context.Context, storage *objectStorage, budget modelBudget, input *chatInput, question message, files []turnAttachment, vision []visionRequest) error {
-	files, err := h.prepareAttachments(ctx, files)
-	if err != nil {
-		return err
+func (h *turnHarness) attachments(ctx context.Context, storage *objectStorage, budget modelBudget, input *chatInput, question message, files []turnAttachment, vision []visionRequest, reopened bool) error {
+	if len(files) == 0 {
+		return nil
 	}
-	ocrCtx, cancel := context.WithTimeout(ctx, timeouts.Current().Recognition)
-	ocrFiles := files
-	if len(vision) > 0 {
-		ocrFiles = slices.DeleteFunc(slices.Clone(files), func(f turnAttachment) bool {
-			for _, request := range vision {
-				if files[request.File-1].id == f.id {
-					return !request.OCR && rasterImage(f.mime)
-				}
-			}
-			return false
+	var expired bool
+	if reopened {
+		input.reusedAttachmentIDs = turnAttachmentIDs(files)
+	} else {
+		var err error
+		files, err = h.prepareAttachments(ctx, files)
+		if err != nil {
+			return err
+		}
+		ocrCtx, cancel := context.WithTimeout(ctx, timeouts.Current().Recognition)
+		ocrFiles := slices.DeleteFunc(slices.Clone(files), func(file turnAttachment) bool {
+			return visualOnlyAttachment(file, files, vision)
 		})
-	}
-	err = h.recognizeAttachments(ocrCtx, storage, ocrFiles)
-	expired := errors.Is(ocrCtx.Err(), context.DeadlineExceeded)
-	cancel()
-	if err != nil && !(expired && ctx.Err() == nil) {
-		return err
+		err = h.recognizeAttachments(ocrCtx, storage, ocrFiles)
+		expired = errors.Is(ocrCtx.Err(), context.DeadlineExceeded)
+		cancel()
+		if err != nil && !(expired && ctx.Err() == nil) {
+			return err
+		}
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if h.answers != nil {
-		// Track inherited evidence for replays, summaries, and attachment removal.
-		input.clarificationEvidenceIDs = turnAttachmentIDs(files)
+		input.reusedAttachmentIDs = turnAttachmentIDs(files)
 	}
-	excerpts, err := attachedDocumentExcerpts(ctx, h.db, h.turn, files, question.Content)
+	request := documentRequestFor(question.Content)
+	excerpts, coverage, err := attachedDocumentExcerpts(ctx, h.db, h.turn, files, question.Content, request)
 	if err != nil {
 		return err
 	}
@@ -387,26 +403,92 @@ func (h *turnHarness) attachments(ctx context.Context, storage *objectStorage, b
             AND retry.step_key=s.step_key||':retry' AND retry.status='completed'))`, h.turn.TurnID).Scan(&ocrFailed); err != nil {
 		return err
 	}
-	needsText := len(vision) == 0 || slices.ContainsFunc(vision, func(v visionRequest) bool { return v.OCR })
-	if len(excerpts) == 0 && needsText {
-		if err := recordStep(ctx, h.db, h.turn, executionStep{key: "attachment-context", kind: "document"},
-			"failed", "", "ATTACHMENT_CONTEXT_UNAVAILABLE"); err != nil {
-			return err
-		}
+	messages, selected, err := documentQuestion(budget, *input, excerpts, request.identify)
+	budgetLimited := errors.Is(err, contextTooLarge)
+	if err != nil && !budgetLimited {
+		return err
 	}
-	if expired || ocrFailed || (len(excerpts) == 0 && needsText) {
-		h.reasons = append(h.reasons, "attachment_unavailable")
+	if !budgetLimited {
+		input.Messages = messages
 	}
-	messages, err := documentQuestion(budget, *input, excerpts)
-	if errors.Is(err, contextTooLarge) {
-		h.reasons = append(h.reasons, "context_limit")
+	return h.recordDocumentCoverage(ctx, budget, input, files, vision, request, coverage, selected, expired || ocrFailed, budgetLimited)
+}
+
+func visualOnlyAttachment(file turnAttachment, files []turnAttachment, vision []visionRequest) bool {
+	return rasterImage(file.mime) && slices.ContainsFunc(vision, func(request visionRequest) bool {
+		return !request.OCR && files[request.File-1].id == file.id
+	})
+}
+
+func (h *turnHarness) recordDocumentCoverage(ctx context.Context, budget modelBudget, input *chatInput, files []turnAttachment, vision []visionRequest,
+	request documentRequest, coverage []documentCoverage, selected []documentExcerpt, recognitionFailed, budgetLimited bool) error {
+	coverage = slices.DeleteFunc(coverage, func(item documentCoverage) bool {
+		i := slices.IndexFunc(files, func(file turnAttachment) bool { return item.AttachmentID == file.id })
+		return i >= 0 && visualOnlyAttachment(files[i], files, vision)
+	})
+	if len(coverage) == 0 {
 		return nil
 	}
+	missing, partial := false, false
+	for i := range coverage {
+		item := &coverage[i]
+		for _, excerpt := range selected {
+			if excerpt.AttachmentID != item.AttachmentID {
+				continue
+			}
+			item.SubmittedSegments++
+			if excerpt.Page != nil && !slices.Contains(item.SubmittedPages, *excerpt.Page) {
+				item.SubmittedPages = append(item.SubmittedPages, *excerpt.Page)
+			}
+			if excerpt.shortened {
+				item.ShortenedSegments++
+			}
+		}
+		slices.Sort(item.SubmittedPages)
+		if item.RequestedSegments == 0 {
+			missing = true
+			item.Limits = append(item.Limits, "no_text_in_requested_scope")
+		}
+		if item.CandidateSegments < item.RequestedSegments {
+			item.Limits = append(item.Limits, "candidate_limit")
+		}
+		if item.SubmittedSegments < item.CandidateSegments {
+			item.Limits = append(item.Limits, "input_budget")
+		}
+		if item.ShortenedSegments > 0 {
+			item.Limits = append(item.Limits, "shortened_segments")
+		}
+		missingPage := slices.ContainsFunc(request.pages, func(page int) bool {
+			return !slices.Contains(item.SubmittedPages, page)
+		})
+		if missingPage || (request.overview && len(request.pages) == 0 && len(item.SubmittedPages) < item.ParsedPages) {
+			item.Limits = append(item.Limits, "incomplete_page_coverage")
+		}
+		partial = partial || ((request.overview || len(request.pages) > 0) && len(item.Limits) > 0)
+	}
+	if recognitionFailed || missing {
+		h.reasons = append(h.reasons, "attachment_unavailable")
+	}
+	if budgetLimited {
+		h.reasons = append(h.reasons, "context_limit")
+	} else if partial {
+		h.reasons = append(h.reasons, "attachment_partial")
+	}
+	status, code := "completed", ""
+	if len(selected) == 0 {
+		status, code = "failed", "ATTACHMENT_CONTEXT_UNAVAILABLE"
+		if budgetLimited {
+			code = "CONTEXT_LIMIT"
+		}
+	}
+	summary, err := marshalJSON(object{"requestedPages": request.pages, "overview": request.overview, "files": coverage})
 	if err != nil {
 		return err
 	}
-	input.Messages = messages
-	return nil
+	if request.overview || len(request.pages) > 0 {
+		addTurnEvidence(budget, input, nil, attachmentCoveragePrefix+string(summary))
+	}
+	return recordStep(ctx, h.db, h.turn, executionStep{key: "attachment-context", kind: "document"}, status, string(summary), code)
 }
 
 type webRead struct {
@@ -659,7 +741,8 @@ func addHarnessNotes(budget modelBudget, input *chatInput, background []message,
 		"search_failed":          "The web search provider could not complete the search.",
 		"tool_timeout":           "A requested web tool timed out.",
 		"context_limit":          "Some sources do not fit in the answer context.",
-		"attachment_unavailable": "Some requested attachment text could not be read. Use available excerpts and state the limitation.",
+		"attachment_unavailable": "Some requested attachments or pages did not supply usable text. State the coverage limitation. Do not infer that unseen details are absent from the attachment.",
+		"attachment_partial":     "Only part of the requested document was submitted. Explain which claims the available excerpts support. Do not infer what an unread section contains.",
 	}
 	content := "Turn execution status: " + terminal + ". "
 	seen := make(map[string]bool)
