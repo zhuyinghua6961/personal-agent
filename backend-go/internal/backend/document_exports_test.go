@@ -44,8 +44,44 @@ func TestResearchSkillExportSuppressesRedundantChatBody(t *testing.T) {
 
 	xlsxInput := chatInput{SkillInstructions: "Research brief instructions."}
 	configureExportAnswer(&turn{exportPlan: &documentExport{Format: "xlsx"}, exportFromAnswer: true}, &xlsxInput)
-	if xlsxInput.exportDocument || xlsxInput.exportWorkbook {
-		t.Fatal("expected skill-backed xlsx export to keep table-in-answer mode")
+	if !xlsxInput.exportDocument || xlsxInput.exportWorkbook || !strings.Contains(xlsxInput.SkillInstructions, "Markdown tables") {
+		t.Fatal("expected the report tables to be buffered for the workbook")
+	}
+}
+
+func TestResolveExportRequest(t *testing.T) {
+	formats := []string{"pdf", "docx", "xlsx", "markdown"}
+	unspecified := &intentExport{Format: "unspecified", Target: "current"}
+	cases := []struct {
+		question string
+		proposal *intentExport
+		want     *intentExport
+	}{
+		{"搜索一下人工智能最新进展，整理成 PDF 文档", nil, &intentExport{Format: "pdf", Target: "current"}},
+		{"把你刚才那份方案导出成 PDF", nil, &intentExport{Format: "pdf", Target: "latest"}},
+		{"把你刚才那份报告补一节，再导出成 PDF", nil, &intentExport{Format: "pdf", Target: "current"}},
+		{"Export your previous answer as a PDF", nil, &intentExport{Format: "pdf", Target: "latest"}},
+		{"把附件里的报价单整理成一份可编辑的表格", unspecified, &intentExport{Format: "xlsx", Target: "current", Compose: true}},
+		{"把报价单整理成可编辑表格，再输出为 Word", nil, &intentExport{Format: "docx", Target: "current"}},
+		{"导出为 PDF 或 Word", unspecified, unspecified},
+		{"请生成一份可下载的经营简报", unspecified, unspecified},
+		{"比较三家供应商", nil, nil},
+		{"请用 Markdown 列出三条建议", nil, nil},
+		{"如何把方案导出成 PDF？", nil, nil},
+		{"解释「把这份报告导出成 PDF」是什么意思", nil, nil},
+		{"不要生成 PDF，直接在聊天里回答", nil, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.question, func(t *testing.T) {
+			intent := turnIntent{Web: "none", Export: tc.proposal}
+			resolveExportRequest(tc.question, formats, &intent)
+			if intent.Export == nil && tc.want == nil {
+				return
+			}
+			if intent.Export == nil || tc.want == nil || *intent.Export != *tc.want {
+				t.Fatalf("export = %+v, want %+v", intent.Export, tc.want)
+			}
+		})
 	}
 }
 
@@ -58,6 +94,7 @@ func TestShouldInheritPriorExportOnContinuation(t *testing.T) {
 		intent         turnIntent
 		want           bool
 	}{
+		{"append_report_section", "给上一版报告补一节风险分析，再更新一下。", "", "pdf", turnIntent{Web: "none"}, true},
 		{"continue_novel", "再写10000字续写", "", "pdf", turnIntent{Web: "none"}, true},
 		{"merge_earlier_turns", "我的意思是把最开始的1000字和后面续写的形成一个完整版", "", "pdf", turnIntent{Web: "none"}, true},
 		{"merge_with_unspecified_export", "把最开始的1000字和后面续写的形成一个文件", "", "pdf", turnIntent{Web: "none", Export: &intentExport{Format: "unspecified", Target: "current"}}, true},
@@ -68,6 +105,7 @@ func TestShouldInheritPriorExportOnContinuation(t *testing.T) {
 		{"explicit_format_switch_preserved", "把最开始的1000字和后面续写的合并成 Word", "", "pdf", turnIntent{Web: "none", Export: &intentExport{Format: "docx", Target: "current"}}, false},
 		{"latest_target_unspecified_must_clarify", "把上一条合并后的回复导出成文件", "", "pdf", turnIntent{Web: "none", Export: &intentExport{Format: "unspecified", Target: "latest"}}, false},
 		{"explicit_decline", "再续写10000字，直接输出到对话框，不要生成PDF", "", "pdf", turnIntent{Web: "none"}, false},
+		{"unrelated_follow_up", "补充一个问题：今天北京天气怎么样？", "", "pdf", turnIntent{Web: "search"}, false},
 		{"commentary_question", "你觉得刚才那段结局合理吗？", "", "pdf", turnIntent{Web: "none"}, false},
 		{"no_prior_export", "再写10000字续写", "", "", turnIntent{Web: "none"}, false},
 		{"table_transform_skill", "帮我合并这两张表", "table-transform", "pdf", turnIntent{Web: "none"}, false},

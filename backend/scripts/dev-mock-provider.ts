@@ -135,6 +135,11 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   })();
   const intentResponse = () => {
     const { question, hasAttachments, webAllowed, linkCandidates } = intent;
+    if (question === '搜索一下人工智能最新进展，整理成 PDF 文档') {
+      // Exercise delivery when Intent recognizes the research but omits the export.
+      return JSON.stringify({ web: 'search_then_read_multiple', attachment: false, clarify: false, links: [],
+        topic: '人工智能最新进展', skill: { id: 'research-brief' } });
+    }
     const exportFormat = /^export-fixture (markdown|docx|pdf|xlsx)\b/.exec(question)?.[1];
     if (exportFormat && intent.exportFormats?.includes(exportFormat)) {
       return JSON.stringify({ web: 'none', attachment: hasAttachments, clarify: false, links: [], topic: '',
@@ -309,6 +314,11 @@ app.post('/:provider/v1/chat/completions', async (c) => {
         parts.splice(0, parts.length,
           '# 旧车站\n\n' + (paragraph + '\n\n').repeat(40),
           (paragraph + '\n\n').repeat(40) + '天亮后，她终于等到了第一班列车。');
+      }
+      if (latest === '给上一版报告补一节风险分析，再更新一下。' &&
+          request.messages.slice(1, -1).some(({ role, content }: { role: string; content: string }) =>
+            role === 'assistant' && content.includes('| 茶叶 | 42 |'))) {
+        parts.push('\n\n## 风险分析\n\n需复核来源覆盖范围。');
       }
       if (system.includes('File description: ') && latest !== 'export without description') {
         const description = latest === '生成 10000 字的小说'
