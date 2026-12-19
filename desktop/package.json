@@ -1,0 +1,32 @@
+{
+  "name": "personal-agent-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Personal Agent 桌面客户端（Electron，macOS / Windows / Linux）",
+  "author": "Personal Agent",
+  "main": "dist/main.js",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "icons": "node scripts/generate-icons.mjs",
+    "build:web": "npm --prefix ../frontend/user run build && node scripts/copy-web.mjs",
+    "build:main": "tsc -p tsconfig.json && node scripts/copy-setup.mjs",
+    "build": "npm run icons && npm run build:web && npm run build:main",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.test.json && node --test dist-test/test/*.test.js",
+    "start": "electron .",
+    "dev": "npm run build:main && electron .",
+    "pack": "npm run build && electron-builder --dir",
+    "dist": "npm run build && electron-builder",
+    "dist:mac": "npm run build && electron-builder --mac",
+    "dist:win": "npm run build && electron-builder --win",
+    "dist:linux": "npm run build && electron-builder --linux"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "typescript": "~5.9.3"
+  }
+}

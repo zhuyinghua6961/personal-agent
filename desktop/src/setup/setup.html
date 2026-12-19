@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>连接服务器 — Personal Agent</title>
+    <link rel="stylesheet" href="/__desktop/setup.css" />
+  </head>
+  <body>
+    <main class="setup-page">
+      <div class="setup-card">
+        <header class="setup-brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3a6 6 0 0 1 6 6v1.5a4.5 4.5 0 0 1-4.5 4.5H10l-4 3.5V9a6 6 0 0 1 6-6Z" />
+              <circle cx="10.5" cy="9.5" r="1" fill="currentColor" stroke="none" />
+              <circle cx="14.5" cy="9.5" r="1" fill="currentColor" stroke="none" />
+            </svg>
+          </span>
+          <strong>Personal Agent</strong>
+          <span id="app-version" class="version-badge" aria-label="桌面端版本"></span>
+        </header>
+
+        <h1 id="setup-heading">连接服务器</h1>
+        <p class="subtitle">输入你部署的 Personal Agent HTTPS 地址。桌面端会通过安全通道转发请求并同步云端对话。</p>
+
+        <div id="keychain-warning" class="notice notice-warning" role="status" hidden>
+          当前系统未提供安全钥匙串，登录状态仅在本次运行期间有效，退出应用后需重新登录。
+        </div>
+
+        <form id="server-form" class="setup-form" aria-labelledby="setup-heading" novalidate>
+          <div class="field">
+            <label for="server-url">服务器地址 <span aria-hidden="true">*</span></label>
+            <input
+              id="server-url"
+              name="serverOrigin"
+              type="url"
+              inputmode="url"
+              autocomplete="url"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              enterkeyhint="done"
+              placeholder="https://agent.example.com"
+              aria-describedby="server-url-hint"
+              required
+            />
+            <small id="server-url-hint" class="hint">
+              填写根地址（不含路径）。远程服务器需使用 HTTPS；本地开发支持 http://127.0.0.1 或 https://127.0.0.1:16481。
+            </small>
+          </div>
+
+          <div id="loopback-tls-row" class="checkbox-row" hidden>
+            <input id="allow-insecure-tls" name="allowInsecureLoopbackTls" type="checkbox" />
+            <label for="allow-insecure-tls">允许本地回环自签名证书（仅对 127.0.0.1 / localhost / ::1 生效）</label>
+          </div>
+
+          <p id="form-error" class="notice notice-error" role="alert" aria-live="polite" hidden></p>
+          <p id="form-status" class="notice notice-success" role="status" aria-live="polite" hidden></p>
+
+          <div class="actions">
+            <button id="save-btn" type="submit" class="btn btn-primary">连接并进入</button>
+            <button id="test-btn" type="button" class="btn btn-secondary">测试连接</button>
+            <button id="cancel-btn" type="button" class="btn btn-ghost" hidden>返回</button>
+          </div>
+        </form>
+
+        <footer class="setup-footer">
+          <span>快捷键：</span>
+          <kbd id="shortcut-label">Ctrl+Shift+Space</kbd>
+          <span>显示或隐藏窗口 · 切换服务器会退出当前登录状态</span>
+        </footer>
+      </div>
+    </main>
+    <script src="/__desktop/setup.js"></script>
+  </body>
+</html>

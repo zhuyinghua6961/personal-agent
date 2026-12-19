@@ -1,0 +1,52 @@
+# Personal Agent 桌面端（Electron）
+
+基于 Electron 复用 `frontend/user` 构建产物的跨平台桌面客户端（macOS / Windows / Linux）。当前版本仅聚焦云端能力，不接入本地文件系统或本地 MCP 子进程。
+
+## 架构概览
+
+- **复用用户端 UI**：直接打包 `frontend/user/dist` 到 `web-dist/`，不维护第二套前端代码。
+- **自定义安全协议 `app://personal-agent`**：
+  - 静态资源与 SPA 路由（含 `/s` 分享页、`pdfjs-dist` WASM/Worker、`speech-processor.js`）由主进程安全提供，并阻断路径穿越。
+  - `/v1/*` 请求由主进程代理转发至用户配置的 Personal Agent 服务器，无需放宽后端 CORS：
+    - 透明将登录/注册/重置路由映射至现有的 `/v1/mobile/session/*` 和 `/v1/mobile/account/*`。
+    - 自动剔除 `Cookie`、`Origin`、`Referer`、`Sec-Fetch-*` 头，仅注入 `Authorization: Bearer <accessToken>`。
+    - `Access Token` 仅驻留主进程内存，`Refresh Token` 通过 Electron `safeStorage` 加密持久化（若 Linux 环境无系统钥匙串，则仅本次运行有效，绝不明文落盘）。
+    - 遇到 `401` 时执行单飞（single-flight）刷新并安全重试原请求（含附件上传）；SSE 流（`/v1/events`）通过 `Readable.toWeb` 零缓冲流式透传。
+    - 管理员账号登录（`owner` / `operator`）和 `/v1/admin/*` 接口明确提示在浏览器中打开管理后台。
+- **安全边界**：`BrowserWindow` 启用 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`；配置页 IPC 仅允许来自 `app://personal-agent/__desktop/setup` 调用；外链与 `/download` 均交由系统浏览器打开。
+- **桌面壳能力**：单实例锁、窗口位置/尺寸记忆、系统托盘（关闭至托盘，Linux 无托盘时正常退出）、全局快捷键（macOS `⌘⇧Space`，Windows/Linux `Ctrl+Shift+Space`）、原生态应用菜单（含「切换服务器…」及编辑快捷键）、原生下载另存为对话框。
+
+## 开发与验证
+
+需要 Node.js `>= 24`。
+
+```sh
+cd desktop
+npm install
+npm run build      # 生成图标 + 构建 frontend/user + 编译主进程
+npm run typecheck  # TypeScript 类型检查
+npm test           # 配置 / 会话 / 代理 / 静态资源单测与集成测试
+npm start          # 启动桌面客户端
+```
+
+首次启动会显示「连接服务器」界面：
+- 远程服务器必须使用 `https://` 根地址（例如 `https://agent.example.com`）。
+- 本地开发支持 `http://127.0.0.1:<port>` 或 `https://127.0.0.1:16481`（可按需勾选「允许本地回环自签名证书」，该选项仅对 `127.0.0.1` / `localhost` / `::1` 生效）。
+
+## 打包（三端）
+
+```sh
+npm run pack        # 本地未签名目录打包检查
+npm run dist:mac    # macOS: dmg + zip (arm64 / x64)
+npm run dist:win    # Windows: nsis (x64 / arm64)
+npm run dist:linux  # Linux: AppImage + deb (x64)
+```
+
+> **下载 Electron 二进制提示**：部分 npm 版本默认不自动执行依赖安装脚本，或直连 GitHub Releases 较慢。如果 `npm start` / `electron-builder` 提示缺少 Electron 二进制或下载超时，可在 `desktop/` 目录指定镜像后手动拉取：
+>
+> ```sh
+> ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ node node_modules/electron/install.js
+> ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ npm run pack
+> ```
+>
+> **提示**：正式分发 macOS 安装包时需配置 Apple Developer 代码签名与公证（Notarization）；Windows 分发建议配置代码签名证书。当前仓库 `desktop-dev` 分支暂未改动 `.github/scripts/pr-ci-scope.sh`，后续合入 `dev` 前可按需把 `desktop/*` 加入 PR 检查范围。
