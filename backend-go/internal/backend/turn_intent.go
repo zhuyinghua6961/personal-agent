@@ -378,14 +378,13 @@ func (e turnExecution) classifyTurn(ctx context.Context, question string, files 
 		Skills: skillCatalog, RequestedSkill: e.turn.requestedSkill, PriorSkill: prior,
 		Links: links, Date: now.Format(time.DateOnly), ReferenceTime: now.Format(time.RFC3339), TimeZone: loc.String(), Attachments: attachments,
 	}, models)
-	if err == nil && priorExportFormat != "" && shouldInheritPriorExport(question, e.turn.requestedSkill, priorExportFormat, intent) {
-		if intent.Export == nil {
-			intent.Export = &intentExport{Format: priorExportFormat, Target: "current"}
-		} else {
-			intent.Export.Format = priorExportFormat
-		}
-	}
 	if err == nil {
+		if e.turn.exportPlan == nil {
+			resolveExportRequest(question, formats, &intent)
+			if shouldInheritPriorExport(question, e.turn.requestedSkill, priorExportFormat, intent) {
+				intent.Export = &intentExport{Format: priorExportFormat, Target: "current", Compose: priorExportFormat == "xlsx"}
+			}
+		}
 		err = ctx.Err()
 	}
 	return intent, links, unsupported, err

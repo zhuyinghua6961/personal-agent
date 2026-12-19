@@ -141,11 +141,13 @@ func scoreHarnessEval(t *testing.T, db *pgxpool.Pool, test harnessEvalCase, ids 
 	var rawSteps, rawWeb []byte
 	var clarification *turnClarification
 	var status, code, exportStatus string
-	var artifactCount int
+	var artifactCount, deltaCount int
 	err := db.QueryRow(context.Background(), `SELECT COALESCE(t.export_body,a.content),t.status,COALESCE(t.failure_code,''), a.web,t.clarification,`+turnStepsJSON+`,
-			COALESCE(t.export_result->>'status',''),(SELECT count(*) FROM conversation_files f WHERE f.message_id=a.id AND f.generated)
+			COALESCE(t.export_result->>'status',''),(SELECT count(*) FROM conversation_files f WHERE f.message_id=a.id AND f.generated),
+				(SELECT count(*) FROM conversation_account_events e JOIN conversations c USING (account_id)
+				 WHERE c.id=t.conversation_id AND e.event_type='message.delta' AND e.payload->>'turnId'=t.id::text)
 		FROM conversation_turns t JOIN conversation_messages a ON a.id=t.assistant_message_id WHERE t.id=$1`, ids.TurnID).
-		Scan(&result.Answer, &status, &code, &rawWeb, &clarification, &rawSteps, &exportStatus, &artifactCount)
+		Scan(&result.Answer, &status, &code, &rawWeb, &clarification, &rawSteps, &exportStatus, &artifactCount, &deltaCount)
 	if err != nil || json.Unmarshal(rawSteps, &result.Steps) != nil {
 		t.Fatalf("read persisted trace: %v", err)
 	}
@@ -155,6 +157,9 @@ func scoreHarnessEval(t *testing.T, db *pgxpool.Pool, test harnessEvalCase, ids 
 	if test.Expect.ExportFormat != "" {
 		if exportStatus != "completed" || artifactCount != 1 {
 			fail("export", "status=%q generated files=%d", exportStatus, artifactCount)
+		}
+		if deltaCount != 0 {
+			fail("export", "streamed %d chat deltas during file delivery", deltaCount)
 		}
 	}
 	var harness struct {

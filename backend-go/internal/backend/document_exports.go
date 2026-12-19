@@ -47,6 +47,7 @@ type documentExport struct {
 	Format          string            `json:"format"`
 	SourceMessageID string            `json:"sourceMessageId,omitempty"`
 	Table           *exportTableRange `json:"table,omitempty"`
+	Compose         bool              `json:"compose,omitempty"`
 	TableFileID     string            `json:"tableFileId,omitempty"`
 	workbook        string
 	document        *generatedDocument
@@ -274,13 +275,14 @@ func configureExportAnswer(t *turn, input *chatInput) {
 		strings.ToUpper(t.exportPlan.Format) + " format after you finish. " +
 		"When the user has not provided a title and the format supports headings, start with a concise title that identifies the document. " +
 		"Omit comments about whether you can create files, manual export instructions, download links, and claims that the file is already available."
-	if t.exportPlan.Format == "xlsx" && t.exportFromAnswer {
-		input.SkillInstructions += "\nStart directly with the document content. Present the final results in Markdown tables with clear column names. Put relevant source links in the table cells. If information is missing, ask for it as usual."
-	} else if t.exportPlan.Format == "xlsx" {
+	if t.exportPlan.Format == "xlsx" && !t.exportFromAnswer {
 		input.exportWorkbook = true
 		input.SkillInstructions += ` Emit only JSON: {"title":"Descriptive workbook title","sheets":[{"name":"Sheet1","headers":["Name"],"rows":[[{"text":"Example"}]]}]}. Each cell is null or an object with exactly one key: text (string), number (JSON number), boolean (boolean), or date (YYYY-MM-DD). No formulas. No Markdown fences.`
 	} else {
 		input.exportDocument = true
+		if t.exportPlan.Format == "xlsx" {
+			input.SkillInstructions += "\nPresent the final results in Markdown tables with clear column names. Put relevant source links in the table cells."
+		}
 		input.SkillInstructions += "\nEmit one plain-text line starting with exactly \"" + exportDescriptionPrefix + "\". " +
 			"After the prefix, describe the document in one or two short sentences in the user's language, at most 240 characters, without links, Markdown, or file delivery claims. " +
 			"For fiction, introduce the premise without spoilers. For other documents, give the scope or the main topics. " +
@@ -604,13 +606,17 @@ func finishExport(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError, pa
 }
 
 type intentExport struct {
-	Format string            `json:"format"`
-	Target string            `json:"target"`
-	Table  *exportTableRange `json:"table,omitempty"`
+	Format  string            `json:"format"`
+	Target  string            `json:"target"`
+	Table   *exportTableRange `json:"table,omitempty"`
+	Compose bool              `json:"compose,omitempty"`
 }
 
 func (export intentExport) valid(question intentQuestion) bool {
 	if export.Format != "unspecified" && !slices.Contains(question.ExportFormats, export.Format) {
+		return false
+	}
+	if export.Compose && (export.Format != "xlsx" || export.Target != "current" || export.Table != nil) {
 		return false
 	}
 	if export.Table != nil && (export.Format != "xlsx" || export.Target != "current" || !export.Table.valid() || export.Table.Attachment > len(question.Attachments)) {
@@ -632,9 +638,63 @@ func exportFormatsForDeployment() []string {
 const exportFormatQuestionID = "export_format"
 
 var (
-	declineExportPattern        = regexp.MustCompile(`(?i)(?:不要|不用|别|无需|不必|不再)(?:再)?(?:生成|导出|输出成|做成|保存为|转成)?\s*(?:文件|文档|pdf|word|docx|markdown|md|excel|xlsx)|(?:直接|只)(?:发|写|输出|回复)(?:在|到)?(?:对话框|聊天框|聊天里|页面里)|(?:输出到对话框|发到对话框)|\b(?:do not|don't|no need to|without)\s+(?:export|generate|create)\s+(?:a\s+)?(?:file|document|pdf|docx|word|markdown|excel|xlsx)\b|\b(?:reply|respond|output)\s+(?:directly\s+)?in\s+chat\b`)
-	documentContinuationPattern = regexp.MustCompile(`(?i)续写|接着写|继续写|往下写|扩写|加长|重写|改写|修改|修订|润色|补充|合并|整合|拼成|合成一个|合为一个|并成一个|形成一个|完整版|再写\s*\d+|继续(?:生成|补全|完善|展开)|\b(?:continue|keep)\s+writing\b|\b(?:expand|extend|rewrite|revise|polish|merge|combine)\b`)
+	exportOutputFormatPattern      = regexp.MustCompile(`(?i)(?:(?:导出|保存|输出|整理|转换|生成|制作|写成|转|做|给我|交付)(?:成|为)?\s*(?:一份\s*)?|\b(?:export|save|convert|render|deliver)\s+(?:[^.!?\n]{0,70}?\s+)?(?:as|to|into)\s+(?:an?\s+)?)(pdf\b|docx\b|word\b|xlsx\b|excel\b|markdown\b|md\b)`)
+	exportAlternativeFormatPattern = regexp.MustCompile(`(?i)^\s*(?:或(?:者)?|/|\bor\b)\s*(?:pdf|docx|word|xlsx|excel|markdown|md)\b`)
+	exportHowToPattern             = regexp.MustCompile(`(?i)^(?:(?:请问|告诉我)\s*)?(?:如何|怎么|怎样|\bhow\s+(?:to|do|can|should)\b)`)
+	latestExportRequestPattern     = regexp.MustCompile(`(?i)(?:上一条|上条|上面的|刚才那份|刚才的|你刚才(?:那份|的)?)[^。！？\n]{0,16}(?:回复|回答|方案|报告|简报)[^。！？\n]{0,12}(?:导出|保存|转成)|\b(?:export|convert|save)\s+(?:(?:your|the)\s+)?(?:last|previous)\s+(?:answer|reply|response|report)\b`)
+	editableSpreadsheetPattern     = regexp.MustCompile(`(?i)(?:做成|整理成|汇总成|汇总为|制成|输出成|输出为|生成|制作|给我|交付|保存为)\s*(?:一份|一个|一张)?\s*可编辑的?(?:电子)?表格|\b(?:create|make|deliver|provide|as|into)\s+(?:an?\s+)?editable\s+spreadsheet\b`)
+	declineExportPattern           = regexp.MustCompile(`(?i)(?:不要|不用|别|无需|不必|不再)(?:再)?(?:生成|导出|输出成|做成|保存为|转成)?\s*(?:文件|文档|pdf|word|docx|markdown|md|excel|xlsx)|(?:直接|只)(?:发|写|输出|回复)(?:在|到)?(?:对话框|聊天框|聊天里|页面里)|(?:输出到对话框|发到对话框)|\b(?:do not|don't|no need to|without)\s+(?:export|generate|create)\s+(?:a\s+)?(?:file|document|pdf|docx|word|markdown|excel|xlsx)\b|\b(?:reply|respond|output)\s+(?:directly\s+)?in\s+chat\b`)
+	continuationRequestPattern     = regexp.MustCompile(`(?i)^(?:(?:请|帮我|麻烦)\s*)?(?:续写|接着写|继续写|往下写|再写\s*\d+|\b(?:continue|keep)\s+writing\b)`)
+	documentReferencePattern       = regexp.MustCompile(`(?i)上一(?:版|份|稿|条)|上(?:一)?次|刚才|上面|前面|最开始|后面(?:的)?续写|原(?:稿|文)|(?:这|那|该)份|第[一二三四五六七八九十百零0-9]+[章节段]|\b(?:prior|previous|earlier|last|above)\b`)
+	documentContinuationPattern    = regexp.MustCompile(`(?i)续写|接着写|继续写|往下写|扩写|加长|重写|改写|修改|修订|润色|补充|补(?:一|几)[章节段]|合并|整合|拼成|合成一个|合为一个|并成一个|形成一个|完整版|再写\s*\d+|继续(?:生成|补全|完善|展开)|\b(?:continue|keep)\s+writing\b|\b(?:expand|extend|rewrite|revise|polish|merge|combine)\b`)
 )
+
+func resolveExportRequest(question string, formats []string, intent *turnIntent) {
+	if len(formats) == 0 || oneOf(intent.Web, "", "unknown") || intent.Export != nil && intent.Export.Format != "unspecified" {
+		return
+	}
+	text := quotedText.ReplaceAllString(question, "")
+	if declineExportPattern.MatchString(text) || exportHowToPattern.MatchString(strings.TrimSpace(text)) {
+		return
+	}
+	var explicitFormat string
+	lastMatchEnd := -1
+	for _, match := range exportOutputFormatPattern.FindAllStringSubmatchIndex(text, -1) {
+		format := strings.ToLower(text[match[2]:match[3]])
+		switch format {
+		case "word":
+			format = "docx"
+		case "excel":
+			format = "xlsx"
+		case "md":
+			format = "markdown"
+		}
+		if explicitFormat != "" && format != explicitFormat {
+			return
+		}
+		explicitFormat, lastMatchEnd = format, match[1]
+	}
+	if explicitFormat != "" {
+		if !slices.Contains(formats, explicitFormat) || exportAlternativeFormatPattern.MatchString(text[lastMatchEnd:]) {
+			return
+		}
+		target := "current"
+		if intent.Export != nil {
+			target = intent.Export.Target
+		} else if explicitFormat != "xlsx" && latestExportRequestPattern.MatchString(text) && !documentContinuationPattern.MatchString(text) {
+			target = "latest"
+		}
+		if explicitFormat != "xlsx" || target == "current" {
+			intent.Export = &intentExport{Format: explicitFormat, Target: target,
+				Compose: explicitFormat == "xlsx" && editableSpreadsheetPattern.MatchString(text)}
+		}
+		return
+	}
+	if slices.Contains(formats, "xlsx") &&
+		(intent.Export == nil || intent.Export.Target == "current") && editableSpreadsheetPattern.MatchString(text) {
+		intent.Export = &intentExport{Format: "xlsx", Target: "current", Compose: true}
+	}
+}
 
 func shouldInheritPriorExport(question, requestedSkill, priorFormat string, intent turnIntent) bool {
 	if priorFormat == "" {
@@ -653,7 +713,8 @@ func shouldInheritPriorExport(question, requestedSkill, priorFormat string, inte
 	if declineExportPattern.MatchString(text) {
 		return false
 	}
-	return documentContinuationPattern.MatchString(text)
+	return continuationRequestPattern.MatchString(strings.TrimSpace(text)) ||
+		documentReferencePattern.MatchString(text) && documentContinuationPattern.MatchString(text)
 }
 
 func admitExport(ctx context.Context, tx pgx.Tx, format string) error {
@@ -750,13 +811,16 @@ func (h *turnHarness) pinExport(ctx context.Context, proposal *intentExport, bef
 		return nil
 	}
 	existing := h.turn.exportPlan
-	if existing != nil && (existing.Format != "xlsx" || existing.SourceMessageID != "" || existing.Table != nil || proposal.Format != "xlsx" || proposal.Table == nil) {
-		return nil
+	if existing != nil {
+		if existing.Format != "xlsx" || existing.SourceMessageID != "" || existing.Table != nil || existing.Compose ||
+			proposal.Format != "xlsx" || proposal.Table == nil && !proposal.Compose {
+			return nil
+		}
 	}
 	if proposal.Format == "unspecified" {
 		return exportFormatRequired
 	}
-	plan := &documentExport{Format: proposal.Format, Table: proposal.Table}
+	plan := &documentExport{Format: proposal.Format, Table: proposal.Table, Compose: proposal.Compose}
 	if plan.Table != nil {
 		file, err := exportTableAttachment(files, plan)
 		if err != nil {
@@ -780,7 +844,7 @@ func (h *turnHarness) pinExport(ctx context.Context, proposal *intentExport, bef
 				return err
 			}
 		}
-		tag, err := tx.Exec(ctx, `UPDATE conversation_turns SET export_plan=$2 WHERE id=$1 AND status='generating' AND (export_plan IS NULL OR (export_plan->>'format'='xlsx' AND NOT export_plan ? 'table'))`, h.turn.TurnID, plan)
+		tag, err := tx.Exec(ctx, `UPDATE conversation_turns SET export_plan=$2 WHERE id=$1 AND status='generating' AND (export_plan IS NULL OR (export_plan->>'format'='xlsx' AND NOT (export_plan ?| ARRAY['table','compose'])))`, h.turn.TurnID, plan)
 		if err == nil && tag.RowsAffected() != 1 {
 			return generationInterrupted
 		}

@@ -130,6 +130,10 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	if err != nil {
 		return err
 	}
+	tableTransform := definition.ID == skills.TableTransformID || intent.Skill != nil && intent.Skill.ID == skills.TableTransformID
+	if tableTransform {
+		intent.Export = nil
+	}
 	if e.turn.dispatchKind == "interactive" && !input.createSkill {
 		if answers != nil && oneOf(intent.Web, "", "unknown") {
 			intent.Questions = answers.Pending
@@ -167,9 +171,6 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 			message{"user", "Use the following user-provided clarifications for the final request. A skipped optional item can use a reasonable stated assumption. If essential information is unavailable, explain the limitation and answer the parts that are possible. Clarifications: " + string(data)},
 			question)
 	}
-	if definition.ID == skills.TableTransformID || (intent.Skill != nil && intent.Skill.ID == skills.TableTransformID) {
-		intent.Export = nil
-	}
 	if intent.Export != nil && definition.ID != "" && definition.ID != skills.GenerateID {
 		intent.Export.Target, intent.Export.Table = "current", nil
 	}
@@ -186,7 +187,14 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 		if configuredSkill == "" && intent.Skill != nil {
 			configuredSkill = intent.Skill.ID
 		}
+		plan := e.turn.exportPlan
 		e.turn.exportFromAnswer = configuredSkill != "" && configuredSkill != skills.GenerateID
+		if plan.Format == "xlsx" {
+			e.turn.exportFromAnswer = plan.Table == nil && (e.turn.exportFromAnswer || plan.Compose ||
+				len(files) > 0 && !slices.ContainsFunc(files, func(file turnAttachment) bool {
+					return oneOf(documentKind(file.name, file.mime), "xlsx", "csv")
+				}))
+		}
 		e.turn.exportCanKeepAnswer = e.turn.exportPlan.Format != "xlsx" || e.turn.exportFromAnswer
 		if e.turn.exportPlan.Format == "xlsx" && !e.turn.exportFromAnswer && intent.Clarify {
 			return problem(422, "EXPORT_SELECT_TABLE", "请指定要导出的来源、工作表和行列范围。")
