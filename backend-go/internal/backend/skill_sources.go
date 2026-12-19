@@ -306,7 +306,7 @@ func (h *turnHarness) skillDocuments(ctx context.Context, storage *objectStorage
 			return err
 		}
 	}
-	visionRequests := h.resolveVisionRequests(ctx, files, intent.Vision)
+	visionRequests := h.resolveVisionRequests(ctx, files, intent.Vision, false)
 	if len(visionRequests) > 0 {
 		if err := h.runVision(ctx, storage, budget, input, background, question.Content, files, visionRequests); err != nil {
 			return err
