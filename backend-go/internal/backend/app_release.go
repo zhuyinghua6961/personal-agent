@@ -38,10 +38,15 @@ type androidReleaseState struct {
 
 func (s *Service) appReleaseRoutes(handle func(string, string, endpoint)) {
 	handle("GET", "/download", s.androidDownload)
+	handle("GET", "/download/desktop", s.desktopDownload)
 	const admin = "/v1/admin/app-release"
 	handle("GET", admin, ownerOnly(s.getAndroidRelease))
 	handle("PUT", admin+"/draft", ownerOnly(s.writeAndroidRelease(false)))
 	handle("POST", admin+"/publish", ownerOnly(s.writeAndroidRelease(true)))
+	const desktopAdmin = "/v1/admin/desktop-release"
+	handle("GET", desktopAdmin, ownerOnly(s.getDesktopRelease))
+	handle("PUT", desktopAdmin+"/draft", ownerOnly(s.writeDesktopRelease(false)))
+	handle("POST", desktopAdmin+"/publish", ownerOnly(s.writeDesktopRelease(true)))
 }
 
 func androidReleaseSettings(ctx context.Context, db database, lock bool) (androidReleaseState, error) {
@@ -62,7 +67,7 @@ func (s *Service) getAndroidRelease(r *request) error {
 	return r.json(http.StatusOK, state)
 }
 
-func androidAPKURL(raw string) bool {
+func validReleaseDownloadURL(raw string) bool {
 	if !validText(raw, 2048) || strings.ContainsAny(raw, "\\#") ||
 		strings.ContainsFunc(raw, func(c rune) bool { return unicode.IsControl(c) || unicode.IsSpace(c) }) {
 		return false
@@ -73,6 +78,10 @@ func androidAPKURL(raw string) bool {
 	}
 	host := u.Hostname()
 	return net.ParseIP(host) != nil || shareHost.MatchString(strings.ToLower(host))
+}
+
+func androidAPKURL(raw string) bool {
+	return validReleaseDownloadURL(raw)
 }
 
 func (s *Service) writeAndroidRelease(publish bool) endpoint {
