@@ -27,3 +27,18 @@ npm run local:status
 启动后可以打开 [本地用户端](https://127.0.0.1:16481/) 或 [本地管理端](https://127.0.0.1:16481/admin/)。使用 `npm run local:stop` 停止服务。
 
 开发环境要求、测试账号与回归步骤见 [Go 后端说明](backend-go/README.md)。自部署配置见 [Docker 与 Nginx 部署说明](deploy/docker/README.md)。
+
+### PR 检查
+
+提交到 `dev` 的 PR 按改动路径运行检查。GitHub 的必需检查 `Application regression` 汇总本次选中的任务。
+
+| 改动范围 | 检查 |
+| --- | --- |
+| 说明性文档及配图 | 判定改动范围后直接通过 |
+| Go 后端、Agent Runtime、TypeScript 后端 | 应用构建和跨服务回归 |
+| 用户端、Vue 管理端及共享前端代码 | 前端构建、浏览器回归和生产网关检查 |
+| 表格 Worker | Worker 镜像测试及 Web 表格转换和失败路径验证 |
+| Nginx 或网关配置 | Compose 校验、网关路由和镜像构建 |
+| 共享配置、CI 或未归类路径 | 全套检查 |
+
+涉及多个范围时取并集。作为运行时输入的 Markdown（例如内置技能定义）随所属组件验证。变更路径及例外维护在 [CI 范围判定脚本](.github/scripts/pr-ci-scope.sh)。
