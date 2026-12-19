@@ -172,6 +172,10 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 			intent.Vision = []visionRequest{{File: index + 1, Mode: "inspect"}}
 		}
 	}
+	tableTransform := definition.ID == skills.TableTransformID || intent.Skill != nil && intent.Skill.ID == skills.TableTransformID
+	if tableTransform {
+		intent.Export = nil
+	}
 	request := documentRequestFor(question.Content)
 	if request.identify && len(files) == 1 && oneOf(intent.Web, "none", "", "unknown") &&
 		(documentKind(files[0].name, files[0].mime) != "" || rasterImage(files[0].mime)) {
@@ -215,9 +219,6 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 			message{"user", "Use the following user-provided clarifications for the final request. A skipped optional item can use a reasonable stated assumption. If essential information is unavailable, explain the limitation and answer the parts that are possible. Clarifications: " + string(data)},
 			question)
 	}
-	if definition.ID == skills.TableTransformID || (intent.Skill != nil && intent.Skill.ID == skills.TableTransformID) {
-		intent.Export = nil
-	}
 	if intent.Export != nil && definition.ID != "" && definition.ID != skills.GenerateID {
 		intent.Export.Target, intent.Export.Table = "current", nil
 	}
@@ -227,6 +228,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	if e.turn.exportPlan != nil && e.turn.exportPlan.SourceMessageID != "" {
 		return nil
 	}
+	documentFiles := evidence.documentFiles(intent, request)
 	if e.turn.exportPlan != nil {
 		revision, _ := ctx.Value(skillRevisionKey{}).(int64)
 		e.turn.exportRevision = &revision
@@ -234,7 +236,14 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 		if configuredSkill == "" && intent.Skill != nil {
 			configuredSkill = intent.Skill.ID
 		}
+		plan := e.turn.exportPlan
 		e.turn.exportFromAnswer = configuredSkill != "" && configuredSkill != skills.GenerateID
+		if plan.Format == "xlsx" {
+			e.turn.exportFromAnswer = plan.Table == nil && (e.turn.exportFromAnswer || plan.Compose ||
+				len(documentFiles) > 0 && !slices.ContainsFunc(documentFiles, func(file turnAttachment) bool {
+					return oneOf(documentKind(file.name, file.mime), "xlsx", "csv")
+				}))
+		}
 		e.turn.exportCanKeepAnswer = e.turn.exportPlan.Format != "xlsx" || e.turn.exportFromAnswer
 		if e.turn.exportPlan.Format == "xlsx" && !e.turn.exportFromAnswer && intent.Clarify {
 			return problem(422, "EXPORT_SELECT_TABLE", "请指定要导出的来源、工作表和行列范围。")
@@ -249,7 +258,6 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 		}
 		intent.MCP = nil
 	}
-	documentFiles := evidence.documentFiles(intent, request)
 	if len(documentFiles) > 0 && !intent.Clarify && (intent.Attachment || request.referencesAttachment || len(intent.Vision) > 0 ||
 		slices.ContainsFunc(intent.Tools, func(call toolRequest) bool { return strings.HasPrefix(call.Name, "table_") })) {
 		input.sessionAttachmentIDs = turnAttachmentIDs(documentFiles)
