@@ -20,6 +20,9 @@ import (
 const maxSearchTopic = 128
 const maxFetches = 3
 
+var explicitPageRead = regexp.MustCompile(`(?i)^(?:(?:请|麻烦|帮我|再|重新)\s*)*(?:打开|读取|访问)|^(?:(?:please|(?:can|could|would) you)\s+)?(?:open|reopen|fetch|read|visit)\b`)
+var historicalPageVersion = regexp.MustCompile(`(?i)快照|旧版|历史版本|之前的版本|当时的版本|\b(?:snapshot|(?:earlier|old|previous|saved) version)\b`)
+
 var invalidIntent = problem(502, "INTENT_INVALID", "Invalid structured intent")
 var urlPattern = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s<>"“”‘’）。，；！、？！\x{3000}]+`)
 var quotedText = regexp.MustCompile(`「[^」]*」|“[^”]*”|"[^"]*"|«[^»]*»|『[^』]*』|‘[^’]*’`)
@@ -172,9 +175,14 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 	if i.Skill != nil && !validSkillSelection(i.Skill, question) {
 		return i, invalidIntent
 	}
-	if len(i.Tools) > 6 || len(i.Vision) > 6 || slices.ContainsFunc(i.Tools, func(call toolRequest) bool { return !validateToolRequest(call) }) || !validateVisionRequests(i.Vision, question.Attachments) {
+	if len(i.Tools) > 6 || len(i.Vision) > 6 || slices.ContainsFunc(i.Tools, func(call toolRequest) bool { return !validateToolRequest(call) }) {
 		return i, invalidIntent
 	}
+	vision, valid := validateVisionRequests(i.Vision, question.Attachments)
+	if !valid {
+		return i, invalidIntent
+	}
+	i.Vision = vision
 	if !question.WebAllowed || !question.MCPAuto && len(question.MCP) == 0 {
 		i.MCP = nil
 		i.MCPNeeded = false
@@ -203,8 +211,19 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 		if id < 1 || id > len(question.Links) || slices.Contains(i.Links[:n], id) {
 			return i, invalidIntent
 		}
-		if i.usesSnapshot() && question.Links[id-1].SnapshotID == "" {
-			return i, invalidIntent
+	}
+	if i.usesSnapshot() && slices.ContainsFunc(i.Links, func(id int) bool { return question.Links[id-1].SnapshotID == "" }) {
+		text := quotedText.ReplaceAllString(question.Question, "")
+		switch {
+		case !question.WebAllowed:
+			i.Web, i.Links = "none", []int{}
+		case len(i.Links) == 1 && !i.Clarify && explicitPageRead.MatchString(text) && !historicalPageVersion.MatchString(text):
+			i.Web = "read"
+		default:
+			i.Links, i.Clarify = []int{}, true
+			if i.Questions == nil {
+				i.Questions = []clarificationQuestion{}
+			}
 		}
 	}
 	// A narrow search remains fast. A validated search on an explicitly broad topic
