@@ -12,11 +12,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  regression:
-    name: Application regression
+  scope:
+    name: Detect changed components
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      application: ${{ steps.scope.outputs.application }}
+      web: ${{ steps.scope.outputs.web }}
+      table: ${{ steps.scope.outputs.table }}
+      deployment: ${{ steps.scope.outputs.deployment }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - id: scope
+        run: bash .github/scripts/pr-ci-scope.sh
+
+  integration:
+    name: Application integration
+    needs: scope
+    if: needs.scope.outputs.application == 'true' || needs.scope.outputs.web == 'true' || needs.scope.outputs.table == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
+      APPLICATION: ${{ needs.scope.outputs.application }}
+      WEB: ${{ needs.scope.outputs.web }}
       LOCAL_PG_BIN: /usr/lib/postgresql/16/bin
       # Keep the auth-test database and cache above the default Linux ephemeral port range.
       LOCAL_AUTH_TEST_PORT_SHIFT: '1900'
@@ -53,7 +75,11 @@ jobs:
       - name: Install test services and Chromium
         run: |
           sudo apt-get update
-          sudo apt-get install -y postgresql-16 redis-server redis-tools poppler-utils poppler-data libreoffice-impress libreoffice-calc libreoffice-writer pandoc fonts-noto-cjk python3-venv
+          packages=(postgresql-16 redis-server redis-tools libreoffice-calc fonts-noto-cjk python3-venv)
+          if [[ "$APPLICATION" == true || "$WEB" == true ]]; then
+            packages+=(poppler-utils poppler-data libreoffice-impress libreoffice-writer pandoc)
+          fi
+          sudo apt-get install -y "${packages[@]}"
           npx playwright install --with-deps chromium
 
           tools_dir="$RUNNER_TEMP/personal-agent-tools"
@@ -73,29 +99,20 @@ jobs:
             printf 'LOCAL_MC_BIN=%s/mc\n' "$tools_dir"
           } >> "$GITHUB_ENV"
 
-      - name: Validate Docker Compose configuration
-        env:
-          ACCOUNT_CODE_HMAC_KEY: ci-only-account-code-key
-        run: docker compose --env-file deploy/docker/.env.example -f deploy/docker/compose.yaml config --quiet
-
-      - name: Verify internal Docker gateway routing
-        run: sh deploy/docker/verify-gateway.sh
-
-      - name: Build the production gateway
-        run: |
-          docker build -f deploy/docker/gateway.Dockerfile -t personal-agent-gateway:test .
-          docker run --rm --entrypoint sh personal-agent-gateway:test -ec '
-            cd /usr/share/nginx/user/assets
-            test -s pdf.worker*.js
-            test -s pdfjs-*/cmaps/Adobe-GB1-UCS2.bcmap
-            test -s pdfjs-*/standard_fonts/LiberationSans-Regular.ttf
-            test -s pdfjs-*/wasm/openjpeg.wasm
-          '
-
       - name: Verify Go, frontend builds, login and model administration
+        if: env.APPLICATION == 'true'
         run: npm run local:verify
 
+      - name: Verify frontend builds, login and model administration
+        if: env.APPLICATION == 'false' && env.WEB == 'true'
+        run: |
+          npm run typecheck --prefix frontend/admin-vue
+          npm run build --prefix frontend/admin-vue
+          npm run build --prefix frontend/user
+          npm run local:smoke
+
       - name: Verify durable dispatch through RabbitMQ
+        if: env.APPLICATION == 'true' || env.WEB == 'true'
         run: |
           docker run -d --name scheduled-rabbitmq --hostname scheduled-rabbitmq -p 127.0.0.1::5672 \
             -e RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS='+S 2:2 +A 4' -e RABBITMQ_CTL_ERL_ARGS='+S 1:1 +A 2' \
@@ -109,7 +126,7 @@ jobs:
           }
           trap cleanup EXIT
           port=$(docker port scheduled-rabbitmq 5672/tcp | cut -d: -f2)
-          for attempt in $(seq 1 60); do
+          for _ in $(seq 1 60); do
             if docker exec --user rabbitmq scheduled-rabbitmq rabbitmq-diagnostics -q check_port_listener 5672 >/dev/null 2>&1; then break; fi
             test "$(docker inspect -f '{{.State.Running}}' scheduled-rabbitmq)" = true
             sleep 1
@@ -124,27 +141,34 @@ jobs:
           export BILLING_CURRENCY=CNY BILLING_METERING_MODE=live BILLING_METERING_ACCOUNTS=local-user
           export BILLING_METERING_TOKEN=local-scheduled-mail-metering-token-only
           node backend-go/scripts/stack.mjs start auth-test
-          export TEST_DATABASE_URL=$(node --input-type=module -e "import { localConfig } from './backend-go/scripts/local-config.mjs'; console.log(localConfig('auth-test').dsn)")
-          (cd backend-go && go test -race -count=1 -run 'Test(ScheduledEmail.*|ScheduledTaskRoundTrip|InteractiveWorkRecovery|CalendarScheduleAcrossDST|QQRabbitDispatch|ConversationWorkerConcurrency)$' ./internal/backend)
+          if [[ "$APPLICATION" == true ]]; then
+            TEST_DATABASE_URL=$(node --input-type=module -e "import { localConfig } from './backend-go/scripts/local-config.mjs'; console.log(localConfig('auth-test').dsn)")
+            export TEST_DATABASE_URL
+            (cd backend-go && go test -race -count=1 -run 'Test(ScheduledEmail.*|ScheduledTaskRoundTrip|InteractiveWorkRecovery|CalendarScheduleAcrossDST|QQRabbitDispatch|ConversationWorkerConcurrency)$' ./internal/backend)
+          fi
           node backend-go/scripts/verify-scheduled-tasks.mjs
           node backend-go/scripts/verify-scheduled-task-email.mjs
 
       - name: Verify Runtime, workspace storage, documents and conversation history
+        if: env.APPLICATION == 'true' || env.WEB == 'true'
         run: |
           trap 'node backend-go/scripts/stack.mjs stop auth-test' EXIT
-          export CONVERSATION_SHARE_KEY="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')"
+          CONVERSATION_SHARE_KEY=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')
+          export CONVERSATION_SHARE_KEY
           node backend-go/scripts/stack.mjs start auth-test
-          TEST_DATABASE_URL=$(node --input-type=module -e "import { localConfig } from './backend-go/scripts/local-config.mjs'; console.log(localConfig('auth-test').dsn)")
-          TEST_REDIS_URL=$(node --input-type=module -e "import { localConfig } from './backend-go/scripts/local-config.mjs'; console.log('redis://127.0.0.1:' + localConfig('auth-test').ports.redis)")
-          export TEST_DATABASE_URL TEST_REDIS_URL
-          (cd backend-go && go test -race -count=1 ./internal/im ./internal/qqbot)
-          (cd backend-go && go test -race -count=1 -run '^TestMobileAuth' ./internal/backend)
-          npm run check --prefix agent-runtime
-          npm run verify:local --prefix agent-runtime
-          npm run verify:responses --prefix agent-runtime
-          npm run verify:billing --prefix agent-runtime
-          npm run verify:builtin-tools --prefix agent-runtime
-          npm exec --prefix agent-runtime -- tsx agent-runtime/scripts/cache-eval.ts
+          if [[ "$APPLICATION" == true ]]; then
+            TEST_DATABASE_URL=$(node --input-type=module -e "import { localConfig } from './backend-go/scripts/local-config.mjs'; console.log(localConfig('auth-test').dsn)")
+            TEST_REDIS_URL=$(node --input-type=module -e "import { localConfig } from './backend-go/scripts/local-config.mjs'; console.log('redis://127.0.0.1:' + localConfig('auth-test').ports.redis)")
+            export TEST_DATABASE_URL TEST_REDIS_URL
+            (cd backend-go && go test -race -count=1 ./internal/im ./internal/qqbot)
+            (cd backend-go && go test -race -count=1 -run '^TestMobileAuth' ./internal/backend)
+            npm run check --prefix agent-runtime
+            npm run verify:local --prefix agent-runtime
+            npm run verify:responses --prefix agent-runtime
+            npm run verify:billing --prefix agent-runtime
+            npm run verify:builtin-tools --prefix agent-runtime
+            npm exec --prefix agent-runtime -- tsx agent-runtime/scripts/cache-eval.ts
+          fi
           node backend-go/scripts/verify-ui-review.mjs
           node backend-go/scripts/verify-requirements.mjs
           node backend-go/scripts/verify-app-release.mjs
@@ -164,6 +188,7 @@ jobs:
           node backend-go/scripts/verify-adaptive-reasoning.mjs
 
       - name: Verify profile preferences and queued prompt snapshots
+        if: env.APPLICATION == 'true' || env.WEB == 'true'
         env:
           CONVERSATION_WORKER_CONCURRENCY: '1'
         run: |
@@ -172,17 +197,22 @@ jobs:
           node backend-go/scripts/verify-profile-preferences.mjs
 
       - name: Verify follow-up questions from Web chat
+        if: env.APPLICATION == 'true' || env.WEB == 'true'
         env:
           CHAT_FOLLOW_UP_QUESTIONS_ENABLED: 'true'
         run: |
           trap 'node backend-go/scripts/stack.mjs stop auth-test' EXIT
           node backend-go/scripts/stack.mjs start auth-test
-          export TEST_DATABASE_URL=$(node --input-type=module -e "import { localConfig } from './backend-go/scripts/local-config.mjs'; console.log(localConfig('auth-test').dsn)")
-          (cd backend-go && go test -race -count=1 -run '^TestFollowUp' ./internal/backend)
+          if [[ "$APPLICATION" == true ]]; then
+            TEST_DATABASE_URL=$(node --input-type=module -e "import { localConfig } from './backend-go/scripts/local-config.mjs'; console.log(localConfig('auth-test').dsn)")
+            export TEST_DATABASE_URL
+            (cd backend-go && go test -race -count=1 -run '^TestFollowUp' ./internal/backend)
+          fi
           node backend-go/scripts/verify-follow-up-questions.mjs
           node backend-go/scripts/verify-openai-responses.mjs
 
       - name: Verify document exports and the Web file reader
+        if: env.APPLICATION == 'true' || env.WEB == 'true'
         env:
           DOCUMENT_EXPORTS_ENABLED: 'true'
           LOCAL_DOCUMENT_RENDERER: '1'
@@ -191,14 +221,6 @@ jobs:
           node backend-go/scripts/stack.mjs start auth-test
           node backend-go/scripts/verify-document-exports.mjs
           node backend-go/scripts/verify-file-reader.mjs
-
-      - name: Build and test the table worker
-        run: |
-          docker build -f deploy/docker/table-worker.Dockerfile -t personal-agent-table-worker:test .
-          docker run --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-            --tmpfs /var/lib/table-worker:rw,nosuid,nodev,noexec,size=256m,uid=10001,gid=10001,mode=0700 \
-            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=96m,mode=1777 \
-            --entrypoint /opt/table-worker/.venv/bin/python personal-agent-table-worker:test -m pytest -q -p no:cacheprovider
 
       - name: Verify confirmed Excel template conversion from Web chat
         env:
@@ -230,3 +252,93 @@ jobs:
               tail -n 100 "$log"
             fi
           done
+
+  deployment:
+    name: Docker Compose and gateway
+    needs: scope
+    if: needs.scope.outputs.deployment == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Validate Docker Compose configuration
+        env:
+          ACCOUNT_CODE_HMAC_KEY: ci-only-account-code-key
+        run: docker compose --env-file deploy/docker/.env.example -f deploy/docker/compose.yaml config --quiet
+
+      - name: Verify internal Docker gateway routing
+        run: sh deploy/docker/verify-gateway.sh
+
+      - name: Build the production gateway
+        run: |
+          docker build -f deploy/docker/gateway.Dockerfile -t personal-agent-gateway:test .
+          docker run --rm --entrypoint sh personal-agent-gateway:test -ec '
+            cd /usr/share/nginx/user/assets
+            test -s pdf.worker*.js
+            test -s pdfjs-*/cmaps/Adobe-GB1-UCS2.bcmap
+            test -s pdfjs-*/standard_fonts/LiberationSans-Regular.ttf
+            test -s pdfjs-*/wasm/openjpeg.wasm
+          '
+
+  table-worker:
+    name: Table worker image and tests
+    needs: scope
+    if: needs.scope.outputs.table == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Build and test the table worker
+        run: |
+          docker build -f deploy/docker/table-worker.Dockerfile -t personal-agent-table-worker:test .
+          docker run --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /var/lib/table-worker:rw,nosuid,nodev,noexec,size=256m,uid=10001,gid=10001,mode=0700 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=96m,mode=1777 \
+            --entrypoint /opt/table-worker/.venv/bin/python personal-agent-table-worker:test -m pytest -q -p no:cacheprovider
+
+  regression:
+    name: Application regression
+    needs: [scope, integration, deployment, table-worker]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check selected jobs
+        env:
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          INTEGRATION_SELECTED: ${{ needs.scope.outputs.application == 'true' || needs.scope.outputs.web == 'true' || needs.scope.outputs.table == 'true' }}
+          DEPLOYMENT_SELECTED: ${{ needs.scope.outputs.deployment }}
+          TABLE_SELECTED: ${{ needs.scope.outputs.table }}
+          INTEGRATION_RESULT: ${{ needs.integration.result }}
+          DEPLOYMENT_RESULT: ${{ needs.deployment.result }}
+          TABLE_RESULT: ${{ needs.table-worker.result }}
+        run: |
+          if [[ "$SCOPE_RESULT" != success ]]; then
+            echo "::error::Could not determine the scope of the changes ($SCOPE_RESULT)"
+            exit 1
+          fi
+
+          check_job() {
+            local name=$1 selected=$2 result=$3
+            case "$selected:$result" in
+              true:success|false:skipped) ;;
+              *)
+                echo "::error::$name finished with $result (selected: $selected)"
+                return 1
+                ;;
+            esac
+          }
+
+          check_job "Application integration" "$INTEGRATION_SELECTED" "$INTEGRATION_RESULT"
+          check_job "Docker Compose and gateway" "$DEPLOYMENT_SELECTED" "$DEPLOYMENT_RESULT"
+          check_job "Table worker image and tests" "$TABLE_SELECTED" "$TABLE_RESULT"
+
+          if [[ "$INTEGRATION_SELECTED" == false && "$DEPLOYMENT_SELECTED" == false && "$TABLE_SELECTED" == false ]]; then
+            echo "No application changes require regression checks." >> "$GITHUB_STEP_SUMMARY"
+          fi
