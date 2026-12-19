@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Cable
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Image
@@ -38,6 +39,8 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SmartToy
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -47,10 +50,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +64,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -65,9 +73,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.personalagent.core.designsystem.components.PaPrimaryButton
+import com.personalagent.core.designsystem.components.PaSecondaryButton
 import com.personalagent.core.designsystem.theme.PaShapeTokens
 import com.personalagent.core.designsystem.theme.PaTheme
 import com.personalagent.core.model.ChatModel
+import com.personalagent.core.model.MAX_MCP_MANUAL_CONNECTIONS
+import com.personalagent.core.model.MAX_MCP_MANUAL_TOOLS
+import com.personalagent.core.model.McpConnection
+import com.personalagent.core.model.McpMode
+import com.personalagent.core.model.McpSelection
 import com.personalagent.core.model.Skill
 import com.personalagent.core.model.readSkillCommand
 import java.util.Locale
@@ -91,6 +106,12 @@ fun ComposerBar(
     canSend: Boolean,
     stopping: Boolean,
     replyingToClarification: Boolean,
+    mcpAvailable: Boolean = false,
+    mcpSelection: McpSelection = McpSelection(),
+    mcpConnections: List<McpConnection> = emptyList(),
+    focusRequestNonce: Int = 0,
+    onChangeMcpSelection: (McpSelection) -> Unit = {},
+    onManageMcpConnections: () -> Unit = {},
     onSelectModel: (String) -> Unit,
     onSelectThinkingMode: (String) -> Unit,
     onSelectThinkingEffort: (String) -> Unit,
@@ -113,6 +134,14 @@ fun ComposerBar(
     var skillPopupMode by remember { mutableStateOf(SkillPopupMode.NONE) }
     var skillSearchQuery by remember { mutableStateOf("") }
     var showModelSheet by remember { mutableStateOf(false) }
+    var showMcpSheet by remember { mutableStateOf(false) }
+    val promptFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(focusRequestNonce) {
+        if (focusRequestNonce > 0) {
+            runCatching { promptFocusRequester.requestFocus() }
+        }
+    }
 
     val activeCommand = remember(prompt, skills) { readSkillCommand(prompt, skills) }
     val activeSkill = activeCommand?.skill
@@ -272,7 +301,9 @@ fun ComposerBar(
                         maxLines = 6,
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.ink),
                         cursorBrush = SolidColor(colors.ink),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(promptFocusRequester),
                     )
                 }
 
@@ -356,6 +387,56 @@ fun ComposerBar(
                                         skillPopupMode = SkillPopupMode.MANUAL
                                     },
                                 )
+                            }
+                        }
+
+                        if (mcpAvailable) {
+                            val manualMissing = mcpSelection.mode == McpMode.MANUAL && mcpSelection.connectionIds.isEmpty()
+                            val mcpBg = when {
+                                manualMissing -> colors.dangerSurface
+                                mcpSelection.mode == McpMode.MANUAL -> colors.accentSoft
+                                else -> colors.rail
+                            }
+                            val mcpBorder = when {
+                                manualMissing -> colors.danger.copy(alpha = 0.45f)
+                                mcpSelection.mode == McpMode.MANUAL -> colors.controlBorderStrong
+                                else -> colors.divider
+                            }
+                            val mcpTint = when {
+                                manualMissing -> colors.danger
+                                mcpSelection.mode == McpMode.OFF -> colors.secondary.copy(alpha = 0.45f)
+                                else -> colors.ink
+                            }
+                            val mcpDesc = mcpSelectionContentDescription(mcpSelection)
+                            Row(
+                                modifier = Modifier
+                                    .heightIn(min = 34.dp)
+                                    .clip(PaShapeTokens.pill)
+                                    .background(mcpBg)
+                                    .border(1.dp, mcpBorder, PaShapeTokens.pill)
+                                    .clickable(enabled = !sending) { showMcpSheet = true }
+                                    .semantics { contentDescription = mcpDesc }
+                                    .padding(
+                                        horizontal = if (mcpSelection.mode == McpMode.MANUAL) 9.dp else 8.dp,
+                                        vertical = 6.dp,
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Cable,
+                                    contentDescription = null,
+                                    tint = mcpTint,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                if (mcpSelection.mode == McpMode.MANUAL) {
+                                    Text(
+                                        text = if (mcpSelection.connectionIds.isEmpty()) "!" else "${mcpSelection.connectionIds.size}",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = mcpTint,
+                                    )
+                                }
                             }
                         }
 
@@ -501,6 +582,19 @@ fun ComposerBar(
             onSelectThinkingEffort = onSelectThinkingEffort,
             onRefreshModels = onRefreshModels,
             onDismiss = { showModelSheet = false },
+        )
+    }
+
+    if (showMcpSheet && mcpAvailable) {
+        McpSelectionSheet(
+            selection = mcpSelection,
+            connections = mcpConnections,
+            onChangeSelection = onChangeMcpSelection,
+            onManageConnections = {
+                showMcpSheet = false
+                onManageMcpConnections()
+            },
+            onDismiss = { showMcpSheet = false },
         )
     }
 }
@@ -976,5 +1070,211 @@ private fun SelectableChip(
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             color = if (selected) colors.onAccent else colors.ink,
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun McpSelectionSheet(
+    selection: McpSelection,
+    connections: List<McpConnection>,
+    onChangeSelection: (McpSelection) -> Unit,
+    onManageConnections: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = PaTheme.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val enabledConnections = remember(connections) {
+        connections.filter { it.enabled && it.isConfigured }
+    }
+    val selectedTools = remember(selection.connectionIds, enabledConnections) {
+        selectedMcpToolCount(selection.connectionIds, enabledConnections)
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surface,
+        contentColor = colors.ink,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "本轮 MCP",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.ink,
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "关闭本轮 MCP 设置",
+                        tint = colors.secondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val modes = listOf(
+                    Triple(McpMode.AUTO, "自动匹配", "从允许自动匹配的已启用连接中按需选择工具"),
+                    Triple(McpMode.MANUAL, "手动选择", "仅在本轮勾选的连接范围内调用（最多 $MAX_MCP_MANUAL_CONNECTIONS 个连接、$MAX_MCP_MANUAL_TOOLS 个工具）"),
+                    Triple(McpMode.OFF, "本轮关闭", "本轮不调用任何外部 MCP 工具"),
+                )
+                modes.forEach { (mode, title, subtitle) ->
+                    val selected = selection.mode == mode
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(PaShapeTokens.panel)
+                            .background(if (selected) colors.accentSoft else colors.rail)
+                            .border(
+                                1.dp,
+                                if (selected) colors.controlBorderStrong else colors.divider,
+                                PaShapeTokens.panel,
+                            )
+                            .clickable { onChangeSelection(selection.copy(mode = mode)) }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        RadioButton(
+                            selected = selected,
+                            onClick = null,
+                            colors = RadioButtonDefaults.colors(
+                                selectedColor = colors.ink,
+                                unselectedColor = colors.secondary,
+                            ),
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(20.dp),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.ink,
+                            )
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.secondary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (selection.mode == McpMode.MANUAL) {
+                HorizontalDivider(color = colors.divider)
+                if (enabledConnections.isEmpty()) {
+                    Text(
+                        text = "暂无已启用的连接，请点击下方「管理连接」配置并启用。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.secondary,
+                    )
+                } else {
+                    Text(
+                        text = "已选 ${selection.connectionIds.size}/$MAX_MCP_MANUAL_CONNECTIONS 个连接 · $selectedTools/$MAX_MCP_MANUAL_TOOLS 个工具",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        color = if (selection.connectionIds.isEmpty()) colors.danger else colors.secondary,
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(enabledConnections, key = { it.id }) { item ->
+                            val checked = item.id in selection.connectionIds
+                            val canToggle = canToggleMcpConnection(selection.connectionIds, item, enabledConnections)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(PaShapeTokens.control)
+                                    .background(if (checked) colors.surface else colors.rail)
+                                    .border(
+                                        1.dp,
+                                        if (checked) colors.controlBorder else colors.divider,
+                                        PaShapeTokens.control,
+                                    )
+                                    .clickable(enabled = canToggle) {
+                                        val nextIds = toggleMcpConnection(selection.connectionIds, item, enabledConnections)
+                                        onChangeSelection(McpSelection(mode = McpMode.MANUAL, connectionIds = nextIds))
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = null,
+                                    enabled = canToggle,
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = colors.accent,
+                                        uncheckedColor = colors.secondary,
+                                        checkmarkColor = colors.onAccent,
+                                    ),
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = item.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (canToggle) colors.ink else colors.secondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val meta = buildString {
+                                        append("${item.tools.size} 个工具")
+                                        if (!item.isTemplate) append(" · 调用前确认")
+                                    }
+                                    Text(
+                                        text = meta,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.secondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = colors.divider)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PaSecondaryButton(
+                    text = "管理连接",
+                    onClick = onManageConnections,
+                    modifier = Modifier.weight(1f),
+                )
+                PaPrimaryButton(
+                    text = "完成",
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
     }
 }

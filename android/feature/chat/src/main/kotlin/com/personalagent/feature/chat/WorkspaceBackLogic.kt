@@ -9,6 +9,7 @@ internal enum class WorkspacePage {
     ANNOUNCEMENTS,
     SETTINGS,
     CHANGELOG,
+    MCP,
 }
 
 internal data class WorkspaceBackState(
@@ -17,6 +18,7 @@ internal data class WorkspaceBackState(
     val drawerOpen: Boolean,
     val voiceRecordingActive: Boolean = false,
     val replyingToClarification: Boolean = false,
+    val mcpReturnPage: WorkspacePage = WorkspacePage.CHAT,
 )
 
 internal sealed interface WorkspaceBackAction {
@@ -42,6 +44,7 @@ internal fun resolveWorkspaceBackAction(
 
     when (state.page) {
         WorkspacePage.CHANGELOG -> return WorkspaceBackAction.NavigateToPage(WorkspacePage.SETTINGS)
+        WorkspacePage.MCP -> return WorkspaceBackAction.NavigateToPage(state.mcpReturnPage)
         WorkspacePage.SETTINGS,
         WorkspacePage.FILES,
         WorkspacePage.SKILLS,

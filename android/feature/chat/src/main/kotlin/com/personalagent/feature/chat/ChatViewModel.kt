@@ -15,15 +15,22 @@ import com.personalagent.core.model.ConversationDetail
 import com.personalagent.core.model.ConversationSummary
 import com.personalagent.core.model.ExportFormatLabels
 import com.personalagent.core.model.ExportRequest
+import com.personalagent.core.model.McpConfirmationReply
+import com.personalagent.core.model.McpConnection
+import com.personalagent.core.model.McpMode
+import com.personalagent.core.model.McpSelection
+import com.personalagent.core.model.McpSettings
 import com.personalagent.core.model.Message
 import com.personalagent.core.model.Skill
 import com.personalagent.core.model.TransformConfirm
 import com.personalagent.core.model.UserProfile
+import com.personalagent.core.model.pruneMcpSelection
 import com.personalagent.core.model.readSkillCommand
 import com.personalagent.core.network.BillingRepository
 import com.personalagent.core.network.DocumentRepository
 import com.personalagent.core.network.DownloadedFileResult
 import com.personalagent.core.network.IdempotencyKeyGenerator
+import com.personalagent.core.network.McpRepository
 import com.personalagent.core.network.MediaUploadRepository
 import com.personalagent.core.network.ProfileAndImRepository
 import com.personalagent.core.network.ScheduledTasksRepository
@@ -121,6 +128,8 @@ private data class LocalChatState(
     val dismissedFollowUp: Pair<String, String>? = null,
     val profile: UserProfile? = null,
     val billingCapabilities: BillingCapabilities = BillingCapabilities(),
+    val mcpSelection: McpSelection = McpSelection(),
+    val composerFocusNonce: Int = 0,
 )
 
 data class ChatUiState(
@@ -149,6 +158,7 @@ data class ChatUiState(
     val workspaceFailure: String? = null,
     val activeTurn: Message? = null,
     val activeClarification: Message? = null,
+    val pendingMcpConfirmation: Message? = null,
     val latestAssistant: Message? = null,
     val followUpMessage: Message? = null,
     val unreadResultMessageId: String? = null,
@@ -157,7 +167,20 @@ data class ChatUiState(
     val dismissedFollowUp: Pair<String, String>? = null,
     val profile: UserProfile? = null,
     val billingCapabilities: BillingCapabilities = BillingCapabilities(),
+    val mcpSettings: McpSettings? = null,
+    val mcpSelection: McpSelection = McpSelection(),
+    val composerFocusNonce: Int = 0,
 ) {
+    val mcpAvailable: Boolean get() = mcpSettings?.available == true
+    val mcpConnections: List<McpConnection> get() = mcpSettings?.items.orEmpty()
+    val mcpEnabledCount: Int get() = mcpConnections.count { it.enabled && it.isConfigured }
+    val replyingToClarification: Boolean
+        get() = activeClarification != null && replyToClarificationTurnId == activeClarification.turnId
+    val mcpManualSelectionInvalid: Boolean
+        get() = mcpAvailable &&
+            mcpSelection.mode == McpMode.MANUAL &&
+            mcpSelection.connectionIds.isEmpty() &&
+            !replyingToClarification
     val generating: Boolean get() = activeTurn != null
     val canSend: Boolean
         get() = prompt.trim().isNotEmpty() &&
@@ -166,7 +189,8 @@ data class ChatUiState(
             !sending &&
             speechState.phase == SpeechPhase.IDLE &&
             draftAttachments.all { it.isReady } &&
-            (selectedConversationId.isBlank() || detail != null)
+            (selectedConversationId.isBlank() || detail != null) &&
+            !mcpManualSelectionInvalid
     val canRetry: Boolean
         get() = currentModel != null && !generating && !sending
     val canSendFollowUp: Boolean
@@ -191,6 +215,7 @@ class ChatViewModel @Inject constructor(
     val skillMarketRepository: SkillMarketRepository,
     val scheduledTasksRepository: ScheduledTasksRepository,
     val profileAndImRepository: ProfileAndImRepository,
+    val mcpRepository: McpRepository,
     private val idempotencyKeyGenerator: IdempotencyKeyGenerator,
 ) : ViewModel() {
 
@@ -250,8 +275,9 @@ class ChatViewModel @Inject constructor(
         repoSnapshotFlow,
         catalogFlow,
         syncFlow,
+        workspaceRepository.mcpSettings,
         localState,
-    ) { repo, catalog, sync, local ->
+    ) { repo, catalog, sync, mcpSettings, local ->
         val previousModelId = repo.detail?.messages
             ?.lastOrNull { it.scheduledRunId.isNullOrBlank() && it.role == "assistant" && !it.modelId.isNullOrBlank() }
             ?.modelId
@@ -266,6 +292,7 @@ class ChatViewModel @Inject constructor(
         val messages = repo.detail?.messages.orEmpty()
         val activeTurn = messages.firstOrNull { it.status == "queued" || it.status == "generating" }
         val activeClarification = findActiveClarification(repo.detail)
+        val pendingMcpConfirmation = findPendingMcpConfirmation(repo.detail)
         val latestAssistant = messages
             .filter { it.scheduledRunId.isNullOrBlank() && it.role == "assistant" }
             .lastOrNull()
@@ -274,6 +301,11 @@ class ChatViewModel @Inject constructor(
             .firstOrNull { it.id == repo.selectedConversationId }
             ?.unreadResult
             ?.messageId
+        val effectiveMcpSelection = if (mcpSettings != null) {
+            pruneMcpSelection(local.mcpSelection, mcpSettings.items)
+        } else {
+            local.mcpSelection
+        }
 
         ChatUiState(
             conversations = repo.conversations,
@@ -301,6 +333,7 @@ class ChatViewModel @Inject constructor(
             workspaceFailure = local.workspaceFailure,
             activeTurn = activeTurn,
             activeClarification = activeClarification,
+            pendingMcpConfirmation = pendingMcpConfirmation,
             latestAssistant = latestAssistant,
             followUpMessage = followUpMessage,
             unreadResultMessageId = unreadResultMessageId,
@@ -308,6 +341,9 @@ class ChatViewModel @Inject constructor(
             savedSkillTurnIds = local.savedSkillTurnIds,
             profile = local.profile,
             billingCapabilities = local.billingCapabilities,
+            mcpSettings = mcpSettings,
+            mcpSelection = effectiveMcpSelection,
+            composerFocusNonce = local.composerFocusNonce,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -691,6 +727,10 @@ class ChatViewModel @Inject constructor(
 
     fun sendPrompt() {
         val state = uiState.value
+        if (state.mcpManualSelectionInvalid) {
+            localState.update { it.copy(workspaceFailure = "请为本轮选择一个 MCP 连接。") }
+            return
+        }
         if (!state.canSend) return
         val attachmentIds = state.draftAttachments.mapNotNull { it.remoteId }
         val activeClarification = state.activeClarification
@@ -896,6 +936,46 @@ class ChatViewModel @Inject constructor(
         workspaceRepository.refreshSkills()
     }
 
+    fun updateMcpSelection(selection: McpSelection) {
+        localState.update { it.copy(mcpSelection = selection, workspaceFailure = null) }
+    }
+
+    fun onMcpSettingsUpdated(settings: McpSettings) {
+        workspaceRepository.updateMcpSettings(settings)
+        localState.update { current ->
+            current.copy(mcpSelection = pruneMcpSelection(current.mcpSelection, settings.items))
+        }
+    }
+
+    suspend fun submitMcpConfirmation(turnId: String, decision: String): String? {
+        if (localState.value.sending) return "正在提交，请稍候。"
+        return enqueueInternal(
+            content = null,
+            mcpConfirmationReply = McpConfirmationReply(turnId = turnId, decision = decision),
+            clearPromptOnSuccess = false,
+            reportWorkspaceFailure = false,
+        )
+    }
+
+    fun retryMcpTurn(turnId: String) {
+        val state = uiState.value
+        val original = state.detail?.messages
+            ?.firstOrNull { it.role == "user" && it.turnId == turnId }
+            ?: return
+        val attachmentWarning = if (!original.attachments.isNullOrEmpty()) {
+            "请重新添加原问题的附件后发送。"
+        } else {
+            null
+        }
+        localState.update { current ->
+            current.copy(
+                prompt = original.content,
+                workspaceFailure = attachmentWarning,
+                composerFocusNonce = current.composerFocusNonce + 1,
+            )
+        }
+    }
+
     fun updateUnreadAnnouncements(hasUnread: Boolean) {
         workspaceRepository.setHasUnreadAnnouncements(hasUnread)
     }
@@ -909,6 +989,7 @@ class ChatViewModel @Inject constructor(
         skillId: String? = null,
         clarificationReply: ClarificationReply? = null,
         transformConfirm: TransformConfirm? = null,
+        mcpConfirmationReply: McpConfirmationReply? = null,
         clearPromptOnSuccess: Boolean,
         reportWorkspaceFailure: Boolean = true,
         onResult: ((Throwable?) -> Unit)? = null,
@@ -917,6 +998,16 @@ class ChatViewModel @Inject constructor(
         val model = state.currentModel ?: return "请先选择可用模型。"
         val effectiveMode = resolveThinkingMode(model, state.thinkingMode)
         val effectiveEffort = resolveThinkingEffort(model, effectiveMode, state.thinkingEffort)
+        val attachMcpSelection = clarificationReply == null &&
+            transformConfirm == null &&
+            mcpConfirmationReply == null &&
+            state.mcpAvailable
+        val mcpMode = if (attachMcpSelection) state.mcpSelection.mode.wireName else null
+        val mcpConnectionIds = if (attachMcpSelection && state.mcpSelection.mode == McpMode.MANUAL) {
+            state.mcpSelection.connectionIds
+        } else {
+            null
+        }
 
         cancelVoiceInput(silent = true)
         localState.update { it.copy(sending = true, workspaceFailure = null) }
@@ -933,6 +1024,9 @@ class ChatViewModel @Inject constructor(
             skillId = skillId,
             clarificationReply = clarificationReply,
             transformConfirm = transformConfirm,
+            mcpMode = mcpMode,
+            mcpConnectionIds = mcpConnectionIds,
+            mcpConfirmationReply = mcpConfirmationReply,
         )
         return result.fold(
             onSuccess = {

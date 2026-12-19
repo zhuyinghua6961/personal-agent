@@ -53,6 +53,15 @@ object NetworkModule {
         .authenticator(tokenRefreshAuthenticator)
         .build()
 
+    /** Aligned with backend-go/internal/timeouts/defaults.env STANDARD_STAGE_TIMEOUT_SECONDS=120 + margin. */
+    @Provides
+    @Singleton
+    @StandardStageClient
+    fun provideStandardStageClient(@StandardClient standard: OkHttpClient): OkHttpClient =
+        standard.newBuilder()
+            .readTimeout(130, TimeUnit.SECONDS)
+            .build()
+
     /** Aligned with backend-go/internal/timeouts/defaults.env FILE_IO_TIMEOUT_SECONDS=120 + margin. */
     @Provides
     @Singleton
@@ -71,6 +80,19 @@ object NetworkModule {
         standard.newBuilder()
             .writeTimeout(60, TimeUnit.SECONDS)
             .readTimeout(310, TimeUnit.SECONDS)
+            .build()
+
+    /** Unauthenticated streaming client for resumable APK downloads (never forwards Bearer tokens). */
+    @Provides
+    @Singleton
+    @ApkDownloadClient
+    fun provideApkDownloadClient(@UnauthenticatedClient base: OkHttpClient): OkHttpClient =
+        base.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
             .build()
 
     /** Long-lived SSE stream; lifecycle & heartbeat manage reconnection. */
@@ -101,6 +123,19 @@ object NetworkModule {
     fun provideAuthenticatedRetrofit(
         appConfig: AppConfig,
         @StandardClient client: OkHttpClient,
+        json: Json,
+    ): Retrofit = Retrofit.Builder()
+        .baseUrl(appConfig.retrofitBaseUrl)
+        .client(client)
+        .addConverterFactory(json.asConverterFactory(JSON_MEDIA_TYPE))
+        .build()
+
+    @Provides
+    @Singleton
+    @StandardStageRetrofit
+    fun provideStandardStageRetrofit(
+        appConfig: AppConfig,
+        @StandardStageClient client: OkHttpClient,
         json: Json,
     ): Retrofit = Retrofit.Builder()
         .baseUrl(appConfig.retrofitBaseUrl)
@@ -157,6 +192,11 @@ object NetworkModule {
     @Singleton
     fun provideProfileAndImApi(@AuthenticatedRetrofit retrofit: Retrofit): ProfileAndImApi =
         retrofit.create(ProfileAndImApi::class.java)
+
+    @Provides
+    @Singleton
+    fun provideMcpApi(@StandardStageRetrofit retrofit: Retrofit): McpApi =
+        retrofit.create(McpApi::class.java)
 
     private fun OkHttpClient.Builder.applyDebugLogging(appConfig: AppConfig): OkHttpClient.Builder {
         if (appConfig.isDebug) {

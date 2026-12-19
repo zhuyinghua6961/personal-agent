@@ -1,7 +1,12 @@
 package com.personalagent.android
 
+import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.personalagent.android.update.AppUpdateManager
+import com.personalagent.android.update.AppUpdatePhase
+import com.personalagent.android.update.AppUpdateService
+import com.personalagent.android.update.AppUpdateState
 import com.personalagent.core.auth.SessionManager
 import com.personalagent.core.model.AppChangelog
 import com.personalagent.core.model.AppChangelogRelease
@@ -39,6 +44,7 @@ class MainViewModel @Inject constructor(
     private val sessionManager: SessionManager,
     private val workspaceRepository: WorkspaceRepository,
     private val appUpdateApi: AppUpdateApi,
+    private val appUpdateManager: AppUpdateManager,
 ) : ViewModel() {
 
     val changelogReleases: List<AppChangelogRelease> = appChangelog.releases
@@ -60,8 +66,7 @@ class MainViewModel @Inject constructor(
     private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
 
-    private val _appUpdate = MutableStateFlow<AppUpdateResponse?>(null)
-    val appUpdate: StateFlow<AppUpdateResponse?> = _appUpdate.asStateFlow()
+    val updateState: StateFlow<AppUpdateState?> = appUpdateManager.state
 
     private val _checkingUpdate = MutableStateFlow(false)
     val checkingUpdate: StateFlow<Boolean> = _checkingUpdate.asStateFlow()
@@ -92,10 +97,17 @@ class MainViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
+            appUpdateManager.events.collect { msg ->
+                _snackbarMessages.tryEmit(msg)
+            }
+        }
+        viewModelScope.launch {
             authRepository.bootstrapSession()
         }
         viewModelScope.launch {
-            _appUpdate.value = checkForAppUpdate()
+            checkForAppUpdate()?.let { available ->
+                appUpdateManager.onUpdateAvailable(available, showDialog = true)
+            }
         }
     }
 
@@ -113,6 +125,11 @@ class MainViewModel @Inject constructor(
     }
 
     fun checkForAppUpdateManually() {
+        val current = updateState.value
+        if (current != null && current.phase != AppUpdatePhase.IDLE) {
+            appUpdateManager.openDialogIfAvailable()
+            return
+        }
         if (_checkingUpdate.value) return
         viewModelScope.launch {
             _checkingUpdate.value = true
@@ -123,7 +140,7 @@ class MainViewModel @Inject constructor(
                         (update.versionCode ?: 0) > BuildConfig.VERSION_CODE
                 }
                 if (available != null) {
-                    _appUpdate.value = available
+                    appUpdateManager.onUpdateAvailable(available, showDialog = true)
                 } else {
                     _snackbarMessages.tryEmit("当前已是最新版本（v${BuildConfig.VERSION_NAME}）")
                 }
@@ -140,11 +157,45 @@ class MainViewModel @Inject constructor(
     }
 
     fun dismissAppUpdate() {
-        _appUpdate.value = null
+        appUpdateManager.dismissDialog()
+    }
+
+    fun runAppUpdateInBackground() {
+        appUpdateManager.moveToBackground()
+    }
+
+    fun startOrResumeAppUpdate() {
+        appUpdateManager.startOrResumeDownload()
+    }
+
+    fun pauseAppUpdate() {
+        appUpdateManager.requestPause()
+    }
+
+    fun cancelAppUpdate() {
+        appUpdateManager.requestCancel()
+    }
+
+    fun installAppUpdate() {
+        appUpdateManager.triggerInstall()
+    }
+
+    fun openInstallPermissionSettings() {
+        appUpdateManager.openPermissionSettings()
+    }
+
+    fun browserDownloadUrl(): String = appUpdateManager.browserDownloadUrl()
+
+    fun onActivityResumed() {
+        appUpdateManager.onAppResumed()
     }
 
     fun onForegroundChanged(isForeground: Boolean) {
         workspaceRepository.setForeground(isForeground)
+        appUpdateManager.setAppForeground(isForeground)
+        if (isForeground) {
+            appUpdateManager.onAppResumed()
+        }
     }
 
     fun onNetworkChanged(isOnline: Boolean) {
@@ -153,6 +204,14 @@ class MainViewModel @Inject constructor(
 
     fun showSnackbar(message: String) {
         _snackbarMessages.tryEmit(message)
+    }
+
+    fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(AppUpdateService.EXTRA_OPEN_UPDATE, false) == true) {
+            intent.removeExtra(AppUpdateService.EXTRA_OPEN_UPDATE)
+            appUpdateManager.openDialogIfAvailable()
+        }
+        handleIncomingUrl(intent?.dataString)
     }
 
     fun handleIncomingUrl(rawUrl: String?) {

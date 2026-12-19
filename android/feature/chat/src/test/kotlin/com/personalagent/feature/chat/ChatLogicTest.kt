@@ -6,10 +6,21 @@ import com.personalagent.core.model.ClarificationQuestion
 import com.personalagent.core.model.ContextBudget
 import com.personalagent.core.model.ConversationDetail
 import com.personalagent.core.model.ConversationSummary
+import com.personalagent.core.model.McpConnection
+import com.personalagent.core.model.McpMode
+import com.personalagent.core.model.McpSelection
+import com.personalagent.core.model.McpSettings
+import com.personalagent.core.model.McpStepActivity
 import com.personalagent.core.model.Message
+import com.personalagent.core.model.TurnStep
+import com.personalagent.core.model.TurnStepActivity
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatLogicTest {
@@ -189,5 +200,91 @@ class ChatLogicTest {
                 null,
             ),
         )
+    }
+
+    @Test
+    fun findPendingMcpConfirmationOnlyMatchesLatestCompletedPendingTurn() {
+        val pendingStep = TurnStep(
+            id = "s-confirm",
+            kind = "mcp_confirmation",
+            status = "completed",
+            activity = TurnStepActivity(mcp = McpStepActivity(confirmation = "pending", mode = "auto")),
+        )
+        val detail = ConversationDetail(
+            conversation = ConversationSummary(id = "c1", title = "订单", updatedAt = "2026-12-18T18:00:00Z"),
+            messages = listOf(
+                Message(id = "u1", turnId = "t1", role = "user", content = "订单 10482 发货了吗？"),
+                Message(
+                    id = "a1",
+                    turnId = "t1",
+                    role = "assistant",
+                    status = "completed",
+                    content = "使用外部工具前，请确认要发送的信息。",
+                    steps = listOf(pendingStep),
+                ),
+            ),
+        )
+        assertEquals("a1", findPendingMcpConfirmation(detail)?.id)
+        assertNull(findPendingMcpConfirmation(detail.copy(conversation = detail.conversation.copy(archived = true))))
+        assertNull(findPendingMcpConfirmation(detail.copy(scheduledExecution = true)))
+
+        // Newer continuation turn supersedes old pending card
+        val continued = detail.copy(
+            messages = detail.messages + listOf(
+                Message(id = "u2", turnId = "t2", role = "user", content = "订单 10482 发货了吗？"),
+                Message(
+                    id = "a2",
+                    turnId = "t2",
+                    role = "assistant",
+                    status = "completed",
+                    content = "已发货。",
+                    steps = listOf(
+                        TurnStep(
+                            id = "s-allowed",
+                            kind = "mcp_confirmation",
+                            status = "completed",
+                            activity = TurnStepActivity(mcp = McpStepActivity(confirmation = "allowed", mode = "auto")),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assertNull(findPendingMcpConfirmation(continued))
+    }
+
+    @Test
+    fun mcpStepHelpersAndManualSendGuardWorkCorrectly() {
+        assertEquals("授权已失效，请更新凭证。", stepFailureMessage("MCP_AUTH_FAILED"))
+        assertEquals("MCP 工具暂不可用。", stepFailureMessage("MCP_FUTURE_ERROR"))
+        assertEquals("已发起", mcpStepStateLabel(TurnStep(id = "1", kind = "mcp_confirmation", status = "completed", activity = TurnStepActivity(mcp = McpStepActivity(confirmation = "pending")))))
+        assertEquals("已允许", mcpStepStateLabel(TurnStep(id = "2", kind = "mcp_confirmation", status = "completed", activity = TurnStepActivity(mcp = McpStepActivity(confirmation = "allowed")))))
+        assertEquals("已跳过", mcpStepStateLabel(TurnStep(id = "3", kind = "mcp_confirmation", status = "completed", activity = TurnStepActivity(mcp = McpStepActivity(confirmation = "skipped")))))
+
+        val rateLimitedStep = TurnStep(
+            id = "s-rl",
+            kind = "mcp_tool",
+            status = "failed",
+            errorCode = "MCP_RATE_LIMITED",
+            activity = TurnStepActivity(mcp = McpStepActivity(retryAt = "2026-12-18T18:05:00Z")),
+        )
+        assertTrue(hasPendingMcpRetryAt(listOf(rateLimitedStep), nowMs = 1_797_617_000_000L)) // 2026-12-18T18:03:20Z
+        assertFalse(hasPendingMcpRetryAt(listOf(rateLimitedStep), nowMs = 1_797_617_200_000L)) // 2026-12-18T18:06:40Z
+
+        val formatted = formatMcpArgumentsJson(buildJsonObject { put("orderId", JsonPrimitive("10482")) })
+        assertTrue(formatted.contains("\"orderId\": \"10482\""))
+
+        val model = ChatModel(id = "ds/chat", name = "DeepSeek", providerName = "DeepSeek")
+        val baseState = ChatUiState(
+            prompt = "查询订单",
+            currentModel = model,
+            mcpSettings = McpSettings(available = true, items = listOf(McpConnection(id = "c1", name = "订单", enabled = true))),
+            mcpSelection = McpSelection(mode = McpMode.MANUAL, connectionIds = emptyList()),
+        )
+        assertTrue(baseState.mcpManualSelectionInvalid)
+        assertFalse(baseState.canSend)
+
+        val validManual = baseState.copy(mcpSelection = McpSelection(mode = McpMode.MANUAL, connectionIds = listOf("c1")))
+        assertFalse(validManual.mcpManualSelectionInvalid)
+        assertTrue(validManual.canSend)
     }
 }

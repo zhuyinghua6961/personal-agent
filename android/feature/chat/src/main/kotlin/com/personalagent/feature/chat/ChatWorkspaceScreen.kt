@@ -81,6 +81,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -150,6 +151,7 @@ import com.personalagent.feature.documents.TransformDraftCard
 import com.personalagent.feature.documents.WebSnapshotSheet
 import com.personalagent.feature.profile.AnnouncementsScreen
 import com.personalagent.feature.profile.ChangelogScreen
+import com.personalagent.feature.profile.McpConnectionsScreen
 import com.personalagent.feature.profile.PreferencesSheet
 import com.personalagent.feature.profile.ProfileEditSheet
 import com.personalagent.feature.profile.QqSessionsScreen
@@ -212,6 +214,7 @@ fun ChatWorkspaceScreen(
     currentVersionCode: Int,
     changelogReleases: List<AppChangelogRelease>,
     checkingUpdate: Boolean,
+    updateStatusLabel: String? = null,
     signingOut: Boolean,
     isTopRoute: Boolean = true,
     onSelectTheme: (ThemePreference) -> Unit,
@@ -231,6 +234,9 @@ fun ChatWorkspaceScreen(
     val colors = PaTheme.colors
 
     var workspacePage by rememberSaveable { mutableStateOf(WorkspacePage.CHAT) }
+    var mcpReturnPage by rememberSaveable { mutableStateOf(WorkspacePage.CHAT) }
+    var mcpTargetConnectionId by remember { mutableStateOf<String?>(null) }
+    var mcpConfirmationReloadKey by remember { mutableIntStateOf(0) }
     var lastBackExitPromptAtMs by remember { mutableLongStateOf(0L) }
     var detailsSheetOpen by remember { mutableStateOf(false) }
     var detailsTarget by remember { mutableStateOf<DocumentLocation?>(null) }
@@ -343,6 +349,12 @@ fun ChatWorkspaceScreen(
         }
     }
 
+    fun openMcpSettings(returnPage: WorkspacePage, connectionId: String? = null) {
+        mcpReturnPage = returnPage
+        mcpTargetConnectionId = connectionId
+        workspacePage = WorkspacePage.MCP
+    }
+
     val onNewConversationAction: () -> Unit = {
         workspacePage = WorkspacePage.CHAT
         detailsSheetOpen = false
@@ -447,17 +459,21 @@ fun ChatWorkspaceScreen(
                         accountId = accountId,
                         avatarUrl = state.profile?.avatarUrl.orEmpty(),
                         walletEnabled = state.billingCapabilities.wallet,
+                        mcpAvailable = state.mcpAvailable,
+                        mcpEnabledCount = state.mcpEnabledCount,
                         selfServiceEnabled = selfServiceEnabled,
                         themePreference = themePreference,
                         currentVersionName = currentVersionName,
                         currentVersionCode = currentVersionCode,
                         latestChangelogVersion = changelogReleases.firstOrNull()?.versionName,
                         checkingUpdate = checkingUpdate,
+                        updateStatusLabel = updateStatusLabel,
                         signingOut = signingOut,
                         onSelectTheme = onSelectTheme,
                         onOpenProfile = { profileSheetOpen = true },
                         onOpenPreferences = { preferencesSheetOpen = true },
                         onOpenQqSettings = { qqSettingsSheetOpen = true },
+                        onOpenMcpSettings = { openMcpSettings(WorkspacePage.SETTINGS) },
                         onOpenWallet = { walletSheetOpen = true },
                         onChangePassword = onChangePassword,
                         onOpenChangelog = { workspacePage = WorkspacePage.CHANGELOG },
@@ -467,12 +483,29 @@ fun ChatWorkspaceScreen(
                     )
                 }
 
+                WorkspacePage.MCP -> {
+                    McpConnectionsScreen(
+                        mcpRepository = viewModel.mcpRepository,
+                        initialTargetConnectionId = mcpTargetConnectionId,
+                        onSettingsChanged = { settings ->
+                            viewModel.onMcpSettingsUpdated(settings)
+                            mcpConfirmationReloadKey++
+                        },
+                        onToast = viewModel::notifyMessage,
+                        onBack = {
+                            mcpTargetConnectionId = null
+                            workspacePage = mcpReturnPage
+                        },
+                    )
+                }
+
                 WorkspacePage.CHANGELOG -> {
                     ChangelogScreen(
                         releases = changelogReleases,
                         currentVersionName = currentVersionName,
                         currentVersionCode = currentVersionCode,
                         checkingUpdate = checkingUpdate,
+                        updateStatusLabel = updateStatusLabel,
                         onCheckUpdate = onCheckUpdate,
                         onBack = { workspacePage = WorkspacePage.SETTINGS },
                     )
@@ -604,6 +637,10 @@ fun ChatWorkspaceScreen(
                                     onSelectFollowUp = viewModel::sendFollowUpQuestion,
                                     onSaveSkillDraft = viewModel::saveSkillDraft,
                                     onConfirmTransform = viewModel::confirmTransform,
+                                    onOpenMcpSettings = { connectionId ->
+                                        openMcpSettings(WorkspacePage.CHAT, connectionId)
+                                    },
+                                    onRetryMcp = viewModel::retryMcpTurn,
                                     onOpenExternalUrl = onOpenExternalUrl,
                                     onOpenWebSnapshot = { message, src ->
                                         snapshotTarget = WebSnapshotTarget(
@@ -690,6 +727,28 @@ fun ChatWorkspaceScreen(
                         )
                     }
 
+                    val pendingMcpConfirmation = state.pendingMcpConfirmation
+                    if (pendingMcpConfirmation != null && state.selectedConversationId.isNotBlank()) {
+                        McpConfirmationBarAndSheet(
+                            conversationId = state.selectedConversationId,
+                            turnId = pendingMcpConfirmation.turnId,
+                            reloadKey = mcpConfirmationReloadKey,
+                            mcpRepository = viewModel.mcpRepository,
+                            autoOpen = (isWide || !drawerState.isOpen) &&
+                                activeClarification == null &&
+                                !detailsSheetOpen &&
+                                readerTarget == null &&
+                                snapshotTarget == null &&
+                                !shareSheetOpen &&
+                                !createTaskInConversation,
+                            available = state.canRetry,
+                            onDecide = { decision ->
+                                viewModel.submitMcpConfirmation(pendingMcpConfirmation.turnId, decision)
+                            },
+                            modifier = contentModifier,
+                        )
+                    }
+
                     if (state.detail?.scheduledExecution != true) {
                         ComposerBar(
                             prompt = state.prompt,
@@ -707,6 +766,12 @@ fun ChatWorkspaceScreen(
                             stopping = state.activeTurn != null && state.stoppingTurnId == state.activeTurn?.turnId,
                             replyingToClarification = activeClarification != null &&
                                 state.replyToClarificationTurnId == activeClarification.turnId,
+                            mcpAvailable = state.mcpAvailable,
+                            mcpSelection = state.mcpSelection,
+                            mcpConnections = state.mcpConnections,
+                            focusRequestNonce = state.composerFocusNonce,
+                            onChangeMcpSelection = viewModel::updateMcpSelection,
+                            onManageMcpConnections = { openMcpSettings(WorkspacePage.CHAT) },
                             onSelectModel = viewModel::selectModel,
                             onSelectThinkingMode = viewModel::selectThinkingMode,
                             onSelectThinkingEffort = viewModel::selectThinkingEffort,
@@ -759,6 +824,7 @@ fun ChatWorkspaceScreen(
                     drawerOpen = !isWideLayout && drawerState.isOpen,
                     voiceRecordingActive = state.speechState.phase == SpeechPhase.RECORDING,
                     replyingToClarification = replyingToClarification,
+                    mcpReturnPage = mcpReturnPage,
                 ),
                 nowMs = nowMs,
                 lastExitPromptAtMs = lastBackExitPromptAtMs,
@@ -770,6 +836,9 @@ fun ChatWorkspaceScreen(
                 }
                 is WorkspaceBackAction.NavigateToPage -> {
                     lastBackExitPromptAtMs = 0L
+                    if (workspacePage == WorkspacePage.MCP) {
+                        mcpTargetConnectionId = null
+                    }
                     workspacePage = action.page
                 }
                 WorkspaceBackAction.CancelVoiceInput -> {
@@ -1252,6 +1321,8 @@ private fun MessageStreamList(
     onSelectFollowUp: (String, String) -> Unit,
     onSaveSkillDraft: (String) -> Unit,
     onConfirmTransform: suspend (String) -> String?,
+    onOpenMcpSettings: (String?) -> Unit,
+    onRetryMcp: (String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     onOpenWebSnapshot: (Message, WebSource) -> Unit,
     onOpenDocumentLink: (String) -> Unit,
@@ -1405,6 +1476,8 @@ private fun MessageStreamList(
                             onSelectFollowUp = { q -> onSelectFollowUp(message.id, q) },
                             onSaveSkillDraft = { onSaveSkillDraft(message.turnId) },
                             onConfirmTransform = onConfirmTransform,
+                            onOpenMcpSettings = onOpenMcpSettings,
+                            onRetryMcp = { onRetryMcp(message.turnId) },
                             onOpenExternalUrl = onOpenExternalUrl,
                             onOpenWebSnapshot = { src -> onOpenWebSnapshot(message, src) },
                             onOpenDocumentLink = onOpenDocumentLink,
@@ -1545,6 +1618,8 @@ private fun AssistantMessageBlock(
     onSelectFollowUp: (String) -> Unit,
     onSaveSkillDraft: () -> Unit,
     onConfirmTransform: suspend (String) -> String?,
+    onOpenMcpSettings: (String?) -> Unit,
+    onRetryMcp: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     onOpenWebSnapshot: (WebSource) -> Unit,
     onOpenDocumentLink: (String) -> Unit,
@@ -1560,9 +1635,11 @@ private fun AssistantMessageBlock(
     var exportMenuOpen by remember(message.id) { mutableStateOf(false) }
 
     val status = message.status
+    val hasPendingMcpConfirmation = message.steps.orEmpty().any { it.activity?.mcp?.confirmation == "pending" }
     val canExport = status == "completed" &&
         message.content.isNotBlank() &&
         message.clarification == null &&
+        !hasPendingMcpConfirmation &&
         message.scheduledRunId.isNullOrBlank()
     val showRetryExport = canExport &&
         message.export?.status == "failed" &&
@@ -1601,6 +1678,8 @@ private fun AssistantMessageBlock(
             message = message,
             onOpenWebSnapshot = onOpenWebSnapshot,
             onOpenExternalUrl = onOpenExternalUrl,
+            onOpenMcpSettings = onOpenMcpSettings,
+            onRetryMcp = if (canRetry) onRetryMcp else null,
         )
 
         if (message.content.isNotBlank()) {

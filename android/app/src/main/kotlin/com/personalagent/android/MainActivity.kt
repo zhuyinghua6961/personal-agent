@@ -1,17 +1,23 @@
 package com.personalagent.android
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,7 +32,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -38,13 +47,13 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.personalagent.android.update.AppUpdateManager
 import com.personalagent.core.designsystem.components.PaSnackbarHost
 import com.personalagent.core.designsystem.theme.PaTheme
 import com.personalagent.core.designsystem.theme.PersonalAgentTheme
 import com.personalagent.core.designsystem.theme.resolveDarkTheme
 import com.personalagent.core.model.SelfServicePurpose
 import com.personalagent.core.model.SessionState
-import com.personalagent.core.network.ANDROID_DOWNLOAD_PATH
 import com.personalagent.feature.auth.AccountSelfServiceScreen
 import com.personalagent.feature.auth.LoginScreen
 import com.personalagent.feature.chat.ChatWorkspaceScreen
@@ -65,7 +74,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        mainViewModel.handleIncomingUrl(intent?.dataString)
+        mainViewModel.handleIncomingIntent(intent)
         setContent {
             val viewModel = mainViewModel
             val themePreference by viewModel.themePreference.collectAsStateWithLifecycle()
@@ -94,7 +103,12 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        mainViewModel.handleIncomingUrl(intent.dataString)
+        mainViewModel.handleIncomingIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        mainViewModel.onActivityResumed()
     }
 }
 
@@ -160,10 +174,28 @@ private fun PersonalAgentApp(viewModel: MainViewModel) {
     val themePreference by viewModel.themePreference.collectAsStateWithLifecycle()
     val signingOut by viewModel.signingOut.collectAsStateWithLifecycle()
     val pendingDeepLink by viewModel.pendingDeepLink.collectAsStateWithLifecycle()
-    val appUpdate by viewModel.appUpdate.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val checkingUpdate by viewModel.checkingUpdate.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    var askedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) {
+        viewModel.startOrResumeAppUpdate()
+    }
+
+    fun startUpdateWithNotificationCheck() {
+        if (!askedNotificationPermission &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            askedNotificationPermission = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.startOrResumeAppUpdate()
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.snackbarMessages.collect { message ->
@@ -258,6 +290,7 @@ private fun PersonalAgentApp(viewModel: MainViewModel) {
                                 currentVersionCode = viewModel.appConfig.versionCode,
                                 changelogReleases = viewModel.changelogReleases,
                                 checkingUpdate = checkingUpdate,
+                                updateStatusLabel = AppUpdateManager.formatSettingsStatus(updateState),
                                 signingOut = signingOut,
                                 isTopRoute = isWorkspaceTopRoute,
                                 onSelectTheme = viewModel::selectTheme,
@@ -283,13 +316,18 @@ private fun PersonalAgentApp(viewModel: MainViewModel) {
         }
     }
     if (sessionState != SessionState.Loading) {
-        appUpdate?.let { update ->
+        updateState?.takeIf { it.dialogVisible }?.let { state ->
             AppUpdateDialog(
-                versionName = update.versionName.orEmpty(),
-                notes = update.notes.orEmpty(),
+                state = state,
                 onDismiss = viewModel::dismissAppUpdate,
-                onDownload = {
-                    CustomTabsLauncher.openUrl(context, viewModel.appConfig.resolveWebUrl(ANDROID_DOWNLOAD_PATH))
+                onStartOrResume = ::startUpdateWithNotificationCheck,
+                onPause = viewModel::pauseAppUpdate,
+                onCancel = viewModel::cancelAppUpdate,
+                onRunInBackground = viewModel::runAppUpdateInBackground,
+                onInstall = viewModel::installAppUpdate,
+                onOpenPermissionSettings = viewModel::openInstallPermissionSettings,
+                onDownloadInBrowser = {
+                    CustomTabsLauncher.openUrl(context, viewModel.browserDownloadUrl())
                 },
             )
         }

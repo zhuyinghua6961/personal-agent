@@ -9,6 +9,9 @@ import com.personalagent.core.model.ConversationSummary
 import com.personalagent.core.model.ConversationSyncReducer
 import com.personalagent.core.model.EnqueueTurnRequest
 import com.personalagent.core.model.ExportRequest
+import com.personalagent.core.model.McpConfirmationReply
+import com.personalagent.core.model.McpMode
+import com.personalagent.core.model.McpSettings
 import com.personalagent.core.model.ParsedSyncEvent
 import com.personalagent.core.model.Skill
 import com.personalagent.core.model.TransformConfirm
@@ -34,6 +37,7 @@ import javax.inject.Singleton
 @Singleton
 class WorkspaceRepository @Inject constructor(
     private val workspaceApi: WorkspaceApi,
+    private val mcpRepository: McpRepository,
     private val syncEngine: RealtimeSyncEngine,
     private val idempotencyKeyGenerator: IdempotencyKeyGenerator,
     private val conversationCache: ConversationCache,
@@ -71,6 +75,9 @@ class WorkspaceRepository @Inject constructor(
     private val _hasUnreadAnnouncements = MutableStateFlow(false)
     val hasUnreadAnnouncements: StateFlow<Boolean> = _hasUnreadAnnouncements.asStateFlow()
 
+    private val _mcpSettings = MutableStateFlow<McpSettings?>(null)
+    val mcpSettings: StateFlow<McpSettings?> = _mcpSettings.asStateFlow()
+
     private val _billingUpdates = MutableSharedFlow<BillingUpdateEvent>(extraBufferCapacity = 16)
     val billingUpdates: SharedFlow<BillingUpdateEvent> = _billingUpdates.asSharedFlow()
 
@@ -95,6 +102,7 @@ class WorkspaceRepository @Inject constructor(
         repoScope.launch { refreshModels() }
         repoScope.launch { refreshSkills() }
         repoScope.launch { refreshUnreadAnnouncements() }
+        repoScope.launch { refreshMcpSettings() }
     }
 
     fun stopAndClear() {
@@ -109,6 +117,7 @@ class WorkspaceRepository @Inject constructor(
         _scheduledTasksEnabled.value = false
         _exportFormats.value = emptyList()
         _hasUnreadAnnouncements.value = false
+        _mcpSettings.value = null
         pendingSubmissionBody = null
         pendingSubmissionKey = null
         repoScope.launch { conversationCache.clear() }
@@ -119,6 +128,7 @@ class WorkspaceRepository @Inject constructor(
         if (isForeground) {
             repoScope.launch { refreshSkills() }
             repoScope.launch { refreshUnreadAnnouncements() }
+            repoScope.launch { refreshMcpSettings() }
         }
     }
 
@@ -240,6 +250,15 @@ class WorkspaceRepository @Inject constructor(
         _hasUnreadAnnouncements.value = hasUnread
     }
 
+    suspend fun refreshMcpSettings(): Result<McpSettings> =
+        mcpRepository.listConnections().onSuccess { settings ->
+            _mcpSettings.value = settings
+        }
+
+    fun updateMcpSettings(settings: McpSettings) {
+        _mcpSettings.value = settings
+    }
+
     suspend fun enqueueTurn(
         conversationId: String,
         content: String?,
@@ -253,7 +272,20 @@ class WorkspaceRepository @Inject constructor(
         skillId: String? = null,
         clarificationReply: ClarificationReply? = null,
         transformConfirm: TransformConfirm? = null,
+        mcpMode: String? = null,
+        mcpConnectionIds: List<String>? = null,
+        mcpConfirmationReply: McpConfirmationReply? = null,
     ): Result<String?> {
+        val allowMcpSelection = clarificationReply == null &&
+            transformConfirm == null &&
+            mcpConfirmationReply == null &&
+            !mcpMode.isNullOrBlank()
+        val effectiveMcpMode = if (allowMcpSelection) mcpMode else null
+        val effectiveMcpIds = if (effectiveMcpMode == McpMode.MANUAL.wireName) {
+            mcpConnectionIds?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
         val request = EnqueueTurnRequest(
             content = content?.takeIf { it.isNotEmpty() },
             modelId = model.id,
@@ -267,6 +299,9 @@ class WorkspaceRepository @Inject constructor(
             attachmentIds = attachmentIds,
             retryOf = retryOf,
             followUpFromMessageId = followUpFromMessageId,
+            mcpMode = effectiveMcpMode,
+            mcpConnectionIds = effectiveMcpIds,
+            mcpConfirmationReply = mcpConfirmationReply,
             timeZone = TimeZone.getDefault().id,
         )
         val encoded = json.encodeToString(request)
@@ -303,6 +338,12 @@ class WorkspaceRepository @Inject constructor(
             }
             if (err.code == "SKILL_NOT_INSTALLED" || err.code == "SKILL_DISABLED") {
                 refreshSkills()
+            }
+            if (err.code == "MCP_CONNECTION_CHANGED" || err.code == "MCP_UNAVAILABLE") {
+                refreshMcpSettings()
+            }
+            if (err.code == "MCP_CONFIRMATION_STALE") {
+                requestResync()
             }
             throw err
         }

@@ -157,6 +157,32 @@ class WorkspaceBackAndScrollTest {
 
         // Wide/tablet layout has permanent sidebar so Chat goes straight to double-back exit guard
         assertEquals(
+            WorkspaceBackAction.NavigateToPage(WorkspacePage.SETTINGS),
+            resolveWorkspaceBackAction(
+                WorkspaceBackState(
+                    page = WorkspacePage.MCP,
+                    isWideLayout = false,
+                    drawerOpen = false,
+                    mcpReturnPage = WorkspacePage.SETTINGS,
+                ),
+                nowMs = 5_000L,
+                lastExitPromptAtMs = 0L,
+            ),
+        )
+        assertEquals(
+            WorkspaceBackAction.NavigateToPage(WorkspacePage.CHAT),
+            resolveWorkspaceBackAction(
+                WorkspaceBackState(
+                    page = WorkspacePage.MCP,
+                    isWideLayout = false,
+                    drawerOpen = false,
+                    mcpReturnPage = WorkspacePage.CHAT,
+                ),
+                nowMs = 5_000L,
+                lastExitPromptAtMs = 0L,
+            ),
+        )
+        assertEquals(
             WorkspaceBackAction.PromptExit,
             resolveWorkspaceBackAction(
                 WorkspaceBackState(page = WorkspacePage.CHAT, isWideLayout = true, drawerOpen = false),

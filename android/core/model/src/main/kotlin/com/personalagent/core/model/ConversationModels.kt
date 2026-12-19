@@ -83,6 +83,7 @@ data class ContextBudget(
 
 @Serializable
 data class TurnStepActivity(
+    val mcp: McpStepActivity? = null,
     val skillStage: String? = null,
     val tool: String? = null,
     val inputSummary: String? = null,
@@ -384,6 +385,9 @@ data class EnqueueTurnRequest(
     val attachmentIds: List<String> = emptyList(),
     val retryOf: String? = null,
     val followUpFromMessageId: String? = null,
+    val mcpMode: String? = null,
+    val mcpConnectionIds: List<String>? = null,
+    val mcpConfirmationReply: McpConfirmationReply? = null,
     val timeZone: String? = null,
 )
 

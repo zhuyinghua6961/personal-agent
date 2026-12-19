@@ -1,6 +1,11 @@
 package com.personalagent.feature.composer
 
 import com.personalagent.core.model.ChatModel
+import com.personalagent.core.model.MAX_MCP_MANUAL_CONNECTIONS
+import com.personalagent.core.model.MAX_MCP_MANUAL_TOOLS
+import com.personalagent.core.model.McpConnection
+import com.personalagent.core.model.McpMode
+import com.personalagent.core.model.McpSelection
 import com.personalagent.core.model.SKILL_COMMAND_PREFIX
 import com.personalagent.core.model.Skill
 import com.personalagent.core.model.readSkillCommand
@@ -72,4 +77,56 @@ fun thinkingModeLabel(mode: String): String = when (mode) {
     "enabled" -> "开启"
     "disabled" -> "关闭"
     else -> mode
+}
+
+fun mcpModeLabel(mode: McpMode): String = when (mode) {
+    McpMode.AUTO -> "自动匹配"
+    McpMode.MANUAL -> "手动选择"
+    McpMode.OFF -> "本轮关闭"
+}
+
+fun selectedMcpToolCount(
+    selectedIds: List<String>,
+    connections: List<McpConnection>,
+): Int {
+    val idSet = selectedIds.toSet()
+    return connections.asSequence()
+        .filter { it.id in idSet }
+        .sumOf { it.tools.size }
+}
+
+fun canToggleMcpConnection(
+    selectedIds: List<String>,
+    target: McpConnection,
+    connections: List<McpConnection>,
+): Boolean {
+    if (target.id in selectedIds) return true
+    if (!target.enabled || !target.isConfigured) return false
+    if (selectedIds.size >= MAX_MCP_MANUAL_CONNECTIONS) return false
+    val nextToolCount = selectedMcpToolCount(selectedIds, connections) + target.tools.size
+    return nextToolCount <= MAX_MCP_MANUAL_TOOLS
+}
+
+fun toggleMcpConnection(
+    selectedIds: List<String>,
+    target: McpConnection,
+    connections: List<McpConnection>,
+): List<String> {
+    if (target.id in selectedIds) {
+        return selectedIds.filterNot { it == target.id }
+    }
+    if (!canToggleMcpConnection(selectedIds, target, connections)) {
+        return selectedIds
+    }
+    return selectedIds + target.id
+}
+
+fun mcpSelectionContentDescription(selection: McpSelection): String = when (selection.mode) {
+    McpMode.AUTO -> "本轮 MCP · 自动匹配"
+    McpMode.MANUAL -> if (selection.connectionIds.isEmpty()) {
+        "本轮 MCP · 手动选择（未选连接）"
+    } else {
+        "本轮 MCP · 手动选择 ${selection.connectionIds.size} 个连接"
+    }
+    McpMode.OFF -> "本轮 MCP · 关闭"
 }

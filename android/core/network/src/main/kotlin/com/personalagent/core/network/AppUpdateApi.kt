@@ -12,6 +12,8 @@ data class AppUpdateResponse(
     val versionName: String? = null,
     val versionCode: Int? = null,
     val notes: String? = null,
+    val downloadUrl: String? = null,
+    val sha256: String? = null,
 )
 
 interface AppUpdateApi {

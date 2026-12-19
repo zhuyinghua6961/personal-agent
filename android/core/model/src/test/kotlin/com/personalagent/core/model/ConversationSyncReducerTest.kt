@@ -210,4 +210,37 @@ class ConversationSyncReducerTest {
         next = ConversationSyncReducer.applyToDetail(next, "44", updatedWithAuthoritative)!!
         assertEquals(finalAuthoritative, next.messages[1].steps?.single()?.summary)
     }
+
+    @Test
+    fun parsesAndMergesMcpToolAndConfirmationSteps() {
+        val detail = ConversationDetail(
+            conversation = ConversationSummary("conv-1", "MCP", "2026-12-18T18:00:00.000Z"),
+            messages = listOf(
+                Message(id = "u-1", turnId = "t-1", role = "user", content = "查一下待处理 Issue"),
+                Message(id = "a-1", turnId = "t-1", role = "assistant", status = "generating"),
+            ),
+            lastEventId = "50",
+        )
+        val runningTool = ConversationSyncReducer.parse(
+            SseEventType.TURN_STEP,
+            """{"conversationId":"conv-1","turnId":"t-1","assistantMessageId":"a-1","step":{"id":"step-m1","stepKey":"mcp:1","kind":"mcp_tool","status":"running","activity":{"mcp":{"connectionId":"conn-1","name":"GitHub","tool":"查询 Issue","mode":"auto"}},"startedAt":"2026-12-18T18:00:01.000Z"}}""",
+        )!!
+        var next = ConversationSyncReducer.applyToDetail(detail, "51", runningTool)!!
+        val runningStep = next.messages[1].steps?.single()!!
+        assertEquals("mcp_tool", runningStep.kind)
+        assertEquals("GitHub", runningStep.activity?.mcp?.name)
+        assertEquals("查询 Issue", runningStep.activity?.mcp?.tool)
+        assertEquals("auto", runningStep.activity?.mcp?.mode)
+
+        val completedTurn = ConversationSyncReducer.parse(
+            SseEventType.TURN_COMPLETED,
+            """{"conversationId":"conv-1","turnId":"t-1","assistantMessageId":"a-1","updatedAt":"2026-12-18T18:00:03.000Z","content":"使用外部工具前，请确认要发送的信息。","steps":[{"id":"step-m1","stepKey":"mcp:1","kind":"mcp_tool","status":"failed","errorCode":"MCP_RATE_LIMITED","activity":{"mcp":{"connectionId":"conn-1","name":"GitHub","tool":"查询 Issue","mode":"auto","retryAt":"2026-12-18T18:01:00.000Z"}}},{"id":"step-c1","stepKey":"mcp_confirmation","kind":"mcp_confirmation","status":"completed","activity":{"mcp":{"confirmation":"pending","mode":"auto"}}}]}""",
+        )!!
+        next = ConversationSyncReducer.applyToDetail(next, "52", completedTurn)!!
+        val steps = next.messages[1].steps.orEmpty()
+        assertEquals(2, steps.size)
+        assertEquals("MCP_RATE_LIMITED", steps[0].errorCode)
+        assertEquals("2026-12-18T18:01:00.000Z", steps[0].activity?.mcp?.retryAt)
+        assertEquals("pending", steps[1].activity?.mcp?.confirmation)
+    }
 }

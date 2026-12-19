@@ -75,7 +75,8 @@ internal class MessageStreamFollowController(
 internal fun computeStreamTailSignature(messages: List<Message>): String {
     val last = messages.lastOrNull() ?: return "0"
     val stepFingerprint = last.steps.orEmpty().joinToString("|") { step ->
-        "${step.id}:${step.status}:${step.summary?.length ?: 0}:${step.activity?.resultSummary?.length ?: 0}:${step.activity?.sources?.size ?: 0}"
+        val mcp = step.activity?.mcp
+        "${step.id}:${step.status}:${step.errorCode ?: ""}:${step.summary?.length ?: 0}:${step.activity?.resultSummary?.length ?: 0}:${step.activity?.sources?.size ?: 0}:${mcp?.confirmation ?: ""}:${mcp?.resultCount ?: -1}"
     }
     return "${messages.size}:${last.id}:${last.status}:${last.content.length}:${last.artifacts?.size ?: 0}:${last.error?.message?.length ?: 0}:$stepFingerprint"
 }

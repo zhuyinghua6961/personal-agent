@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Cable
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Key
@@ -64,17 +65,21 @@ fun SettingsScreen(
     accountId: String,
     avatarUrl: String,
     walletEnabled: Boolean,
+    mcpAvailable: Boolean,
+    mcpEnabledCount: Int,
     selfServiceEnabled: Boolean,
     themePreference: ThemePreference,
     currentVersionName: String,
     currentVersionCode: Int,
     latestChangelogVersion: String?,
     checkingUpdate: Boolean,
+    updateStatusLabel: String? = null,
     signingOut: Boolean,
     onSelectTheme: (ThemePreference) -> Unit,
     onOpenProfile: () -> Unit,
     onOpenPreferences: () -> Unit,
     onOpenQqSettings: () -> Unit,
+    onOpenMcpSettings: () -> Unit,
     onOpenWallet: () -> Unit,
     onChangePassword: () -> Unit,
     onOpenChangelog: () -> Unit,
@@ -255,6 +260,19 @@ fun SettingsScreen(
                         subtitle = "管理 QQ 机器人凭据与默认回复模型",
                         onClick = onOpenQqSettings,
                     )
+
+                    HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 46.dp))
+                    SettingsNavRow(
+                        icon = Icons.Outlined.Cable,
+                        title = "MCP 连接",
+                        subtitle = if (mcpAvailable) {
+                            "配置 GitHub 模板与自定义 MCP 工具服务"
+                        } else {
+                            "管理外部 MCP 工具服务连接"
+                        },
+                        trailingLabel = if (mcpEnabledCount > 0) "$mcpEnabledCount 个已启用" else null,
+                        onClick = onOpenMcpSettings,
+                    )
                 }
             }
 
@@ -294,9 +312,9 @@ fun SettingsScreen(
                                 color = colors.ink,
                             )
                             Text(
-                                text = "当前版本 v$currentVersionName (Build $currentVersionCode)",
+                                text = updateStatusLabel ?: "当前版本 v$currentVersionName (Build $currentVersionCode)",
                                 style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                                color = colors.secondary,
+                                color = if (!updateStatusLabel.isNullOrBlank()) colors.ink else colors.secondary,
                             )
                         }
                         if (checkingUpdate) {
@@ -376,6 +394,7 @@ fun ChangelogScreen(
     currentVersionName: String,
     currentVersionCode: Int,
     checkingUpdate: Boolean,
+    updateStatusLabel: String? = null,
     onCheckUpdate: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -441,13 +460,17 @@ fun ChangelogScreen(
                             color = colors.ink,
                         )
                         Text(
-                            text = "当前版本 v$currentVersionName (Build $currentVersionCode)",
+                            text = updateStatusLabel ?: "当前版本 v$currentVersionName (Build $currentVersionCode)",
                             style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                            color = colors.secondary,
+                            color = if (!updateStatusLabel.isNullOrBlank()) colors.ink else colors.secondary,
                         )
                     }
                     PaSecondaryButton(
-                        text = if (checkingUpdate) "检查中…" else "检查更新",
+                        text = when {
+                            checkingUpdate -> "检查中…"
+                            !updateStatusLabel.isNullOrBlank() -> "查看更新"
+                            else -> "检查更新"
+                        },
                         onClick = onCheckUpdate,
                         enabled = !checkingUpdate,
                     )

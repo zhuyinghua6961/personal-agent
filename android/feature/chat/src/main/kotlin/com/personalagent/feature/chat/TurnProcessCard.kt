@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.AccountTree
+import androidx.compose.material.icons.outlined.Cable
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -44,6 +45,7 @@ import com.personalagent.core.designsystem.theme.PaTheme
 import com.personalagent.core.model.Message
 import com.personalagent.core.model.TurnStep
 import com.personalagent.core.model.WebSource
+import com.personalagent.core.model.mcpErrorMessage
 import com.personalagent.core.ui.MarkdownLinks
 import kotlinx.coroutines.delay
 import java.text.NumberFormat
@@ -66,6 +68,8 @@ private fun stepPresentation(kind: String): StepPresentation = when (kind) {
     "harness" -> StepPresentation("准备资料", "正在准备资料…", Icons.Outlined.AccountTree)
     "intent" -> StepPresentation("识别请求", "正在识别请求…", Icons.Outlined.AccountTree)
     "vision" -> StepPresentation("图片理解", "正在理解图片…", Icons.Outlined.DocumentScanner)
+    "mcp_tool" -> StepPresentation("MCP 工具", "正在调用 MCP 工具…", Icons.Outlined.Cable)
+    "mcp_confirmation" -> StepPresentation("MCP 调用确认", "等待确认…", Icons.Outlined.Cable)
     "tool" -> StepPresentation("运行工具", "正在运行工具…", Icons.Outlined.AccountTree)
     "ocr" -> StepPresentation("OCR", "正在识别图片或文档…", Icons.Outlined.DocumentScanner)
     "document" -> StepPresentation("读取附件", "正在读取附件…", Icons.Outlined.DocumentScanner)
@@ -112,6 +116,42 @@ fun builtinFailureMessage(code: String): String = when (code) {
     else -> if (code.startsWith("BUILTIN_")) "DeepSeek 服务暂时不可用" else ""
 }
 
+private val MCP_SETTINGS_ERROR_CODES = setOf(
+    "MCP_AUTH_FAILED",
+    "MCP_PERMISSION_DENIED",
+    "MCP_TOOL_CHANGED",
+    "MCP_CONNECTION_REQUIRED",
+)
+
+fun stepFailureMessage(code: String?): String {
+    if (code.isNullOrBlank()) return ""
+    return if (code.startsWith("MCP_")) {
+        mcpErrorMessage(code)
+    } else {
+        builtinFailureMessage(code)
+    }
+}
+
+fun mcpStepStateLabel(step: TurnStep): String {
+    return when (step.activity?.mcp?.confirmation) {
+        "pending" -> "已发起"
+        "allowed" -> "已允许"
+        "skipped" -> "已跳过"
+        else -> when {
+            step.errorCode == "TURN_CANCELLED" -> "已取消"
+            step.status == "running" -> "进行中"
+            step.status == "completed" -> "已完成"
+            else -> "失败"
+        }
+    }
+}
+
+internal fun hasPendingMcpRetryAt(steps: List<TurnStep>, nowMs: Long): Boolean =
+    steps.any { step ->
+        val retryAtMs = parseEpochMs(step.activity?.mcp?.retryAt)
+        retryAtMs != null && retryAtMs > nowMs
+    }
+
 private fun formatDurationMs(ms: Long): String {
     val safe = ms.coerceAtLeast(0L)
     return if (safe < 1000L) {
@@ -132,11 +172,16 @@ private fun parseEpochMs(iso: String?): Long? {
 private val FETCHED_AT_FORMATTER: DateTimeFormatter =
     DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm").withZone(ZoneId.systemDefault())
 
+private val RETRY_AT_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault())
+
 @Composable
 fun TurnProcessCard(
     message: Message,
     onOpenWebSnapshot: (WebSource) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    onOpenMcpSettings: ((String?) -> Unit)? = null,
+    onRetryMcp: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = PaTheme.colors
@@ -153,10 +198,12 @@ fun TurnProcessCard(
     }
 
     var nowMs by remember(message.id) { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(active, message.id) {
-        if (!active) return@LaunchedEffect
+    LaunchedEffect(active, steps, message.id) {
+        if (!active && !hasPendingMcpRetryAt(steps, System.currentTimeMillis())) return@LaunchedEffect
         while (true) {
-            nowMs = System.currentTimeMillis()
+            val current = System.currentTimeMillis()
+            nowMs = current
+            if (!active && !hasPendingMcpRetryAt(steps, current)) break
             delay(1_000L)
         }
     }
@@ -298,6 +345,8 @@ fun TurnProcessCard(
                                 nowMs = nowMs,
                                 onOpenWebSnapshot = onOpenWebSnapshot,
                                 onOpenExternalUrl = onOpenExternalUrl,
+                                onOpenMcpSettings = onOpenMcpSettings,
+                                onRetryMcp = onRetryMcp,
                             )
                         }
                     }
@@ -342,18 +391,19 @@ private fun TurnStepRow(
     nowMs: Long,
     onOpenWebSnapshot: (WebSource) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    onOpenMcpSettings: ((String?) -> Unit)? = null,
+    onRetryMcp: (() -> Unit)? = null,
 ) {
     val colors = PaTheme.colors
     val presentation = stepPresentation(step.kind)
     val activity = step.activity
-    val baseLabel = TOOL_LABELS[activity?.tool.orEmpty()] ?: activity?.skillStage ?: presentation.defaultLabel
-    val label = if (!activity?.retryOf.isNullOrBlank()) "${baseLabel}重试" else baseLabel
-    val stateLabel = when {
-        step.errorCode == "TURN_CANCELLED" -> "已取消"
-        step.status == "running" -> "进行中"
-        step.status == "completed" -> "已完成"
-        else -> "失败"
+    val mcp = activity?.mcp
+    val baseLabel = when {
+        !mcp?.name.isNullOrBlank() && !mcp?.tool.isNullOrBlank() -> "${mcp!!.name} · ${mcp.tool}"
+        else -> TOOL_LABELS[activity?.tool.orEmpty()] ?: activity?.skillStage ?: presentation.defaultLabel
     }
+    val label = if (!activity?.retryOf.isNullOrBlank()) "${baseLabel}重试" else baseLabel
+    val stateLabel = mcpStepStateLabel(step)
     val elapsedMs = step.durationMs ?: if (step.status == "running") {
         parseEpochMs(step.startedAt)?.let { (nowMs - it).coerceAtLeast(0L) }
     } else {
@@ -370,7 +420,11 @@ private fun TurnStepRow(
             "${formatQuantity(usedCount)} 条提交给回答模型"
         else -> ""
     }
-    val failureText = step.errorCode?.takeIf { it.isNotBlank() }?.let(::builtinFailureMessage).orEmpty()
+    val failureText = stepFailureMessage(step.errorCode)
+    val retryAtMs = parseEpochMs(mcp?.retryAt)
+    val retryLocked = retryAtMs != null && retryAtMs > nowMs
+    val showMcpManageAction = onOpenMcpSettings != null && step.errorCode in MCP_SETTINGS_ERROR_CODES
+    val showMcpRetryAction = onRetryMcp != null && step.errorCode?.startsWith("MCP_") == true
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -425,6 +479,46 @@ private fun TurnStepRow(
             }
             if (failureText.isNotEmpty()) {
                 Text(text = failureText, style = MaterialTheme.typography.bodySmall, color = colors.danger)
+            }
+            if (!mcp?.mode.isNullOrBlank()) {
+                val modeMeta = buildString {
+                    append(if (mcp!!.mode == "auto") "自动匹配" else "手动选择")
+                    mcp.resultCount?.let { count ->
+                        append(" · 返回 ")
+                        append(formatQuantity(count))
+                        append(" 条")
+                    }
+                }
+                Text(text = modeMeta, style = MaterialTheme.typography.bodySmall, color = colors.secondary)
+            }
+            if (retryLocked) {
+                Text(
+                    text = "可于 ${RETRY_AT_FORMATTER.format(Instant.ofEpochMilli(retryAtMs!!))} 后重试",
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = colors.secondary,
+                )
+            }
+            if (showMcpManageAction || showMcpRetryAction) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 2.dp),
+                ) {
+                    if (showMcpManageAction) {
+                        StepActionChip(
+                            label = if (step.errorCode == "MCP_AUTH_FAILED") "更新凭证" else "管理连接",
+                            enabled = true,
+                            onClick = { onOpenMcpSettings?.invoke(mcp?.connectionId) },
+                        )
+                    }
+                    if (showMcpRetryAction) {
+                        StepActionChip(
+                            label = "重新查询",
+                            enabled = !retryLocked,
+                            onClick = { onRetryMcp?.invoke() },
+                        )
+                    }
+                }
             }
             activity?.sourceRange?.takeIf { it.isNotBlank() }?.let {
                 Text(text = it, style = MaterialTheme.typography.bodySmall, color = colors.secondary)
@@ -505,4 +599,25 @@ private fun TurnStepRow(
             }
         }
     }
+}
+
+@Composable
+private fun StepActionChip(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = PaTheme.colors
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.Medium,
+        color = if (enabled) colors.ink else colors.secondary.copy(alpha = 0.45f),
+        modifier = Modifier
+            .clip(PaShapeTokens.control)
+            .background(colors.surface)
+            .border(1.dp, if (enabled) colors.controlBorder else colors.divider, PaShapeTokens.control)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    )
 }
