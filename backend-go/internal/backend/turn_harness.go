@@ -403,7 +403,7 @@ func (h *turnHarness) attachments(ctx context.Context, storage *objectStorage, b
 	if !budgetLimited {
 		input.Messages = messages
 	}
-	return h.recordDocumentCoverage(ctx, files, vision, request, coverage, selected, expired || ocrFailed, budgetLimited)
+	return h.recordDocumentCoverage(ctx, budget, input, files, vision, request, coverage, selected, expired || ocrFailed, budgetLimited)
 }
 
 func visualOnlyAttachment(file turnAttachment, files []turnAttachment, vision []visionRequest) bool {
@@ -412,7 +412,7 @@ func visualOnlyAttachment(file turnAttachment, files []turnAttachment, vision []
 	})
 }
 
-func (h *turnHarness) recordDocumentCoverage(ctx context.Context, files []turnAttachment, vision []visionRequest,
+func (h *turnHarness) recordDocumentCoverage(ctx context.Context, budget modelBudget, input *chatInput, files []turnAttachment, vision []visionRequest,
 	request documentRequest, coverage []documentCoverage, selected []documentExcerpt, recognitionFailed, budgetLimited bool) error {
 	coverage = slices.DeleteFunc(coverage, func(item documentCoverage) bool {
 		i := slices.IndexFunc(files, func(file turnAttachment) bool { return item.AttachmentID == file.id })
@@ -476,6 +476,9 @@ func (h *turnHarness) recordDocumentCoverage(ctx context.Context, files []turnAt
 	summary, err := marshalJSON(object{"requestedPages": request.pages, "overview": request.overview, "files": coverage})
 	if err != nil {
 		return err
+	}
+	if request.overview || len(request.pages) > 0 {
+		addTurnEvidence(budget, input, nil, attachmentCoveragePrefix+string(summary))
 	}
 	return recordStep(ctx, h.db, h.turn, executionStep{key: "attachment-context", kind: "document"}, status, string(summary), code)
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -90,6 +91,11 @@ func TestDocumentEvidenceCoverageAcrossTurns(t *testing.T) {
 
 	overviewInput, overview := run(first.TurnID)
 	t.Run("short overview covers both pages", func(t *testing.T) {
+		if !slices.ContainsFunc(adapter.messages, func(item message) bool {
+			return strings.HasPrefix(item.Content, attachmentCoveragePrefix) && strings.Contains(item.Content, `"submittedPages":[1,2]`)
+		}) {
+			t.Fatal("model did not receive the coverage of both pages")
+		}
 		if len(overviewInput) != 62 || len(overview) != 62 || overview[61].Source != "p2-25" {
 			t.Fatalf("overview omitted evidence: model=%d persisted=%d", len(overviewInput), len(overview))
 		}
