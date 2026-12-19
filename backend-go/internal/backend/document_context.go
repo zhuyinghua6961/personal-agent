@@ -20,6 +20,7 @@ type documentExcerpt struct {
 	Page         *int              `json:"page,omitempty"`
 	URL          string            `json:"url"`
 	Text         string            `json:"text"`
+	Distilled    bool              `json:"distilled,omitempty"`
 	Location     *documentLocation `json:"location,omitempty"`
 	ordinal      int
 	shortened    bool
@@ -81,10 +82,11 @@ type documentRequest struct {
 }
 
 func documentRequestFor(question string) documentRequest {
+	namedSection := namedDocumentSection.MatchString(question)
 	question = strings.TrimSpace(quotedText.ReplaceAllString(question, ""))
 	identify := documentIdentification.MatchString(question)
 	request := documentRequest{identify: identify, overview: identify || documentOverview.MatchString(question),
-		referencesAttachment: documentReference.MatchString(question) || documentSectionReference.MatchString(question)}
+		referencesAttachment: namedSection || documentReference.MatchString(question) || documentSectionReference.MatchString(question)}
 	for _, match := range documentPageRange.FindAllStringSubmatch(question, -1) {
 		first, last := documentPageNumber(match[1]+match[3]), documentPageNumber(match[2]+match[4])
 		if first > 0 && first <= last && last <= maxDocumentPages {

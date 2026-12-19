@@ -62,6 +62,7 @@ func clarification(intent turnIntent, links []intentLink, unsupported bool) stri
 func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, budget modelBudget, input *chatInput,
 	question message, position int64, background []message) error {
 	h := turnHarness{turnExecution: e, calls: []harnessCall{}}
+	e.turn.directReply = ""
 	e.turn.clarification = nil
 	if e.turn.mcpSelection != nil && e.turn.mcpSelection.Reply != nil {
 		reply := e.turn.mcpSelection.Reply
@@ -95,6 +96,16 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	definition, _, activation, err := h.selectedSkill(ctx, nil)
 	if err != nil {
 		return err
+	}
+	if e.turn.dispatchKind == "interactive" && definition.ID == "" && e.turn.exportPlan == nil && answers == nil {
+		ref := historicalMessageReference(question.Content)
+		if ref.quotesWholeMessage(question.Content) {
+			selected, err := e.numberedSessionMessages(ctx, position, ref)
+			if err != nil {
+				return err
+			}
+			return h.quoteNumberedMessage(ctx, input, selected, ref, position, question.Content)
+		}
 	}
 	customSkill := definition.ID != "" && !knownSkill(definition.ID)
 	if definition.ID == skills.CreatorID || customSkill {
@@ -475,6 +486,12 @@ func (h *turnHarness) attachments(ctx context.Context, storage *objectStorage, b
 	}
 	if h.answers != nil {
 		input.reusedAttachmentIDs = append(input.reusedAttachmentIDs, turnAttachmentIDs(files)...)
+	}
+	textFiles := slices.DeleteFunc(slices.Clone(files), func(file turnAttachment) bool {
+		return visualOnlyAttachment(file, files, vision)
+	})
+	if scopes := scopedDocumentReading(question.Content, textFiles); len(scopes) > 0 {
+		return h.readDocumentScopes(ctx, budget, input, question.Content, textFiles, scopes)
 	}
 	excerpts, coverage, err := attachedDocumentExcerpts(ctx, h.db, h.turn, files, question.Content, request)
 	if err != nil {
