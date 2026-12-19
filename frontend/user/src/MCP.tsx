@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useId, useRef, useState, type RefObject } from 'react';
 import { Plug, Plus, X } from 'lucide-react';
 import { bindDialogLightDismiss } from '../../dialog';
 import { ApiError, type Api } from './conversations';
 import './mcp.css';
 
 const path = '/v1/mcp/connections';
+const MAX_MCP_TOOLS = 12;
 type Tool = { name: string; title: string; description?: string };
 export type MCPConnection = {
   id: string; revision: number; name: string; endpoint: string; template?: string;
@@ -50,7 +51,7 @@ export function MCPConnections({ api, dialog, onClose, onChange, target, visible
   const [template, setTemplate] = useState('');
   const [token, setToken] = useState('');
   const [removeToken, setRemoveToken] = useState(false);
-  const [automatic, setAutomatic] = useState(false);
+  const [automatic, setAutomatic] = useState(true);
   const [candidate, setCandidate] = useState<{ candidateId: string; tools: Tool[] }>();
   const [selected, setSelected] = useState<string[]>([]);
   const [removing, setRemoving] = useState(false);
@@ -60,6 +61,7 @@ export function MCPConnections({ api, dialog, onClose, onChange, target, visible
   const draft = useRef<MCPConnection | undefined>(undefined);
   const pending = useRef(false);
   const listButton = useRef<HTMLButtonElement>(null);
+  const autoHelpId = useId();
 
   function edit(connection: MCPConnection) {
     draft.current = connection;
@@ -161,7 +163,7 @@ export function MCPConnections({ api, dialog, onClose, onChange, target, visible
       </div>)}
       {!state.items.some(({ name }) => name) && <p className="muted">暂无 MCP 连接。</p>}
       <div className="preferences-actions"><button ref={listButton} type="button" className="primary" disabled={!!busy}
-        onClick={() => edit({ id: '', revision: 0, name: '', endpoint: '', enabled: false, automatic: false, tools: [], hasToken: false })}>
+        onClick={() => edit({ id: '', revision: 0, name: '', endpoint: '', enabled: false, automatic: true, tools: [], hasToken: false })}>
         <Plus size={15} aria-hidden="true" /> 添加连接
       </button></div>
     </>}
@@ -179,17 +181,42 @@ export function MCPConnections({ api, dialog, onClose, onChange, target, visible
           placeholder={editing.hasToken ? '已配置，填写新值可替换' : template ? '输入访问令牌' : '可选'}
           disabled={!!busy || removeToken} onChange={(event) => { setToken(event.target.value); changeConfiguration(); }} />
       </label>
-      {!template && editing.hasToken && <label className="mcp-check"><input type="checkbox" checked={removeToken} disabled={!!busy}
-        onChange={(event) => { setRemoveToken(event.target.checked); changeConfiguration(); }} />清除已保存的凭证</label>}
-      <label className="mcp-check"><input type="checkbox" checked={automatic} disabled={!!busy}
-        onChange={(event) => setAutomatic(event.target.checked)} />允许聊天自动匹配</label>
+      {!template && editing.hasToken && <label className="mcp-check mcp-check-plain">
+        <input type="checkbox" checked={removeToken} disabled={!!busy}
+          onChange={(event) => { setRemoveToken(event.target.checked); changeConfiguration(); }} />
+        <span>清除已保存的凭证</span>
+      </label>}
+      <label className="mcp-check mcp-auto-option">
+        <input type="checkbox" checked={automatic} disabled={!!busy} aria-describedby={autoHelpId}
+          onChange={(event) => setAutomatic(event.target.checked)} />
+        <span>
+          <span className="mcp-option-title">允许聊天自动匹配</span>
+          <small id={autoHelpId}>自动模式下可将已选工具纳入候选；自定义工具调用前仍需逐次确认。</small>
+        </span>
+      </label>
       {candidate && candidate.tools.length > 0 && <fieldset className="mcp-tool-list">
-        <legend>可用工具（已选 {selected.length} 个）</legend>
-        {candidate.tools.map((tool) => <label key={tool.name} className="mcp-check">
-          <input type="checkbox" checked={selected.includes(tool.name)} disabled={!!busy || selected.length >= 12 && !selected.includes(tool.name)}
-            onChange={(event) => setSelected((old) => event.target.checked ? [...old, tool.name] : old.filter((item) => item !== tool.name))} />
-          <span>{tool.title}{tool.description && <small>{tool.description}</small>}</span>
-        </label>)}
+        <legend className="mcp-tool-legend">
+          <span className="mcp-tool-legend-row">
+            <span>可用工具</span>
+            <span className="mcp-tool-count" data-limit={selected.length >= MAX_MCP_TOOLS ? 'true' : undefined}>
+              已选 {selected.length} / {MAX_MCP_TOOLS}{selected.length >= MAX_MCP_TOOLS ? '（已达上限）' : ''}
+            </span>
+          </span>
+        </legend>
+        <div className="mcp-tool-scroll">
+          {candidate.tools.map((tool) => {
+            const checked = selected.includes(tool.name);
+            const disabled = !!busy || selected.length >= MAX_MCP_TOOLS && !checked;
+            return <label key={tool.name} className="mcp-check mcp-tool-item">
+              <input type="checkbox" checked={checked} disabled={disabled}
+                onChange={(event) => setSelected((old) => event.target.checked ? [...old, tool.name] : old.filter((item) => item !== tool.name))} />
+              <span>
+                <span className="mcp-option-title">{tool.title}</span>
+                {tool.description && <small title={tool.description}>{tool.description}</small>}
+              </span>
+            </label>;
+          })}
+        </div>
       </fieldset>}
       {removing ? <div className="preferences-actions">
         <span>删除连接并撤销后续调用权限？</span>
