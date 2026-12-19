@@ -200,6 +200,7 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 	var models []modelSummary
 	var listed bool
 	var results []object
+	var evidenceLinks []attachmentLink
 	streamImageBytes := 0
 	for _, existing := range input.Images {
 		streamImageBytes += len(existing.Image) * 3 / 4
@@ -227,6 +228,7 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 			if len(excerpts) > 0 {
 				source = excerpts[0].URL
 				results = append(results, object{"file": label, "page": request.Page, "sourceData": excerpts})
+				evidenceLinks = append(evidenceLinks, attachmentLink{file.id, source, label})
 			}
 			if !render {
 				activity["resultSummary"] = "采用幻灯片保存的图表数据"
@@ -291,6 +293,7 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 				MediaType: mime,
 				Label:     imageLabel,
 			})
+			input.addAttachmentLink(file.id, label, source, true)
 			streamImageBytes += len(data)
 			results = append(results, object{"file": label, "page": request.Page, "url": source})
 			step := executionStep{key: key + ":" + activeModel.ID, kind: "vision", provider: activeModel.ProviderID, model: activeModel.ID}
@@ -339,6 +342,7 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 			continue
 		}
 		results = append(results, object{"file": label, "page": request.Page, "url": source, "observation": observation})
+		evidenceLinks = append(evidenceLinks, attachmentLink{file.id, source, label})
 	}
 	if len(results) > 0 {
 		data, err := marshalJSON(results)
@@ -347,6 +351,10 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 		}
 		if len(data) > 48<<10 || !addTurnEvidence(budget, input, background, visionContextPrefix+string(data)) {
 			h.reasons = append(h.reasons, "context_limit")
+		} else {
+			for _, link := range evidenceLinks {
+				input.addAttachmentLink(link.id, link.label, link.href, true)
+			}
 		}
 	}
 	return ctx.Err()

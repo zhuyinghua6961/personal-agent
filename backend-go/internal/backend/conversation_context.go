@@ -8,6 +8,7 @@ import (
 	"log"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -181,12 +182,13 @@ func selectRecent(budget modelBudget, input chatInput, summary conversationSumma
 }
 
 type turnSummarizer struct {
-	db       *pgxpool.Pool
+	db       transactionalDatabase
 	client   *runtimeClient
 	turn     *turn
 	input    contextInput
 	budget   modelBudget
 	revision int64
+	deferred bool
 }
 
 func (s turnSummarizer) request(previous json.RawMessage, messages []message) summaryInput {
@@ -211,7 +213,15 @@ func (s turnSummarizer) generate(ctx context.Context, input summaryInput) (json.
 	if !s.budget.summaryFits(input) || !minimumSummaryInput(s.budget, input) {
 		return nil, summaryTooLarge
 	}
-	if err := recordContextDependencies(ctx, s.db, s.turn, s.revision, true, nil); err != nil {
+	if s.deferred {
+		current, err := readSummary(ctx, s.db, s.turn.conversationID)
+		if err != nil {
+			return nil, err
+		}
+		if current.Revision != s.revision {
+			return nil, contextEvidenceChanged
+		}
+	} else if err := recordContextDependencies(ctx, s.db, s.turn, s.revision, true, nil); err != nil {
 		return nil, err
 	}
 	var result struct{ Summary string }
@@ -234,12 +244,14 @@ func (s turnSummarizer) save(ctx context.Context, summary conversationSummary) e
 		if err := lockContextEvidence(ctx, tx, s.turn.conversationID); err != nil {
 			return struct{}{}, err
 		}
-		active, err := lockGenerating(ctx, tx, s.turn)
-		if err != nil {
-			return struct{}{}, err
-		}
-		if !active {
-			return struct{}{}, generationInterrupted
+		if !s.deferred {
+			active, err := lockGenerating(ctx, tx, s.turn)
+			if err != nil {
+				return struct{}{}, err
+			}
+			if !active {
+				return struct{}{}, generationInterrupted
+			}
 		}
 		var revision int64
 		if err := tx.QueryRow(ctx, `SELECT context_revision FROM conversations WHERE id=$1`, s.turn.conversationID).Scan(&revision); err != nil {
@@ -248,15 +260,16 @@ func (s turnSummarizer) save(ctx context.Context, summary conversationSummary) e
 		if revision != summary.Revision {
 			return struct{}{}, contextEvidenceChanged
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO conversation_context_summaries
+		_, err := tx.Exec(ctx, `INSERT INTO conversation_context_summaries
 			(conversation_id,through_position,through_message_id,summary,prompt_version,model_id,upstream_model,config_version_id)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (conversation_id) DO UPDATE SET
 			through_position=EXCLUDED.through_position, through_message_id=EXCLUDED.through_message_id,
 			summary=EXCLUDED.summary, prompt_version=EXCLUDED.prompt_version, model_id=EXCLUDED.model_id,
 			upstream_model=EXCLUDED.upstream_model, config_version_id=EXCLUDED.config_version_id, updated_at=clock_timestamp()
-			WHERE conversation_context_summaries.through_position<=EXCLUDED.through_position`,
+			WHERE conversation_context_summaries.through_position<EXCLUDED.through_position
+				OR (NOT $9 AND conversation_context_summaries.through_position=EXCLUDED.through_position)`,
 			s.turn.conversationID, summary.Through, summary.MessageID, summary.Content,
-			s.input.PromptVersion, s.input.ModelID, s.budget.UpstreamModel, s.input.Version)
+			s.input.PromptVersion, s.input.ModelID, s.budget.UpstreamModel, s.input.Version, s.deferred)
 		return struct{}{}, err
 	})
 	return err
@@ -287,40 +300,118 @@ func (s turnSummarizer) summarizeLargeTurn(ctx context.Context, previous json.Ra
 }
 
 func (s turnSummarizer) cover(ctx context.Context, summary conversationSummary, before int64) (conversationSummary, error) {
-	for {
+	for ctx.Err() == nil {
 		pending, _, err := readHistoryTurns(ctx, s.db, s.turn.conversationID, summary.Through, before, 16, internalContextBodyLimit, false)
 		if err != nil || len(pending) == 0 {
 			return summary, err
 		}
-		for len(pending) > 0 {
-			var messages []message
-			var content json.RawMessage
-			count := 0
-			for _, item := range pending {
-				candidate := append(messages, item.messages...)
-				if !s.budget.summaryFits(s.request(summary.Content, candidate)) {
-					break
-				}
-				messages = candidate
-				count++
+		var messages []message
+		count := 0
+		for _, item := range pending {
+			candidate := append(messages, item.messages...)
+			if !s.budget.summaryFits(s.request(summary.Content, candidate)) {
+				break
 			}
-			if count == 0 {
-				count = 1
-				content, err = s.summarizeLargeTurn(ctx, summary.Content, pending[0])
-			} else {
-				content, err = s.generate(ctx, s.request(summary.Content, messages))
-			}
-			if err != nil {
-				return summary, err
-			}
-			last := pending[count-1]
-			next := conversationSummary{last.last, last.lastID, content, summary.Revision}
-			if err := s.save(ctx, next); err != nil {
-				return summary, err
-			}
-			summary, pending = next, pending[count:]
+			messages = candidate
+			count++
+		}
+		var content json.RawMessage
+		if count == 0 {
+			count = 1
+			content, err = s.summarizeLargeTurn(ctx, summary.Content, pending[0])
+		} else {
+			content, err = s.generate(ctx, s.request(summary.Content, messages))
+		}
+		if err != nil {
+			return summary, err
+		}
+		last := pending[count-1]
+		next := conversationSummary{last.last, last.lastID, content, summary.Revision}
+		if err := s.save(ctx, next); err != nil {
+			return summary, err
+		}
+		summary = next
+		// A deferred job advances one batch while holding the per-conversation lock.
+		// A foreground compaction can cover the requested history within its shared deadline.
+		if s.deferred {
+			return summary, nil
 		}
 	}
+	return summary, ctx.Err()
+}
+
+type deferredCompression struct {
+	pool       *pgxpool.Pool
+	summarizer turnSummarizer
+	summary    conversationSummary
+	before     int64
+}
+
+func (job deferredCompression) run(parent context.Context) {
+	s := job.summarizer
+	settings := timeouts.Current()
+	ctx, stop := context.WithTimeout(parent, min(settings.AuxLLM, settings.Standard))
+	defer stop()
+	var locked bool
+	conn, err := job.pool.Acquire(ctx)
+	if err != nil {
+		return
+	}
+	defer conn.Release()
+	key := "context-compaction:" + s.turn.conversationID
+	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock(hashtextextended($1,0))", key).Scan(&locked); err != nil || !locked {
+		return
+	}
+	defer func() {
+		release, stop := context.WithTimeout(context.WithoutCancel(parent), settings.Control)
+		defer stop()
+		if _, err := conn.Exec(release, "SELECT pg_advisory_unlock(hashtextextended($1,0))", key); err != nil {
+			_ = conn.Conn().Close(release)
+		}
+	}()
+	var completed bool
+	err = conn.QueryRow(ctx, "SELECT status='completed' AND NOT skill_evidence_invalid FROM conversation_turns WHERE id=$1", s.turn.TurnID).Scan(&completed)
+	if err != nil || !completed {
+		return
+	}
+	current, err := readSummary(ctx, conn, s.turn.conversationID)
+	if err != nil || current.Revision != job.summary.Revision || current.Through != job.summary.Through {
+		return
+	}
+	s.db = conn
+	next, err := s.cover(ctx, current, job.before)
+	writeCtx, writeStop := context.WithTimeout(context.WithoutCancel(parent), settings.Control)
+	defer writeStop()
+	status := "unchanged"
+	if err != nil {
+		status = "fallback"
+		log.Printf("deferred context summary request_id=%s turn_id=%s failed (%T)", s.turn.requestID, s.turn.TurnID, err)
+	} else if next.Through > current.Through {
+		status = "updated"
+	}
+	_, err = conn.Exec(writeCtx, `UPDATE conversation_turns SET context_budget=context_budget || jsonb_build_object(
+		'deferredSummaryStatus',$2::text,'compressionAttemptBase',$3::bigint,
+		'deferredSummaryThrough',$4::bigint,'compressionRevision',$5::bigint,'compressionFinishedAt',clock_timestamp())
+		WHERE id=$1 AND status='completed'`, s.turn.TurnID, status, current.Through, next.Through, current.Revision)
+	if err != nil {
+		log.Printf("deferred context summary trace request_id=%s turn_id=%s failed (%T)", s.turn.requestID, s.turn.TurnID, err)
+	}
+}
+
+func summaryCoolingDown(ctx context.Context, db database, t *turn, summary conversationSummary) (bool, error) {
+	var waiting bool
+	settings := timeouts.Current()
+	err := db.QueryRow(ctx, `SELECT COALESCE((
+		SELECT (context_budget->>'compressionFinishedAt')::timestamptz >
+			clock_timestamp()-make_interval(secs=>$3::float8)
+		FROM conversation_turns
+		WHERE conversation_id=$1 AND model_id=$2 AND prompt_version=$5
+		  AND config_version_id IS NOT DISTINCT FROM $6::text
+		  AND context_budget @> jsonb_build_object('compressionAttemptBase',$4::bigint,'compressionRevision',$7::bigint)
+		  AND (context_budget->>'deferredSummaryStatus'='fallback' OR context_budget->>'summaryStatus'='fallback')
+		ORDER BY queued_at DESC LIMIT 1
+	), false)`, t.conversationID, t.modelID, settings.Standard.Seconds(), summary.Through, t.promptVersion, t.version, summary.Revision).Scan(&waiting)
+	return waiting, err
 }
 
 func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClient, t *turn, storage *objectStorage) (input chatInput, resultErr error) {
@@ -366,6 +457,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	}
 	input.Messages = []message{question}
 	summaryStatus := "unchanged"
+	var compressionBase *int64
 	compressionBefore, attachmentTokens, webTokens, historyTokens := 0, 0, 0, 0
 	baseTokens := budget.inputTokens(nil)
 	defer func() {
@@ -379,6 +471,10 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 			"attachmentTokens": attachmentTokens + imageTokens, "webTokens": webTokens}
 		if compressionBefore > 0 {
 			trace["compressionBeforeTokens"] = compressionBefore
+		}
+		if compressionBase != nil && summaryStatus == "fallback" {
+			trace["compressionAttemptBase"], trace["compressionFinishedAt"] = *compressionBase, time.Now()
+			trace["compressionRevision"] = summary.Revision
 		}
 		if summary.MessageID != "" {
 			trace["summaryThroughMessageId"], trace["summaryThroughPosition"] = summary.MessageID, summary.Through
@@ -460,7 +556,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 		settings := timeouts.Current()
 		compactCtx, cancel := context.WithTimeout(ctx, min(settings.AuxLLM, settings.Standard))
 		defer cancel()
-		summarizer := turnSummarizer{db, client, t, input.contextInput, budget, summary.Revision}
+		summarizer := turnSummarizer{db: db, client: client, turn: t, input: input.contextInput, budget: budget, revision: summary.Revision}
 		candidate := input
 		candidate.Messages = append(summaryBackground(summary), current...)
 		if !budget.fits(candidate) {
@@ -498,19 +594,38 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 			if start < len(recent) {
 				before = recent[start].first
 			}
-			previous := summary.Through
-			summary, err = summarizer.cover(compactCtx, summary, before)
-			if err != nil {
-				if errors.Is(err, contextEvidenceChanged) {
+			hasUsableContext := summaryStatus == "unchanged" && budget.fits(input) && budget.minimumMet(input.Messages)
+			var coolingDown bool
+			if hasUsableContext {
+				coolingDown, err = summaryCoolingDown(ctx, db, t, summary)
+				if err != nil {
 					return input, err
 				}
-				log.Printf("conversation context summary failed for turn %s (%T)", t.TurnID, err)
-				summaryStatus = "fallback"
-			} else if summary.Through != previous {
-				summaryStatus = "updated"
 			}
-			for len(recent) != 0 && recent[0].last <= summary.Through {
-				recent = recent[1:]
+			switch {
+			case coolingDown:
+				summaryStatus = "backoff"
+			case hasUsableContext && summary.Through > 0 &&
+				(len(input.attachmentLinks) > 0 || len(input.recalledMessageLinks) > 0):
+				summaryStatus = "deferred"
+				summarizer.deferred = true
+				input.deferredCompression = &deferredCompression{db, summarizer, summary, before}
+			default:
+				previous := summary.Through
+				compressionBase = &previous
+				summary, err = summarizer.cover(compactCtx, summary, before)
+				if err != nil {
+					if errors.Is(err, contextEvidenceChanged) {
+						return input, err
+					}
+					log.Printf("conversation context summary failed for turn %s (%T)", t.TurnID, err)
+					summaryStatus = "fallback"
+				} else if summary.Through != previous {
+					summaryStatus = "updated"
+				}
+				for len(recent) != 0 && recent[0].last <= summary.Through {
+					recent = recent[1:]
+				}
 			}
 		}
 		input.Messages, _, input.turnMessages = selectRecent(budget, input, summary, recent, current, budget.inputLimit())

@@ -92,6 +92,11 @@ func (h *turnHarness) runTools(ctx context.Context, budget modelBudget, input *c
 			return err
 		}
 		if len(data) <= 48<<10 && addTurnEvidence(budget, input, background, toolContextPrefix+string(data)) {
+			for _, result := range candidateResults {
+				if result.Status == "completed" && strings.HasPrefix(result.Name, "table_") {
+					input.addTableLinks(files, result.Result)
+				}
+			}
 			return nil
 		}
 	}

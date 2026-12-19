@@ -170,7 +170,10 @@ try {
       });
       assert.ok(bounds.scrollWidth > bounds.clientWidth && bounds.right <= bounds.viewport, sel + ' ' + JSON.stringify(bounds));
     }
-    assert.equal(await mobile.getByRole('link', { name: '扫描件验收.pdf' }).count(), 1);
+    const upload = mobile.getByRole('list', { name: '本轮附件' }).getByRole('link', { name: '下载 扫描件验收.pdf', exact: true });
+    assert.equal(await upload.count(), 1);
+    const source = answerNode.getByRole('link', { name: '扫描件验收.pdf 第 1 页', exact: true });
+    assert.equal(await source.getAttribute('href'), '/?conversation=' + turn.id + '&attachment=' + file + '&source=p1-1');
     const mobileProcess = answerNode.locator('.turn-process[data-state="completed"]');
     await mobileProcess.waitFor();
     assert.equal(await mobileProcess.evaluate((node) => node.open), false);

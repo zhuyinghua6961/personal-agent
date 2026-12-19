@@ -26,7 +26,12 @@ type database interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-func transaction[T any](ctx context.Context, db *pgxpool.Pool, options pgx.TxOptions, run func(pgx.Tx) (T, error)) (T, error) {
+type transactionalDatabase interface {
+	database
+	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
+}
+
+func transaction[T any](ctx context.Context, db transactionalDatabase, options pgx.TxOptions, run func(pgx.Tx) (T, error)) (T, error) {
 	var zero T
 	tx, err := db.BeginTx(ctx, options)
 	if err != nil {
