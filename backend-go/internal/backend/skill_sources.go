@@ -296,7 +296,7 @@ func (h *turnHarness) skillDocuments(ctx context.Context, storage *objectStorage
 		return err
 	}
 	ocrCtx, stop := context.WithTimeout(ctx, timeouts.Current().Recognition)
-	err = h.recognizeAttachments(ocrCtx, storage, files)
+	err = h.recognizeAttachments(ocrCtx, storage, files, nil)
 	stop()
 	if err != nil {
 		return err

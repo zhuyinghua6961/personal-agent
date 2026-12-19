@@ -48,6 +48,7 @@ type clarificationResolution struct {
 	QuestionID string                 `json:"questionId"`
 	Prompt     string                 `json:"prompt"`
 	Selection  string                 `json:"selection,omitempty"`
+	OptionID   string                 `json:"optionId,omitempty"`
 	Text       string                 `json:"text,omitempty"`
 	Skipped    bool                   `json:"skipped,omitempty"`
 	Required   bool                   `json:"required,omitempty"`
@@ -180,6 +181,9 @@ func (c turnClarification) apply(reply *clarificationReply, text string) (clarif
 				return clarificationContext{}, staleClarification
 			}
 			resolution.Selection = question.Options[index].Label
+			if question.ID == "session_image" {
+				resolution.OptionID = answer.OptionID
+			}
 		}
 		result.Pending = slices.Delete(result.Pending, index, index+1)
 		prior := slices.IndexFunc(result.Resolved, func(r clarificationResolution) bool { return r.QuestionID == answer.QuestionID })

@@ -27,7 +27,7 @@ Return up to six tools, each {"name":"...","args":{...}}. Use only these tools a
 For date tools use a zone explicitly named or uniquely identified in the question when provided, otherwise use the user zone. Do not use UTC as a guess for an ambiguous user-supplied zone.
 - table_read: range, columns (array of exact column identifiers).
 - table_filter: range, columns, filter {column,operator,value}. Operators: eq, contains, gt, gte, lt, lte, blank. Values are strings. For blank use an empty value.
-- table_group: range, key, amount. Aggregates sums by key.
+- table_group: range, key, amount, and optional filters (up to six {column,operator,value} conditions applied together before grouping, with the same operators as table_filter). Use this to aggregate all matched source rows. Never aggregate the limited display rows from table_filter.
 - table_reconcile: left, right, leftKey, rightKey, leftAmount, rightAmount. Each side is a range.
 A range is {file,sheet,start,end}, with inclusive original row numbers. Use the exact sheet name for Excel and omit sheet for CSV. Excel columns are letters, using first-row samples to identify headers. CSV columns are exact header names. Use table tools for numeric comparison and aggregation. Exclude headers from computational ranges. If multiple worksheets or columns could materially change the answer, or dates or units cannot be aligned from the question and samples, set clarify=true and leave tools empty. Never coerce or silently convert currencies or units.
 

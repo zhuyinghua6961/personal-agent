@@ -71,6 +71,7 @@ var (
 	documentOverview         = regexp.MustCompile(`(?i)总结|概括|概览|综述|归纳|文档大意|全文|主要(?:内容|讲什么)|讲了?什么|\b(?:summari[sz]e|summary|overview|overview of|main points|what is .* about)\b`)
 	documentReference        = regexp.MustCompile(`(?i)(?:这|该|那|前面|之前|刚才|上面)(?:的|发的|上传的|份|个|篇|张){0,3}\s*(?:附件|文件|文档|简历|合同|报告|pdf)|\b(?:the|this|that|previous|earlier|uploaded) (?:attached |uploaded |previous )?(?:attachment|document|pdf|file)\b`)
 	documentSectionReference = regexp.MustCompile(`(?i)第\s*(?:[0-9]{1,4}|[零〇一二两三四五六七八九十百千]{1,8})\s*(?:章|小?节)|\b(?:section|chapter)\s+[0-9]{1,4}\b`)
+	documentPageRange        = regexp.MustCompile(`(?i)(?:第\s*([0-9]{1,4}|[零〇一二两三四五六七八九十百千]{1,8})\s*(?:页\s*)?(?:至|到|[-–—~～])\s*(?:第\s*)?([0-9]{1,4}|[零〇一二两三四五六七八九十百千]{1,8})\s*页|\bpages?\s+([0-9]{1,4})\s*(?:to|through|[-–—])\s*([0-9]{1,4})\b)`)
 	documentPageReference    = regexp.MustCompile(`(?i)第\s*([0-9]{1,4}|[零〇一二两三四五六七八九十百千]{1,8})\s*页|\bpage\s+([0-9]{1,4})\b`)
 )
 
@@ -84,6 +85,16 @@ func documentRequestFor(question string) documentRequest {
 	identify := documentIdentification.MatchString(question)
 	request := documentRequest{identify: identify, overview: identify || documentOverview.MatchString(question),
 		referencesAttachment: documentReference.MatchString(question) || documentSectionReference.MatchString(question)}
+	for _, match := range documentPageRange.FindAllStringSubmatch(question, -1) {
+		first, last := documentPageNumber(match[1]+match[3]), documentPageNumber(match[2]+match[4])
+		if first > 0 && first <= last && last <= maxDocumentPages {
+			for page := first; page <= last; page++ {
+				if !slices.Contains(request.pages, page) {
+					request.pages = append(request.pages, page)
+				}
+			}
+		}
+	}
 	for _, match := range documentPageReference.FindAllStringSubmatch(question, -1) {
 		if page := documentPageNumber(match[1] + match[2]); page > 0 && !slices.Contains(request.pages, page) {
 			request.pages = append(request.pages, page)
@@ -200,25 +211,6 @@ func attachedDocumentExcerpts(ctx context.Context, db database, t *turn, files [
 		return excerpt, nil
 	}, t.conversationID, turnAttachmentIDs(files), documentSearchTerms(question), request.overview, request.pages, maxDocumentEvidenceCandidates, maxDocumentEvidenceBytes, documentCoverageSections)
 	return slices.DeleteFunc(excerpts, func(excerpt documentExcerpt) bool { return excerpt.Source == "" }), coverage, err
-}
-
-func (e turnExecution) previousParsedAttachments(ctx context.Context, position int64) ([]turnAttachment, error) {
-	var ids []string
-	err := e.db.QueryRow(ctx, `SELECT ARRAY(
-		SELECT unnest(prior.attachment_ids)::text FROM (
-			SELECT t.attachment_ids FROM conversation_turns t
-			JOIN conversation_messages u ON u.id=t.user_message_id
-			WHERE t.conversation_id=$1 AND t.status='completed' AND cardinality(t.attachment_ids)>0 AND u.position<$2
-			ORDER BY u.position DESC LIMIT 1
-		) prior)`, e.turn.conversationID, position).Scan(&ids)
-	if err != nil || len(ids) == 0 {
-		return nil, err
-	}
-	files, err := conversationAttachments(ctx, e.db, e.turn.conversationID, e.turn.TurnID, ids)
-	return slices.DeleteFunc(files, func(file turnAttachment) bool {
-		kind := documentKind(file.name, file.mime)
-		return file.status != "ready" || kind == "" || isTabularKind(kind)
-	}), err
 }
 
 func documentSearchTerms(question string) []string {

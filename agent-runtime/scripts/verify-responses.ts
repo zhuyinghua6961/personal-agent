@@ -173,6 +173,18 @@ try {
   });
   assert.equal(intent.status, 200);
   assert.deepEqual(calls.at(-1)?.body.reasoning, { effort: 'none' });
+  const recall = await post('/llm/intent', {
+    ...session, modelId: 'responses/reasoning', question: 'What was in the earliest PDF?',
+    hasAttachments: true, webAllowed: false, linkCandidates: [], date: '2026-12-04',
+    attachments: [{ id: 1, name: 'earliest.pdf', kind: 'pdf', pages: 3 }],
+    sessionFiles: [{ id: 1, ordinal: 1, named: true, recent: false, match: 'Text sample' }],
+    sessionMessages: [{ id: 1, role: 'user', text: 'Earlier message' }],
+    sessionSummary: 'Compressed transcript', sessionRefined: true,
+  });
+  assert.equal(recall.status, 200);
+  const recallCall = calls.at(-1)?.body;
+  assert.match(String(recallCall?.instructions), /attachmentIds and messageIds/);
+  assert.match(JSON.stringify(recallCall?.input), /earliest.pdf.*|Earlier message/);
   assert.equal((await post('/llm/summary', { ...session, content: 'transcript', maxOutputTokens: 15 })).status, 400);
 
   const messages = [
