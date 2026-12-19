@@ -14,12 +14,12 @@ import (
 var (
 	messageTurnReference      = regexp.MustCompile(`(?i)第\s*([0-9]{1,4}|[零〇一二两三四五六七八九十百千]{1,8})\s*(?:轮|回合)|\b(?:turn\s+([0-9]{1,4})|(?:the\s+)?(first)\s+turn)\b`)
 	numberedReplyReference    = regexp.MustCompile(`(?:` + messageTurnReference.String() + `)\s*(?:的)?(?:回答|回复|答复|answer\b|reply\b|response\b)`)
-	userMessageReference      = regexp.MustCompile(`(?i)(?:用户|我)(?:当时|前面|之前|先前|当初|(?:在)?第[零〇一二两三四五六七八九十百千0-9]+轮(?:里|中)?)*(?:的)?(?:原话|消息|问题|提问|写|说|问|提到)|\b(?:user message|my (?:message|question|exact words)|what i (?:said|asked|wrote))\b`)
-	assistantMessageReference = regexp.MustCompile(`(?i)助手(?:的)?(?:原话|消息|答复|回答)|你(?:当时|前面|之前|先前|当初|(?:在)?第[零〇一二两三四五六七八九十百千0-9]+轮(?:里|中)?)*(?:的)?(?:原话|消息|回答|回复|答复|说|写|提到|给|起的标题)|\b(?:assistant (?:message|answer|reply)|your (?:answer|reply|message)|what you (?:said|answered|wrote))\b`)
+	userMessageReference      = regexp.MustCompile(`(?i)(?:用户|我)(?:当时|前面|之前|先前|当初|(?:在)?第\s*[零〇一二两三四五六七八九十百千0-9]+\s*轮(?:里|中)?)*(?:的)?(?:原话|原文|消息|问题|提问|写|说|问|提到)|\b(?:user message|my (?:message|question|exact words)|what i (?:said|asked|wrote))\b`)
+	assistantMessageReference = regexp.MustCompile(`(?i)助手(?:的)?(?:原话|原文|消息|答复|回答)|你(?:当时|前面|之前|先前|当初|(?:在)?第\s*[零〇一二两三四五六七八九十百千0-9]+\s*轮(?:里|中)?)*(?:的)?(?:原话|原文|消息|回答|回复|答复|说|写|提到|给|起的标题)|\b(?:assistant (?:message|answer|reply)|your (?:answer|reply|message)|what you (?:said|answered|wrote))\b`)
 	originalMessageRequest    = regexp.MustCompile(`(?i)原话|逐字|原(?:始)?(?:用户|助手)?消息|(?:用户|助手)消息链接|对话原文|\b(?:verbatim|original (?:user |assistant )?(?:message|reply)|message (?:link|permalink)|link to (?:my|your|the) (?:message|reply|answer))\b`)
 	historicalMessageRequest  = regexp.MustCompile(`(?i)之前|前面|当时|先前|早先|历史|刚才|上次|(?:我|你)说(?:过|的)?|我提到|\b(?:previous|earlier|past|before|at the time|(?:i|you) (?:said|wrote|asked))\b`)
 	anchorTerm                = regexp.MustCompile(`[\p{L}\p{N}][\p{L}\p{N}_-]*`)
-	messageTextTarget         = regexp.MustCompile(`(?i)原话|标题|回答|回复|答复|问题|提问|消息|\b(?:title|answer|reply|response|question|message)\b`)
+	messageTextTarget         = regexp.MustCompile(`(?i)原话|原文|标题|回答|回复|答复|问题|提问|消息|\b(?:title|answer|reply|response|question|message)\b`)
 	messageCode               = regexp.MustCompile(`(?i)\b(?:[a-z]{2,}[a-z0-9]*[-_]){1,4}[a-z0-9]{2,}\b`)
 )
 
