@@ -1,14 +1,29 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { RefreshCw } from 'lucide-vue-next';
 import { ApiError, dateLabel, errorMessage, payload } from '../api';
 import Feedback from '../components/Feedback.vue';
 import Modal from '../components/Modal.vue';
 import PageHeading from '../components/PageHeading.vue';
 import { api } from '../session';
+import DesktopReleasePanel from './DesktopReleasePanel.vue';
 
 type Release = { versionName: string; versionCode: number; apkUrl: string; sha256?: string; notes: string };
 type ReleaseState = { revision: number; draft: Release | null; published: Release | null; publishedAt: string | null };
+
+const route = useRoute();
+const router = useRouter();
+const activeTab = computed<'android' | 'desktop'>(() => (route.query.tab === 'desktop' ? 'desktop' : 'android'));
+const desktopPanel = ref<InstanceType<typeof DesktopReleasePanel>>();
+function selectTab(tab: 'android' | 'desktop') {
+  if (tab === activeTab.value) return;
+  void router.replace({ query: tab === 'desktop' ? { ...route.query, tab: 'desktop' } : { ...route.query, tab: undefined } });
+}
+function refreshCurrent() {
+  if (activeTab.value === 'desktop') void desktopPanel.value?.load();
+  else void load();
+}
 
 const path = '/v1/admin/app-release';
 const state = ref<ReleaseState>();
@@ -101,8 +116,16 @@ onMounted(load);
 <template>
   <section>
     <PageHeading title="App 发版">
-      <button type="button" :disabled="busy" @click="load"><RefreshCw :size="15" aria-hidden="true" />刷新状态</button>
+      <button type="button" :disabled="activeTab === 'desktop' ? desktopPanel?.busy : busy" @click="refreshCurrent">
+        <RefreshCw :size="15" aria-hidden="true" />刷新状态
+      </button>
     </PageHeading>
+    <div class="release-tabs" role="tablist" aria-label="客户端平台" @keydown.left.prevent="selectTab('android')" @keydown.right.prevent="selectTab('desktop')">
+      <button type="button" role="tab" :tabindex="activeTab === 'android' ? 0 : -1" :aria-selected="activeTab === 'android'" @click="selectTab('android')">Android</button>
+      <button type="button" role="tab" :tabindex="activeTab === 'desktop' ? 0 : -1" :aria-selected="activeTab === 'desktop'" @click="selectTab('desktop')">桌面端</button>
+    </div>
+    <DesktopReleasePanel v-if="activeTab === 'desktop'" ref="desktopPanel" />
+    <template v-else>
     <Feedback v-if="!confirming" :error="error" :notice="notice" />
     <p v-if="!state && busy" role="status">正在加载版本信息…</p>
     <div v-if="state" class="release-layout">
@@ -157,10 +180,14 @@ onMounted(load);
         </button>
       </template>
     </Modal>
+    </template>
   </section>
 </template>
 
 <style scoped>
+.release-tabs { display: inline-flex; gap: 4px; padding: 3px; margin-block-end: 16px; border-radius: 9px; background: var(--surface-hover); }
+.release-tabs button { border: 0; border-radius: 6px; padding: 6px 14px; background: transparent; color: var(--secondary); font-weight: 500; }
+.release-tabs button[aria-selected="true"] { background: var(--paper); color: var(--ink); font-weight: 600; box-shadow: var(--shadow-sm); }
 .release-layout { display: grid; gap: 16px; max-inline-size: 44rem; }
 .release-panel { display: grid; gap: 12px; padding: clamp(12px, 3vw, 20px); }
 .release-panel :is(h2, p) { margin: 0; overflow-wrap: anywhere; }
