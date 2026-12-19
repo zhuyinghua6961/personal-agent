@@ -81,15 +81,22 @@ async function changeLimit(limit) {
   await admin.getByText('会话附件设置已保存。').waitFor();
 }
 
+async function submitQuestion(page, path, content) {
+  const input = page.getByRole('textbox', { name: '消息' });
+  await input.fill(content);
+  // The polling API can observe completion before the browser processes its SSE event.
+  await page.getByRole('button', { name: '发送', exact: true }).and(page.locator(':enabled')).waitFor();
+  const [response] = await Promise.all([
+    page.waitForResponse((res) => new URL(res.url()).pathname === path && res.request().method() === 'POST'),
+    input.press('Enter'),
+  ]);
+  assert.equal(response.status(), 202, await response.text());
+  return response.json();
+}
+
 async function recall(kind, count, ordinal, fileId, fact) {
   const content = `qa-quota-${kind} ${count} ${ordinal} ${kind === 'image' ? '图片里的报错出现在什么位置？' : '请读出之前的文件里的核验代号。'}`;
-  const input = page.getByRole('textbox', { name: '消息' });
-  const sent = page.waitForResponse((res) => new URL(res.url()).pathname === base + '/turns' && res.request().method() === 'POST');
-  await input.fill(content);
-  await input.press('Enter');
-  const response = await sent;
-  assert.equal(response.status(), 202, await response.text());
-  const turn = await response.json();
+  const turn = await submitQuestion(page, base + '/turns', content);
   const message = await answer(turn);
   const trace = await json(owner, '/v1/admin/conversation-traces/' + turn.turnId);
   const selection = JSON.parse(trace.steps.find(({ kind }) => kind === 'harness').summary);
@@ -241,12 +248,7 @@ try {
   await fresh.getByLabel('选择附件', { exact: true }).setInputFiles(Array.from({ length: 25 }, (_, i) => filler(i + 1)));
   await fresh.waitForFunction(() => [...document.querySelectorAll('.draft-attachment-status [role="status"]')]
     .filter((item) => item.textContent === '待发送').length === 25);
-  await fresh.getByRole('textbox', { name: '消息' }).fill('qa-quota-stage 单轮提交 25 个附件');
-  const created = fresh.waitForResponse((res) => new URL(res.url()).pathname === conversations && res.request().method() === 'POST');
-  await fresh.getByRole('textbox', { name: '消息' }).press('Enter');
-  const first = await created;
-  assert.equal(first.status(), 202, await first.text());
-  const newConversation = (await first.json()).id;
+  const { id: newConversation } = await submitQuestion(fresh, conversations, 'qa-quota-stage 单轮提交 25 个附件');
   assert.deepEqual(await json(second, quotaPath + '?conversationId=' + newConversation), { limit: 50, remaining: 25 });
 
   console.log('Verified conversation attachment quota 24 → 40 → 39 → 50, mixed uploads, generated files, last-slot race, and historical file/image Q&A.');
