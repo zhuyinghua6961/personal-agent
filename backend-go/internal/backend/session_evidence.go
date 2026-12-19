@@ -7,7 +7,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -18,18 +17,23 @@ const (
 
 type sessionFile struct {
 	turnAttachment
-	Ordinal int
-	Named   bool
-	Match   string
-	Recent  bool
+	Ordinal                    int
+	Named                      bool
+	Match                      string
+	Recent                     bool
+	NameOrdinal, ImageOrdinal  int
+	Last, LastNamed, LastImage bool
 }
 
 type intentSessionFile struct {
-	ID      int    `json:"id"`
-	Ordinal int    `json:"ordinal"`
-	Named   bool   `json:"named,omitempty"`
-	Match   string `json:"match,omitempty"`
-	Recent  bool   `json:"recent,omitempty"`
+	ID                         int    `json:"id"`
+	Ordinal                    int    `json:"ordinal"`
+	Named                      bool   `json:"named,omitempty"`
+	Match                      string `json:"match,omitempty"`
+	Recent                     bool   `json:"recent,omitempty"`
+	NameOrdinal                int    `json:"nameOrdinal,omitempty"`
+	ImageOrdinal               int    `json:"imageOrdinal,omitempty"`
+	Last, LastNamed, LastImage bool   `json:"-"`
 }
 
 type sessionMessage struct {
@@ -69,6 +73,7 @@ func (e turnExecution) sessionEvidence(ctx context.Context, files []turnAttachme
 		evidence.summary = string(text[:min(len(text), 1200)])
 	}
 	terms := documentSearchTerms(recallQuery + "\n" + search)
+	ref := attachmentUploadReference(search)
 	// Score the whole conversation before limiting candidates for Intent. Current attachments
 	// preserve their existing numbering. Ordinals let users refer to the first or last upload.
 	history, err := queryRows(ctx, e.db, `WITH files AS (
@@ -76,11 +81,19 @@ func (e turnExecution) sessionEvidence(ctx context.Context, files []turnAttachme
 				COALESCE(d.error_code,'') AS error_code,COALESCE(d.page_count,0) AS pages,
 				row_number() OVER (ORDER BY f.created_at,f.object_id) AS ordinal,
 				count(*) OVER () AS total,
+				row_number() OVER (PARTITION BY lower(o.filename) ORDER BY f.created_at,f.object_id) AS name_ordinal,
+				count(*) OVER (PARTITION BY lower(o.filename)) AS name_total,
+				CASE WHEN o.content_type IN ('image/png','image/jpeg','image/gif','image/webp') THEN
+					row_number() OVER (PARTITION BY (o.content_type IN ('image/png','image/jpeg','image/gif','image/webp')) ORDER BY f.created_at,f.object_id)
+				ELSE 0 END AS image_ordinal,
+				count(*) FILTER (WHERE o.content_type IN ('image/png','image/jpeg','image/gif','image/webp')) OVER () AS image_total,
 				strpos(lower($3),lower(o.filename))>0 AS named
 			FROM conversation_files f JOIN stored_objects o ON o.id=f.object_id
 			JOIN conversations c ON c.id=f.conversation_id AND c.account_id=$5
 			LEFT JOIN attachment_documents d ON d.attachment_id=f.object_id
+			LEFT JOIN conversation_messages owner ON owner.id=f.message_id
 			WHERE f.conversation_id=$1 AND NOT f.generated
+				AND (owner.position IS NULL OR owner.position<$6 OR f.object_id=ANY($2::text[]::uuid[]))
 		), latest AS (
 			SELECT t.attachment_ids || t.session_attachment_ids AS ids
 			FROM conversation_turns t JOIN conversation_messages a ON a.id=t.assistant_message_id
@@ -91,7 +104,9 @@ func (e turnExecution) sessionEvidence(ctx context.Context, files []turnAttachme
 		SELECT f.object_id,f.object_key,f.filename,f.content_type,f.status,f.error_code,f.pages,
 			f.ordinal,f.named,COALESCE(CASE WHEN excerpt.score>0 THEN excerpt.snippet END,
 				CASE WHEN f.content_type LIKE 'image/%' THEN preview.snippet END,''),
-			COALESCE(f.object_id=ANY((SELECT ids FROM latest)::uuid[]),false)
+			COALESCE(f.object_id=ANY((SELECT ids FROM latest)::uuid[]),false),
+			f.name_ordinal,f.image_ordinal,f.ordinal=f.total,f.name_ordinal=f.name_total,
+			f.image_ordinal>0 AND f.image_ordinal=f.image_total
 		FROM files f
 		LEFT JOIN LATERAL (
 			SELECT substring(s.content FROM greatest(1,COALESCE(hit.anchor,1)-45) FOR 300) AS snippet, hit.score
@@ -113,15 +128,24 @@ func (e turnExecution) sessionEvidence(ctx context.Context, files []turnAttachme
 					OR cardinality(t.session_attachment_ids)=0 AND cardinality(t.attachment_ids)=1 AND f.object_id=ANY(t.attachment_ids))
 			ORDER BY score DESC,a.position DESC LIMIT 1
 		) preview ON true
+		LEFT JOIN LATERAL (
+			SELECT count(*) AS score FROM unnest($4::text[]) term
+			WHERE length(term)>=3 AND strpos(lower(f.filename),term)>0
+		) filename ON true
 		WHERE NOT (f.object_id=ANY($2::text[]::uuid[]))
-		ORDER BY f.named DESC, greatest(COALESCE(excerpt.score,0),COALESCE(preview.score,0)) DESC,
+		ORDER BY f.named DESC,
+			CASE WHEN $8<>0 AND f.named THEN f.name_ordinal=(CASE WHEN $8=-1 THEN f.name_total ELSE $8 END)
+				WHEN $8<>0 AND $9::boolean THEN f.image_ordinal>0 AND f.image_ordinal=(CASE WHEN $8=-1 THEN f.image_total ELSE $8 END)
+				WHEN $8<>0 THEN f.ordinal=(CASE WHEN $8=-1 THEN f.total ELSE $8 END)
+				ELSE false END DESC,
+			greatest(COALESCE(excerpt.score,0),COALESCE(preview.score,0), COALESCE(filename.score,0)) DESC,
 			COALESCE(f.object_id=ANY((SELECT ids FROM latest)::uuid[]),false) DESC,
 			(f.ordinal=1 OR f.ordinal=f.total) DESC,f.ordinal DESC
 		LIMIT $7`, func(row rowScanner) (sessionFile, error) {
 		var f sessionFile
-		err := row.Scan(&f.id, &f.key, &f.name, &f.mime, &f.status, &f.code, &f.pages, &f.Ordinal, &f.Named, &f.Match, &f.Recent)
+		err := row.Scan(&f.id, &f.key, &f.name, &f.mime, &f.status, &f.code, &f.pages, &f.Ordinal, &f.Named, &f.Match, &f.Recent, &f.NameOrdinal, &f.ImageOrdinal, &f.Last, &f.LastNamed, &f.LastImage)
 		return f, err
-	}, e.turn.conversationID, turnAttachmentIDs(files), search, terms, e.turn.accountID, before, maxHistoricalAttachments)
+	}, e.turn.conversationID, turnAttachmentIDs(files), search, terms, e.turn.accountID, before, maxHistoricalAttachments, ref.position, ref.image)
 	if err != nil {
 		return evidence, err
 	}
@@ -134,7 +158,8 @@ func (e turnExecution) sessionEvidence(ctx context.Context, files []turnAttachme
 			item.Named = false
 		}
 		evidence.files = append(evidence.files, item.turnAttachment)
-		evidence.history = append(evidence.history, intentSessionFile{len(evidence.files), item.Ordinal, item.Named, item.Match, item.Recent})
+		evidence.history = append(evidence.history, intentSessionFile{ID: len(evidence.files), Ordinal: item.Ordinal, Named: item.Named, Match: item.Match, Recent: item.Recent,
+			NameOrdinal: item.NameOrdinal, ImageOrdinal: item.ImageOrdinal, Last: item.Last, LastNamed: item.LastNamed, LastImage: item.LastImage})
 	}
 
 	evidence.messages, err = e.sessionMessages(ctx, before, terms)
@@ -186,23 +211,6 @@ func (s sessionEvidence) intentMessages() []sessionMessage {
 		candidates = append(candidates, sessionMessage{Number: m.Number, Role: m.Role, Text: m.Snippet})
 	}
 	return candidates
-}
-
-func selectedSessionImages(answers *clarificationContext) []string {
-	if answers == nil {
-		return nil
-	}
-	var files []string
-	for _, answer := range answers.Resolved {
-		raw, ok := strings.CutPrefix(answer.OptionID, "image_")
-		if answer.QuestionID != "session_image" || !ok {
-			continue
-		}
-		if id, err := uuid.Parse(raw); err == nil {
-			files = append(files, id.String())
-		}
-	}
-	return files
 }
 
 func mentionsFilename(question, filename string) bool {

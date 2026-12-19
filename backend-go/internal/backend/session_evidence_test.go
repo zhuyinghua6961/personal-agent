@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -95,7 +96,7 @@ func TestSessionEvidenceBeyondCompressedHistory(t *testing.T) {
 	csvID := addFile(conversationID, "首批库存.csv", "text/csv", 3)
 	exec("INSERT INTO attachment_documents(attachment_id,status,segment_count) VALUES ($1,'ready',2)", csvID)
 	exec(`INSERT INTO attachment_document_segments(attachment_id,ordinal,source_id,line_start,line_end,content,location)
-		VALUES ($1,1,'r1',1,1,'Quantity',$2),($1,2,'r2',2,2,'89',$3)`, csvID,
+		VALUES ($1,1,'l1-1',1,1,'Quantity',$2),($1,2,'l2-2',2,2,'89',$3)`, csvID,
 		documentLocation{Row: 1, Header: true, Cells: []documentCell{{Column: "Quantity", Value: "Quantity"}}},
 		documentLocation{Row: 2, Cells: []documentCell{{Column: "Quantity", Type: "number", Value: "89"}}})
 	addTurn("completed", "先登记首批库存。", "已登记。", csvID)
@@ -146,9 +147,28 @@ func TestSessionEvidenceBeyondCompressedHistory(t *testing.T) {
 	}
 	probes := make(chan probe, 8)
 	var lastIntent intentQuestion
+	var narrow atomic.Bool
+	var summaryCalls atomic.Int32
+	var answerCompletedBeforeSummary atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
+		case "/internal/v1/llm/context":
+			if narrow.Load() {
+				_ = json.NewEncoder(w).Encode(modelBudget{ContextWindow: 2200, OutputReserve: 256, Tokenizer: "utf8",
+					UpstreamModel: evalModel, SystemPrompt: "Test system", SummaryPrompt: "Test summary"})
+			} else {
+				adapter.serve(w, r)
+			}
+		case "/internal/v1/llm/summary":
+			summaryCalls.Add(1)
+			var complete bool
+			err := db.QueryRow(r.Context(), `SELECT status='completed' FROM conversation_turns t
+				JOIN conversation_messages u ON u.id=t.user_message_id WHERE t.conversation_id=$1
+				ORDER BY u.position DESC LIMIT 1`, conversationID).Scan(&complete)
+			answerCompletedBeforeSummary.Store(err == nil && complete)
+			w.WriteHeader(http.StatusGatewayTimeout)
+			_, _ = fmt.Fprint(w, `{"errorCode":"UPSTREAM_TIMEOUT"}`)
 		case "/internal/v1/models":
 			_ = json.NewEncoder(w).Encode(object{"models": []modelSummary{adapter.model, {ID: evalModel, Name: "Vision answer", ProviderID: "eval", ProviderName: "Fixture", Vision: true}}})
 		case "/internal/v1/llm/intent":
@@ -176,6 +196,9 @@ func TestSessionEvidenceBeyondCompressedHistory(t *testing.T) {
 				intent.Vision = []visionRequest{{File: id, Mode: "inspect"}}
 			case strings.Contains(request.Question, "隐藏形状"):
 				intent.ImageSearch = "画面中有隐藏形状"
+			case strings.Contains(request.Question, "第一次上传") && strings.Contains(request.Question, "image-0183.png"):
+				intent.Attachment = true
+				intent.Vision = []visionRequest{{File: findFile("image-0183.png"), Mode: "inspect"}}
 			case strings.Contains(request.Question, "三角形"):
 				id := 0
 				for _, candidate := range request.SessionFiles {
@@ -329,11 +352,24 @@ func TestSessionEvidenceBeyondCompressedHistory(t *testing.T) {
 		}
 	}
 
+	assertAttachmentLink := func(ids turnIDs, href string) {
+		t.Helper()
+		var content string
+		if err := db.QueryRow(ctx, "SELECT content FROM conversation_messages WHERE id=$1", ids.AssistantID).Scan(&content); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(content, "]("+href+")") {
+			t.Errorf("missing clickable attachment %s in %q", href, content)
+		}
+	}
+	assertAttachmentLink(namedTurn, documentSourceURL(conversationID, oldPDF, "p2-1"))
+
 	imageTurn, recalledImage := run("不要联网。最早那张有黄色三角形的图，右下角是什么？")
 	if len(recalledImage.answer.Images) != 1 || recalledImage.answer.Images[0].Image != base64.StdEncoding.EncodeToString(builtinOCRSample) {
 		t.Fatal("selected original image was not submitted to the answer model")
 	}
 	evidenceHas(t, recalledImage.answer, "&attachment="+photo)
+	assertAttachmentLink(imageTurn, documentSourceURL(conversationID, photo, ""))
 
 	searchTurn, locatedImage := run("不要联网。找那张带隐藏形状的早期图片，再看右下角。")
 	if len(locatedImage.answer.Images) != 1 || locatedImage.answer.Images[0].Image != base64.StdEncoding.EncodeToString(builtinOCRSample) {
@@ -351,8 +387,9 @@ func TestSessionEvidenceBeyondCompressedHistory(t *testing.T) {
 	}
 	evidenceHas(t, refined.answer, "502 units")
 
-	_, recalledTable := run("不要联网。重查首批库存.csv 第一条数据的 Quantity。")
+	recalledTableTurn, recalledTable := run("不要联网。重查首批库存.csv 第一条数据的 Quantity。")
 	evidenceHas(t, recalledTable.answer, "Actual tool results", "\"89\"", "&attachment="+csvID)
+	assertAttachmentLink(recalledTableTurn, documentSourceURL(conversationID, csvID, "l2-2"))
 
 	_, unrelated := run("不要联网。给我写一个问候句。")
 	if len(unrelated.answer.Images) != 0 || len(unrelated.intent.Attachments) != 20 {
@@ -401,6 +438,39 @@ func TestSessionEvidenceBeyondCompressedHistory(t *testing.T) {
 	if err != nil || len(matchesOutside) != 0 {
 		t.Fatalf("focused search exposed another account's messages: got %d messages, error=%v", len(matchesOutside), err)
 	}
+
+	duplicate := addFile(conversationID, "image-0183.png", "image/png", 40)
+	addTurn("completed", "重传同名图片。", "已登记。", duplicate)
+	orderedTurn, ordered := run("有两张都叫 image-0183.png。请看第一次上传的那张，右下角是什么？")
+	if len(ordered.intent.Attachments) != 1 || len(ordered.answer.Images) != 1 ||
+		ordered.answer.Images[0].Image != base64.StdEncoding.EncodeToString(builtinOCRSample) {
+		t.Fatal("same-name upload order did not select the first original")
+	}
+	assertAttachmentLink(orderedTurn, documentSourceURL(conversationID, photo, ""))
+
+	for range 10 {
+		addTurn("completed", strings.Repeat("Pending history to compress. ", 30), "OK")
+	}
+	narrow.Store(true)
+	deferredTurn, _ := run("不要联网。旧版合同.pdf 第 2 页的退款期是多少？")
+	var firstStage, deferredStatus string
+	if err := db.QueryRow(ctx, `SELECT context_budget->>'summaryStatus',context_budget->>'deferredSummaryStatus'
+		FROM conversation_turns WHERE id=$1`, deferredTurn.TurnID).Scan(&firstStage, &deferredStatus); err != nil {
+		t.Fatal(err)
+	}
+	if firstStage != "deferred" || deferredStatus != "fallback" || !answerCompletedBeforeSummary.Load() || summaryCalls.Load() != 1 {
+		t.Fatalf("summary must run after answering and record failure: first=%s deferred=%s answer=%t calls=%d",
+			firstStage, deferredStatus, answerCompletedBeforeSummary.Load(), summaryCalls.Load())
+	}
+	backoffTurn, _ := run("不要联网。旧版合同.pdf 第 3 页的退货暗号是什么？")
+	var backoff string
+	if err := db.QueryRow(ctx, "SELECT context_budget->>'summaryStatus' FROM conversation_turns WHERE id=$1", backoffTurn.TurnID).Scan(&backoff); err != nil {
+		t.Fatal(err)
+	}
+	if backoff != "backoff" || summaryCalls.Load() != 1 {
+		t.Fatalf("failed summary should observe backoff: status=%s calls=%d", backoff, summaryCalls.Load())
+	}
+	narrow.Store(false)
 
 	var reread []string
 	if err := db.QueryRow(ctx, "SELECT session_attachment_ids::text[] FROM conversation_turns WHERE id=$1", imageTurn.TurnID).Scan(&reread); err != nil ||

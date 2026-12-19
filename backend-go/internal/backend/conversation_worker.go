@@ -416,6 +416,7 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 	}
 	stream := make(chan result)
 	ended := make(chan struct{})
+	var compression *deferredCompression
 	go func() {
 		defer close(ended)
 		defer close(stream)
@@ -552,11 +553,14 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 					}
 					return nil
 				})
-				if err == nil && hasAnswer && ctx.Err() == nil && t.exportPlan == nil && len(input.recalledMessageLinks) > 0 {
-					select {
-					case stream <- result{text: "\n\n回读记录 · " + strings.Join(input.recalledMessageLinks, " · ")}:
-					case <-ctx.Done():
-						err = ctx.Err()
+				if err == nil && hasAnswer && ctx.Err() == nil && t.exportPlan == nil {
+					compression = input.deferredCompression
+					if footer := input.answerSourceFooter(); footer != "" {
+						select {
+						case stream <- result{text: footer}:
+						case <-ctx.Done():
+							err = ctx.Err()
+						}
 					}
 				}
 				if err == nil && input.exportWorkbook {
@@ -662,7 +666,13 @@ generating:
 	if failure == nil && t.clarification == nil && t.exportPlan != nil {
 		failure = prepareExport(ctx, db, storage, t)
 	}
-	return finishGeneratedTurn(ctx, shutdown, db, t, failure)
+	if err := finishGeneratedTurn(ctx, shutdown, db, t, failure); err != nil {
+		return err
+	}
+	if failure == nil && compression != nil && ctx.Err() == nil {
+		compression.run(ctx)
+	}
+	return nil
 }
 
 func turnInterruption(ctx, shutdown context.Context) *apiError {

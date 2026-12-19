@@ -159,7 +159,7 @@ func (b modelBudget) summaryFits(input summaryInput) bool {
 	return len(body) <= internalContextBodyLimit
 }
 
-const conversationSummaryPrefix = "Conversation summary (historical background):\n"
+const conversationSummaryPrefix = "Conversation summary (historical background). Apply an earlier constraint only within its recorded scope. Follow the current request for this turn.\n"
 
 func summaryBackground(summary conversationSummary) []message {
 	if len(summary.Content) == 0 {

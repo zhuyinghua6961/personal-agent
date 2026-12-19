@@ -138,7 +138,7 @@ func (h *turnHarness) selectedSkill(ctx context.Context, proposed *skillSelectio
 	return pinnedSkill{}, skillSelection{}, "", err
 }
 
-func recordContextDependencies(ctx context.Context, db *pgxpool.Pool, t *turn, revision int64, history bool, reusedAttachmentIDs []string) error {
+func recordContextDependencies(ctx context.Context, db transactionalDatabase, t *turn, revision int64, history bool, reusedAttachmentIDs []string) error {
 	_, err := transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
 		var empty struct{}
 		if err := lockContextEvidence(ctx, tx, t.conversationID); err != nil {
