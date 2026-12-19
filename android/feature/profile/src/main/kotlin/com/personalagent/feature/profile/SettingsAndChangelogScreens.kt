@@ -1,5 +1,11 @@
 package com.personalagent.feature.profile
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +29,7 @@ import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Cable
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Palette
@@ -39,12 +46,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -407,6 +419,10 @@ fun ChangelogScreen(
             currentVersionCode = currentVersionCode,
         )
     }
+    val defaultExpandedCode = remember(releases) { defaultExpandedReleaseCode(releases) }
+    var expandedVersionCode by rememberSaveable(defaultExpandedCode) {
+        mutableStateOf(defaultExpandedCode)
+    }
 
     Column(modifier = modifier.fillMaxSize().background(colors.canvas)) {
         Row(
@@ -489,9 +505,17 @@ fun ChangelogScreen(
             } else {
                 items(releases, key = { "${it.versionCode}-${it.versionName}" }) { release ->
                     val isCurrent = installedReleaseCode != null && release.versionCode == installedReleaseCode
+                    val isExpanded = expandedVersionCode == release.versionCode
                     ChangelogReleaseCard(
                         release = release,
                         isCurrent = isCurrent,
+                        expanded = isExpanded,
+                        onToggle = {
+                            expandedVersionCode = toggleAccordionReleaseCode(
+                                currentExpanded = expandedVersionCode,
+                                clickedVersionCode = release.versionCode,
+                            )
+                        },
                     )
                 }
             }
@@ -501,12 +525,27 @@ fun ChangelogScreen(
     }
 }
 
+internal fun defaultExpandedReleaseCode(releases: List<AppChangelogRelease>): Int? =
+    releases.maxByOrNull { it.versionCode }?.versionCode
+
+internal fun toggleAccordionReleaseCode(currentExpanded: Int?, clickedVersionCode: Int): Int? =
+    if (currentExpanded == clickedVersionCode) null else clickedVersionCode
+
 @Composable
 private fun ChangelogReleaseCard(
     release: AppChangelogRelease,
     isCurrent: Boolean,
+    expanded: Boolean,
+    onToggle: () -> Unit,
 ) {
     val colors = PaTheme.colors
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        label = "changelog-chevron",
+    )
+    val hasHeaderMeta = release.title.isNotBlank() || release.summary.isNotBlank()
+    val hasBody = hasHeaderMeta || release.changes.isNotEmpty()
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -516,12 +555,18 @@ private fun ChangelogReleaseCard(
                 width = 1.dp,
                 color = if (isCurrent) colors.controlBorderStrong else colors.divider,
                 shape = PaShapeTokens.panel,
-            )
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            ),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = if (expanded) "收起 v${release.versionName}" else "展开 v${release.versionName}",
+                    onClick = onToggle,
+                )
+                .padding(horizontal = 14.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -529,6 +574,8 @@ private fun ChangelogReleaseCard(
                 text = "v${release.versionName}",
                 style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                 color = colors.ink,
+                maxLines = 1,
+                softWrap = false,
             )
             if (isCurrent) {
                 Box(
@@ -542,6 +589,8 @@ private fun ChangelogReleaseCard(
                         text = "当前版本",
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.success,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
@@ -550,58 +599,88 @@ private fun ChangelogReleaseCard(
                 text = "${release.date} · #${release.versionCode}",
                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                 color = colors.secondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Icon(
+                imageVector = Icons.Outlined.ExpandMore,
+                contentDescription = null,
+                tint = colors.secondary,
+                modifier = Modifier
+                    .size(18.dp)
+                    .graphicsLayer { rotationZ = chevronRotation },
             )
         }
 
-        if (release.title.isNotBlank()) {
-            Text(
-                text = release.title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.ink,
-            )
-        }
-        if (release.summary.isNotBlank()) {
-            Text(
-                text = release.summary,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.secondary,
-            )
-        }
-
-        if (release.changes.isNotEmpty()) {
-            HorizontalDivider(color = colors.divider)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                release.changes.forEach { item ->
-                    val (badgeLabel, badgeBg, badgeFg) = when (item.type) {
-                        "added" -> Triple("新增", colors.successSurface, colors.success)
-                        "fixed" -> Triple("修复", colors.warningSurface, colors.warning)
-                        else -> Triple("优化", colors.accentSoft, colors.ink)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        if (hasBody) {
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(color = colors.divider)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .padding(top = 2.dp)
-                                .clip(PaShapeTokens.xs)
-                                .background(badgeBg)
-                                .padding(horizontal = 6.dp, vertical = 1.dp),
-                        ) {
+                        if (release.title.isNotBlank()) {
                             Text(
-                                text = badgeLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = badgeFg,
+                                text = release.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.ink,
                             )
                         }
-                        Text(
-                            text = item.text,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.ink,
-                            modifier = Modifier.weight(1f),
-                        )
+                        if (release.summary.isNotBlank()) {
+                            Text(
+                                text = release.summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.secondary,
+                            )
+                        }
+
+                        if (release.changes.isNotEmpty()) {
+                            if (hasHeaderMeta) {
+                                HorizontalDivider(color = colors.divider)
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                release.changes.forEach { item ->
+                                    val (badgeLabel, badgeBg, badgeFg) = when (item.type) {
+                                        "added" -> Triple("新增", colors.successSurface, colors.success)
+                                        "fixed" -> Triple("修复", colors.warningSurface, colors.warning)
+                                        else -> Triple("优化", colors.accentSoft, colors.ink)
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(top = 2.dp)
+                                                .clip(PaShapeTokens.xs)
+                                                .background(badgeBg)
+                                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                                        ) {
+                                            Text(
+                                                text = badgeLabel,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = badgeFg,
+                                            )
+                                        }
+                                        Text(
+                                            text = item.text,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.ink,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
