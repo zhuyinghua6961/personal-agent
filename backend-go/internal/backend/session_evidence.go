@@ -137,45 +137,47 @@ func (e turnExecution) sessionEvidence(ctx context.Context, files []turnAttachme
 		evidence.history = append(evidence.history, intentSessionFile{len(evidence.files), item.Ordinal, item.Named, item.Match, item.Recent})
 	}
 
-	messages, err := queryRows(ctx, e.db, `WITH visible AS (
-		SELECT m.id,m.position,m.role,m.content,ARRAY(SELECT f.object_id FROM conversation_files f WHERE f.conversation_id=m.conversation_id AND f.object_id=ANY(t.attachment_ids||t.session_attachment_ids)) AS files
+	evidence.messages, err = e.sessionMessages(ctx, before, terms)
+	return evidence, err
+}
+
+const sessionVisibleMessages = `SELECT m.id,m.position,m.role,m.content,m.turn_id,ARRAY(SELECT f.object_id FROM conversation_files f WHERE f.conversation_id=m.conversation_id AND f.object_id=ANY(t.attachment_ids||t.session_attachment_ids)) AS files
 		FROM conversation_messages m JOIN conversation_turns t ON t.id=m.turn_id
-		JOIN conversations c ON c.id=m.conversation_id AND c.account_id=$5
-		WHERE m.conversation_id=$1 AND m.position<$2 AND m.content<>''
+		JOIN conversations c ON c.id=m.conversation_id AND c.account_id=$2
+		WHERE m.conversation_id=$1 AND m.position<$3 AND m.content<>''
 			AND (m.role='user' OR t.status='completed' AND NOT t.skill_evidence_invalid)
 		UNION ALL
-		SELECT a.id,d.position,a.role,a.content,ARRAY[]::uuid[]
+		SELECT a.id,d.position,a.role,a.content,NULL::uuid,ARRAY[]::uuid[]
 		FROM task_run_deliveries d JOIN scheduled_task_runs r ON r.id=d.run_id
 		JOIN conversation_turns t ON t.id=r.turn_id JOIN conversation_messages a ON a.id=t.assistant_message_id
-		JOIN conversations c ON c.id=d.destination_id AND c.account_id=$5
-		WHERE d.destination_id=$1 AND d.position<$2 AND d.status='delivered'
-			AND NOT t.skill_evidence_invalid AND a.content<>''
-	), ranked AS (
+		JOIN conversations c ON c.id=d.destination_id AND c.account_id=$2
+		WHERE d.destination_id=$1 AND d.position<$3 AND d.status='delivered'
+			AND NOT t.skill_evidence_invalid AND a.content<>''`
+
+func (e turnExecution) sessionMessages(ctx context.Context, before int64, terms []string) ([]sessionMessage, error) {
+	messages, err := queryRows(ctx, e.db, `WITH visible AS (`+sessionVisibleMessages+`), ranked AS (
 		SELECT v.*,row_number() OVER (PARTITION BY role ORDER BY position) AS first,
 			row_number() OVER (PARTITION BY role ORDER BY position DESC) AS recent,
 			m.score,m.anchor
 		FROM visible v CROSS JOIN LATERAL (
 			SELECT count(*) AS score,min(strpos(lower(v.content),term)) AS anchor
-			FROM unnest($3::text[]) term WHERE strpos(lower(v.content),term)>0
+			FROM unnest($4::text[]) term WHERE strpos(lower(v.content),term)>0
 		) m
 	)
 	SELECT id,role,substring(content FROM greatest(1,COALESCE(anchor,1)-220) FOR 3200),
 		substring(content FROM greatest(1,COALESCE(anchor,1)-55) FOR 360),files::text[],length(content)>3200 OR COALESCE(anchor,1)>221
 	FROM ranked WHERE score>0 OR first=1 OR recent<=2
-	ORDER BY (recent=1) DESC, (first=1) DESC, (recent=2) DESC,score DESC,position DESC LIMIT $4`, func(row rowScanner) (sessionMessage, error) {
-		var m sessionMessage
-		err := row.Scan(&m.ID, &m.Role, &m.Text, &m.Snippet, &m.Attachments, &m.Partial)
-		return m, err
-	}, e.turn.conversationID, before, terms, maxSessionMessages, e.turn.accountID)
-	if err != nil {
-		return evidence, err
-	}
+	ORDER BY (recent=1) DESC, (first=1) DESC, (recent=2) DESC,score DESC,position DESC LIMIT $5`, scanSessionMessage,
+		e.turn.conversationID, e.turn.accountID, before, terms, maxSessionMessages)
+	return e.numberSessionMessages(messages), err
+}
+
+func (e turnExecution) numberSessionMessages(messages []sessionMessage) []sessionMessage {
 	for i := range messages {
 		messages[i].Number = i + 1
 		messages[i].URL = "/?conversation=" + e.turn.conversationID + "&message=" + messages[i].ID
 	}
-	evidence.messages = messages
-	return evidence, nil
+	return messages
 }
 
 func (s sessionEvidence) intentMessages() []sessionMessage {

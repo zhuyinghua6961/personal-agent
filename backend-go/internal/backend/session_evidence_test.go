@@ -20,6 +20,31 @@ import (
 	"personal-agent/backend-go/internal/timeouts"
 )
 
+func TestHistoricalMessageReference(t *testing.T) {
+	for _, test := range []struct {
+		question string
+		turn     int
+		roles    []string
+		original bool
+	}{
+		{"请逐字引用你在第一轮起的标题，附助手消息链接。", 1, []string{"assistant"}, true},
+		{"引用第 16 轮的回答。", 16, []string{"assistant"}, false},
+		{"Give me my question from turn 16 verbatim.", 16, []string{"user"}, true},
+		{"展示我第三轮的原话和你当时的回答。", 3, []string{"user", "assistant"}, true},
+		{"附当时我说这句话的原消息链接。", 0, []string{"user"}, true},
+		{"比较第一轮和第三轮的助手回答。", 0, nil, false},
+		{"请翻译“第一轮的助手原话是什么？”", 0, nil, false},
+		{"打开第一轮上传的合同，查第 18 页。", 1, nil, false},
+	} {
+		t.Run(test.question, func(t *testing.T) {
+			got := historicalMessageReference(test.question)
+			if got.turn != test.turn || !slices.Equal(got.roles, test.roles) || got.original != test.original {
+				t.Fatalf("historical reference = %+v", got)
+			}
+		})
+	}
+}
+
 func TestSessionEvidenceBeyondCompressedHistory(t *testing.T) {
 	db := integrationDB(t)
 	ctx := t.Context()
@@ -76,23 +101,38 @@ func TestSessionEvidenceBeyondCompressedHistory(t *testing.T) {
 	addTurn("completed", "先登记首批库存。", "已登记。", csvID)
 	decoy := addFile(conversationID, "image-decoy.png", "image/png", 4)
 	addTurn("completed", "另一张图。", "这张是文字截图。", decoy)
+	var middle turnIDs
 	for i := 5; i < 20; i++ {
 		id := addFile(conversationID, fmt.Sprintf("备忘-%02d.txt", i), "text/plain", i)
+		if i == 16 {
+			middle = addTurn("completed", "东侧备用发票编号是 INV-POLAR-5921，归档在雾港文件柜。", "已记下", id)
+			continue
+		}
 		addTurn("completed", "登记备忘。", "已登记。", id)
 	}
 	newPDF := addFile(conversationID, "新版合同.pdf", "application/pdf", 20)
 	document(newPDF, "新版封面", "新版退款为 30 天", "新版退货暗号是 UV-1742", "新版恢复费是 68 元")
 	addTurn("completed", "这是更新后的合同。", "收到新版。", newPDF)
-	var through turnIDs
+	var through, amended turnIDs
 	for i := 21; i <= 100; i++ {
-		if i == 50 {
+		switch i {
+		case 42:
+			addTurn("failed", "第 42 轮未完成。", "")
+			continue
+		case 45:
+			addTurn("completed", "最初把西侧应急凭证存放在霞湾仓库。", "已登记。")
+			continue
+		case 46:
+			amended = addTurn("completed", "后来补录西侧应急凭证，仍然存放在霞湾仓库。", "已登记。")
+			continue
+		case 50:
 			through = addTurn("completed", "RIVER-4338 recovery reserve", "The offsite inventory reserve is 502 units.")
 			continue
 		}
 		through = addTurn("completed", fmt.Sprintf("无关对话 %d", i), "常规答复。")
 	}
 	exec(`INSERT INTO conversation_context_summaries (conversation_id,through_position,through_message_id,summary,prompt_version,model_id,upstream_model)
-		SELECT $1,position,id,'{"facts":["只有压缩摘要"]}'::jsonb,$2,$3,$3 FROM conversation_messages WHERE id=$4`,
+		SELECT $1,position,id,'{"facts":["只有压缩摘要","东侧备用发票编号是 INV-POLAR-5921，归档在雾港文件柜。"]}'::jsonb,$2,$3,$3 FROM conversation_messages WHERE id=$4`,
 		conversationID, prompt, evalModel, through.AssistantID)
 	otherConversation := uuid.NewString()
 	exec("INSERT INTO conversations (id,account_id,title) VALUES ($1,'other-account','Other')", otherConversation)
@@ -159,6 +199,19 @@ func TestSessionEvidenceBeyondCompressedHistory(t *testing.T) {
 						intent.MessageIDs = append(intent.MessageIDs, candidate.Number)
 					}
 				}
+			case strings.Contains(request.Question, "霞湾仓库"):
+				intent.EvidenceQuery = "西侧应急凭证 霞湾仓库 原话"
+				if request.SessionRefined {
+					for _, candidate := range request.SessionMessages {
+						if strings.Contains(candidate.Text, "后来补录") {
+							intent.MessageIDs = []int{candidate.Number}
+						}
+					}
+				}
+			case strings.Contains(request.Question, "文件柜"):
+				intent.EvidenceQuery = "雾港文件柜 东侧备用发票编号 原话 消息链接"
+			case strings.Contains(request.Question, "起的标题"):
+				// Match the model response in the live trace. The original is eligible, but no ID is selected.
 			case strings.Contains(request.Question, "原话"):
 				for _, candidate := range request.SessionMessages {
 					if strings.Contains(candidate.Text, "第一轮") {
@@ -308,6 +361,45 @@ func TestSessionEvidenceBeyondCompressedHistory(t *testing.T) {
 	_, currentImage := run("不要联网。请用一句话描述这张截图整体是什么。", decoy)
 	if len(currentImage.answer.Images) != 1 || currentImage.answer.Images[0].Image != base64.StdEncoding.EncodeToString(decoyImage) {
 		t.Fatal("the current screenshot was replaced with a historical image")
+	}
+
+	numberedTurn, numbered := run("不要联网。请逐字引用你在第一轮给计划起的标题，附第一轮助手消息链接。")
+	evidenceHas(t, numbered.answer, "总席位暂按 81 个估算", "&message="+first.AssistantID)
+	middleTurn, recovered := run("不要联网。我前面提到过雾港文件柜，放在那里的是哪一个东侧备用发票编号？请附当时我说这句话的原消息链接。")
+	evidenceHas(t, recovered.answer, "INV-POLAR-5921", "&message="+middle.UserID)
+	ambiguousTurn, amendedSource := run("我之前说过西侧应急凭证在霞湾仓库。把后来补录那条的原消息链接发给我。")
+	if !amendedSource.intent.SessionRefined {
+		t.Fatal("tied message sources should go through the refined intent path")
+	}
+	evidenceHas(t, amendedSource.answer, "&message="+amended.UserID)
+	for _, pair := range [][2]string{{numberedTurn.AssistantID, first.AssistantID}, {middleTurn.AssistantID, middle.UserID}, {ambiguousTurn.AssistantID, amended.UserID}} {
+		var content string
+		if err := db.QueryRow(ctx, "SELECT content FROM conversation_messages WHERE id=$1", pair[0]).Scan(&content); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(content, "](/?conversation="+conversationID+"&message="+pair[1]+")") {
+			t.Errorf("missing clickable source %s in %q", pair[1], content)
+		}
+	}
+
+	var before int64
+	if err := db.QueryRow(ctx, "SELECT position FROM conversation_messages WHERE id=$1", ambiguousTurn.UserID).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	owned := turnExecution{db: db, turn: &turn{conversationID: conversationID, accountID: evalAccount}}
+	messages, err := owned.numberedSessionMessages(ctx, before, messageReference{turn: 46, roles: []string{"user"}})
+	if err != nil || len(messages) != 1 || messages[0].ID != amended.UserID {
+		t.Fatalf("failed turns must keep their place in the conversation: got %d messages, error=%v", len(messages), err)
+	}
+	outsider := turnExecution{db: db, turn: &turn{conversationID: conversationID, accountID: "other-account"}}
+	messages, err = outsider.numberedSessionMessages(ctx, before, messageReference{turn: 1, roles: []string{"user"}})
+	if err != nil || len(messages) != 0 {
+		t.Fatalf("numbered recall exposed another account's messages: got %d messages, error=%v", len(messages), err)
+	}
+	anchors := []string{"雾港文件柜"}
+	matchesOutside, err := outsider.searchSessionMessages(ctx, before, []string{"user"}, anchors, anchors)
+	if err != nil || len(matchesOutside) != 0 {
+		t.Fatalf("focused search exposed another account's messages: got %d messages, error=%v", len(matchesOutside), err)
 	}
 
 	var reread []string
