@@ -38,6 +38,10 @@ jobs:
         with:
           gradle-home-cache-cleanup: true
 
-      - name: Run Android unit tests and build Debug & Release APKs
+      - name: Run Android unit tests and build Debug APK
         working-directory: android
-        run: ./gradlew :core:model:test testDebugUnitTest assembleDebug assembleRelease --no-daemon
+        run: ./gradlew :core:model:test testDebugUnitTest assembleDebug --no-daemon -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+
+      - name: Build Release APK
+        working-directory: android
+        run: ./gradlew assembleRelease --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
