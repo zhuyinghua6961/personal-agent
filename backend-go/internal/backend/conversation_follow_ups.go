@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -41,8 +40,6 @@ func validateFollowUpSubmission(ctx context.Context, db database, c conversation
 	}
 	return err
 }
-
-func followUpsEnabled() bool { return os.Getenv("CHAT_FOLLOW_UP_QUESTIONS_ENABLED") == "true" }
 
 func followUpWindow() time.Duration {
 	settings := timeouts.Current()
@@ -103,9 +100,9 @@ func (c *runtimeClient) followUpQuestions(ctx context.Context, job *followUpJob,
 	return validatedFollowUps(output.Questions), err
 }
 
-func runFollowUpWorker(ctx context.Context, db *pgxpool.Pool, client *runtimeClient, enabled bool) {
+func runFollowUpWorker(ctx context.Context, db *pgxpool.Pool, client *runtimeClient) {
 	for ctx.Err() == nil {
-		work, err := nextFollowUp(ctx, db, client, enabled)
+		work, err := nextFollowUp(ctx, db, client, true)
 		if err != nil && ctx.Err() == nil {
 			log.Printf("follow-up worker failed stage=database code=%s", errorCodeOf(err))
 		}
@@ -133,7 +130,11 @@ func nextFollowUp(ctx context.Context, db *pgxpool.Pool, client *runtimeClient, 
 	var question, answer string
 	var eligible bool
 	claimed, err := transaction(claim, db, pgx.TxOptions{}, func(tx pgx.Tx) (bool, error) {
-		err := tx.QueryRow(claim, `SELECT t.id,t.assistant_message_id,t.conversation_id,c.account_id,t.model_id,
+		setting, err := readFeature(claim, tx, featureFollowUps, true)
+		if err != nil || !setting.Enabled {
+			return false, err
+		}
+		err = tx.QueryRow(claim, `SELECT t.id,t.assistant_message_id,t.conversation_id,c.account_id,t.model_id,
 			t.config_version_id,t.request_id,COALESCE(t.prompt_version,''),t.follow_up_deadline_at,
 			left(u.content,1000),CASE WHEN length(a.content)>4000 THEN left(a.content,1997)||E'\n[…]\n'||right(a.content,1998) ELSE a.content END,
 			NOT c.archived AND NOT c.scheduled_execution AND t.clarification IS NULL

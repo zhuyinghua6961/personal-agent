@@ -300,7 +300,6 @@ async function supervise() {
         VITE_OIDC_AUTHORITY: env.OIDC_ISSUER, VITE_OIDC_CLIENT_ID: clients[group].id, VITE_OIDC_AUDIENCE: clients[group].audience,
         VITE_OIDC_AUDIENCE_PARAMETER: 'audience', VITE_OIDC_SCOPE: 'openid profile email',
         ADMIN_BACKEND_URL: origins.backend, USER_BACKEND_URL: origins.backend,
-        VITE_ACCOUNT_SELF_SERVICE: String(target.go),
         ...(target.go ? {
           LOCAL_ADMIN_UI: 'http://127.0.0.1:' + ports.admin,
           ...(group === 'user' ? { LOCAL_TLS_CERT: cert, LOCAL_TLS_KEY: key, LOCAL_TLS_ORIGIN: origins.user } : {}),

@@ -24,7 +24,8 @@ const route = useRoute();
 const router = useRouter();
 const links = computed(() => pages.filter((page) =>
   (!page.ownerOnly || account.value?.role === 'owner') &&
-  (page.path !== '/redemption-codes' || account.value?.billing?.redemption)));
+  (page.path !== '/redemption-codes' || account.value?.billing?.redemption) &&
+  (page.path !== '/mail' || account.value?.mailAvailable)));
 const menuOpen = ref(false);
 const sidebarCollapsed = ref(readSidebarCollapsed());
 const content = ref<HTMLElement>();
@@ -63,7 +64,7 @@ function closePassword() {
   void nextTick(() => content.value?.focus());
 }
 const changePassword = ref(false);
-const selfService = import.meta.env.VITE_ACCOUNT_SELF_SERVICE === 'true';
+const selfService = computed(() => account.value?.selfServiceEnabled === true);
 const openLogin = () => login(location.pathname + location.search);
 let stopTracking: (() => void) | undefined;
 watch(account, (current) => {

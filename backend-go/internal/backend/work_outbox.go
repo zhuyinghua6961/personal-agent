@@ -36,6 +36,13 @@ func publishWork(ctx context.Context, db *pgxpool.Pool, url string) error {
 	if err != nil {
 		return err
 	}
+	stopReady := maintainFeatureRoles(ctx, db, func(context.Context) []string {
+		if conn.IsClosed() {
+			return nil
+		}
+		return []string{featurePublisherRole}
+	})
+	defer stopReady()
 
 	for ctx.Err() == nil && !conn.IsClosed() {
 		var work messaging.Work
@@ -84,7 +91,7 @@ func RunWorkPublisher(ctx context.Context, db *pgxpool.Pool) error {
 	return nil
 }
 
-func consumeWork(ctx context.Context, url, topic string, handle func(context.Context, messaging.Work, func() error) error) {
+func consumeWork(ctx context.Context, db *pgxpool.Pool, url, topic string, handle func(context.Context, messaging.Work, func() error) error) {
 	for ctx.Err() == nil {
 		err := func() error {
 			conn, err := messaging.Open(ctx, url)
@@ -92,7 +99,17 @@ func consumeWork(ctx context.Context, url, topic string, handle func(context.Con
 				return err
 			}
 			defer conn.Close()
-			return messaging.Consume(ctx, conn, topic, handle)
+			if !oneOf(topic, scheduledConversationTopic, scheduledRunTopic, scheduledDeliveryTopic) {
+				return messaging.Consume(ctx, conn, topic, handle)
+			}
+			return messaging.Consume(ctx, conn, topic, handle, func() func() {
+				return maintainFeatureRoles(ctx, db, func(context.Context) []string {
+					if conn.IsClosed() {
+						return nil
+					}
+					return []string{topic}
+				})
+			})
 		}()
 		if ctx.Err() == nil {
 			log.Printf("RabbitMQ consumer %s reconnecting (%T)", topic, err)

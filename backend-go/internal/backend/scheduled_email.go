@@ -3,7 +3,6 @@ package backend
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -40,8 +39,13 @@ func (task scheduledTask) allowsEmail(snapshot taskSnapshot, kind string) bool {
 	return task.EmailNotifications.OnFailure && snapshot.EmailNotifications.OnFailure && task.FailureVersion == snapshot.FailureVersion
 }
 
-func (s *Service) scheduledEmailEnabled() bool {
-	return s.self != nil && os.Getenv("SCHEDULED_TASKS_ENABLED") == "true" && os.Getenv("SCHEDULED_TASK_EMAIL_ENABLED") == "true"
+func scheduledEmailEnabled(ctx context.Context, db database, lock bool) (bool, error) {
+	scheduled, err := readFeature(ctx, db, featureScheduled, lock)
+	if err != nil || !scheduled.Enabled {
+		return false, err
+	}
+	email, err := readFeature(ctx, db, featureTaskEmail, lock)
+	return email.Enabled, err
 }
 
 func verifiedTaskEmail(ctx context.Context, db database, accountID string, lock bool) (string, error) {
@@ -58,8 +62,12 @@ func verifiedTaskEmail(ctx context.Context, db database, accountID string, lock 
 }
 
 func (s *Service) taskEmailAvailability(ctx context.Context, db database, accountID string) (string, error) {
-	if !s.scheduledEmailEnabled() {
+	if s.self == nil {
 		return "unavailable", nil
+	}
+	enabled, err := scheduledEmailEnabled(ctx, db, false)
+	if err != nil || !enabled {
+		return "unavailable", err
 	}
 	address, err := verifiedTaskEmail(ctx, db, accountID, false)
 	if err != nil {
@@ -89,7 +97,17 @@ func queueTaskEmail(ctx context.Context, tx pgx.Tx, task scheduledTask, run task
 	if kind == "" || !task.allowsEmail(run.Input, kind) {
 		return nil
 	}
-	_, err := tx.Exec(ctx, "INSERT INTO scheduled_task_emails(run_id,kind) VALUES($1,$2) ON CONFLICT DO NOTHING", run.ID, kind)
+	scheduled, err := readFeature(ctx, tx, featureScheduled, true)
+	if err != nil {
+		return err
+	}
+	if scheduled.Revision > 0 {
+		email, err := readFeature(ctx, tx, featureTaskEmail, true)
+		if err != nil || !scheduled.Enabled || !email.Enabled {
+			return err
+		}
+	}
+	_, err = tx.Exec(ctx, "INSERT INTO scheduled_task_emails(run_id,kind) VALUES($1,$2) ON CONFLICT DO NOTHING", run.ID, kind)
 	return err
 }
 

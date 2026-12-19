@@ -1,13 +1,19 @@
 package backend
 
-import (
-	"encoding/json"
-	"os"
-)
+import "encoding/json"
 
 func (s *Service) scheduledWorkMonitor(r *request) error {
+	ctx := r.Context()
+	scheduled, err := scheduledEnabled(ctx, s.db, false)
+	if err != nil {
+		return err
+	}
+	email, err := scheduledEmailEnabled(ctx, s.db, false)
+	if err != nil {
+		return err
+	}
 	var result json.RawMessage
-	err := s.db.QueryRow(r.Context(), `SELECT json_build_object(
+	err = s.db.QueryRow(r.Context(), `SELECT json_build_object(
    'outbox',COALESCE((SELECT json_agg(o ORDER BY o.topic) FROM (
      SELECT topic,count(*) FILTER (WHERE published_at IS NULL) AS pending,
      min(available_at) FILTER (WHERE published_at IS NULL) AS "oldestPendingAt"
@@ -18,7 +24,7 @@ func (s *Service) scheduledWorkMonitor(r *request) error {
      SELECT status,count(*) FROM scheduled_task_emails GROUP BY status) counts),'{}'::json),
    'oldestPendingEmailAt',(SELECT min(created_at) FROM scheduled_task_emails WHERE status IN ('pending','preparing','sending')),
    'emailEnabled',$2::boolean,
-   'enabled',$1::boolean)`, os.Getenv("SCHEDULED_TASKS_ENABLED") == "true", s.scheduledEmailEnabled()).Scan(&result)
+   'enabled',$1::boolean)`, scheduled, email && scheduled && s.self != nil).Scan(&result)
 	if err != nil {
 		return err
 	}

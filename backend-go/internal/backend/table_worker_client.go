@@ -10,7 +10,6 @@ import (
 	"log"
 	"mime"
 	"mime/multipart"
-	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -32,8 +31,15 @@ func tableWorkerSocket() string {
 	return strings.TrimSpace(os.Getenv("TABLE_WORKER_SOCKET"))
 }
 
-func tableTransformEnabled() bool {
-	return os.Getenv("TABLE_TRANSFORM_ENABLED") == "true" && tableWorkerSocket() != ""
+func tableTransformEnabled(ctx context.Context, db database, lock bool) (bool, error) {
+	if tableWorkerSocket() == "" {
+		return false, nil
+	}
+	setting, err := readFeature(ctx, db, featureTables, lock)
+	if err != nil || !setting.Enabled || setting.Revision == 0 {
+		return setting.Enabled, err
+	}
+	return featureRolesReady(ctx, db, featureTableRole)
 }
 
 type tableWorkerFile struct {
@@ -58,14 +64,7 @@ type tableDryRunResponse struct {
 }
 
 func newTableWorkerHTTPClient() (*http.Client, func()) {
-	socket := tableWorkerSocket()
-	transport := &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{Timeout: timeouts.Current().Control}).DialContext(ctx, "unix", socket)
-		},
-		DisableKeepAlives: true,
-	}
-	return &http.Client{Transport: transport}, transport.CloseIdleConnections
+	return newUnixHTTPClient(tableWorkerSocket())
 }
 
 func streamTableWorkerMultipart(

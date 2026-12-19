@@ -67,6 +67,10 @@ func main() {
 
 func renderHandler(gate chan struct{}) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/docx" && r.URL.Path != "/pdf" && r.URL.Path != "/preview-docx" {
 			http.NotFound(w, r)
 			return

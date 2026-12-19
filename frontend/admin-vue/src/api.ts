@@ -1,5 +1,7 @@
 export interface Page<T> { items: T[]; nextCursor: string | null }
 export interface AdminAccount {
+  mailAvailable?: boolean;
+  selfServiceEnabled?: boolean;
   id: string;
   email: string | null;
   role: 'owner' | 'operator';

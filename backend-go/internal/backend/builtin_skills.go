@@ -63,6 +63,15 @@ func (e turnExecution) skillCandidates(ctx context.Context) ([]skillCandidate, e
 	}
 	out := make([]skillCandidate, 0, len(catalog))
 	for _, item := range catalog {
+		if item.ID == skills.TableTransformID {
+			enabled, err := tableTransformEnabled(ctx, e.db, false)
+			if err != nil {
+				return nil, err
+			}
+			if !enabled {
+				continue
+			}
+		}
 		if (item.ID == skills.CreatorID || !knownSkill(item.ID)) && item.ID != e.turn.requestedSkill {
 			continue
 		}
@@ -172,6 +181,17 @@ func recordContextDependencies(ctx context.Context, db *pgxpool.Pool, t *turn, r
 func (h *turnHarness) saveSkill(ctx context.Context, metadata object, attachmentIDs []string, revision int64) error {
 	_, err := transaction(ctx, h.db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
 		var empty struct{}
+		// This is where a new transform plan starts. Confirmations have already
+		// been admitted while their drafts were locked at submission.
+		if h.turn.transformConfirm == nil && textValue(metadata["id"]) == skills.TableTransformID && textValue(metadata["status"]) == "running" {
+			enabled, err := tableTransformEnabled(ctx, tx, true)
+			if err != nil {
+				return empty, err
+			}
+			if !enabled {
+				return empty, tableWorkerUnavailable
+			}
+		}
 		if err := lockContextEvidence(ctx, tx, h.turn.conversationID); err != nil {
 			return empty, err
 		}

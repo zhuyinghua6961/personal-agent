@@ -189,7 +189,22 @@ func (s *Service) listConversations(r *request) error {
 			return nil, err
 		}
 		latest, _, err := eventCursor(ctx, tx, r.account.ID)
-		return object{"conversations": items, "exportFormats": availableExportFormats(), "lastEventId": strconv.FormatInt(latest, 10), "scheduledTasksEnabled": os.Getenv("SCHEDULED_TASKS_ENABLED") == "true"}, err
+		if err != nil {
+			return nil, err
+		}
+		formats, err := availableExportFormats(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		scheduled, err := scheduledEnabled(ctx, tx, false)
+		if err != nil {
+			return nil, err
+		}
+		var hasTasks bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM scheduled_tasks WHERE account_id=$1 AND state<>'deleted')", r.account.ID).Scan(&hasTasks); err != nil {
+			return nil, err
+		}
+		return object{"conversations": items, "exportFormats": formats, "lastEventId": strconv.FormatInt(latest, 10), "scheduledTasksEnabled": scheduled, "hasScheduledTasks": hasTasks}, nil
 	})
 	if err != nil {
 		return err
@@ -931,8 +946,8 @@ func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, 
 		}
 	}
 	if plan != nil {
-		if !exportAvailable(plan.Format) {
-			return turnIDs{}, exportUnavailable
+		if err := admitExport(ctx, tx, plan.Format); err != nil {
+			return turnIDs{}, err
 		}
 		if plan.Table != nil && plan.TableFileID == "" {
 			files := submission.attachments

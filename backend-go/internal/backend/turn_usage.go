@@ -50,8 +50,16 @@ func markSubmitted(ctx context.Context, db *pgxpool.Pool, t *turn, input chatInp
 		if err := exposeTurnBudget(ctx, tx, t); err != nil {
 			return false, err
 		}
+		recordSources := t.dispatchKind == "interactive" && t.exportPlan != nil
+		if t.dispatchKind == "interactive" && !recordSources {
+			setting, err := readFeature(ctx, tx, featureExports, false)
+			if err != nil {
+				return false, err
+			}
+			recordSources = setting.Enabled
+		}
 		if submissions == nil {
-			if exportsEnabled() && t.dispatchKind == "interactive" {
+			if recordSources {
 				return false, recordAnswerSources(ctx, tx, t)
 			}
 			return false, nil
@@ -69,7 +77,7 @@ func markSubmitted(ctx context.Context, db *pgxpool.Pool, t *turn, input chatInp
 			reference["excerpted"] = len(submission.ranges) != 1 || submission.ranges[0] != (snapshotPassage{0, len(submission.source.Text)})
 			references = append(references, reference)
 		}
-		if exportsEnabled() && t.dispatchKind == "interactive" {
+		if recordSources {
 			if err := recordAnswerSources(ctx, tx, t); err != nil {
 				return false, err
 			}

@@ -20,7 +20,12 @@ type taskEmailClaim struct {
 }
 
 func (s *Service) recoverTaskEmails(ctx context.Context) error {
-	_, err := s.db.Exec(ctx, `WITH expired AS (
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		enabled, err := scheduledEmailEnabled(ctx, tx, true)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `WITH expired AS (
 		SELECT run_id FROM scheduled_task_emails
 		WHERE (status IN ('preparing','sending') AND lease_until<=statement_timestamp())
 		   OR (status='pending' AND expires_at<=statement_timestamp())
@@ -28,27 +33,36 @@ func (s *Service) recoverTaskEmails(ctx context.Context) error {
 	), recovery AS (
 		SELECT e.run_id,
 		    CASE WHEN status='sending' THEN 'unknown'
+		         WHEN status='preparing' AND NOT $2 AND statement_timestamp()<expires_at THEN 'pending'
 		         WHEN attempts=0 THEN 'skipped'
 		         WHEN status='preparing' AND attempts<$1 AND statement_timestamp()+backoff<expires_at THEN 'pending'
 		         ELSE 'failed' END AS status,
-		    statement_timestamp()+backoff AS next_attempt_at
+		    CASE WHEN NOT $2 THEN statement_timestamp() ELSE statement_timestamp()+backoff END AS next_attempt_at,
+		    (NOT $2 AND status='preparing' AND statement_timestamp()<expires_at) AS refund
 		FROM expired x JOIN scheduled_task_emails e USING(run_id)
 		CROSS JOIN LATERAL (SELECT CASE WHEN attempts=1 THEN interval '1 minute' ELSE interval '5 minutes' END AS backoff) delay
 	)
 	UPDATE scheduled_task_emails e SET status=r.status, claim_token=NULL, lease_until=NULL,
+	   attempts=attempts-r.refund::int,
 	   error_code=CASE r.status WHEN 'unknown' THEN 'SMTP_RESULT_UNKNOWN' WHEN 'pending' THEN 'PREPARATION_INTERRUPTED'
 	      ELSE COALESCE(e.error_code,'NOTIFICATION_EXPIRED') END,
 	   finished_at=CASE WHEN r.status<>'pending' THEN statement_timestamp() END,
 	   next_attempt_at=CASE WHEN r.status='pending' THEN r.next_attempt_at ELSE e.next_attempt_at END
-	FROM recovery r WHERE r.run_id=e.run_id`, taskEmailMaxAttempts)
-	return err
+	FROM recovery r WHERE r.run_id=e.run_id`, taskEmailMaxAttempts, enabled)
+		return err
+	})
 }
 
 func (s *Service) claimTaskEmail(ctx context.Context) (*taskEmailClaim, error) {
 	budgets := timeouts.Current()
 	lease := 2 * (budgets.Standard + budgets.Control)
-	claim := &taskEmailClaim{token: uuid.NewString()}
-	err := s.db.QueryRow(ctx, `WITH candidate AS (
+	return transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (*taskEmailClaim, error) {
+		enabled, err := scheduledEmailEnabled(ctx, tx, true)
+		if err != nil || !enabled {
+			return nil, err
+		}
+		claim := &taskEmailClaim{token: uuid.NewString()}
+		err = tx.QueryRow(ctx, `WITH candidate AS (
 		SELECT run_id FROM scheduled_task_emails WHERE status='pending' AND next_attempt_at<=statement_timestamp()
 		  AND expires_at>statement_timestamp() AND attempts<$3
 		ORDER BY next_attempt_at,run_id LIMIT 1 FOR UPDATE SKIP LOCKED
@@ -58,12 +72,13 @@ func (s *Service) claimTaskEmail(ctx context.Context) (*taskEmailClaim, error) {
 	FROM candidate c JOIN scheduled_task_runs r ON r.id=c.run_id
 	WHERE e.run_id=c.run_id
 	RETURNING e.run_id,r.task_id,e.kind,COALESCE(r.error_code,''),r.finished_at,e.attempts`,
-		claim.token, lease.Seconds(), taskEmailMaxAttempts).
-		Scan(&claim.runID, &claim.taskID, &claim.kind, &claim.code, &claim.finished, &claim.attempts)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	return claim, err
+			claim.token, lease.Seconds(), taskEmailMaxAttempts).
+			Scan(&claim.runID, &claim.taskID, &claim.kind, &claim.code, &claim.finished, &claim.attempts)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return claim, err
+	})
 }
 
 type taskEmailAuthorization struct {
@@ -84,6 +99,13 @@ func taskEmailClaimTask(ctx context.Context, tx pgx.Tx, claim *taskEmailClaim) (
 func (s *Service) authorizeTaskEmail(ctx context.Context, claim *taskEmailClaim) (taskEmailAuthorization, error) {
 	return transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (taskEmailAuthorization, error) {
 		var result taskEmailAuthorization
+		enabled, err := scheduledEmailEnabled(ctx, tx, true)
+		if err != nil {
+			return result, err
+		}
+		if !enabled {
+			return result, deferTaskEmail(ctx, tx, claim)
+		}
 		task, snapshot, err := taskEmailClaimTask(ctx, tx, claim)
 		if err != nil {
 			return result, err
@@ -107,8 +129,6 @@ func (s *Service) authorizeTaskEmail(ctx context.Context, claim *taskEmailClaim)
 		switch {
 		case !task.allowsEmail(snapshot, claim.kind):
 			code = "NOTIFICATION_REVOKED"
-		case !s.scheduledEmailEnabled():
-			code = "MAIL_UNAVAILABLE"
 		case address == "":
 			code = noVerifiedEmail.Code
 		}
@@ -155,11 +175,30 @@ func writeTaskEmailOutcome(ctx context.Context, db database, claim *taskEmailCla
 	return err
 }
 
+func deferTaskEmail(ctx context.Context, tx pgx.Tx, claim *taskEmailClaim) error {
+	_, err := tx.Exec(ctx, `UPDATE scheduled_task_emails SET
+		status=CASE WHEN expires_at>statement_timestamp() THEN 'pending' ELSE 'skipped' END,
+		attempts=attempts-1, claim_token=NULL, lease_until=NULL, next_attempt_at=statement_timestamp(),
+		finished_at=CASE WHEN expires_at<=statement_timestamp() THEN statement_timestamp() END,
+		error_code=CASE WHEN expires_at<=statement_timestamp() THEN 'NOTIFICATION_EXPIRED' END
+		WHERE run_id=$1 AND claim_token=$2 AND status='preparing'`, claim.runID, claim.token)
+	return err
+}
+
 func (s *Service) finishTaskEmail(ctx context.Context, claim *taskEmailClaim, from string, outcome smtpOutcome) error {
 	if outcome.status != "pending" {
 		return writeTaskEmailOutcome(ctx, s.db, claim, from, outcome)
 	}
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if from == "preparing" {
+			enabled, err := scheduledEmailEnabled(ctx, tx, true)
+			if err != nil {
+				return err
+			}
+			if !enabled {
+				return deferTaskEmail(ctx, tx, claim)
+			}
+		}
 		task, snapshot, err := taskEmailClaimTask(ctx, tx, claim)
 		if err != nil {
 			return err

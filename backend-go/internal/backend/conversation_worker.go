@@ -195,8 +195,14 @@ func finishLocked(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) er
 		code, detail = &failure.Code, &failure.Message
 	}
 	var followUpBudget int64
-	if failure == nil && t.mcpPlan == nil && t.dispatchKind == "interactive" && followUpsEnabled() {
-		followUpBudget = followUpWindow().Milliseconds()
+	if failure == nil && t.mcpPlan == nil && t.dispatchKind == "interactive" {
+		setting, err := readFeature(ctx, tx, featureFollowUps, true)
+		if err != nil {
+			return err
+		}
+		if setting.Enabled {
+			followUpBudget = followUpWindow().Milliseconds()
+		}
 	}
 	if _, err := tx.Exec(ctx, `UPDATE conversation_turns SET status=$2,lease_expires_at=NULL,failure_code=$3,failure_message=$4,
 		follow_up_state=CASE WHEN $5::bigint>0 THEN 'pending' END,
@@ -778,6 +784,17 @@ func RunConversationWorker(ctx context.Context, db *pgxpool.Pool) error {
 		return err
 	}
 	log.Printf("Conversation worker started (interactive concurrency: %d)", concurrency)
+	stopReady := maintainFeatureRoles(ctx, db, func(ctx context.Context) []string {
+		roles := []string{featureWorkerRole}
+		if unixReady(ctx, tableWorkerSocket()) {
+			roles = append(roles, featureTableRole)
+		}
+		if unixReady(ctx, os.Getenv("DOCUMENT_RENDER_SOCKET")) {
+			roles = append(roles, featureRendererRole)
+		}
+		return roles
+	})
+	defer stopReady()
 	auxiliary, stopAuxiliary := context.WithCancel(ctx)
 	titleDone, followUpDone := make(chan struct{}), make(chan struct{})
 	go func() {
@@ -786,7 +803,7 @@ func RunConversationWorker(ctx context.Context, db *pgxpool.Pool) error {
 	}()
 	go func() {
 		defer close(followUpDone)
-		runFollowUpWorker(auxiliary, db, client, followUpsEnabled())
+		runFollowUpWorker(auxiliary, db, client)
 	}()
 	defer func() {
 		stopAuxiliary()
@@ -855,12 +872,12 @@ func runRabbitConversations(ctx context.Context, db *pgxpool.Pool, client *runti
 			pause(ctx, time.Second)
 		}
 	}()
-	if os.Getenv("SCHEDULED_TASKS_ENABLED") == "true" {
+	if scheduledInfrastructure() {
 		finished := make(chan struct{})
 		defer func() { <-finished }()
 		go func() {
 			defer close(finished)
-			consumeWork(ctx, url, scheduledConversationTopic, func(ctx context.Context, work messaging.Work, ack func() error) error {
+			consumeWork(ctx, db, url, scheduledConversationTopic, func(ctx context.Context, work messaging.Work, ack func() error) error {
 				if !uuidPattern.MatchString(work.Target) {
 					return nil
 				}
@@ -877,7 +894,7 @@ func runRabbitConversations(ctx context.Context, db *pgxpool.Pool, client *runti
 	}
 	slots := make(chan struct{}, concurrency)
 	var workers sync.WaitGroup
-	consumeWork(ctx, url, interactiveTopic, func(ctx context.Context, work messaging.Work, ack func() error) error {
+	consumeWork(ctx, db, url, interactiveTopic, func(ctx context.Context, work messaging.Work, ack func() error) error {
 		if !uuidPattern.MatchString(work.Target) {
 			return nil
 		}

@@ -46,7 +46,7 @@ type selfService struct {
 }
 
 func newSelfService(db *pgxpool.Pool) (*selfService, error) {
-	if os.Getenv("ACCOUNT_SELF_SERVICE") != "true" {
+	if !legacyFeature(featureAccounts) && os.Getenv("ACCOUNT_CODE_HMAC_KEY") == "" {
 		return nil, nil
 	}
 	key, err := base64.StdEncoding.DecodeString(os.Getenv("ACCOUNT_CODE_HMAC_KEY"))
@@ -82,6 +82,9 @@ func (s *selfService) routes(handle func(string, string, endpoint)) {
 		handle("POST", mobileSelfRoot+purpose+"/confirm", s.confirm(purpose))
 	}
 	handle("GET", selfRoot+"change/email", func(r *request) error {
+		if err := requireFeature(r.Context(), s.db, featureAccounts, false, featureUnavailable); err != nil {
+			return err
+		}
 		email, _, err := s.recipient(r, "change", nil)
 		if err != nil {
 			return err
@@ -166,6 +169,9 @@ func (s *selfService) issue(purpose string) endpoint {
 			return err
 		}
 		ctx := r.Context()
+		if err := requireFeature(ctx, s.db, featureAccounts, false, featureUnavailable); err != nil {
+			return err
+		}
 		if err := useLimit(ctx, s.db, "send-ip", s.digest(clientIP(r, s.proxy)), 3600, 30); err != nil {
 			return err
 		}
@@ -207,10 +213,20 @@ func (s *selfService) issue(purpose string) endpoint {
 				<-s.mailSlots
 			}
 		}()
-		_, err = s.db.Exec(ctx, `INSERT INTO account_email_codes (purpose,recipient,subject,digest,expires_at)
-			VALUES ($1,$2,$3,$4,now()+interval '5 minutes') ON CONFLICT (purpose,recipient)
-			DO UPDATE SET subject=excluded.subject,digest=excluded.digest,expires_at=excluded.expires_at,attempts=0`,
-			purpose, id, subject, digest)
+		err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+			setting, err := readFeature(ctx, tx, featureAccounts, true)
+			if err != nil {
+				return err
+			}
+			if !setting.Enabled {
+				return featureUnavailable
+			}
+			_, err = tx.Exec(ctx, `INSERT INTO account_email_codes (purpose,recipient,subject,digest,expires_at,feature_revision)
+				VALUES ($1,$2,$3,$4,now()+interval '5 minutes',$5) ON CONFLICT (purpose,recipient)
+				DO UPDATE SET subject=excluded.subject,digest=excluded.digest,expires_at=excluded.expires_at,attempts=0,
+					feature_revision=excluded.feature_revision`, purpose, id, subject, digest, setting.Revision)
+			return err
+		})
 		if err != nil {
 			return err
 		}
@@ -237,35 +253,28 @@ func (s *selfService) issue(purpose string) endpoint {
 	}
 }
 
-func (s *selfService) consumeCode(ctx context.Context, purpose, email, subject, code string) error {
-	accepted, err := transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (bool, error) {
-		var digest []byte
-		var stored string
-		err := tx.QueryRow(ctx, `SELECT subject,digest FROM account_email_codes
-			WHERE purpose=$1 AND recipient=$2 AND expires_at>now() AND attempts<5 FOR UPDATE`,
-			purpose, s.digest("email", email)).Scan(&stored, &digest)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		if stored != subject || !hmac.Equal(digest, s.digest("code", purpose, email, subject, code)) {
-			_, err = tx.Exec(ctx, "UPDATE account_email_codes SET attempts=attempts+1 WHERE purpose=$1 AND recipient=$2",
-				purpose, s.digest("email", email))
-			return false, err
-		}
-		_, err = tx.Exec(ctx, "DELETE FROM account_email_codes WHERE purpose=$1 AND recipient=$2",
-			purpose, s.digest("email", email))
-		return true, err
-	})
+// A bad attempt commits its attempt count. A valid code is consumed together with
+// the account write so a transient write failure leaves the code available to retry.
+func (s *selfService) consumeCode(ctx context.Context, tx pgx.Tx, revision int64, purpose, email, subject, code string) (bool, error) {
+	recipient := s.digest("email", email)
+	var digest []byte
+	var stored string
+	err := tx.QueryRow(ctx, `SELECT subject,digest FROM account_email_codes
+		WHERE purpose=$1 AND recipient=$2 AND expires_at>now() AND attempts<5
+		AND (feature_revision=$3 OR ($3=1 AND feature_revision=0)) FOR UPDATE`, purpose, recipient, revision).
+		Scan(&stored, &digest)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	if !accepted {
-		return invalidCode
+	if stored != subject || !hmac.Equal(digest, s.digest("code", purpose, email, subject, code)) {
+		_, err = tx.Exec(ctx, "UPDATE account_email_codes SET attempts=attempts+1 WHERE purpose=$1 AND recipient=$2", purpose, recipient)
+		return false, err
 	}
-	return nil
+	_, err = tx.Exec(ctx, "DELETE FROM account_email_codes WHERE purpose=$1 AND recipient=$2", purpose, recipient)
+	return true, err
 }
 
 func (s *selfService) confirm(purpose string) endpoint {
@@ -288,6 +297,9 @@ func (s *selfService) confirm(purpose string) endpoint {
 			return invalid("用户名需为 3–64 位字母、数字、点、下划线或连字符，并以字母或数字开头")
 		}
 		ctx := r.Context()
+		if err := requireFeature(ctx, s.db, featureAccounts, false, featureUnavailable); err != nil {
+			return err
+		}
 		if err := useLimit(ctx, s.db, "verify-ip", s.digest(clientIP(r, s.proxy)), 900, 90); err != nil {
 			return err
 		}
@@ -295,33 +307,51 @@ func (s *selfService) confirm(purpose string) endpoint {
 		if err != nil {
 			return err
 		}
-		if err := s.consumeCode(ctx, purpose, email, subject, code); err != nil {
-			return err
-		}
-		credential, err := newPassword(password)
+		accepted, err := transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (bool, error) {
+			setting, err := readFeature(ctx, tx, featureAccounts, true)
+			if err != nil {
+				return false, err
+			}
+			if !setting.Enabled {
+				return false, featureUnavailable
+			}
+			verified, err := s.consumeCode(ctx, tx, setting.Revision, purpose, email, subject, code)
+			if err != nil || !verified {
+				return false, err
+			}
+			credential, err := newPassword(password)
+			if err != nil {
+				return false, err
+			}
+			if purpose == "register" {
+				_, err = tx.Exec(ctx, `INSERT INTO accounts (id,email,email_verified,login_name,password_credential)
+					VALUES ($1,$2,true,$3,$4)`, uuid.NewString(), email, username, credential)
+				var conflict *pgconn.PgError
+				if errors.As(err, &conflict) && conflict.Code == "23505" {
+					return false, accountDuplicate
+				}
+				return err == nil, err
+			}
+			var epoch *int64
+			if purpose == "change" {
+				epoch = &r.account.sessionEpoch
+			}
+			tag, err := tx.Exec(ctx, `UPDATE accounts SET password_credential=$3, session_epoch=session_epoch+1
+				WHERE id=$1 AND lower(btrim(email))=$2 AND email_verified AND status='active'
+				AND ($4='reset' OR session_epoch=$5)`, subject, email, credential, purpose, epoch)
+			if err == nil && tag.RowsAffected() != 1 {
+				err = invalidCode
+			}
+			return err == nil, err
+		})
 		if err != nil {
 			return err
+		}
+		if !accepted {
+			return invalidCode
 		}
 		if purpose == "register" {
-			_, err := s.db.Exec(ctx, `INSERT INTO accounts (id,email,email_verified,login_name,password_credential)
-				VALUES ($1,$2,true,$3,$4)`, uuid.NewString(), email, username, credential)
-			var conflict *pgconn.PgError
-			if errors.As(err, &conflict) && conflict.Code == "23505" {
-				return accountDuplicate
-			}
-			if err != nil {
-				return err
-			}
 			return r.json(201, object{"registered": true})
-		}
-		tag, err := s.db.Exec(ctx, `UPDATE accounts SET password_credential=$3, session_epoch=session_epoch+1
-			WHERE id=$1 AND lower(btrim(email))=$2 AND email_verified AND status='active'
-			AND ($4='reset' OR session_epoch=$5)`, subject, email, credential, purpose, r.account.sessionEpoch)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() != 1 {
-			return invalidCode
 		}
 		if purpose == "change" && r.sessionKey != "" {
 			writeSessionCookie(r, "", -1)

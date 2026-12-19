@@ -37,6 +37,17 @@ func run() error {
 		}
 		return err
 	}
+	if args[0] == "adopt-feature-settings" && len(args) == 7 {
+		adopted, err := backend.AdoptFeatureSettings(ctx, db, args[1:])
+		if err == nil {
+			if adopted {
+				fmt.Println("Feature settings adopted")
+			} else {
+				fmt.Println("Feature settings already adopted")
+			}
+		}
+		return err
+	}
 	if args[0] == "set-password" && len(args) == 3 {
 		password, err := readPassword()
 		if err != nil {
@@ -72,7 +83,7 @@ func run() error {
 }
 
 func usage() error {
-	return fmt.Errorf("usage: db migrate | bootstrap-owner | import-keycloak [--apply] | set-password ACCOUNT_ID USERNAME")
+	return fmt.Errorf("usage: db migrate | bootstrap-owner | import-keycloak [--apply] | set-password ACCOUNT_ID USERNAME | adopt-feature-settings SCHEDULED EMAIL FOLLOW_UPS EXPORTS TABLES ACCOUNTS")
 }
 
 func readPassword() (string, error) {

@@ -56,9 +56,7 @@ export const pages = [
   { path: '/scheduled-work', label: '定时任务监控', icon: CalendarClock, group: 'ops' as NavGroupId, component: ScheduledWork, ownerOnly: true },
   { path: '/conversation-traces', label: '对话轨迹', icon: GitBranch, group: 'ops' as NavGroupId, component: ConversationTraces, ownerOnly: true },
   { path: '/audit', label: '操作日志', icon: ScrollText, group: 'ops' as NavGroupId, component: Audit, ownerOnly: true },
-  ...(import.meta.env.VITE_ACCOUNT_SELF_SERVICE === 'true'
-    ? [{ path: '/mail', label: '发件邮箱', icon: Mail, group: 'ops' as NavGroupId, component: MailSettings, ownerOnly: true }]
-    : []),
+  { path: '/mail', label: '发件邮箱', icon: Mail, group: 'ops' as NavGroupId, component: MailSettings, ownerOnly: true },
 ];
 
 export const router = createRouter({
