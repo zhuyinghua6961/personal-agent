@@ -499,6 +499,7 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 			}
 			if err == nil {
 				var draftReply strings.Builder
+				hasAnswer := false
 				var workbookReply strings.Builder
 				var documentReply strings.Builder
 				err = readTurnStream(body, func(text string) error {
@@ -529,6 +530,7 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 					if text == "" {
 						return nil
 					}
+					hasAnswer = hasAnswer || strings.TrimSpace(text) != ""
 					select {
 					case stream <- result{text: text}:
 						return nil
@@ -550,6 +552,13 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 					}
 					return nil
 				})
+				if err == nil && hasAnswer && ctx.Err() == nil && t.exportPlan == nil && len(input.recalledMessageLinks) > 0 {
+					select {
+					case stream <- result{text: "\n\n回读记录 · " + strings.Join(input.recalledMessageLinks, " · ")}:
+					case <-ctx.Done():
+						err = ctx.Err()
+					}
+				}
 				if err == nil && input.exportWorkbook {
 					t.exportPlan.workbook = workbookReply.String()
 				}

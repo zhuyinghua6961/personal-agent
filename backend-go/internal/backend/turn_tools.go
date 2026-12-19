@@ -145,11 +145,12 @@ func summarizeToolResult(name string, value any) string {
 }
 
 type intentAttachment struct {
-	ID     int           `json:"id"`
-	Name   string        `json:"name"`
-	Kind   string        `json:"kind"`
-	Pages  int           `json:"pages,omitempty"`
-	Tables []intentTable `json:"tables,omitempty"`
+	ID      int           `json:"id"`
+	Name    string        `json:"name"`
+	Kind    string        `json:"kind"`
+	Current bool          `json:"current,omitempty"`
+	Pages   int           `json:"pages,omitempty"`
+	Tables  []intentTable `json:"tables,omitempty"`
 }
 
 type intentTable struct {

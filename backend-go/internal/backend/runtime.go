@@ -104,6 +104,7 @@ type chatInput struct {
 	exportDocument              bool
 	webSubmissions              []webSubmission
 	reusedAttachmentIDs         []string
+	recalledMessageLinks        []string
 	sessionAttachmentIDs        []string
 	turnMessages                []message
 	skillCoverage               object

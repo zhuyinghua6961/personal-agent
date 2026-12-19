@@ -337,6 +337,9 @@ func (e turnExecution) classifyTurn(ctx context.Context, question string, eviden
 	intentCtx, cancel := context.WithTimeout(ctx, timeouts.Current().AuxLLM)
 	defer cancel()
 	attachments, err := e.intentAttachments(ctx, evidence.files)
+	for i := range attachments {
+		attachments[i].Current = i < evidence.current
+	}
 	if err != nil {
 		return turnIntent{}, nil, false, err
 	}

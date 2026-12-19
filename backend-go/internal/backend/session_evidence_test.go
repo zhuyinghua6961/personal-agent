@@ -130,6 +130,10 @@ func TestSessionEvidenceBeyondCompressedHistory(t *testing.T) {
 				if strings.Contains(request.Question, "对比") {
 					intent.AttachmentIDs = append(intent.AttachmentIDs, findFile("旧版合同.pdf"))
 				}
+			case strings.Contains(request.Question, "这张截图"):
+				id := findFile("image-0183.png")
+				intent.Attachment, intent.AttachmentIDs = true, []int{id}
+				intent.Vision = []visionRequest{{File: id, Mode: "inspect"}}
 			case strings.Contains(request.Question, "隐藏形状"):
 				intent.ImageSearch = "画面中有隐藏形状"
 			case strings.Contains(request.Question, "三角形"):
@@ -213,9 +217,9 @@ func TestSessionEvidenceBeyondCompressedHistory(t *testing.T) {
 	storage := &objectStorage{Core: *core, bucket: "fixture"}
 	client := &runtimeClient{base: server.URL, timeout: timeouts.Current().LLM, client: *server.Client()}
 
-	run := func(question string) (turnIDs, probe) {
+	run := func(question string, attachments ...string) (turnIDs, probe) {
 		t.Helper()
-		ids := addTurn("queued", question, "")
+		ids := addTurn("queued", question, "", attachments...)
 		claimed, err := claimTurn(ctx, db, turnLease())
 		if err != nil || claimed.turn == nil || claimed.turn.TurnID != ids.TurnID {
 			t.Fatalf("claim: %#v %v", claimed, err)
@@ -259,8 +263,18 @@ func TestSessionEvidenceBeyondCompressedHistory(t *testing.T) {
 		t.Fatalf("explicit version selected %v, error=%v", namedSources, err)
 	}
 
-	_, recalled := run("不要联网。给我第一轮的原话，以及你当时的回答。")
+	recalledTurn, recalled := run("不要联网。给我第一轮的原话，以及你当时的回答。")
 	evidenceHas(t, recalled.answer, "给猎隼计划保留 73 席", "总席位暂按 81 个估算", "&message="+first.UserID, "&message="+first.AssistantID)
+
+	var recalledContent string
+	if err := db.QueryRow(ctx, "SELECT content FROM conversation_messages WHERE id=$1", recalledTurn.AssistantID).Scan(&recalledContent); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{first.UserID, first.AssistantID} {
+		if !strings.Contains(recalledContent, "](/?conversation="+conversationID+"&message="+source+")") {
+			t.Errorf("missing clickable source %s in %q", source, recalledContent)
+		}
+	}
 
 	imageTurn, recalledImage := run("不要联网。最早那张有黄色三角形的图，右下角是什么？")
 	if len(recalledImage.answer.Images) != 1 || recalledImage.answer.Images[0].Image != base64.StdEncoding.EncodeToString(builtinOCRSample) {
@@ -291,6 +305,11 @@ func TestSessionEvidenceBeyondCompressedHistory(t *testing.T) {
 	if len(unrelated.answer.Images) != 0 || len(unrelated.intent.Attachments) != 20 {
 		t.Fatal("unrelated turn should still receive candidates in Intent without dispatching image reads")
 	}
+	_, currentImage := run("不要联网。请用一句话描述这张截图整体是什么。", decoy)
+	if len(currentImage.answer.Images) != 1 || currentImage.answer.Images[0].Image != base64.StdEncoding.EncodeToString(decoyImage) {
+		t.Fatal("the current screenshot was replaced with a historical image")
+	}
+
 	var reread []string
 	if err := db.QueryRow(ctx, "SELECT session_attachment_ids::text[] FROM conversation_turns WHERE id=$1", imageTurn.TurnID).Scan(&reread); err != nil ||
 		!slices.Equal(reread, []string{photo}) {

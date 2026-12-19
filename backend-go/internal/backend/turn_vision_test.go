@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"personal-agent/backend-go/internal/timeouts"
@@ -102,5 +103,34 @@ func TestImageIdentificationUsesConfiguredVision(t *testing.T) {
 				t.Fatalf("identification vision requests=%+v", got)
 			}
 		})
+	}
+}
+
+func TestSelectRecentReservesOriginalImageTokens(t *testing.T) {
+	budget := modelBudget{ContextWindow: 4096, OutputReserve: 1024, Tokenizer: "utf8"}
+	input := chatInput{Images: []streamImage{{Image: "AQID", MediaType: "image/png"}}}
+	current := []message{{"user", "What is in the image?"}}
+	recent := []historyTurn{
+		{messages: []message{{"user", strings.Repeat("x", 1300)}}},
+		{messages: []message{{"user", strings.Repeat("y", 1300)}}},
+	}
+	messages, start, _ := selectRecent(budget, input, conversationSummary{}, recent, current, budget.inputLimit())
+	input.Messages = messages
+	if start != 1 || !budget.fits(input) {
+		t.Fatalf("kept history from %d with %d text tokens and 1 image", start, budget.inputTokens(messages))
+	}
+}
+
+func TestCurrentImageBindingKeepsExplicitHistoricalReferences(t *testing.T) {
+	evidence := sessionEvidence{current: 1, files: []turnAttachment{
+		{name: "current.png", mime: "image/png"},
+		{name: "old.png", mime: "image/png"},
+	}}
+	for _, question := range []string{"这张图和之前的图有什么区别？", "看一下这张图里的标记在 old.png 上是什么样？"} {
+		intent := turnIntent{Attachment: true, AttachmentIDs: []int{2}, Vision: []visionRequest{{File: 2, Mode: "inspect"}}}
+		evidence.bindCurrentImage(question, &intent)
+		if intent.Vision[0].File != 2 {
+			t.Fatalf("historical selection changed for %q", question)
+		}
 	}
 }

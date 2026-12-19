@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -23,6 +25,46 @@ type visionRequest struct {
 	Page int    `json:"page"`
 	Mode string `json:"mode"`
 	OCR  bool   `json:"ocr"`
+}
+
+var currentImageReference = regexp.MustCompile(`(?i)这(?:一)?张(?:图(?:片)?|截图|照片)|(?:本轮|刚上传的?|新上传的?)(?:的)?(?:图(?:片)?|截图|照片)|\b(?:this|the newly uploaded) (?:image|picture|screenshot|photo)\b`)
+var multipleOrHistoricalImageReference = regexp.MustCompile(`(?i)之前|上一|上轮|上一轮|以前|历史|早先|旧图|最早|第一张|那张|另一张|两张|三张|多张|对比|比较|区别|分别|\b(?:previous|earlier|old|first|other|both|compare|comparison|versus)\b`)
+
+func (s sessionEvidence) bindCurrentImage(question string, intent *turnIntent) {
+	plain := quotedText.ReplaceAllString(question, "")
+	if s.current == 0 || intent.Clarify || len(intent.AttachmentIDs) > 1 || len(intent.Vision) > 1 ||
+		multipleOrHistoricalImageReference.MatchString(plain) {
+		return
+	}
+	var current, named []int
+	for i, file := range s.files {
+		if mentionsFilename(question, file.name) {
+			named = append(named, i+1)
+		}
+		if i < s.current && rasterImage(file.mime) {
+			current = append(current, i+1)
+		}
+	}
+	var id int
+	switch {
+	case len(named) == 1 && slices.Contains(current, named[0]):
+		id = named[0]
+	case len(named) == 0 && len(current) == 1 && currentImageReference.MatchString(plain):
+		id = current[0]
+	default:
+		return
+	}
+	if slices.ContainsFunc(intent.Tools, func(call toolRequest) bool {
+		return strings.HasPrefix(call.Name, "table_")
+	}) {
+		return
+	}
+	request := visionRequest{File: id, Mode: "inspect"}
+	if len(intent.Vision) == 1 && intent.Vision[0].Page == 0 {
+		request.Mode, request.OCR = intent.Vision[0].Mode, intent.Vision[0].OCR
+	}
+	intent.Attachment, intent.AttachmentIDs, intent.Vision = true, []int{id}, []visionRequest{request}
+	intent.ImageSearch, intent.RecallQuery = "", ""
 }
 
 func validateVisionRequests(requests []visionRequest, files []intentAttachment) ([]visionRequest, bool) {
