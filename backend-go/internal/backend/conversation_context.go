@@ -300,37 +300,44 @@ func (s turnSummarizer) summarizeLargeTurn(ctx context.Context, previous json.Ra
 }
 
 func (s turnSummarizer) cover(ctx context.Context, summary conversationSummary, before int64) (conversationSummary, error) {
-	pending, _, err := readHistoryTurns(ctx, s.db, s.turn.conversationID, summary.Through, before, 16, internalContextBodyLimit, false)
-	if err != nil || len(pending) == 0 {
-		return summary, err
-	}
-	var messages []message
-	count := 0
-	for _, item := range pending {
-		candidate := append(messages, item.messages...)
-		if !s.budget.summaryFits(s.request(summary.Content, candidate)) {
-			break
+	for ctx.Err() == nil {
+		pending, _, err := readHistoryTurns(ctx, s.db, s.turn.conversationID, summary.Through, before, 16, internalContextBodyLimit, false)
+		if err != nil || len(pending) == 0 {
+			return summary, err
 		}
-		messages = candidate
-		count++
+		var messages []message
+		count := 0
+		for _, item := range pending {
+			candidate := append(messages, item.messages...)
+			if !s.budget.summaryFits(s.request(summary.Content, candidate)) {
+				break
+			}
+			messages = candidate
+			count++
+		}
+		var content json.RawMessage
+		if count == 0 {
+			count = 1
+			content, err = s.summarizeLargeTurn(ctx, summary.Content, pending[0])
+		} else {
+			content, err = s.generate(ctx, s.request(summary.Content, messages))
+		}
+		if err != nil {
+			return summary, err
+		}
+		last := pending[count-1]
+		next := conversationSummary{last.last, last.lastID, content, summary.Revision}
+		if err := s.save(ctx, next); err != nil {
+			return summary, err
+		}
+		summary = next
+		// A deferred job advances one batch while holding the per-conversation lock.
+		// A foreground compaction can cover the requested history within its shared deadline.
+		if s.deferred {
+			return summary, nil
+		}
 	}
-	// Process one bounded batch. Remaining history keeps its place for a future turn.
-	var content json.RawMessage
-	if count == 0 {
-		count = 1
-		content, err = s.summarizeLargeTurn(ctx, summary.Content, pending[0])
-	} else {
-		content, err = s.generate(ctx, s.request(summary.Content, messages))
-	}
-	if err != nil {
-		return summary, err
-	}
-	last := pending[count-1]
-	next := conversationSummary{last.last, last.lastID, content, summary.Revision}
-	if err := s.save(ctx, next); err != nil {
-		return summary, err
-	}
-	return next, nil
+	return summary, ctx.Err()
 }
 
 type deferredCompression struct {
