@@ -191,6 +191,43 @@ type turnSummarizer struct {
 	deferred bool
 }
 
+func (t historyTurn) summaryTranscript() []message {
+	// The final user message and the answer are the conversation itself.
+	// Document excerpts are indexed separately and can be retrieved again by source.
+	evidenceEnd := len(t.messages) - 1
+	if evidenceEnd >= 0 && t.messages[evidenceEnd].Role == "assistant" {
+		evidenceEnd--
+	}
+	var transcript []message
+	for i := 0; i < evidenceEnd; i++ {
+		data, ok := strings.CutPrefix(t.messages[i].Content, attachmentContextPrefix)
+		if !ok || t.messages[i].Role != "user" {
+			continue
+		}
+		var excerpts []documentExcerpt
+		if json.Unmarshal([]byte(data), &excerpts) != nil || !slices.ContainsFunc(excerpts, func(excerpt documentExcerpt) bool {
+			return excerpt.Text != ""
+		}) {
+			continue
+		}
+		for i := range excerpts {
+			excerpts[i].Text = ""
+			if excerpts[i].Location != nil {
+				excerpts[i].Location.Cells = nil
+			}
+		}
+		sources, _ := marshalJSON(excerpts)
+		if transcript == nil {
+			transcript = slices.Clone(t.messages)
+		}
+		transcript[i].Content = "Attachment sources consulted in this turn:\n" + string(sources)
+	}
+	if transcript == nil {
+		return t.messages
+	}
+	return transcript
+}
+
 func (s turnSummarizer) request(previous json.RawMessage, messages []message) summaryInput {
 	data, _ := marshalJSON(object{"previousSummary": previous, "transcript": messages})
 	return summaryInput{s.input, string(data), s.budget.summaryOutput()}
@@ -307,8 +344,9 @@ func (s turnSummarizer) cover(ctx context.Context, summary conversationSummary, 
 		}
 		var messages []message
 		count := 0
-		for _, item := range pending {
-			candidate := append(messages, item.messages...)
+		for i := range pending {
+			pending[i].messages = pending[i].summaryTranscript()
+			candidate := append(messages, pending[i].messages...)
 			if !s.budget.summaryFits(s.request(summary.Content, candidate)) {
 				break
 			}
@@ -345,12 +383,17 @@ type deferredCompression struct {
 	summarizer turnSummarizer
 	summary    conversationSummary
 	before     int64
+	deadline   time.Time
 }
 
 func (job deferredCompression) run(parent context.Context) {
 	s := job.summarizer
 	settings := timeouts.Current()
-	ctx, stop := context.WithTimeout(parent, min(settings.AuxLLM, settings.Standard))
+	deadline := job.deadline
+	if deadline.IsZero() {
+		deadline = time.Now().Add(settings.Standard)
+	}
+	ctx, stop := context.WithDeadline(parent, deadline)
 	defer stop()
 	var locked bool
 	conn, err := job.pool.Acquire(ctx)
@@ -554,6 +597,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 		}
 		defer finishCompression()
 		settings := timeouts.Current()
+		compressionDeadline := time.Now().Add(settings.Standard)
 		compactCtx, cancel := context.WithTimeout(ctx, min(settings.AuxLLM, settings.Standard))
 		defer cancel()
 		summarizer := turnSummarizer{db: db, client: client, turn: t, input: input.contextInput, budget: budget, revision: summary.Revision}
@@ -594,6 +638,10 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 			if start < len(recent) {
 				before = recent[start].first
 			}
+			deferSummary := func(deadline time.Time) {
+				summarizer.deferred = true
+				input.deferredCompression = &deferredCompression{db, summarizer, summary, before, deadline}
+			}
 			hasUsableContext := summaryStatus == "unchanged" && budget.fits(input) && budget.minimumMet(input.Messages)
 			var coolingDown bool
 			if hasUsableContext {
@@ -605,11 +653,10 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 			switch {
 			case coolingDown:
 				summaryStatus = "backoff"
-			case hasUsableContext && summary.Through > 0 &&
+			case hasUsableContext &&
 				(len(input.attachmentLinks) > 0 || len(input.recalledMessageLinks) > 0):
 				summaryStatus = "deferred"
-				summarizer.deferred = true
-				input.deferredCompression = &deferredCompression{db, summarizer, summary, before}
+				deferSummary(time.Time{})
 			default:
 				previous := summary.Through
 				compressionBase = &previous
@@ -620,6 +667,9 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 					}
 					log.Printf("conversation context summary failed for turn %s (%T)", t.TurnID, err)
 					summaryStatus = "fallback"
+					if hasUsableContext && (errors.Is(err, upstreamTimeout) || errors.Is(err, context.DeadlineExceeded)) && time.Now().Before(compressionDeadline) {
+						deferSummary(compressionDeadline)
+					}
 				} else if summary.Through != previous {
 					summaryStatus = "updated"
 				}
