@@ -74,7 +74,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 			if err != nil {
 				return err
 			}
-			if err := h.attachments(ctx, storage, budget, input, question, files, nil, false); err != nil {
+			if err := h.attachments(ctx, storage, budget, input, question, files, nil); err != nil {
 				return err
 			}
 		}
@@ -116,7 +116,8 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 			}
 		}
 	}
-	files, err := conversationAttachments(ctx, e.db, e.turn.conversationID, e.turn.TurnID, prior.AttachmentIDs)
+	chosenImages := selectedSessionImages(answers)
+	files, err := conversationAttachments(ctx, e.db, e.turn.conversationID, e.turn.TurnID, append(slices.Clone(prior.AttachmentIDs), chosenImages...))
 	if err != nil {
 		return err
 	}
@@ -126,9 +127,50 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 			return err
 		}
 	}
-	intent, links, unsupported, err := e.classifyTurn(ctx, question.Content, files, position, answers)
+	evidence, err := e.sessionEvidence(ctx, files, question.Content, position, answers, background, "")
 	if err != nil {
 		return err
+	}
+	intent, links, unsupported, err := e.classifyTurn(ctx, question.Content, evidence, position, answers)
+	if err != nil {
+		return err
+	}
+	if e.turn.dispatchKind == "interactive" && intent.RecallQuery != "" && len(intent.AttachmentIDs) == 0 && len(intent.MessageIDs) == 0 {
+		refine, stop := context.WithTimeout(ctx, timeouts.Current().AuxLLM)
+		next, err := e.sessionEvidence(refine, files, question.Content, position, answers, background, intent.RecallQuery)
+		if err == nil {
+			var refined turnIntent
+			var refinedLinks []intentLink
+			var refinedUnsupported bool
+			refined, refinedLinks, refinedUnsupported, err = e.classifyTurn(refine, question.Content, next, position, answers)
+			if err == nil && refined.Web != "" && refined.Web != "unknown" {
+				evidence, intent, links, unsupported = next, refined, refinedLinks, refinedUnsupported
+			}
+		}
+		expired := refine.Err() != nil
+		stop()
+		if err != nil && (!expired || ctx.Err() != nil) {
+			return err
+		}
+	}
+	if len(chosenImages) == 0 && intent.ImageSearch != "" && len(intent.AttachmentIDs) == 0 && len(intent.Vision) == 0 {
+		if err := h.findSessionImage(ctx, storage, evidence, &intent); err != nil {
+			return err
+		}
+	}
+	for _, id := range chosenImages {
+		index := slices.IndexFunc(files, func(file turnAttachment) bool { return file.id == id && rasterImage(file.mime) })
+		if index < 0 {
+			intent.Clarify = true
+			intent.Questions = []clarificationQuestion{{ID: "session_image", Required: true,
+				Prompt: "选中的图片已经不可用。请选择另一张图片或重新上传。"}}
+			continue
+		}
+		if !intent.Clarify && len(intent.Vision) == 0 && len(chosenImages) == 1 {
+			intent.Attachment = true
+			intent.AttachmentIDs = []int{index + 1}
+			intent.Vision = []visionRequest{{File: index + 1, Mode: "inspect"}}
+		}
 	}
 	tableTransform := definition.ID == skills.TableTransformID || intent.Skill != nil && intent.Skill.ID == skills.TableTransformID
 	if tableTransform {
@@ -180,12 +222,13 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	if intent.Export != nil && definition.ID != "" && definition.ID != skills.GenerateID {
 		intent.Export.Target, intent.Export.Table = "current", nil
 	}
-	if err := h.pinExport(ctx, intent.Export, position, files); err != nil {
+	if err := h.pinExport(ctx, intent.Export, position, evidence.files); err != nil {
 		return err
 	}
 	if e.turn.exportPlan != nil && e.turn.exportPlan.SourceMessageID != "" {
 		return nil
 	}
+	documentFiles := evidence.documentFiles(intent, request)
 	if e.turn.exportPlan != nil {
 		revision, _ := ctx.Value(skillRevisionKey{}).(int64)
 		e.turn.exportRevision = &revision
@@ -197,7 +240,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 		e.turn.exportFromAnswer = configuredSkill != "" && configuredSkill != skills.GenerateID
 		if plan.Format == "xlsx" {
 			e.turn.exportFromAnswer = plan.Table == nil && (e.turn.exportFromAnswer || plan.Compose ||
-				len(files) > 0 && !slices.ContainsFunc(files, func(file turnAttachment) bool {
+				len(documentFiles) > 0 && !slices.ContainsFunc(documentFiles, func(file turnAttachment) bool {
 					return oneOf(documentKind(file.name, file.mime), "xlsx", "csv")
 				}))
 		}
@@ -215,6 +258,25 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 		}
 		intent.MCP = nil
 	}
+	if len(documentFiles) > 0 && !intent.Clarify && (intent.Attachment || request.referencesAttachment || len(intent.Vision) > 0 ||
+		slices.ContainsFunc(intent.Tools, func(call toolRequest) bool { return strings.HasPrefix(call.Name, "table_") })) {
+		input.sessionAttachmentIDs = turnAttachmentIDs(documentFiles)
+	}
+	reopened := slices.ContainsFunc(documentFiles, func(file turnAttachment) bool {
+		return !slices.ContainsFunc(files, func(current turnAttachment) bool { return current.id == file.id })
+	})
+	if (reopened || len(chosenImages) > 0) && !intent.Clarify {
+		intent.Attachment = true
+		e.turn.recalledAttachments = turnAttachmentIDs(documentFiles)
+		input.reusedAttachmentIDs = append(input.reusedAttachmentIDs, e.turn.recalledAttachments...)
+	}
+	var recalledMessages []string
+	if !intent.Clarify {
+		recalledMessages, err = h.addSessionMessages(ctx, budget, input, evidence, intent.MessageIDs)
+		if err != nil {
+			return err
+		}
+	}
 	if !customSkill {
 		if e.turn.exportPlan != nil && definition.ID == "" && intent.Skill == nil {
 			intent.Skill = &skillSelection{ID: skills.GenerateID}
@@ -223,7 +285,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 		if !clarificationAllowsWeb(answers) {
 			skillQuestion.Content += "\n不要联网。"
 		}
-		if handled, err := h.trySkill(ctx, storage, budget, input, skillQuestion, files, links, intent, background); handled || err != nil {
+		if handled, err := h.trySkill(ctx, storage, budget, input, skillQuestion, documentFiles, links, intent, background); handled || err != nil {
 			return err
 		}
 	}
@@ -237,31 +299,36 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 		if intent.Web == "unknown" {
 			terminal = "clarify"
 		}
-		intent = turnIntent{Web: "unknown", Attachment: len(files) > 0}
+		intent = turnIntent{Web: "unknown", Attachment: len(documentFiles) > 0}
 		reason = "intent_invalid"
 	} else if reason = clarification(intent, links, unsupported); reason != "" {
 		terminal = "clarify"
 	}
-	documentFiles := files
-	if len(files) == 0 && e.turn.exportPlan == nil && terminal == "answer" && oneOf(intent.Web, "none", "unknown") && e.turn.dispatchKind == "interactive" &&
-		request.referencesAttachment {
-		documentFiles, err = e.previousParsedAttachments(ctx, position)
-		if err != nil {
-			return err
-		}
-	}
-	reopened := len(files) == 0 && len(documentFiles) > 0
 	search := terminal == "answer" && intent.searches()
 	read := terminal == "answer" && intent.reads()
 	plan, _ := marshalJSON(object{"web": intent.Web, "attachment": intent.Attachment, "attachmentReread": reopened, "candidateIds": intent.Links,
+		"attachmentIds": turnAttachmentIDs(documentFiles), "messageIds": recalledMessages,
 		"toolCount": len(intent.Tools), "visionCount": len(intent.Vision), "search": search, "read": read || (search && oneOf(intent.Web, "search_then_read", "search_then_read_multiple"))})
 	stage := executionStep{key: "harness", kind: "harness"}
 	if err := recordStep(ctx, e.db, e.turn, stage, "running", string(plan), ""); err != nil {
 		return err
 	}
-	visionRequests := h.resolveVisionRequests(ctx, files, intent.Vision, request.identify)
-	if reopened || intent.Attachment || ((terminal == "answer" || reason == "intent_invalid") && (len(visionRequests) > 0 || slices.ContainsFunc(intent.Tools, func(call toolRequest) bool { return strings.HasPrefix(call.Name, "table_") }))) {
-		if err := h.attachments(ctx, storage, budget, input, question, documentFiles, visionRequests, reopened); err != nil {
+	if reopened && terminal == "answer" {
+		documentFiles, err = h.prepareAttachments(ctx, documentFiles)
+		if err != nil {
+			return err
+		}
+		for _, file := range documentFiles {
+			index := slices.IndexFunc(evidence.files, func(candidate turnAttachment) bool { return candidate.id == file.id })
+			evidence.files[index] = file
+		}
+	}
+	visionRequests := intent.Vision
+	if len(visionRequests) == 0 {
+		visionRequests = remapVisionRequests(h.resolveVisionRequests(ctx, documentFiles, nil, request.identify || reopened), documentFiles, evidence.files)
+	}
+	if intent.Attachment || ((terminal == "answer" || reason == "intent_invalid") && (len(visionRequests) > 0 || slices.ContainsFunc(intent.Tools, func(call toolRequest) bool { return strings.HasPrefix(call.Name, "table_") }))) {
+		if err := h.attachments(ctx, storage, budget, input, question, documentFiles, remapVisionRequests(visionRequests, evidence.files, documentFiles)); err != nil {
 			return err
 		}
 	}
@@ -279,14 +346,14 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 				return err
 			}
 		}
-		if err := h.runTools(ctx, budget, input, background, files, intent.Tools, questionToolZone(question.Content, h.turn.timeZone)); err != nil {
+		if err := h.runTools(ctx, budget, input, background, evidence.files, intent.Tools, questionToolZone(question.Content, h.turn.timeZone)); err != nil {
 			return err
 		}
-		if err := h.runVision(ctx, storage, budget, input, background, question.Content, files, visionRequests); err != nil {
+		if err := h.runVision(ctx, storage, budget, input, background, question.Content, evidence.files, visionRequests); err != nil {
 			return err
 		}
 	} else if reason == "intent_invalid" && len(visionRequests) > 0 {
-		if err := h.runVision(ctx, storage, budget, input, background, question.Content, files, visionRequests); err != nil {
+		if err := h.runVision(ctx, storage, budget, input, background, question.Content, evidence.files, visionRequests); err != nil {
 			return err
 		}
 	}
@@ -361,37 +428,31 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	return h.finish(ctx, stage, string(summary), webUsed)
 }
 
-func (h *turnHarness) attachments(ctx context.Context, storage *objectStorage, budget modelBudget, input *chatInput, question message, files []turnAttachment, vision []visionRequest, reopened bool) error {
+func (h *turnHarness) attachments(ctx context.Context, storage *objectStorage, budget modelBudget, input *chatInput, question message, files []turnAttachment, vision []visionRequest) error {
 	if len(files) == 0 {
 		return nil
 	}
-	var expired bool
-	if reopened {
-		input.reusedAttachmentIDs = turnAttachmentIDs(files)
-	} else {
-		var err error
-		files, err = h.prepareAttachments(ctx, files)
-		if err != nil {
-			return err
-		}
-		ocrCtx, cancel := context.WithTimeout(ctx, timeouts.Current().Recognition)
-		ocrFiles := slices.DeleteFunc(slices.Clone(files), func(file turnAttachment) bool {
-			return visualOnlyAttachment(file, files, vision)
-		})
-		err = h.recognizeAttachments(ocrCtx, storage, ocrFiles)
-		expired = errors.Is(ocrCtx.Err(), context.DeadlineExceeded)
-		cancel()
-		if err != nil && !(expired && ctx.Err() == nil) {
-			return err
-		}
+	files, err := h.prepareAttachments(ctx, files)
+	if err != nil {
+		return err
+	}
+	request := documentRequestFor(question.Content)
+	ocrCtx, cancel := context.WithTimeout(ctx, timeouts.Current().Recognition)
+	ocrFiles := slices.DeleteFunc(slices.Clone(files), func(file turnAttachment) bool {
+		return visualOnlyAttachment(file, files, vision)
+	})
+	err = h.recognizeAttachments(ocrCtx, storage, ocrFiles, request.pages)
+	expired := errors.Is(ocrCtx.Err(), context.DeadlineExceeded)
+	cancel()
+	if err != nil && !(expired && ctx.Err() == nil) {
+		return err
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if h.answers != nil {
-		input.reusedAttachmentIDs = turnAttachmentIDs(files)
+		input.reusedAttachmentIDs = append(input.reusedAttachmentIDs, turnAttachmentIDs(files)...)
 	}
-	request := documentRequestFor(question.Content)
 	excerpts, coverage, err := attachedDocumentExcerpts(ctx, h.db, h.turn, files, question.Content, request)
 	if err != nil {
 		return err

@@ -42,8 +42,9 @@ func markSubmitted(ctx context.Context, db *pgxpool.Pool, t *turn, input chatInp
 			submitted_messages=CASE WHEN EXISTS (
 				SELECT 1 FROM unnest(attachment_ids) a(id)
 				WHERE NOT EXISTS (SELECT 1 FROM conversation_files f WHERE f.conversation_id=$3 AND f.object_id=a.id)
-			) THEN NULL ELSE $2::jsonb END
-			WHERE id=$1 AND context_budget->'submitted' IS DISTINCT FROM 'true'::jsonb`, t.TurnID, input.turnMessages, t.conversationID)
+			) THEN NULL ELSE $2::jsonb END,
+			session_attachment_ids=COALESCE($4::text[]::uuid[],'{}')
+			WHERE id=$1 AND context_budget->'submitted' IS DISTINCT FROM 'true'::jsonb`, t.TurnID, input.turnMessages, t.conversationID, input.sessionAttachmentIDs)
 		if err != nil || result.RowsAffected() == 0 {
 			return false, err
 		}

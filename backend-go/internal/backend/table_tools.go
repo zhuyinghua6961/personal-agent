@@ -21,6 +21,22 @@ type tableRange struct {
 	End   int    `json:"end"`
 }
 
+type tableFilter struct {
+	Column   string `json:"column"`
+	Operator string `json:"operator"`
+	Value    string `json:"value"`
+}
+
+func (f tableFilter) validate(rows []tableRow) error {
+	if err := tableColumn(rows, f.Column); err != nil {
+		return err
+	}
+	if !oneOf(f.Operator, "eq", "contains", "gt", "gte", "lt", "lte", "blank") || len(f.Value) > 256 {
+		return errToolInput
+	}
+	return nil
+}
+
 type tableRow struct {
 	documentSegment
 	baseURL string
@@ -69,12 +85,11 @@ func loadTableRange(ctx context.Context, db database, t *turn, files []turnAttac
 	rows, err := queryRows(ctx, db, `SELECT `+documentSegmentColumns+` FROM attachment_document_segments s
 		JOIN conversation_files f ON f.object_id=s.attachment_id
 		WHERE s.attachment_id=$1 AND f.conversation_id=$2 AND NOT f.generated
-		AND s.attachment_id=ANY(SELECT unnest(attachment_ids) FROM conversation_turns WHERE id=$3)
-		AND COALESCE(location->>'sheet','')=$4 AND line_start BETWEEN $5 AND $6
+		AND COALESCE(location->>'sheet','')=$3 AND line_start BETWEEN $4 AND $5
 		AND location IS NOT NULL ORDER BY ordinal`, func(row rowScanner) (tableRow, error) {
 		s, err := scanDocumentSegment(row)
 		return tableRow{s, documentSourceURL(t.conversationID, file.id, s.SourceID)}, err
-	}, file.id, t.conversationID, t.TurnID, a.Sheet, a.Start, a.End)
+	}, file.id, t.conversationID, a.Sheet, a.Start, a.End)
 	if err != nil {
 		return nil, err
 	}
@@ -165,13 +180,9 @@ func executeTableTool(call toolRequest, load func(tableRange) ([]tableRow, error
 	switch call.Name {
 	case "table_read", "table_filter":
 		var a struct {
-			Range   tableRange `json:"range"`
-			Columns []string   `json:"columns"`
-			Filter  *struct {
-				Column   string `json:"column"`
-				Operator string `json:"operator"`
-				Value    string `json:"value"`
-			} `json:"filter"`
+			Range   tableRange   `json:"range"`
+			Columns []string     `json:"columns"`
+			Filter  *tableFilter `json:"filter"`
 		}
 		if err := decodeToolArgs(call.Args, &a); err != nil {
 			return nil, nil, err
@@ -190,11 +201,8 @@ func executeTableTool(call toolRequest, load func(tableRange) ([]tableRow, error
 			}
 		}
 		if a.Filter != nil {
-			if err := tableColumn(rows, a.Filter.Column); err != nil {
+			if err := a.Filter.validate(rows); err != nil {
 				return source, nil, err
-			}
-			if !oneOf(a.Filter.Operator, "eq", "contains", "gt", "gte", "lt", "lte", "blank") || len(a.Filter.Value) > 256 {
-				return source, nil, errToolInput
 			}
 		}
 		var output []object
@@ -227,9 +235,10 @@ func executeTableTool(call toolRequest, load func(tableRange) ([]tableRow, error
 		return source, object{"count": count, "rows": output, "truncated": count > len(output), "skippedFilterValues": skipped, "rule": tableAmountRule}, nil
 	case "table_group":
 		var a struct {
-			Range  tableRange `json:"range"`
-			Key    string     `json:"key"`
-			Amount string     `json:"amount"`
+			Range   tableRange    `json:"range"`
+			Key     string        `json:"key"`
+			Amount  string        `json:"amount"`
+			Filters []tableFilter `json:"filters,omitempty"`
 		}
 		if err := decodeToolArgs(call.Args, &a); err != nil {
 			return nil, nil, err
@@ -238,6 +247,38 @@ func executeTableTool(call toolRequest, load func(tableRange) ([]tableRow, error
 		rows, err := load(a.Range)
 		if err != nil {
 			return source, nil, err
+		}
+		if len(a.Filters) > 6 {
+			return source, nil, errToolInput
+		}
+		for _, filter := range a.Filters {
+			if err := filter.validate(rows); err != nil {
+				return source, nil, err
+			}
+		}
+		if err := tableColumn(rows, a.Key); err != nil {
+			return source, nil, err
+		}
+		if err := tableColumn(rows, a.Amount); err != nil {
+			return source, nil, err
+		}
+		skipped := 0
+		sourceRows := len(rows)
+		rows = slices.DeleteFunc(rows, func(row tableRow) bool {
+			for _, filter := range a.Filters {
+				cell, _ := row.cell(filter.Column)
+				match, usable := filterTableCell(cell, filter.Operator, filter.Value)
+				if !usable {
+					skipped++
+				}
+				if !match {
+					return true
+				}
+			}
+			return false
+		})
+		if len(rows) == 0 {
+			return source, object{"count": 0, "groups": []object{}, "matchedRows": 0, "sourceRows": sourceRows, "skippedFilterValues": skipped}, nil
 		}
 		grouped, keys, issues, err := groupTable(rows, a.Key, a.Amount)
 		if err != nil {
@@ -252,7 +293,8 @@ func executeTableTool(call toolRequest, load func(tableRange) ([]tableRow, error
 			}
 			output = append(output, object{"key": key, "sum": sum, "rows": group.count, "usable": group.usable, "sources": group.sources})
 		}
-		return source, object{"count": len(keys), "groups": output, "issues": issues, "truncated": len(keys) > len(output), "rule": "去除键首尾空白后按原值分组，重复键汇总。" + tableAmountRule}, nil
+		return source, object{"count": len(keys), "groups": output, "issues": issues, "matchedRows": len(rows), "sourceRows": sourceRows,
+			"skippedFilterValues": skipped, "truncated": len(keys) > len(output), "rule": "去除键首尾空白后按原值分组，重复键汇总。" + tableAmountRule}, nil
 	case "table_reconcile":
 		var a struct {
 			Left        tableRange `json:"left"`
@@ -432,15 +474,19 @@ func reconcileOrder(key string, left, right *tableGroup) object {
 	return item
 }
 
-func tableSourceSummary(files []turnAttachment, raw json.RawMessage) string {
+func tableToolRanges(raw json.RawMessage) [3]tableRange {
 	var args struct {
 		Range tableRange
 		Left  tableRange
 		Right tableRange
 	}
 	_ = json.Unmarshal(raw, &args)
+	return [3]tableRange{args.Range, args.Left, args.Right}
+}
+
+func tableSourceSummary(files []turnAttachment, raw json.RawMessage) string {
 	var labels []string
-	for _, r := range []tableRange{args.Range, args.Left, args.Right} {
+	for _, r := range tableToolRanges(raw) {
 		if r.File < 1 || r.File > len(files) {
 			continue
 		}

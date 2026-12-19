@@ -44,7 +44,7 @@ func TestDocumentEvidenceCoverageAcrossTurns(t *testing.T) {
 			CASE WHEN n=62 THEN '项目经历：为虚构的鲸湾档案馆构建查询服务' ELSE '虚构简历字段 '||n END
 		FROM generate_series(2,62) AS n`, fileID)
 
-	adapter := harnessEvalAdapter{test: fixture, model: modelSummary{ID: evalIntentModel, IntentPriority: 1}}
+	adapter := harnessEvalAdapter{test: fixture, model: modelSummary{ID: evalIntentModel, Name: "Fixture", ProviderID: "eval", ProviderName: "Fixture provider", IntentPriority: 1}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/internal/v1/llm/context" {
 			_ = json.NewEncoder(w).Encode(modelBudget{ContextWindow: 500_000, OutputReserve: 100_000,

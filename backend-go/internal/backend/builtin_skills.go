@@ -158,6 +158,19 @@ func recordContextDependencies(ctx context.Context, db *pgxpool.Pool, t *turn, r
 		if current != revision {
 			return empty, contextEvidenceChanged
 		}
+		if len(reusedAttachmentIDs) > 0 {
+			var missing bool
+			err := tx.QueryRow(ctx, `SELECT EXISTS (
+				SELECT FROM unnest($2::text[]::uuid[]) id
+				WHERE NOT EXISTS (SELECT FROM conversation_files f WHERE f.conversation_id=$1 AND f.object_id=id)
+			)`, t.conversationID, reusedAttachmentIDs).Scan(&missing)
+			if err != nil {
+				return empty, err
+			}
+			if missing {
+				return empty, contextEvidenceChanged
+			}
+		}
 		// Retain dependencies from reused attachments and eligible historical answers.
 		// A compressed summary may contain their evidence even after raw turns leave the window.
 		_, err = tx.Exec(ctx, `WITH dependencies AS (

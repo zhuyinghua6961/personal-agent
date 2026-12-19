@@ -211,7 +211,11 @@ func renderAnswerWorkbook(body string) ([]byte, error) {
 }
 
 func renderWorkbook(ctx context.Context, db database, storage *objectStorage, t *turn) ([]byte, error) {
-	files, err := turnAttachments(ctx, db, t)
+	var selected []string
+	if t.exportPlan != nil && t.exportPlan.TableFileID != "" {
+		selected = []string{t.exportPlan.TableFileID}
+	}
+	files, err := conversationAttachments(ctx, db, t.conversationID, t.TurnID, selected)
 	if err != nil {
 		return nil, err
 	}

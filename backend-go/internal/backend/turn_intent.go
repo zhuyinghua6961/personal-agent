@@ -58,6 +58,10 @@ type intentQuestion struct {
 	ReferenceTime     string                `json:"referenceTime,omitempty"`
 	TimeZone          string                `json:"timeZone,omitempty"`
 	Attachments       []intentAttachment    `json:"attachments,omitempty"`
+	SessionFiles      []intentSessionFile   `json:"sessionFiles,omitempty"`
+	SessionRefined    bool                  `json:"sessionRefined,omitempty"`
+	SessionSummary    string                `json:"sessionSummary,omitempty"`
+	SessionMessages   []sessionMessage      `json:"sessionMessages,omitempty"`
 	Skills            []skillCandidate      `json:"skills,omitempty"`
 	PriorSkill        string                `json:"priorSkill,omitempty"`
 	RequestedSkill    string                `json:"requestedSkill,omitempty"`
@@ -71,6 +75,10 @@ type turnIntent struct {
 	Skill         *skillSelection         `json:"skill,omitempty"`
 	Web           string                  `json:"web"`
 	Attachment    bool                    `json:"attachment"`
+	AttachmentIDs []int                   `json:"attachmentIds,omitempty"`
+	RecallQuery   string                  `json:"recallQuery,omitempty"`
+	ImageSearch   string                  `json:"imageSearch,omitempty"`
+	MessageIDs    []int                   `json:"messageIds,omitempty"`
 	Clarify       bool                    `json:"clarify"`
 	Links         []int                   `json:"links"`
 	Topic         string                  `json:"topic"`
@@ -144,7 +152,7 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 		return i, invalidIntent
 	}
 	fields := map[string]any{"web": &i.Web, "attachment": &i.Attachment, "clarify": &i.Clarify, "links": &i.Links, "topic": &i.Topic}
-	optional := map[string]any{"evidenceQuery": &i.EvidenceQuery, "tools": &i.Tools, "vision": &i.Vision, "skill": &i.Skill, "export": &i.Export, "questions": &i.Questions, "mcp": &i.MCP, "mcpNeeded": &i.MCPNeeded}
+	optional := map[string]any{"attachmentIds": &i.AttachmentIDs, "messageIds": &i.MessageIDs, "imageSearch": &i.ImageSearch, "recallQuery": &i.RecallQuery, "evidenceQuery": &i.EvidenceQuery, "tools": &i.Tools, "vision": &i.Vision, "skill": &i.Skill, "export": &i.Export, "questions": &i.Questions, "mcp": &i.MCP, "mcpNeeded": &i.MCPNeeded}
 	for decoder.More() {
 		key, err := decoder.Token()
 		if err != nil {
@@ -166,7 +174,15 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 		(i.Attachment && !question.HasAttachments) || len(i.Links) > maxFetches {
 		return i, invalidIntent
 	}
-	if len(i.Questions) > 0 && (!i.Clarify || !validClarificationQuestions(i.Questions)) {
+	if !validCandidateIDs(i.AttachmentIDs, len(question.Attachments), maxTurnAttachments) ||
+		!validCandidateIDs(i.MessageIDs, len(question.SessionMessages), maxSessionMessages) || !validEvidenceQuery(i.ImageSearch) || !validEvidenceQuery(i.RecallQuery) {
+		return i, invalidIntent
+	}
+	if len(i.AttachmentIDs) > 0 {
+		i.Attachment = true
+	}
+	if len(i.Questions) > 0 && (!i.Clarify || !validClarificationQuestions(i.Questions) ||
+		slices.ContainsFunc(i.Questions, func(item clarificationQuestion) bool { return item.ID == "session_image" })) {
 		i.Questions = []clarificationQuestion{}
 	}
 	if i.Export != nil && (len(question.ExportFormats) == 0 || !i.Export.valid(question)) {
@@ -244,7 +260,11 @@ func (e turnExecution) recognizeIntent(ctx context.Context, question intentQuest
 	question.Question = string(runes[:min(len(runes), 8000)])
 	var intent turnIntent
 	var rejected bool
-	_, err := e.auxiliary(ctx, "intent", "intent", "", candidates, func(attempt context.Context, input contextInput) (string, error) {
+	key := "intent"
+	if question.SessionRefined {
+		key = "session-refine-intent"
+	}
+	_, err := e.auxiliary(ctx, "intent", key, "", candidates, func(attempt context.Context, input contextInput) (string, error) {
 		var result struct{ Text, ModelID string }
 		err := e.client.postJSON(attempt, "/internal/v1/llm/intent", e.turn.requestID, struct {
 			contextInput
@@ -274,7 +294,7 @@ func (e turnExecution) recognizeIntent(ctx context.Context, question intentQuest
 	return intent, err
 }
 
-func (e turnExecution) classifyTurn(ctx context.Context, question string, files []turnAttachment, position int64, clarification *clarificationContext) (turnIntent, []intentLink, bool, error) {
+func (e turnExecution) classifyTurn(ctx context.Context, question string, evidence sessionEvidence, position int64, clarification *clarificationContext) (turnIntent, []intentLink, bool, error) {
 	var history []string
 	linkQuestion := question
 	if clarification != nil {
@@ -316,7 +336,7 @@ func (e turnExecution) classifyTurn(ctx context.Context, question string, files 
 	stop()
 	intentCtx, cancel := context.WithTimeout(ctx, timeouts.Current().AuxLLM)
 	defer cancel()
-	attachments, err := e.intentAttachments(ctx, files)
+	attachments, err := e.intentAttachments(ctx, evidence.files)
 	if err != nil {
 		return turnIntent{}, nil, false, err
 	}
@@ -374,9 +394,10 @@ func (e turnExecution) classifyTurn(ctx context.Context, question string, files 
 	intent, err := e.recognizeIntent(intentCtx, intentQuestion{
 		MCP: mcpTools, MCPAuto: mcpAuto,
 		ExportFormats: formats, HasExportSource: hasSource, PriorExportFormat: priorExportFormat, Clarification: clarification,
-		Question: question, HasAttachments: len(files) > 0, WebAllowed: !noWeb.MatchString(quotedText.ReplaceAllString(question, "")) && clarificationAllowsWeb(clarification),
+		Question: question, HasAttachments: len(evidence.files) > 0, WebAllowed: !noWeb.MatchString(quotedText.ReplaceAllString(question, "")) && clarificationAllowsWeb(clarification),
 		Skills: skillCatalog, RequestedSkill: e.turn.requestedSkill, PriorSkill: prior,
 		Links: links, Date: now.Format(time.DateOnly), ReferenceTime: now.Format(time.RFC3339), TimeZone: loc.String(), Attachments: attachments,
+		SessionFiles: evidence.history, SessionMessages: evidence.intentMessages(), SessionSummary: evidence.summary, SessionRefined: evidence.refined,
 	}, models)
 	if err == nil {
 		if e.turn.exportPlan == nil {

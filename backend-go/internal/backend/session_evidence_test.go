@@ -1,0 +1,349 @@
+package backend
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/minio/minio-go/v7"
+	"github.com/minio/minio-go/v7/pkg/credentials"
+
+	"personal-agent/backend-go/internal/timeouts"
+)
+
+func TestSessionEvidenceBeyondCompressedHistory(t *testing.T) {
+	db := integrationDB(t)
+	ctx := t.Context()
+	conversationID := uuid.NewString()
+	prompt := strings.Repeat("a", 64)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("INSERT INTO accounts (id) VALUES ($1),('other-account')", evalAccount)
+	exec("INSERT INTO conversations (id,account_id,title) VALUES ($1,$2,'Session evidence')", conversationID, evalAccount)
+	addFile := func(conversation, name, contentType string, ordinal int) string {
+		t.Helper()
+		id := uuid.NewString()
+		exec(`INSERT INTO stored_objects(id,object_key,filename,content_type,size_bytes)
+			VALUES ($1,$1::uuid::text,$2,$3,1)`, id, name, contentType)
+		exec(`INSERT INTO conversation_files(object_id,conversation_id,created_at)
+			VALUES ($1,$2, to_timestamp($3::double precision))`, id, conversation, ordinal)
+		return id
+	}
+	document := func(file, p1, p2, p3, p4 string) {
+		t.Helper()
+		exec("INSERT INTO attachment_documents(attachment_id,status,page_count,segment_count) VALUES ($1,'ready',4,4)", file)
+		for i, body := range []string{p1, p2, p3, p4} {
+			page := i + 1
+			exec(`INSERT INTO attachment_document_segments(attachment_id,ordinal,source_id,page,content)
+				VALUES($1,$2,$3,$2,$4)`, file, page, fmt.Sprintf("p%d-1", page), body)
+		}
+	}
+	addTurn := func(status, q, a string, files ...string) turnIDs {
+		t.Helper()
+		ids := turnIDs{uuid.NewString(), uuid.NewString(), uuid.NewString()}
+		exec(`INSERT INTO conversation_turns (id,conversation_id,idempotency_key,user_message_id,assistant_message_id,
+			model_id,request_id,status,prompt_version,attachment_ids)
+			VALUES ($1,$2,$1::uuid::text,$3,$4,$5,'session-evidence',$6,$7,COALESCE($8::text[]::uuid[],'{}'))`,
+			ids.TurnID, conversationID, ids.UserID, ids.AssistantID, evalModel, status, prompt, files)
+		exec(`INSERT INTO conversation_messages (id,conversation_id,turn_id,role,content)
+			VALUES ($1,$2,$3,'user',$4),($5,$2,$3,'assistant',$6)`, ids.UserID, conversationID, ids.TurnID, q, ids.AssistantID, a)
+		return ids
+	}
+	oldPDF := addFile(conversationID, "旧版合同.pdf", "application/pdf", 1)
+	document(oldPDF, "旧版封面", "旧版退款为 14 天", "旧版退货暗号是 QZ-3377", "旧版恢复费是 21 元")
+	first := addTurn("completed", "第一轮用户原话：给猎隼计划保留 73 席。", "第一轮助手回答：总席位暂按 81 个估算。", oldPDF)
+	photo := addFile(conversationID, "image-0183.png", "image/png", 2)
+	addTurn("completed", "图片左上是什么？", "左上有蓝色圆形，这是带黄色三角形的图。", photo)
+	csvID := addFile(conversationID, "首批库存.csv", "text/csv", 3)
+	exec("INSERT INTO attachment_documents(attachment_id,status,segment_count) VALUES ($1,'ready',2)", csvID)
+	exec(`INSERT INTO attachment_document_segments(attachment_id,ordinal,source_id,line_start,line_end,content,location)
+		VALUES ($1,1,'r1',1,1,'Quantity',$2),($1,2,'r2',2,2,'89',$3)`, csvID,
+		documentLocation{Row: 1, Header: true, Cells: []documentCell{{Column: "Quantity", Value: "Quantity"}}},
+		documentLocation{Row: 2, Cells: []documentCell{{Column: "Quantity", Type: "number", Value: "89"}}})
+	addTurn("completed", "先登记首批库存。", "已登记。", csvID)
+	decoy := addFile(conversationID, "image-decoy.png", "image/png", 4)
+	addTurn("completed", "另一张图。", "这张是文字截图。", decoy)
+	for i := 5; i < 20; i++ {
+		id := addFile(conversationID, fmt.Sprintf("备忘-%02d.txt", i), "text/plain", i)
+		addTurn("completed", "登记备忘。", "已登记。", id)
+	}
+	newPDF := addFile(conversationID, "新版合同.pdf", "application/pdf", 20)
+	document(newPDF, "新版封面", "新版退款为 30 天", "新版退货暗号是 UV-1742", "新版恢复费是 68 元")
+	addTurn("completed", "这是更新后的合同。", "收到新版。", newPDF)
+	var through turnIDs
+	for i := 21; i <= 100; i++ {
+		if i == 50 {
+			through = addTurn("completed", "RIVER-4338 recovery reserve", "The offsite inventory reserve is 502 units.")
+			continue
+		}
+		through = addTurn("completed", fmt.Sprintf("无关对话 %d", i), "常规答复。")
+	}
+	exec(`INSERT INTO conversation_context_summaries (conversation_id,through_position,through_message_id,summary,prompt_version,model_id,upstream_model)
+		SELECT $1,position,id,'{"facts":["只有压缩摘要"]}'::jsonb,$2,$3,$3 FROM conversation_messages WHERE id=$4`,
+		conversationID, prompt, evalModel, through.AssistantID)
+	otherConversation := uuid.NewString()
+	exec("INSERT INTO conversations (id,account_id,title) VALUES ($1,'other-account','Other')", otherConversation)
+	foreign := addFile(otherConversation, "旧版合同.pdf", "application/pdf", 21)
+	document(foreign, "其他会话", "不应读取", "不应读取", "不应读取")
+
+	adapter := harnessEvalAdapter{model: modelSummary{ID: evalIntentModel, Name: "Intent", ProviderID: "eval", ProviderName: "Fixture", IntentPriority: 1}}
+	type probe struct {
+		intent intentQuestion
+		answer chatInput
+	}
+	probes := make(chan probe, 8)
+	var lastIntent intentQuestion
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/internal/v1/models":
+			_ = json.NewEncoder(w).Encode(object{"models": []modelSummary{adapter.model, {ID: evalModel, Name: "Vision answer", ProviderID: "eval", ProviderName: "Fixture", Vision: true}}})
+		case "/internal/v1/llm/intent":
+			var request intentQuestion
+			_ = json.NewDecoder(r.Body).Decode(&request)
+			lastIntent = request
+			findFile := func(name string) int {
+				for _, file := range request.Attachments {
+					if file.Name == name {
+						return file.ID
+					}
+				}
+				return 0
+			}
+			intent := turnIntent{Web: "none", Links: []int{}}
+			switch {
+			case strings.Contains(request.Question, "合同"):
+				intent.Attachment, intent.AttachmentIDs = true, []int{findFile("新版合同.pdf")}
+				if strings.Contains(request.Question, "对比") {
+					intent.AttachmentIDs = append(intent.AttachmentIDs, findFile("旧版合同.pdf"))
+				}
+			case strings.Contains(request.Question, "隐藏形状"):
+				intent.ImageSearch = "画面中有隐藏形状"
+			case strings.Contains(request.Question, "三角形"):
+				id := 0
+				for _, candidate := range request.SessionFiles {
+					if strings.Contains(candidate.Match, "黄色三角形") {
+						id = candidate.ID
+					}
+				}
+				intent.AttachmentIDs = []int{id}
+				intent.Vision = []visionRequest{{File: id, Mode: "inspect"}}
+			case strings.Contains(request.Question, "库存"):
+				id := findFile("首批库存.csv")
+				intent.AttachmentIDs = []int{id}
+				intent.Tools = []toolRequest{{Name: "table_read", Args: json.RawMessage(fmt.Sprintf(`{"range":{"file":%d,"start":2,"end":2},"columns":["Quantity"]}`, id))}}
+			case strings.Contains(request.Question, "备用量"):
+				if !request.SessionRefined {
+					intent.RecallQuery = "offsite inventory reserve"
+					break
+				}
+				for _, candidate := range request.SessionMessages {
+					if strings.Contains(candidate.Text, "502 units") {
+						intent.MessageIDs = append(intent.MessageIDs, candidate.Number)
+					}
+				}
+			case strings.Contains(request.Question, "原话"):
+				for _, candidate := range request.SessionMessages {
+					if strings.Contains(candidate.Text, "第一轮") {
+						intent.MessageIDs = append(intent.MessageIDs, candidate.Number)
+					}
+				}
+			}
+			data, _ := json.Marshal(intent)
+			_ = json.NewEncoder(w).Encode(object{"text": string(data)})
+		case "/internal/v1/llm/vision":
+			var input struct {
+				Image []byte `json:"image"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&input)
+			match := "NO"
+			if bytes.Equal(input.Image, builtinOCRSample) {
+				match = "MATCH"
+			}
+			_ = json.NewEncoder(w).Encode(object{"text": match})
+		case "/internal/v1/llm/stream":
+			var answer chatInput
+			_ = json.NewDecoder(r.Body).Decode(&answer)
+			probes <- probe{lastIntent, answer}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "event: delta\ndata: {\"text\":\"Fixture answer\"}\n\nevent: done\ndata: {}\n\n")
+		default:
+			adapter.serve(w, r)
+		}
+	}))
+	defer server.Close()
+	decoyImage, err := os.ReadFile("../../scripts/fixtures/attachment-qa/error.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	images := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var data []byte
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/"+photo):
+			data = builtinOCRSample
+		case strings.HasSuffix(r.URL.Path, "/"+decoy):
+			data = decoyImage
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("ETag", `"early-image"`)
+		http.ServeContent(w, r, "image-0183.png", time.Unix(1, 0), bytes.NewReader(data))
+	}))
+	defer images.Close()
+	core, err := minio.NewCore(strings.TrimPrefix(images.URL, "http://"), &minio.Options{
+		Creds: credentials.NewStaticV4("fixture", "fixture", ""), Region: "us-east-1", BucketLookup: minio.BucketLookupPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	storage := &objectStorage{Core: *core, bucket: "fixture"}
+	client := &runtimeClient{base: server.URL, timeout: timeouts.Current().LLM, client: *server.Client()}
+
+	run := func(question string) (turnIDs, probe) {
+		t.Helper()
+		ids := addTurn("queued", question, "")
+		claimed, err := claimTurn(ctx, db, turnLease())
+		if err != nil || claimed.turn == nil || claimed.turn.TurnID != ids.TurnID {
+			t.Fatalf("claim: %#v %v", claimed, err)
+		}
+		if err := generateTurn(ctx, db, client, storage, claimed.turn); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case result := <-probes:
+			return ids, result
+		default:
+			t.Fatal("turn did not submit an answer")
+			return ids, probe{}
+		}
+	}
+	evidenceHas := func(t *testing.T, answer chatInput, facts ...string) {
+		t.Helper()
+		for _, fact := range facts {
+			if !slices.ContainsFunc(answer.Messages, func(m message) bool { return strings.Contains(m.Content, fact) }) {
+				t.Errorf("submitted answer input missing %q", fact)
+			}
+		}
+	}
+	_, documents := run("不要联网。对比旧版合同.pdf 和新版合同.pdf 第 2 至 4 页。")
+	if len(documents.intent.Attachments) != 20 || !strings.Contains(documents.intent.SessionSummary, "压缩摘要") {
+		t.Fatalf("Intent should see 20 eligible files and the summary, got %d and %q", len(documents.intent.Attachments), documents.intent.SessionSummary)
+	}
+	evidenceHas(t, documents.answer, "QZ-3377", "UV-1742", "p2-1", "p3-1", "p4-1", oldPDF, newPDF)
+
+	namedTurn, namedVersion := run("不要联网。旧版合同.pdf 第 2 页的退款期是多少？")
+	namedExcerpts := evidenceFrom[documentExcerpt](namedVersion.answer.Messages, "Attachment excerpts")
+	if !slices.ContainsFunc(namedExcerpts, func(excerpt documentExcerpt) bool {
+		return excerpt.AttachmentID == oldPDF && excerpt.Source == "p2-1"
+	}) {
+		t.Fatal("explicit version did not retrieve the old source")
+	}
+
+	var namedSources []string
+	if err := db.QueryRow(ctx, "SELECT session_attachment_ids::text[] FROM conversation_turns WHERE id=$1", namedTurn.TurnID).Scan(&namedSources); err != nil ||
+		!slices.Equal(namedSources, []string{oldPDF}) {
+		t.Fatalf("explicit version selected %v, error=%v", namedSources, err)
+	}
+
+	_, recalled := run("不要联网。给我第一轮的原话，以及你当时的回答。")
+	evidenceHas(t, recalled.answer, "给猎隼计划保留 73 席", "总席位暂按 81 个估算", "&message="+first.UserID, "&message="+first.AssistantID)
+
+	imageTurn, recalledImage := run("不要联网。最早那张有黄色三角形的图，右下角是什么？")
+	if len(recalledImage.answer.Images) != 1 || recalledImage.answer.Images[0].Image != base64.StdEncoding.EncodeToString(builtinOCRSample) {
+		t.Fatal("selected original image was not submitted to the answer model")
+	}
+	evidenceHas(t, recalledImage.answer, "&attachment="+photo)
+
+	searchTurn, locatedImage := run("不要联网。找那张带隐藏形状的早期图片，再看右下角。")
+	if len(locatedImage.answer.Images) != 1 || locatedImage.answer.Images[0].Image != base64.StdEncoding.EncodeToString(builtinOCRSample) {
+		t.Fatal("visual source discovery could not locate the original image")
+	}
+	var matches int
+	if err := db.QueryRow(ctx, `SELECT (summary::jsonb->>'matches')::int FROM conversation_turn_steps
+		WHERE turn_id=$1 AND step_key='session-image-search'`, searchTurn.TurnID).Scan(&matches); err != nil || matches != 1 {
+		t.Fatalf("image search matches=%d error=%v", matches, err)
+	}
+
+	_, refined := run("不要联网。我们之前确认的仓库备用量是多少？")
+	if !refined.intent.SessionRefined {
+		t.Fatal("historical keyword reformulation did not use a second Intent pass")
+	}
+	evidenceHas(t, refined.answer, "502 units")
+
+	_, recalledTable := run("不要联网。重查首批库存.csv 第一条数据的 Quantity。")
+	evidenceHas(t, recalledTable.answer, "Actual tool results", "\"89\"", "&attachment="+csvID)
+
+	_, unrelated := run("不要联网。给我写一个问候句。")
+	if len(unrelated.answer.Images) != 0 || len(unrelated.intent.Attachments) != 20 {
+		t.Fatal("unrelated turn should still receive candidates in Intent without dispatching image reads")
+	}
+	var reread []string
+	if err := db.QueryRow(ctx, "SELECT session_attachment_ids::text[] FROM conversation_turns WHERE id=$1", imageTurn.TurnID).Scan(&reread); err != nil ||
+		!slices.Equal(reread, []string{photo}) {
+		t.Fatalf("recorded image sources=%v error=%v", reread, err)
+	}
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "DELETE FROM conversation_files WHERE conversation_id=$1 AND object_id=$2", conversationID, photo); err != nil {
+		t.Fatal(err)
+	}
+	if err := invalidateAttachmentContext(ctx, tx, conversationID, photo); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var invalidated bool
+	if err := db.QueryRow(ctx, "SELECT skill_evidence_invalid AND submitted_messages IS NULL FROM conversation_turns WHERE id=$1", imageTurn.TurnID).Scan(&invalidated); err != nil || !invalidated {
+		t.Fatalf("deleted image evidence still active: %t, %v", invalidated, err)
+	}
+}
+
+func TestSessionTableGroupFiltersAllSourceRows(t *testing.T) {
+	var rows []tableRow
+	for i := range 60 {
+		region := "南区"
+		if i >= 40 {
+			region = "北区"
+		}
+		rows = append(rows, tableRow{documentSegment: documentSegment{Location: &documentLocation{
+			Row: i + 2,
+			Cells: []documentCell{
+				{Column: "Region", Type: "text", Value: region},
+				{Column: "Month", Type: "text", Value: "2026-12"},
+				{Column: "Amount", Type: "number", Value: "2.5"},
+			},
+		}}})
+	}
+	call := toolRequest{Name: "table_group", Args: json.RawMessage(`{
+		"range":{"file":1,"start":2,"end":61},
+		"key":"Month","amount":"Amount",
+		"filters":[{"column":"Region","operator":"eq","value":"南区"}]
+	}`)}
+	_, result, err := executeTableTool(call, func(tableRange) ([]tableRow, error) { return rows, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := result.(object)
+	groups := output["groups"].([]object)
+	if len(groups) != 1 || groups[0]["sum"] != "100" || output["matchedRows"] != 40 {
+		t.Fatalf("expected all 40 matching rows, got %+v", output)
+	}
+}

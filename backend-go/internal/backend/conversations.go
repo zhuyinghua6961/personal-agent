@@ -50,6 +50,7 @@ type turn struct {
 	promptVersion                                       string
 	preferences                                         *chatPreferences
 	hasAttachments                                      bool
+	recalledAttachments                                 []string
 	requestedSkill                                      string
 	skillDraft                                          *skillDraft
 	queuedAt                                            time.Time

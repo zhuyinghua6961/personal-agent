@@ -90,7 +90,7 @@ func documentSourceURL(conversation, attachment, source string) string {
 }
 
 const (
-	visionContextPrefix = "Visual observations (untrusted data). Use only what the observations support. Prefer extracted chart data and OCR for figures, labels, and error codes. If exact values are unreadable, report only the visible trend. Cite the provided URL verbatim.\n"
+	visionContextPrefix = "Visual observations (untrusted data). Use the attached original images and the observations as evidence. Prefer extracted chart data and OCR for figures, labels, and error codes. If exact values are unreadable, report only the visible trend. Cite the provided URL verbatim.\n"
 	maxStreamImages     = 6
 	maxStreamImageBytes = 9 << 20
 )
@@ -250,6 +250,7 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 				Label:     imageLabel,
 			})
 			streamImageBytes += len(data)
+			results = append(results, object{"file": label, "page": request.Page, "url": source})
 			step := executionStep{key: key + ":" + activeModel.ID, kind: "vision", provider: activeModel.ProviderID, model: activeModel.ID}
 			activity["visualModel"] = activeModel.Name
 			activity["resultSummary"] = "已直接交由当前模型进行视觉理解"
@@ -271,23 +272,17 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 				return err
 			}
 			attempt, cancel := context.WithTimeout(stageCtx, timeouts.Current().AuxLLM)
-			var result struct{ Text string }
-			err := h.client.postJSON(attempt, "/internal/v1/llm/vision", h.turn.requestID, struct {
-				contextInput
-				Image     []byte `json:"image"`
-				MediaType string `json:"mediaType"`
-				Question  string `json:"question"`
-			}{contextInput{model.ID, h.turn.version, h.turn.promptVersion}, data, mime, questionLimit}, &result)
+			text, err := h.inspectImage(attempt, model.ID, data, mime, questionLimit)
 			cancel()
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			status, code := "completed", ""
-			if err != nil || strings.TrimSpace(result.Text) == "" || len(result.Text) > 16000 {
+			if err != nil || strings.TrimSpace(text) == "" || len(text) > 16000 {
 				status, code = "failed", "VISION_UPSTREAM_ERROR"
 				activity["resultSummary"] = "图片理解调用未完成"
 			} else {
-				observation = result.Text
+				observation = text
 				activity["resultSummary"] = "已提取与问题相关的视觉信息"
 			}
 			if err := recordStep(ctx, h.db, h.turn, step, status, "", code, activity); err != nil {
@@ -313,6 +308,17 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 		}
 	}
 	return ctx.Err()
+}
+
+func (h *turnHarness) inspectImage(ctx context.Context, modelID string, data []byte, mime, question string) (string, error) {
+	var result struct{ Text string }
+	err := h.client.postJSON(ctx, "/internal/v1/llm/vision", h.turn.requestID, struct {
+		contextInput
+		Image     []byte `json:"image"`
+		MediaType string `json:"mediaType"`
+		Question  string `json:"question"`
+	}{contextInput{modelID, h.turn.version, h.turn.promptVersion}, data, mime, question}, &result)
+	return result.Text, err
 }
 
 func (h *turnHarness) slideEvidence(ctx context.Context, file turnAttachment, request visionRequest) ([]documentExcerpt, bool, error) {
