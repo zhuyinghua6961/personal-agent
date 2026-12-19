@@ -16,7 +16,7 @@ import yaml from 'highlight.js/lib/languages/yaml';
 import markdown from 'highlight.js/lib/languages/markdown';
 import diff from 'highlight.js/lib/languages/diff';
 import { parseDocumentLocation } from './DocumentPreview';
-import { safeExternalLink, webEvidenceLink } from './links';
+import { isMessagePermalink, safeExternalLink, webEvidenceLink } from './links';
 import type { WebSource } from './conversations';
 import { showToast } from '../../toast';
 
@@ -135,7 +135,8 @@ export function AnswerMarkdown({ content, webSources, openSource, externalOnly =
         urlTransform={(value) => {
           if (citationUrls && !citationUrls.includes(value)) return '';
           if (!externalOnly && value.startsWith('/?')) {
-            if (parseDocumentLocation(new URLSearchParams(value.slice(2)))) return value;
+            const query = new URLSearchParams(value.slice(2));
+            if (parseDocumentLocation(query) || isMessagePermalink(query)) return value;
           }
           const href = safeExternalLink(value, true);
           if (webSources && /^https?:/i.test(href)) {

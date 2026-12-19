@@ -117,8 +117,10 @@ func (b modelBudget) applyWebEvidenceThinking(input *chatInput) {
 
 const estimatedImageTokens = 1024
 
+func (input chatInput) imageTokens() int { return len(input.Images) * estimatedImageTokens }
+
 func (b modelBudget) fits(input chatInput) bool {
-	if len(input.Messages)+1 > maxModelMessages || b.inputTokens(input.Messages)+len(input.Images)*estimatedImageTokens > b.inputLimit() {
+	if len(input.Messages)+1 > maxModelMessages || b.inputTokens(input.Messages)+input.imageTokens() > b.inputLimit() {
 		return false
 	}
 	body, _ := marshalJSON(input)

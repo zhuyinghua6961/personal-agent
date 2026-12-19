@@ -42,7 +42,7 @@ const insertTurn = (conversationId, index, question, answer, offset = 0) => {
   return { turnID, userID, assistantID };
 };
 
-// The long conversation has 44 messages. The target answer is in the first
+// The long conversation has 46 messages. The target answer is in the first
 // turn, outside the latest 40-message window loaded by a normal open.
 const longTitle = `旧案长对话 ${tag}`;
 const oldAnswerText = `旧回答专属暗号${tag}：青岚计划第三阶段验收已经通过，后续按此清单推进。`;
@@ -53,6 +53,9 @@ for (let index = 0; index < 22; index++) {
   const turn = insertTurn(longId, index, `历史问题 ${index} ${tag}`, answer, 20_000);
   if (index === 0) oldTarget = turn;
 }
+
+const recallSourceURL = '/?conversation=' + longId + '&message=' + oldTarget.assistantID;
+insertTurn(longId, 22, '回读第一轮助手回答', '回读记录 · [历史助手消息](' + recallSourceURL + ')', 20_000);
 
 const titleTerm = `标题命中专用词${tag}`;
 const titleTitle = `${titleTerm} 会话`;
@@ -170,6 +173,12 @@ try {
   await page.locator('.messages .user').last().waitFor();
   assert.equal(await page.locator('#message-' + oldTarget.assistantID).count(), 0, 'old answer is outside the loaded range');
   assert.equal(await page.getByText(oldAnswerText, { exact: false }).count(), 0, 'old answer is not in the DOM');
+
+  const recalledSource = page.getByRole('link', { name: '历史助手消息', exact: true });
+  assert.equal(await recalledSource.getAttribute('href'), recallSourceURL);
+  const [sourceTab] = await Promise.all([page.waitForEvent('popup'), recalledSource.click()]);
+  await waitForFocusedMessage(sourceTab, oldTarget.assistantID);
+  await sourceTab.close();
 
   // Chinese text found only in an old answer opens the on-demand message window.
   await input.fill(`旧回答专属暗号${tag}`);

@@ -153,6 +153,9 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 			return err
 		}
 	}
+	if answers == nil {
+		evidence.bindCurrentImage(question.Content, &intent)
+	}
 	if len(chosenImages) == 0 && intent.ImageSearch != "" && len(intent.AttachmentIDs) == 0 && len(intent.Vision) == 0 {
 		if err := h.findSessionImage(ctx, storage, evidence, &intent); err != nil {
 			return err

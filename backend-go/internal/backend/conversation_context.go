@@ -141,7 +141,7 @@ func selectRecent(budget modelBudget, input chatInput, summary conversationSumma
 	question []message, tokenLimit int) ([]message, int, []message) {
 	background := summaryBackground(summary)
 	input.Messages = append(slices.Clone(background), question...)
-	baseTokens, baseCount := budget.inputTokens(background), len(background)
+	baseTokens, baseCount := budget.inputTokens(background)+input.imageTokens(), len(background)
 	body, _ := marshalJSON(input)
 	baseBytes := len(body)
 	for _, m := range question {
@@ -369,7 +369,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	compressionBefore, attachmentTokens, webTokens, historyTokens := 0, 0, 0, 0
 	baseTokens := budget.inputTokens(nil)
 	defer func() {
-		imageTokens := len(input.Images) * estimatedImageTokens
+		imageTokens := input.imageTokens()
 		input.billingInput, input.billingOutput = meteredInputBound(budget, input.Messages)+imageTokens, budget.OutputReserve
 		trace := object{"contextWindow": budget.ContextWindow, "inputLimit": budget.inputLimit(),
 			"outputReserve": budget.OutputReserve, "inputTokensEstimate": budget.inputTokens(input.Messages) + imageTokens,
@@ -435,7 +435,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	input.Messages, start, input.turnMessages = selectRecent(budget, input, summary, recent, current, budget.inputLimit())
 	needsSummary := hasOlder || start > 0
 	if needsSummary || !budget.fits(input) {
-		compressionBefore = budget.inputTokens(append(summaryBackground(summary), current...))
+		compressionBefore = budget.inputTokens(append(summaryBackground(summary), current...)) + input.imageTokens()
 		for _, turn := range recent {
 			for _, m := range turn.messages {
 				compressionBefore += budget.messageTokens(m)
@@ -451,13 +451,14 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 				status, code = "failed", "CONTEXT_SUMMARY_FALLBACK"
 			}
 			err := recordStep(ctx, db, t, stage, status, "", code,
-				object{"beforeTokens": compressionBefore, "afterTokens": budget.inputTokens(input.Messages)})
+				object{"beforeTokens": compressionBefore, "afterTokens": budget.inputTokens(input.Messages) + input.imageTokens()})
 			if resultErr == nil && err != nil {
 				resultErr = err
 			}
 		}
 		defer finishCompression()
-		compactCtx, cancel := context.WithTimeout(ctx, timeouts.Current().Standard)
+		settings := timeouts.Current()
+		compactCtx, cancel := context.WithTimeout(ctx, min(settings.AuxLLM, settings.Standard))
 		defer cancel()
 		summarizer := turnSummarizer{db, client, t, input.contextInput, budget, summary.Revision}
 		candidate := input
