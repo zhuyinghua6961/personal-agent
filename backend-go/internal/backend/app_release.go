@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -15,14 +16,16 @@ import (
 const androidMaxVersionCode = 2_100_000_000
 
 var (
-	invalidAppRelease  = problem(400, "INVALID_APP_RELEASE", "请检查版本号、构建号、HTTPS APK 下载地址和更新说明。")
+	invalidAppRelease  = problem(400, "INVALID_APP_RELEASE", "请检查版本号、构建号、HTTPS APK 下载地址、SHA-256 和更新说明。")
 	appReleaseTooLarge = problem(413, "REQUEST_TOO_LARGE", "版本信息过长。")
+	sha256HexPattern   = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 type androidRelease struct {
 	VersionName string `json:"versionName"`
 	VersionCode int64  `json:"versionCode"`
 	APKURL      string `json:"apkUrl"`
+	SHA256      string `json:"sha256,omitempty"`
 	Notes       string `json:"notes"`
 }
 
@@ -79,16 +82,28 @@ func (s *Service) writeAndroidRelease(publish bool) endpoint {
 			return err
 		}
 		revision := integer(body["revision"], 1<<53-1)
+		var sha256Value string
+		if rawSHA, provided := body["sha256"]; provided && rawSHA != nil {
+			s, ok := rawSHA.(string)
+			if !ok {
+				return invalidAppRelease
+			}
+			sha256Value = strings.ToLower(trim(s))
+			if sha256Value != "" && !sha256HexPattern.MatchString(sha256Value) {
+				return invalidAppRelease
+			}
+		}
 		release := androidRelease{
 			VersionName: trim(textValue(body["versionName"])),
 			VersionCode: integer(body["versionCode"], androidMaxVersionCode),
 			APKURL:      trim(textValue(body["apkUrl"])),
+			SHA256:      sha256Value,
 			Notes:       trim(textValue(body["notes"])),
 		}
 		if revision == 0 || release.VersionCode == 0 || !validText(release.VersionName, 64) ||
 			!androidAPKURL(release.APKURL) || !validText(release.Notes, 4000) ||
 			!wellFormedField(r.rawBody, "versionName") || !wellFormedField(r.rawBody, "notes") ||
-			!allowedFields(body, "revision", "versionName", "versionCode", "apkUrl", "notes") {
+			!allowedFields(body, "revision", "versionName", "versionCode", "apkUrl", "sha256", "notes") {
 			return invalidAppRelease
 		}
 
@@ -122,8 +137,11 @@ func (s *Service) writeAndroidRelease(publish bool) endpoint {
 			if err != nil {
 				return current, err
 			}
-			if err := audit(ctx, tx, r.account.ID, r.id, action, "android", "success",
-				object{"versionName": release.VersionName, "versionCode": release.VersionCode}, nil); err != nil {
+			auditDetails := object{"versionName": release.VersionName, "versionCode": release.VersionCode}
+			if release.SHA256 != "" {
+				auditDetails["sha256"] = release.SHA256
+			}
+			if err := audit(ctx, tx, r.account.ID, r.id, action, "android", "success", auditDetails, nil); err != nil {
 				return current, err
 			}
 			return androidReleaseSettings(ctx, tx, false)
@@ -164,13 +182,17 @@ func (s *Service) androidDownload(r *request) error {
 		if release == nil || release.VersionCode <= currentVersion {
 			return r.json(http.StatusOK, object{"updateAvailable": false})
 		}
-		return r.json(http.StatusOK, object{
+		payload := object{
 			"updateAvailable": true,
 			"versionName":     release.VersionName,
 			"versionCode":     release.VersionCode,
 			"notes":           release.Notes,
 			"downloadUrl":     "/download",
-		})
+		}
+		if release.SHA256 != "" {
+			payload["sha256"] = release.SHA256
+		}
+		return r.json(http.StatusOK, payload)
 	}
 	if release == nil {
 		const message = "Android 版尚未发布。"
