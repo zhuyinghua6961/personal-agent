@@ -116,8 +116,9 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 			}
 		}
 	}
-	chosenImages := selectedSessionImages(answers)
-	files, err := conversationAttachments(ctx, e.db, e.turn.conversationID, e.turn.TurnID, append(slices.Clone(prior.AttachmentIDs), chosenImages...))
+	chosenImages := selectedSessionFiles(answers, "session_image", "image_")
+	chosenFiles := selectedSessionFiles(answers, "session_file", "file_")
+	files, err := conversationAttachments(ctx, e.db, e.turn.conversationID, e.turn.TurnID, append(append(slices.Clone(prior.AttachmentIDs), chosenImages...), chosenFiles...))
 	if err != nil {
 		return err
 	}
@@ -131,11 +132,26 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	if err != nil {
 		return err
 	}
+	var resolvedFile bool
+	var sourceQuestion *clarificationQuestion
+	if e.turn.dispatchKind == "interactive" && len(chosenImages) == 0 {
+		resolvedFile, sourceQuestion = evidence.focusAttachment(question.Content, chosenFiles)
+	}
 	intent, links, unsupported, err := e.classifyTurn(ctx, question.Content, evidence, position, answers)
 	if err != nil {
 		return err
 	}
-	if e.turn.dispatchKind == "interactive" && intent.RecallQuery != "" && len(intent.AttachmentIDs) == 0 && len(intent.MessageIDs) == 0 {
+	if sourceQuestion != nil {
+		intent.Clarify, intent.Questions = true, []clarificationQuestion{*sourceQuestion}
+	}
+	if resolvedFile {
+		intent.Attachment, intent.AttachmentIDs = true, []int{1}
+	}
+	messageRecall, err := e.resolveSessionMessages(ctx, question.Content, position, answers, background, &evidence, &intent)
+	if err != nil {
+		return err
+	}
+	if sourceQuestion == nil && messageRecall == "" && e.turn.dispatchKind == "interactive" && intent.RecallQuery != "" && len(intent.AttachmentIDs) == 0 && len(intent.MessageIDs) == 0 {
 		refine, stop := context.WithTimeout(ctx, timeouts.Current().AuxLLM)
 		next, err := e.sessionEvidence(refine, files, question.Content, position, answers, background, intent.RecallQuery)
 		if err == nil {
@@ -153,10 +169,10 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 			return err
 		}
 	}
-	if answers == nil {
+	if answers == nil && !resolvedFile {
 		evidence.bindCurrentImage(question.Content, &intent)
 	}
-	if len(chosenImages) == 0 && intent.ImageSearch != "" && len(intent.AttachmentIDs) == 0 && len(intent.Vision) == 0 {
+	if !intent.Clarify && len(chosenImages) == 0 && intent.ImageSearch != "" && len(intent.AttachmentIDs) == 0 && len(intent.Vision) == 0 {
 		if err := h.findSessionImage(ctx, storage, evidence, &intent); err != nil {
 			return err
 		}
@@ -268,7 +284,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	reopened := slices.ContainsFunc(documentFiles, func(file turnAttachment) bool {
 		return !slices.ContainsFunc(files, func(current turnAttachment) bool { return current.id == file.id })
 	})
-	if (reopened || len(chosenImages) > 0) && !intent.Clarify {
+	if (reopened || len(chosenImages) > 0 || len(chosenFiles) > 0) && !intent.Clarify {
 		intent.Attachment = true
 		e.turn.recalledAttachments = turnAttachmentIDs(documentFiles)
 		input.reusedAttachmentIDs = append(input.reusedAttachmentIDs, e.turn.recalledAttachments...)
@@ -309,11 +325,15 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	}
 	search := terminal == "answer" && intent.searches()
 	read := terminal == "answer" && intent.reads()
-	plan, _ := marshalJSON(object{"web": intent.Web, "attachment": intent.Attachment, "attachmentReread": reopened, "candidateIds": intent.Links,
+	plan := object{"web": intent.Web, "attachment": intent.Attachment, "attachmentReread": reopened, "candidateIds": intent.Links,
 		"attachmentIds": turnAttachmentIDs(documentFiles), "messageIds": recalledMessages,
-		"toolCount": len(intent.Tools), "visionCount": len(intent.Vision), "search": search, "read": read || (search && oneOf(intent.Web, "search_then_read", "search_then_read_multiple"))})
+		"toolCount": len(intent.Tools), "visionCount": len(intent.Vision), "search": search, "read": read || (search && oneOf(intent.Web, "search_then_read", "search_then_read_multiple"))}
+	if messageRecall != "" {
+		plan["messageRecall"] = messageRecall
+	}
+	planJSON, _ := marshalJSON(plan)
 	stage := executionStep{key: "harness", kind: "harness"}
-	if err := recordStep(ctx, e.db, e.turn, stage, "running", string(plan), ""); err != nil {
+	if err := recordStep(ctx, e.db, e.turn, stage, "running", string(planJSON), ""); err != nil {
 		return err
 	}
 	if reopened && terminal == "answer" {
@@ -427,7 +447,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 		}
 		input.Messages[len(input.Messages)-1].Content = string(data)
 	}
-	summary, _ := marshalJSON(object{"plan": json.RawMessage(plan), "terminal": terminal, "reason": reason, "issues": h.reasons})
+	summary, _ := marshalJSON(object{"plan": json.RawMessage(planJSON), "terminal": terminal, "reason": reason, "issues": h.reasons})
 	return h.finish(ctx, stage, string(summary), webUsed)
 }
 
@@ -474,6 +494,9 @@ func (h *turnHarness) attachments(ctx context.Context, storage *objectStorage, b
 	}
 	if !budgetLimited {
 		input.Messages = messages
+		for _, excerpt := range selected {
+			input.addAttachmentLink(excerpt.AttachmentID, excerpt.File, excerpt.URL, false)
+		}
 	}
 	return h.recordDocumentCoverage(ctx, budget, input, files, vision, request, coverage, selected, expired || ocrFailed, budgetLimited)
 }

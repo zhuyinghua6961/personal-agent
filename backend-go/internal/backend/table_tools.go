@@ -235,10 +235,11 @@ func executeTableTool(call toolRequest, load func(tableRange) ([]tableRow, error
 		return source, object{"count": count, "rows": output, "truncated": count > len(output), "skippedFilterValues": skipped, "rule": tableAmountRule}, nil
 	case "table_group":
 		var a struct {
-			Range   tableRange    `json:"range"`
-			Key     string        `json:"key"`
-			Amount  string        `json:"amount"`
-			Filters []tableFilter `json:"filters,omitempty"`
+			Range    tableRange    `json:"range"`
+			Key      string        `json:"key"`
+			Amount   string        `json:"amount"`
+			Filters  []tableFilter `json:"filters,omitempty"`
+			UniqueBy string        `json:"uniqueBy,omitempty"`
 		}
 		if err := decodeToolArgs(call.Args, &a); err != nil {
 			return nil, nil, err
@@ -262,6 +263,11 @@ func executeTableTool(call toolRequest, load func(tableRange) ([]tableRow, error
 		if err := tableColumn(rows, a.Amount); err != nil {
 			return source, nil, err
 		}
+		if a.UniqueBy != "" {
+			if err := tableColumn(rows, a.UniqueBy); err != nil {
+				return source, nil, err
+			}
+		}
 		skipped := 0
 		sourceRows := len(rows)
 		rows = slices.DeleteFunc(rows, func(row tableRow) bool {
@@ -277,10 +283,15 @@ func executeTableTool(call toolRequest, load func(tableRange) ([]tableRow, error
 			}
 			return false
 		})
-		if len(rows) == 0 {
-			return source, object{"count": 0, "groups": []object{}, "matchedRows": 0, "sourceRows": sourceRows, "skippedFilterValues": skipped}, nil
+		result := object{"count": 0, "groups": []object{}, "matchedRows": len(rows), "sourceRows": sourceRows,
+			"skippedFilterValues": skipped, "rule": "去除键首尾空白后按原值分组。分组键重复属于正常情况。仅在明确提供查重列时检查重复记录，所有命中行仍参与汇总。" + tableAmountRule}
+		if a.UniqueBy != "" {
+			result["recordKey"], result["recordIssues"] = a.UniqueBy, tableRecordIssues(rows, a.UniqueBy)
 		}
-		grouped, keys, issues, err := groupTable(rows, a.Key, a.Amount)
+		if len(rows) == 0 {
+			return source, result, nil
+		}
+		grouped, keys, issues, err := groupTable(rows, a.Key, a.Amount, false)
 		if err != nil {
 			return source, nil, err
 		}
@@ -293,8 +304,8 @@ func executeTableTool(call toolRequest, load func(tableRange) ([]tableRow, error
 			}
 			output = append(output, object{"key": key, "sum": sum, "rows": group.count, "usable": group.usable, "sources": group.sources})
 		}
-		return source, object{"count": len(keys), "groups": output, "issues": issues, "matchedRows": len(rows), "sourceRows": sourceRows,
-			"skippedFilterValues": skipped, "truncated": len(keys) > len(output), "rule": "去除键首尾空白后按原值分组，重复键汇总。" + tableAmountRule}, nil
+		result["count"], result["groups"], result["issues"], result["truncated"] = len(keys), output, issues, len(keys) > len(output)
+		return source, result, nil
 	case "table_reconcile":
 		var a struct {
 			Left        tableRange `json:"left"`
@@ -361,7 +372,26 @@ func (i *tableIssues) add(issue, url string) {
 	}
 }
 
-func groupTable(rows []tableRow, keyColumn, amountColumn string) (map[string]*tableGroup, []string, tableIssues, error) {
+func tableRecordIssues(rows []tableRow, keyColumn string) tableIssues {
+	issues := tableIssues{map[string]int{}, map[string][]string{}}
+	seen := make(map[string]bool)
+	issues.Counts["duplicateRecords"], issues.Counts["unusableRecordKey"] = 0, 0
+	for _, row := range rows {
+		cell, _ := row.cell(keyColumn)
+		key := tableKey(cell)
+		switch {
+		case key == "":
+			issues.add("unusableRecordKey", row.cite(cell))
+		case seen[key]:
+			issues.add("duplicateRecords", row.cite(cell))
+		default:
+			seen[key] = true
+		}
+	}
+	return issues
+}
+
+func groupTable(rows []tableRow, keyColumn, amountColumn string, reportRepeatedKeys bool) (map[string]*tableGroup, []string, tableIssues, error) {
 	grouped := map[string]*tableGroup{}
 	var keys []string
 	issues := tableIssues{map[string]int{}, map[string][]string{}}
@@ -387,7 +417,7 @@ func groupTable(rows []tableRow, keyColumn, amountColumn string) (map[string]*ta
 			keys = append(keys, key)
 		}
 		group.count++
-		if group.count == 2 {
+		if reportRepeatedKeys && group.count == 2 {
 			issues.add("duplicateKeys", row.cite(keyCell))
 		}
 		cell, _ := row.cell(amountColumn)
@@ -409,11 +439,11 @@ func groupTable(rows []tableRow, keyColumn, amountColumn string) (map[string]*ta
 }
 
 func reconcileTables(left, right []tableRow, lk, rk, la, ra string) (object, error) {
-	l, lkeys, lissues, err := groupTable(left, lk, la)
+	l, lkeys, lissues, err := groupTable(left, lk, la, true)
 	if err != nil {
 		return nil, err
 	}
-	r, rkeys, rissues, err := groupTable(right, rk, ra)
+	r, rkeys, rissues, err := groupTable(right, rk, ra, true)
 	if err != nil {
 		return nil, err
 	}

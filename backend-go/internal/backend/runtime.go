@@ -105,6 +105,9 @@ type chatInput struct {
 	webSubmissions              []webSubmission
 	reusedAttachmentIDs         []string
 	recalledMessageLinks        []string
+	attachmentLinks             []attachmentLink
+	attachmentLinkPriority      int
+	deferredCompression         *deferredCompression
 	sessionAttachmentIDs        []string
 	turnMessages                []message
 	skillCoverage               object

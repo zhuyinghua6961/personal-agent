@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { api, clearLoginLimits, login } from './app-login-fixture.mjs';
-import { goRoot, localConfig, pgBin } from './local-config.mjs';
+import { localConfig, pgBin } from './local-config.mjs';
 import { until } from '../../deploy/local/support.mjs';
 
 const target = localConfig('auth-test');
@@ -42,10 +42,13 @@ try {
   const baseline = await adminCall();
   let { draft, activeVersionId } = baseline;
   const initial = prompts('current').version;
-  // Use a fixed-size system prompt so production prompt changes do not move the compaction boundary under test.
+  // Fix both prompt sizes so production wording does not move the small-window compaction boundaries.
   const system = 'You are a test assistant. Keep track of the fixture identifier across turns.\n' +
     'Context budget fixture. '.repeat(23) + 'End fixture.\n';
-  await copyFile(join(goRoot, 'internal/prompts/context-summary.txt'), join(dir, 'context-summary.txt'));
+  const summary = 'Update the conversation memory using the transcript and previous summary.\n' +
+    'Return JSON with goals, constraints, facts, decisions, and todos as arrays of strings.\n' +
+    'Summary budget fixture. '.repeat(27) + '\n';
+  await writeFile(join(dir, 'context-summary.txt'), summary);
   const systemA = system + ' Test prompt A ' + id + '\n';
   const systemB = system + ' Test prompt B ' + id + '\n';
   const put = async (providers, credentials) => {
