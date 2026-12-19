@@ -14,7 +14,12 @@
     - 遇到 `401` 时执行单飞（single-flight）刷新并安全重试原请求（含附件上传）；SSE 流（`/v1/events`）通过 `Readable.toWeb` 零缓冲流式透传。
     - 管理员账号登录（`owner` / `operator`）和 `/v1/admin/*` 接口明确提示在浏览器中打开管理后台。
 - **安全边界**：`BrowserWindow` 启用 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`；配置页 IPC 仅允许来自 `app://personal-agent/__desktop/setup` 调用；外链与 `/download` 均交由系统浏览器打开。
-- **桌面壳能力**：单实例锁、窗口位置/尺寸记忆、系统托盘（关闭至托盘，Linux 无托盘时正常退出）、全局快捷键（macOS `⌘⇧Space`，Windows/Linux `Ctrl+Shift+Space`）、原生态应用菜单（含「切换服务器…」及编辑快捷键）、原生下载另存为对话框。
+- **桌面壳能力**：单实例锁、窗口位置/尺寸记忆、系统托盘（关闭至托盘，Linux 无托盘时正常退出）、全局快捷键（macOS `⌘⇧Space`，Windows/Linux `Ctrl+Shift+Space`）、原生态应用菜单（含「切换服务器…」「检查更新…」「更新日志…」及编辑快捷键）、原生下载另存为对话框。
+- **更新日志与应用内更新**：
+  - 更新日志格式与移动端一致，维护在 `assets/changelog.json`（含 `versionName`、`versionCode`、`date`、`title`、`summary`、`changes`），构建与测试阶段通过 `npm run verify:changelog` 校验与 `package.json` 版本号的一致性。
+  - 独立「版本与更新」窗口支持不打断对话的后台下载、HTTP Range 断点续传、暂停/继续/取消、可选 SHA-256 校验及系统安装器拉起（macOS 打开 `.dmg` / 定位 `.zip`，Windows 打开 NSIS `.exe` 并提示退出覆盖安装，Linux `.AppImage` 赋权定位 / 打开 `.deb`），并提供「浏览器下载」兜底。
+  - 默认检查 `${serverOrigin}/download/desktop?platform=<os>&arch=<arch>&versionName=<ver>&versionCode=<code>`，同时支持在窗口内配置自定义 HTTPS 更新源；同时兼容**动态接口响应**（`{ updateAvailable, versionName, versionCode, notes, downloadUrl, sha256?, fileName?, releaseDate? }`）和**静态 JSON 清单**（`{ versionName, versionCode, releaseDate?, notes?, artifacts: { "darwin-arm64": { url, sha256?, fileName? }, "win32-x64": ..., "linux-x64": ... } }`）。
+  - 启动 5 秒后静默检查一次；服务端未实现该接口（404）或网络不可用时不弹窗打扰。
 
 ## 开发与验证
 

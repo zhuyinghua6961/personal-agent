@@ -9,6 +9,7 @@ files:
   - web-dist/**/*
   - assets/tray-*.png
   - assets/icon.png
+  - assets/changelog.json
   - package.json
 asar: true
 extraMetadata:

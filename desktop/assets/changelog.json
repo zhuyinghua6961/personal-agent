@@ -1,0 +1,33 @@
+{
+  "releases": [
+    {
+      "versionName": "0.1.0",
+      "versionCode": 1,
+      "date": "2026-12-19",
+      "title": "首个 Electron 跨平台桌面端版本",
+      "summary": "基于 Electron 复用现有用户端构建产物，提供 macOS、Windows 与 Linux 桌面工作区，并支持应用内更新日志与断点续传更新检查。",
+      "changes": [
+        {
+          "type": "added",
+          "text": "支持连接自部署 Personal Agent 服务器（远程强制 HTTPS，本地回环支持 HTTP 及按需自签名 TLS），通过自定义 app:// 协议无 CORS 代理请求并流式透传 SSE 对话。"
+        },
+        {
+          "type": "added",
+          "text": "复用 /v1/mobile/session/* 与 /v1/mobile/account/* 鉴权链路，Access Token 仅留内存、Refresh Token 通过系统钥匙串加密保存，并支持 401 单飞刷新重试。"
+        },
+        {
+          "type": "added",
+          "text": "提供单实例锁、多屏窗口位置记忆、系统托盘、全局快捷键（macOS ⌘⇧Space / Win & Linux Ctrl+Shift+Space）、原生编辑菜单与下载另存为对话框。"
+        },
+        {
+          "type": "added",
+          "text": "新增桌面端更新日志与独立更新窗口，支持检查更新（兼容服务端动态接口与自定义 HTTPS JSON 清单）、HTTP Range 断点续传、可选 SHA-256 校验与系统安装器拉起。"
+        },
+        {
+          "type": "fixed",
+          "text": "修复 Node URL 对自定义 app:// 协议返回 origin='null' 导致主进程误判 Forbidden 及拦截 IPC/权限的问题。"
+        }
+      ]
+    }
+  ]
+}

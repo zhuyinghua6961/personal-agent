@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["src/config.ts", "src/session.ts", "src/proxy.ts", "src/static.ts", "test/**/*.ts"]
+  "include": ["src/config.ts", "src/session.ts", "src/proxy.ts", "src/static.ts", "src/changelog.ts", "src/updater.ts", "test/**/*.ts"]
 }

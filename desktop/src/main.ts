@@ -1,19 +1,25 @@
-import { existsSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   app,
   BrowserWindow,
+  dialog,
   globalShortcut,
   ipcMain,
   Menu,
+  Notification,
   protocol,
   safeStorage,
   screen,
   session,
   shell,
   type IpcMainInvokeEvent,
-  type Tray,
 } from 'electron';
+import {
+  parseChangelog,
+  resolveInstalledReleaseCode,
+  type AppChangelog,
+} from './changelog';
 import {
   APP_ORIGIN,
   APP_SCHEME,
@@ -26,13 +32,20 @@ import {
   sanitizeExternalUrl,
   saveConfig,
   SETUP_PATH,
+  UPDATES_PATH,
   type DesktopConfig,
 } from './config';
 import { buildAppMenu } from './menu';
 import { ApiProxy, probeServer, type ProxyTarget } from './proxy';
 import { SessionStore, type SecretVault } from './session';
 import { serveStaticAsset } from './static';
-import { createAppTray } from './tray';
+import { createAppTray, type TrayController } from './tray';
+import {
+  DesktopUpdater,
+  isAllowedDownloadUrl,
+  normalizeUpdateFeedUrl,
+  type UpdateState,
+} from './updater';
 
 const GLOBAL_TOGGLE_SHORTCUT = 'CommandOrControl+Shift+Space';
 
@@ -62,14 +75,47 @@ if (!hasSingleInstanceLock) {
 const appRoot = resolve(__dirname, '..');
 const assetsDir = join(appRoot, 'assets');
 const setupDir = join(__dirname, 'setup');
+const updatesUiDir = join(__dirname, 'updates');
 const webDistDir = join(appRoot, 'web-dist');
+
+function loadDesktopVersion(): { versionName: string; versionCode: number } {
+  try {
+    const pkg = JSON.parse(readFileSync(join(appRoot, 'package.json'), 'utf8')) as {
+      version?: unknown;
+      versionCode?: unknown;
+    };
+    const versionName = typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : app.getVersion();
+    const versionCode = typeof pkg.versionCode === 'number' && Number.isInteger(pkg.versionCode) && pkg.versionCode > 0
+      ? pkg.versionCode
+      : 1;
+    return { versionName, versionCode };
+  } catch {
+    return { versionName: app.getVersion(), versionCode: 1 };
+  }
+}
+
+function loadBundledChangelog(): AppChangelog {
+  try {
+    const raw = readFileSync(join(assetsDir, 'changelog.json'), 'utf8');
+    return parseChangelog(raw);
+  } catch {
+    return { releases: [] };
+  }
+}
+
+const desktopVersion = loadDesktopVersion();
+const bundledChangelog = loadBundledChangelog();
 
 let configPath = '';
 let config: DesktopConfig = {};
 let mainWindow: BrowserWindow | null = null;
-let tray: Tray | null = null;
+let updatesWindow: BrowserWindow | null = null;
+let trayController: TrayController | null = null;
+let updater: DesktopUpdater | null = null;
 let isQuitting = false;
 let boundsSaveTimer: ReturnType<typeof setTimeout> | undefined;
+let startupCheckTimer: ReturnType<typeof setTimeout> | undefined;
+let notifiedVersionCode = 0;
 
 const vault: SecretVault = {
   isAvailable: () => safeStorage.isEncryptionAvailable(),
@@ -133,6 +179,38 @@ function isSetupSender(event: IpcMainInvokeEvent): boolean {
   }
 }
 
+function isUpdatesSender(event: IpcMainInvokeEvent): boolean {
+  try {
+    const senderUrl = new URL(event.senderFrame?.url ?? '');
+    return isAppUrl(senderUrl) && senderUrl.pathname === UPDATES_PATH;
+  } catch {
+    return false;
+  }
+}
+
+function updateTrayLabelForState(state: UpdateState): void {
+  if (!trayController) return;
+  if (state.phase === 'available' && state.release) {
+    trayController.setUpdateStatus(`有新版本 v${state.release.versionName}`);
+  } else if (state.phase === 'downloading' && state.release) {
+    const pct = state.totalBytes && state.totalBytes > 0
+      ? `${Math.min(100, Math.floor((state.downloadedBytes / state.totalBytes) * 100))}%`
+      : '';
+    trayController.setUpdateStatus(pct ? `正在下载 ${pct}` : '正在下载更新');
+  } else if (state.phase === 'ready_to_install' && state.release) {
+    trayController.setUpdateStatus(`v${state.release.versionName} 已就绪`);
+  } else {
+    trayController.setUpdateStatus(null);
+  }
+}
+
+function handleUpdaterStateChange(state: UpdateState): void {
+  updateTrayLabelForState(state);
+  if (updatesWindow && !updatesWindow.isDestroyed()) {
+    updatesWindow.webContents.send('desktop:updates-state', state);
+  }
+}
+
 function missingBuildResponse(): Response {
   const html = `<!doctype html>
 <html lang="zh-CN">
@@ -172,9 +250,18 @@ function registerAppProtocol(): void {
       });
     }
 
+    if (url.pathname === UPDATES_PATH) {
+      const result = serveStaticAsset(updatesUiDir, '/updates.html', false);
+      return new Response(new Uint8Array(result.body), {
+        status: result.status,
+        headers: { 'content-type': result.contentType, 'cache-control': result.cacheControl },
+      });
+    }
+
     if (url.pathname.startsWith('/__desktop/')) {
       const subPath = url.pathname.slice('/__desktop'.length);
-      const result = serveStaticAsset(setupDir, subPath, false);
+      const primary = serveStaticAsset(setupDir, subPath, false);
+      const result = primary.status === 404 ? serveStaticAsset(updatesUiDir, subPath, false) : primary;
       return new Response(new Uint8Array(result.body), {
         status: result.status,
         headers: { 'content-type': result.contentType, 'cache-control': result.cacheControl },
@@ -268,9 +355,64 @@ function openSetupPage(): void {
   }
 }
 
+function openUpdatesWindow(tab: 'updates' | 'changelog'): void {
+  if (updatesWindow && !updatesWindow.isDestroyed()) {
+    if (updatesWindow.isMinimized()) updatesWindow.restore();
+    updatesWindow.show();
+    updatesWindow.focus();
+    updatesWindow.webContents.send('desktop:updates-tab', tab);
+    return;
+  }
+  const iconPath = join(assetsDir, 'icon.png');
+  updatesWindow = new BrowserWindow({
+    width: 600,
+    height: 660,
+    minWidth: 500,
+    minHeight: 460,
+    title: '版本与更新 — Personal Agent',
+    icon: existsSync(iconPath) ? iconPath : undefined,
+    parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
+    show: false,
+    webPreferences: {
+      preload: join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+    },
+  });
+  updatesWindow.setMenuBarVisibility(false);
+  updatesWindow.once('ready-to-show', () => {
+    updatesWindow?.show();
+  });
+  updatesWindow.on('closed', () => {
+    updatesWindow = null;
+  });
+  updatesWindow.webContents.setWindowOpenHandler(({ url }) => {
+    const safe = sanitizeExternalUrl(url);
+    if (safe) void shell.openExternal(safe);
+    return { action: 'deny' };
+  });
+  updatesWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    try {
+      const parsed = new URL(targetUrl);
+      if (isAppUrl(parsed) && parsed.pathname === UPDATES_PATH) return;
+      event.preventDefault();
+      const safe = sanitizeExternalUrl(targetUrl);
+      if (safe) void shell.openExternal(safe);
+    } catch {
+      event.preventDefault();
+    }
+  });
+  void updatesWindow.loadURL(`${APP_ORIGIN}${UPDATES_PATH}?tab=${tab}`);
+}
+
 function refreshMenu(): void {
   const menu = buildAppMenu({
     openSetup: openSetupPage,
+    openUpdates: openUpdatesWindow,
     openExternalAdmin: () => openExternalServerPath('/admin/'),
     hasServer: () => Boolean(config.serverOrigin),
     toggleWindow: toggleMainWindow,
@@ -326,7 +468,7 @@ function createMainWindow(): void {
   mainWindow.on('close', (event) => {
     captureWindowBounds();
     persistConfig();
-    if (!isQuitting && tray) {
+    if (!isQuitting && trayController) {
       event.preventDefault();
       mainWindow?.hide();
     }
@@ -457,6 +599,144 @@ function registerSetupIpc(): void {
   });
 }
 
+function runUpdateCheck(silent: boolean): void {
+  if (!updater) return;
+  const allowInsecure = Boolean(
+    config.serverOrigin && effectiveAllowInsecureTls(config.serverOrigin, config.allowInsecureLoopbackTls),
+  );
+  void updater
+    .checkForUpdates({
+      serverOrigin: config.serverOrigin,
+      customFeedUrl: config.updateFeedUrl,
+      allowInsecureLoopbackTls: allowInsecure,
+    })
+    .then((state) => {
+      if (!silent || !Notification.isSupported()) return;
+      if ((state.phase === 'available' || state.phase === 'ready_to_install') && state.release) {
+        if (state.release.versionCode <= notifiedVersionCode) return;
+        notifiedVersionCode = state.release.versionCode;
+        const notification = new Notification({
+          title: `发现新版本 v${state.release.versionName}`,
+          body: state.phase === 'ready_to_install'
+            ? '安装包已校验就绪，点击查看并安装。'
+            : '点击打开更新窗口查看发行说明并下载。',
+        });
+        notification.on('click', () => openUpdatesWindow('updates'));
+        notification.show();
+      }
+    });
+}
+
+function registerUpdatesIpc(): void {
+  ipcMain.handle('desktop:updates-init', (event) => {
+    if (!isUpdatesSender(event)) throw new Error('FORBIDDEN');
+    return {
+      customFeedUrl: config.updateFeedUrl ?? '',
+      changelog: bundledChangelog,
+      installedReleaseCode: resolveInstalledReleaseCode(
+        bundledChangelog.releases,
+        desktopVersion.versionName,
+        desktopVersion.versionCode,
+      ),
+      state: updater?.getState() ?? null,
+    };
+  });
+
+  ipcMain.handle('desktop:updates-check', async (event) => {
+    if (!isUpdatesSender(event)) throw new Error('FORBIDDEN');
+    if (!updater) return null;
+    const allowInsecure = Boolean(
+      config.serverOrigin && effectiveAllowInsecureTls(config.serverOrigin, config.allowInsecureLoopbackTls),
+    );
+    return updater.checkForUpdates({
+      serverOrigin: config.serverOrigin,
+      customFeedUrl: config.updateFeedUrl,
+      allowInsecureLoopbackTls: allowInsecure,
+    });
+  });
+
+  ipcMain.handle('desktop:updates-save-feed', (event, raw: unknown) => {
+    if (!isUpdatesSender(event)) throw new Error('FORBIDDEN');
+    if (typeof raw !== 'string') {
+      return { ok: false, message: '更新源参数无效。' };
+    }
+    try {
+      const normalized = normalizeUpdateFeedUrl(raw);
+      config.updateFeedUrl = normalized || undefined;
+      persistConfig();
+      return { ok: true, feedUrl: normalized };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : '更新源地址无效。' };
+    }
+  });
+
+  ipcMain.handle('desktop:updates-download', (event) => {
+    if (!isUpdatesSender(event)) throw new Error('FORBIDDEN');
+    void updater?.startDownload();
+  });
+
+  ipcMain.handle('desktop:updates-pause', (event) => {
+    if (!isUpdatesSender(event)) throw new Error('FORBIDDEN');
+    updater?.pauseDownload();
+  });
+
+  ipcMain.handle('desktop:updates-cancel', (event) => {
+    if (!isUpdatesSender(event)) throw new Error('FORBIDDEN');
+    updater?.cancelDownload();
+  });
+
+  ipcMain.handle('desktop:updates-install', async (event) => {
+    if (!isUpdatesSender(event)) throw new Error('FORBIDDEN');
+    const state = updater?.getState();
+    if (!state || state.phase !== 'ready_to_install' || !state.filePath || !existsSync(state.filePath)) {
+      return { ok: false, message: '安装包尚未就绪，请先下载完成。' };
+    }
+    const filePath = state.filePath;
+    if (process.platform === 'linux' && filePath.toLowerCase().endsWith('.appimage')) {
+      try {
+        chmodSync(filePath, 0o755);
+      } catch {
+        // Reveal file anyway so the user can inspect permissions.
+      }
+      shell.showItemInFolder(filePath);
+      return { ok: true };
+    }
+    if (process.platform === 'darwin' && filePath.toLowerCase().endsWith('.zip')) {
+      shell.showItemInFolder(filePath);
+      return { ok: true };
+    }
+    const openErr = await shell.openPath(filePath);
+    if (openErr) {
+      return { ok: false, message: `无法启动安装程序：${openErr}` };
+    }
+    if (process.platform === 'win32' && updatesWindow && !updatesWindow.isDestroyed()) {
+      const choice = await dialog.showMessageBox(updatesWindow, {
+        type: 'info',
+        title: '安装程序已启动',
+        message: '已打开新版安装向导。',
+        detail: '如安装过程中提示文件被占用，建议退出当前 Personal Agent 以完成覆盖安装。',
+        buttons: ['立即退出并安装', '稍后退出'],
+        defaultId: 0,
+        cancelId: 1,
+      });
+      if (choice.response === 0) {
+        isQuitting = true;
+        app.quit();
+      }
+    }
+    return { ok: true };
+  });
+
+  ipcMain.handle('desktop:updates-open-browser', (event) => {
+    if (!isUpdatesSender(event)) throw new Error('FORBIDDEN');
+    const url = updater?.getState().release?.downloadUrl;
+    if (url && isAllowedDownloadUrl(url)) {
+      const safe = sanitizeExternalUrl(url);
+      if (safe) void shell.openExternal(safe);
+    }
+  });
+}
+
 if (hasSingleInstanceLock) {
   app.on('second-instance', () => {
     showMainWindow();
@@ -469,12 +749,13 @@ if (hasSingleInstanceLock) {
   app.on('before-quit', () => {
     isQuitting = true;
     clearTimeout(boundsSaveTimer);
+    clearTimeout(startupCheckTimer);
     captureWindowBounds();
     persistConfig();
   });
 
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin' && !tray) {
+    if (process.platform !== 'darwin' && !trayController) {
       app.quit();
     }
   });
@@ -490,15 +771,23 @@ if (hasSingleInstanceLock) {
       encryptedRefreshToken: config.encryptedRefreshToken,
       refreshExpiresAt: config.refreshExpiresAt,
     });
+    updater = new DesktopUpdater(
+      join(app.getPath('userData'), 'updates'),
+      desktopVersion.versionName,
+      desktopVersion.versionCode,
+      handleUpdaterStateChange,
+    );
 
     registerAppProtocol();
     configurePermissionsAndDownloads();
     registerSetupIpc();
+    registerUpdatesIpc();
     refreshMenu();
 
-    tray = createAppTray(assetsDir, {
+    trayController = createAppTray(assetsDir, {
       toggleWindow: toggleMainWindow,
       openSetup: openSetupPage,
+      openUpdates: openUpdatesWindow,
       quit: () => {
         isQuitting = true;
         app.quit();
@@ -507,5 +796,9 @@ if (hasSingleInstanceLock) {
 
     globalShortcut.register(GLOBAL_TOGGLE_SHORTCUT, toggleMainWindow);
     createMainWindow();
+
+    if (config.serverOrigin || config.updateFeedUrl) {
+      startupCheckTimer = setTimeout(() => runUpdateCheck(true), 5_000);
+    }
   });
 }
