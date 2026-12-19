@@ -150,6 +150,12 @@ func TestSessionEvidenceBeyondCompressedHistory(t *testing.T) {
 	var narrow atomic.Bool
 	var summaryCalls atomic.Int32
 	var answerCompletedBeforeSummary atomic.Bool
+	var allowSummary atomic.Bool
+	type summaryProbe struct {
+		content string
+		budget  time.Duration
+	}
+	summaryProbes := make(chan summaryProbe, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -161,12 +167,38 @@ func TestSessionEvidenceBeyondCompressedHistory(t *testing.T) {
 				adapter.serve(w, r)
 			}
 		case "/internal/v1/llm/summary":
-			summaryCalls.Add(1)
+			call := summaryCalls.Add(1)
 			var complete bool
 			err := db.QueryRow(r.Context(), `SELECT status='completed' FROM conversation_turns t
 				JOIN conversation_messages u ON u.id=t.user_message_id WHERE t.conversation_id=$1
 				ORDER BY u.position DESC LIMIT 1`, conversationID).Scan(&complete)
 			answerCompletedBeforeSummary.Store(err == nil && complete)
+			if allowSummary.Load() {
+				if err != nil || !complete {
+					w.WriteHeader(http.StatusGatewayTimeout)
+					return
+				}
+				var input summaryInput
+				_ = json.NewDecoder(r.Body).Decode(&input)
+				deadline, stop, err := timeouts.AcceptDeadline(r, timeouts.Current().Standard)
+				if err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				defer stop()
+				end, _ := deadline.Deadline()
+				if call == 2 {
+					summaryProbes <- summaryProbe{input.Content, time.Until(end)}
+				}
+				// Cross the foreground status watcher's poll interval.
+				select {
+				case <-deadline.Done():
+					return
+				case <-time.After(750 * time.Millisecond):
+				}
+				_ = json.NewEncoder(w).Encode(object{"summary": `{"goals":[],"constraints":[],"facts":["猎隼计划"],"decisions":[],"todos":[]}`})
+				return
+			}
 			w.WriteHeader(http.StatusGatewayTimeout)
 			_, _ = fmt.Fprint(w, `{"errorCode":"UPSTREAM_TIMEOUT"}`)
 		case "/internal/v1/models":
@@ -469,6 +501,51 @@ func TestSessionEvidenceBeyondCompressedHistory(t *testing.T) {
 	}
 	if backoff != "backoff" || summaryCalls.Load() != 1 {
 		t.Fatalf("failed summary should observe backoff: status=%s calls=%d", backoff, summaryCalls.Load())
+	}
+	exec("DELETE FROM conversation_context_summaries WHERE conversation_id=$1", conversationID)
+	excerpt, err := marshalJSON([]documentExcerpt{{File: "旧版合同.pdf", AttachmentID: oldPDF, Source: "p2-1",
+		URL: documentSourceURL(conversationID, oldPDF, "p2-1"), Text: strings.Repeat("raw document excerpt ", 600)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(`UPDATE conversation_turns SET submitted_messages=$2 WHERE id=$1`, first.TurnID,
+		[]message{{"user", attachmentContextPrefix + string(excerpt)}, {"user", "第一轮用户原话：给猎隼计划保留 73 席。"}})
+	allowSummary.Store(true)
+	initialTurn, _ := run("不要联网。旧版合同.pdf 第 2 页的退款期是多少？")
+	if err := db.QueryRow(ctx, `SELECT context_budget->>'summaryStatus',COALESCE(context_budget->>'deferredSummaryStatus','')
+		FROM conversation_turns WHERE id=$1`, initialTurn.TurnID).Scan(&firstStage, &deferredStatus); err != nil {
+		t.Fatal(err)
+	}
+	if firstStage != "deferred" || deferredStatus != "updated" || !answerCompletedBeforeSummary.Load() || summaryCalls.Load() != 2 {
+		t.Fatalf("first summary should be saved after answering: first=%s deferred=%s answer=%t calls=%d",
+			firstStage, deferredStatus, answerCompletedBeforeSummary.Load(), summaryCalls.Load())
+	}
+	saved, err := readSummary(ctx, db, conversationID)
+	if err != nil || saved.Through == 0 || !strings.Contains(string(saved.Content), "猎隼计划") {
+		t.Fatalf("first summary was not persisted: %+v, error=%v", saved, err)
+	}
+	request := <-summaryProbes
+	settings := timeouts.Current()
+	if request.budget > settings.Standard || (settings.Standard > settings.AuxLLM && request.budget <= settings.AuxLLM) {
+		t.Fatalf("deferred summary received the wrong stage budget: %v", request.budget)
+	}
+	for _, want := range []string{"旧版合同.pdf", oldPDF, "p2-1", "保留 73 席", "暂按 81 个估算"} {
+		if !strings.Contains(request.content, want) {
+			t.Errorf("summary request missing %q", want)
+		}
+	}
+	if strings.Contains(request.content, "raw document excerpt") {
+		t.Fatal("summary request replayed the large raw document excerpt")
+	}
+	exec("DELETE FROM conversation_context_summaries WHERE conversation_id=$1", conversationID)
+	plainTurn, _ := run("记下今天的对话，简短确认即可。")
+	if err := db.QueryRow(ctx, `SELECT context_budget->>'summaryStatus',COALESCE(context_budget->>'deferredSummaryStatus','')
+		FROM conversation_turns WHERE id=$1`, plainTurn.TurnID).Scan(&firstStage, &deferredStatus); err != nil {
+		t.Fatal(err)
+	}
+	if firstStage != "fallback" || deferredStatus != "updated" || !answerCompletedBeforeSummary.Load() || summaryCalls.Load() != 4 {
+		t.Fatalf("foreground timeout should recover after answering: first=%s deferred=%s answer=%t calls=%d",
+			firstStage, deferredStatus, answerCompletedBeforeSummary.Load(), summaryCalls.Load())
 	}
 	narrow.Store(false)
 

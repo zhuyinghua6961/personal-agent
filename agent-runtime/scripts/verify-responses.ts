@@ -19,6 +19,13 @@ const mock = createServer(async (request, response) => {
   for await (const chunk of request) chunks.push(chunk);
   const body = JSON.parse(Buffer.concat(chunks).toString());
   calls.push({ url: request.url, body });
+  if (request.url === '/regional/api/v1/chat/completions') {
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+      choices: [{ index: 0, message: { role: 'assistant', content: '' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 17, completion_tokens: 0 },
+    }));
+    return;
+  }
   if (request.headers.authorization !== 'Bearer ' + key) {
     response.writeHead(401).end(JSON.stringify({ error: { message: 'private upstream diagnostic' } }));
     return;
@@ -78,6 +85,10 @@ const config = {
     ],
   }],
 };
+const compatible = {
+  id: 'compatible', name: 'Compatible', protocol: 'openai-compatible', baseUrl: origin + '/regional/api/v1/',
+  apiKey: key, models: [{ id: 'plain', name: 'Plain', upstreamModel: 'plain-model', enabled: true }],
+};
 const lucoo = {
   id: 'lucoo', name: 'Lucoo', protocol: 'openai-compatible', baseUrl: 'https://api.lucoo.net/v1',
   apiKey: 'fixture-key', models: [
@@ -92,7 +103,7 @@ assert.equal(compileModelCatalog({ providers: [otherProvider] }, outbound).get('
 const declared = { ...lucoo, models: [{ ...lucoo.models[0], reasoning: { efforts: ['high'] } }] };
 assert.deepEqual(compileModelCatalog({ providers: [declared] }, outbound).get('lucoo/chat')?.summary.thinking?.efforts, ['high']);
 
-const yamlCatalog = compileModelCatalog({ providers: [...config.providers, lucoo] }, outbound);
+const yamlCatalog = compileModelCatalog({ providers: [...config.providers, lucoo, compatible] }, outbound);
 const budget = { upstreamModel: 'unknown', defaultOutputReserve: 100_000 };
 assert.equal(modelBudget(budget, otherProvider).outputReserve, 2048);
 assert.equal(modelBudget({ ...budget, upstreamModel: 'gpt-4o' }, otherProvider).outputReserve, 16_384);
@@ -186,6 +197,11 @@ try {
   assert.match(String(recallCall?.instructions), /attachmentIds and messageIds/);
   assert.match(JSON.stringify(recallCall?.input), /earliest.pdf.*|Earlier message/);
   assert.equal((await post('/llm/summary', { ...session, content: 'transcript', maxOutputTokens: 15 })).status, 400);
+  const emptySummary = await post('/llm/summary', { ...session, modelId: 'compatible/plain', content: 'transcript', maxOutputTokens: 256 });
+  assert.equal(emptySummary.status, 502);
+  assert.equal((await emptySummary.json()).error.code, 'UPSTREAM_ERROR');
+  assert(logs.some((entry) => entry.requestId === emptySummary.headers.get('X-Request-Id') &&
+    entry.stage === 'summary' && entry.status === 'error'));
 
   const messages = [
     { role: 'user', content: 'First user message' },

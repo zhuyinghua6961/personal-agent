@@ -64,13 +64,15 @@ export function generateSummary(model: ConfiguredModel, policy: OutboundPolicy, 
   return generateText(model, policy, system, content, maxOutputTokens, abortSignal, false, undefined, undefined, false, measurement);
 }
 
-export function generateContextSummary(model: ConfiguredModel, policy: OutboundPolicy, system: string,
+export async function generateContextSummary(model: ConfiguredModel, policy: OutboundPolicy, system: string,
   content: string, maxOutputTokens: number, signal: AbortSignal, measurement?: ModelMeasurement) {
   const mode = intentThinkingMode(model);
   const effort = mode === undefined
     ? (['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const).find((value) => model.reasoning.efforts.includes(value))
     : undefined;
-  return generateText(model, policy, system, content, maxOutputTokens, signal, false, effort, mode, false, measurement);
+  const text = await generateText(model, policy, system, content, maxOutputTokens, signal, false, effort, mode, false, measurement);
+  if (!text.trim()) throw new Error('Provider returned an empty conversation summary.');
+  return text;
 }
 
 export async function generateAuxiliary(model: ConfiguredModel, policy: OutboundPolicy, system: string,

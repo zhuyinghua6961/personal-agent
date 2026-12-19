@@ -400,12 +400,14 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 	work, interrupt := context.WithCancelCause(shutdown)
 	defer interrupt(nil)
 	ctx, cancel := context.WithTimeoutCause(context.WithValue(context.WithValue(work, turnRequestKey{}, t.requestID), modelTurnKey{}, t.TurnID), timeouts.Current().Turn, turnTimeout)
+	watchCtx, stopWatching := context.WithCancel(ctx)
 	watcherDone := make(chan struct{})
 	go func() {
 		defer close(watcherDone)
-		watchTurn(ctx, db, t, interrupt)
+		watchTurn(watchCtx, db, t, interrupt)
 	}()
 	defer func() {
+		stopWatching()
 		cancel()
 		<-watcherDone
 	}()
@@ -666,6 +668,10 @@ generating:
 	if failure == nil && t.clarification == nil && t.exportPlan != nil {
 		failure = prepareExport(ctx, db, storage, t)
 	}
+	// The status watcher guards generation. Completing the turn must not cancel
+	// post-answer compression, which checks the saved turn and context revision.
+	stopWatching()
+	<-watcherDone
 	if err := finishGeneratedTurn(ctx, shutdown, db, t, failure); err != nil {
 		return err
 	}
