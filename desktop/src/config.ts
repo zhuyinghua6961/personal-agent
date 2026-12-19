@@ -5,6 +5,7 @@ export const APP_SCHEME = 'app';
 export const APP_HOST = 'personal-agent';
 export const APP_ORIGIN = `${APP_SCHEME}://${APP_HOST}`;
 export const SETUP_PATH = '/__desktop/setup';
+export const UPDATES_PATH = '/__desktop/updates';
 
 export function isAppUrl(url: URL): boolean {
   return url.protocol === `${APP_SCHEME}:` && url.host === APP_HOST && !url.username && !url.password;
@@ -30,6 +31,7 @@ export interface WindowBounds {
 export interface DesktopConfig {
   serverOrigin?: string;
   allowInsecureLoopbackTls?: boolean;
+  updateFeedUrl?: string;
   windowBounds?: WindowBounds;
   encryptedRefreshToken?: string;
   refreshExpiresAt?: number;
@@ -170,6 +172,17 @@ export function loadConfig(filePath: string): DesktopConfig {
     }
     if (typeof obj.allowInsecureLoopbackTls === 'boolean' && cfg.serverOrigin) {
       cfg.allowInsecureLoopbackTls = effectiveAllowInsecureTls(cfg.serverOrigin, obj.allowInsecureLoopbackTls);
+    }
+    if (typeof obj.updateFeedUrl === 'string' && obj.updateFeedUrl.trim()) {
+      try {
+        const u = new URL(obj.updateFeedUrl.trim());
+        const loopback = isLoopbackHost(u.hostname);
+        if (!u.username && !u.password && !u.hash && (u.protocol === 'https:' || (u.protocol === 'http:' && loopback))) {
+          cfg.updateFeedUrl = u.href;
+        }
+      } catch {
+        // Ignore corrupted update feed URL.
+      }
     }
     if (obj.windowBounds && typeof obj.windowBounds === 'object' && !Array.isArray(obj.windowBounds)) {
       const wb = obj.windowBounds as Record<string, unknown>;

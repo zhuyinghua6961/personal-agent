@@ -3,8 +3,9 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const srcSetup = resolve(root, 'src/setup');
-const distSetup = resolve(root, 'dist/setup');
-
-mkdirSync(distSetup, { recursive: true });
-cpSync(srcSetup, distSetup, { recursive: true });
+for (const dir of ['setup', 'updates']) {
+  const srcDir = resolve(root, 'src', dir);
+  const distDir = resolve(root, 'dist', dir);
+  mkdirSync(distDir, { recursive: true });
+  cpSync(srcDir, distDir, { recursive: true });
+}

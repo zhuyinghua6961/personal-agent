@@ -2,6 +2,7 @@ import { app, Menu, type MenuItemConstructorOptions } from 'electron';
 
 export interface MenuCallbacks {
   openSetup: () => void;
+  openUpdates: (tab: 'updates' | 'changelog') => void;
   openExternalAdmin: () => void;
   hasServer: () => boolean;
   toggleWindow: () => void;
@@ -19,6 +20,10 @@ export function buildAppMenu(callbacks: MenuCallbacks): Menu {
       click: callbacks.openExternalAdmin,
     },
   ];
+  const updateItems: MenuItemConstructorOptions[] = [
+    { label: '检查更新…', click: () => callbacks.openUpdates('updates') },
+    { label: '更新日志…', click: () => callbacks.openUpdates('changelog') },
+  ];
 
   const template: MenuItemConstructorOptions[] = [];
 
@@ -27,6 +32,7 @@ export function buildAppMenu(callbacks: MenuCallbacks): Menu {
       label: app.name,
       submenu: [
         { role: 'about', label: '关于 Personal Agent' },
+        ...updateItems,
         { type: 'separator' },
         ...serverItems,
         { type: 'separator' },
@@ -85,6 +91,17 @@ export function buildAppMenu(callbacks: MenuCallbacks): Menu {
       ],
     },
   );
+
+  if (!isMac) {
+    template.push({
+      label: '帮助',
+      submenu: [
+        ...updateItems,
+        { type: 'separator' },
+        { role: 'about', label: '关于 Personal Agent' },
+      ],
+    });
+  }
 
   return Menu.buildFromTemplate(template);
 }
