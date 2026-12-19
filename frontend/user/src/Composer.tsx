@@ -4,11 +4,12 @@ import type { MCPConnection, MCPSelection } from './MCP';
 import type { Api, Skill } from './conversations';
 import { readSkillCommand, skillCommand, skillNames } from './skillCommand';
 import { useSpeechInput } from './useSpeechInput';
-import { MAX_DRAFT_ATTACHMENTS, type useDraftAttachments } from './useDraftAttachments';
+import type { useDraftAttachments } from './useDraftAttachments';
 import { FileTypeIcon, filePresentation, fileSizeLabel } from './FileTypeIcon';
+import type { AttachmentQuota } from './useAttachmentQuota';
 import './skills.css';
 
-export function Composer({ composer, prompt, onPromptChange, sending, canSend, onSubmit, drafts, api, onTranscript, usage, skills, onStop, stopping, mcp, children }: {
+export function Composer({ composer, prompt, onPromptChange, sending, canSend, onSubmit, drafts, quota, quotaError, refreshQuota, api, onTranscript, usage, skills, onStop, stopping, mcp, children }: {
   composer: RefObject<HTMLTextAreaElement | null>;
   prompt: string;
   onPromptChange: (prompt: string) => void;
@@ -16,6 +17,9 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
   canSend: boolean;
   onSubmit: FormEventHandler<HTMLFormElement>;
   drafts: ReturnType<typeof useDraftAttachments>;
+  quota?: AttachmentQuota;
+  quotaError?: string;
+  refreshQuota: () => void;
   api: Api;
   onTranscript: (text: string) => void;
   usage: ReactNode;
@@ -29,6 +33,18 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const [dragging, setDragging] = useState(false);
+  const [attachmentNotice, setAttachmentNotice] = useState('');
+  const draftSlots = quota ? Math.max(0, quota.remaining - drafts.files.length) : 0;
+
+  function addFiles(files: ArrayLike<File>) {
+    if (!quota || files.length > draftSlots) {
+      setAttachmentNotice(quota ? `当前还可添加 ${draftSlots} 个待发送附件。` : quotaError || '正在加载附件额度…');
+      refreshQuota();
+      return;
+    }
+    setAttachmentNotice('');
+    drafts.add(files);
+  }
   const dragDepth = useRef(0);
   const form = useRef<HTMLFormElement>(null);
   const add = useRef<HTMLButtonElement>(null);
@@ -79,6 +95,7 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
     setQuery(value);
     setActiveIndex(0);
     setPopup(mode);
+    if (mode === 'add') refreshQuota();
   }
 
   useEffect(() => {
@@ -147,9 +164,7 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
     event.preventDefault();
     dragDepth.current = 0;
     setDragging(false);
-    if (!sending && drafts.files.length < MAX_DRAFT_ATTACHMENTS) {
-      drafts.add(event.dataTransfer.files);
-    }
+    if (!sending) addFiles(event.dataTransfer.files);
   }
 
   return (
@@ -176,11 +191,14 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
           <Upload size={16} aria-hidden="true" /><span>松开即可添加附件</span>
         </div>}
         {popup === 'add' && !sending && <div ref={addChoices} id="composer-add-options" className="composer-popover composer-add-options" role="group" aria-label="添加内容">
-          <button type="button" disabled={drafts.files.length >= MAX_DRAFT_ATTACHMENTS} onClick={() => {
+          <button type="button" disabled={draftSlots === 0} onClick={() => {
             add.current?.focus();
             setPopup(undefined);
             picker.current?.click();
           }}><Paperclip size={16} aria-hidden="true" /> 添加文件</button>
+          <p className="muted composer-quota" role={quotaError ? 'alert' : 'status'}>
+            {quota ? `会话上限 ${quota.limit} 个，剩余 ${quota.remaining} 个` : quotaError || '正在加载附件额度…'}
+          </p>
           <button type="button" onClick={() => openPopup('skills')}><Sparkles size={16} aria-hidden="true" /> 添加技能</button>
         </div>}
         {popup === 'mcp' && mcp && !sending && <div ref={mcpPicker} id="composer-mcp-options" className="composer-popover composer-skill-picker composer-mcp-picker" role="group" aria-label="本轮 MCP">
@@ -218,6 +236,7 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
           </div>
           {!matches.length && <p role="status">{query ? '没有匹配的技能' : '暂无可用技能，请到技能市场安装或启用。'}</p>}
         </div>}
+        {attachmentNotice && <p className="muted composer-quota" role="status">{attachmentNotice}</p>}
         {drafts.files.length > 0 && <ul className="draft-attachments" aria-label="待发送附件">
           {drafts.files.map((draft) => {
             const type = filePresentation(draft.file.name);
@@ -226,13 +245,13 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
               <div className="draft-attachment-meta">
                 <span className="draft-attachment-name" title={draft.file.name}>{draft.file.name}</span>
                 {draft.error ? <small className="field-error">{draft.error}</small>
-                  : <small className="muted draft-attachment-status"><span>{fileSizeLabel(draft.file.size)}</span><span aria-hidden="true"> · </span><span role="status">{draft.remote ? '待发送' : '上传中…'}</span></small>}
+                  : <small className="muted draft-attachment-status"><span>{fileSizeLabel(draft.file.size)}</span><span aria-hidden="true"> · </span><span role="status">{draft.remote ? '待发送' : draft.uploading ? '上传中…' : '等待上传…'}</span></small>}
               </div>
-              {draft.error && <button type="button" className="compact-action" disabled={sending} onClick={() => void drafts.upload(draft)}>
+              {draft.error && <button type="button" className="compact-action" disabled={sending} onClick={() => drafts.retry(draft)}>
                 <RotateCw size={13} aria-hidden="true" /> 重试上传
               </button>}
               <button type="button" className="icon-button" disabled={sending} aria-label={`移除 ${draft.file.name}`}
-                onClick={() => drafts.remove(draft)}><X size={15} aria-hidden="true" /></button>
+                onClick={() => { drafts.remove(draft); setAttachmentNotice(''); }}><X size={15} aria-hidden="true" /></button>
             </li>;
           })}
         </ul>}
@@ -254,9 +273,9 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
             }}
             onPaste={(event) => {
               const images = [...event.clipboardData.files].filter(({ type }) => /^image\/(png|jpeg|webp|gif)$/.test(type));
-              if (!sending && drafts.files.length < MAX_DRAFT_ATTACHMENTS && images.length) {
+              if (!sending && images.length) {
                 if (!event.clipboardData.getData('text/plain')) event.preventDefault();
-                drafts.add(images);
+                addFiles(images);
               }
             }}
             onKeyDown={(event) => {
@@ -285,7 +304,7 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
         </div>
         <div className="composer-actions">
           <input ref={picker} type="file" multiple hidden aria-label="选择附件" onChange={(event) => {
-            if (event.target.files?.length) drafts.add(event.target.files);
+            if (event.target.files?.length) addFiles(event.target.files);
             event.target.value = '';
           }} />
           <button ref={add} type="button" className="icon-button add-attachment" disabled={sending}

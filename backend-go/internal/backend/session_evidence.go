@@ -10,10 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const (
-	maxSessionMessages       = 10
-	maxHistoricalAttachments = 24
-)
+const maxSessionMessages = 10
 
 type sessionFile struct {
 	turnAttachment
@@ -74,8 +71,8 @@ func (e turnExecution) sessionEvidence(ctx context.Context, files []turnAttachme
 	}
 	terms := documentSearchTerms(recallQuery + "\n" + search)
 	ref := attachmentUploadReference(search)
-	// Score the whole conversation before limiting candidates for Intent. Current attachments
-	// preserve their existing numbering. Ordinals let users refer to the first or last upload.
+	// Admission limits new uploads. Recall includes all visible uploads, including
+	// files retained after the limit was lowered. Current attachments keep their IDs.
 	history, err := queryRows(ctx, e.db, `WITH files AS (
 			SELECT f.object_id,o.object_key,o.filename,o.content_type,COALESCE(d.status,'') AS status,
 				COALESCE(d.error_code,'') AS error_code,COALESCE(d.page_count,0) AS pages,
@@ -134,18 +131,17 @@ func (e turnExecution) sessionEvidence(ctx context.Context, files []turnAttachme
 		) filename ON true
 		WHERE NOT (f.object_id=ANY($2::text[]::uuid[]))
 		ORDER BY f.named DESC,
-			CASE WHEN $8<>0 AND f.named THEN f.name_ordinal=(CASE WHEN $8=-1 THEN f.name_total ELSE $8 END)
-				WHEN $8<>0 AND $9::boolean THEN f.image_ordinal>0 AND f.image_ordinal=(CASE WHEN $8=-1 THEN f.image_total ELSE $8 END)
-				WHEN $8<>0 THEN f.ordinal=(CASE WHEN $8=-1 THEN f.total ELSE $8 END)
+			CASE WHEN $7<>0 AND f.named THEN f.name_ordinal=(CASE WHEN $7=-1 THEN f.name_total ELSE $7 END)
+				WHEN $7<>0 AND $8::boolean THEN f.image_ordinal>0 AND f.image_ordinal=(CASE WHEN $7=-1 THEN f.image_total ELSE $7 END)
+				WHEN $7<>0 THEN f.ordinal=(CASE WHEN $7=-1 THEN f.total ELSE $7 END)
 				ELSE false END DESC,
 			greatest(COALESCE(excerpt.score,0),COALESCE(preview.score,0), COALESCE(filename.score,0)) DESC,
 			COALESCE(f.object_id=ANY((SELECT ids FROM latest)::uuid[]),false) DESC,
-			(f.ordinal=1 OR f.ordinal=f.total) DESC,f.ordinal DESC
-		LIMIT $7`, func(row rowScanner) (sessionFile, error) {
+			(f.ordinal=1 OR f.ordinal=f.total) DESC,f.ordinal DESC`, func(row rowScanner) (sessionFile, error) {
 		var f sessionFile
 		err := row.Scan(&f.id, &f.key, &f.name, &f.mime, &f.status, &f.code, &f.pages, &f.Ordinal, &f.Named, &f.Match, &f.Recent, &f.NameOrdinal, &f.ImageOrdinal, &f.Last, &f.LastNamed, &f.LastImage)
 		return f, err
-	}, e.turn.conversationID, turnAttachmentIDs(files), search, terms, e.turn.accountID, before, maxHistoricalAttachments, ref.position, ref.image)
+	}, e.turn.conversationID, turnAttachmentIDs(files), search, terms, e.turn.accountID, before, ref.position, ref.image)
 	if err != nil {
 		return evidence, err
 	}
@@ -233,14 +229,16 @@ func mentionsFilename(question, filename string) bool {
 	return false
 }
 
-func validCandidateIDs(ids []int, count, limit int) bool {
-	if len(ids) > limit {
+func validCandidateIDs(ids []int, count int) bool {
+	if len(ids) > count {
 		return false
 	}
-	for i, id := range ids {
-		if id < 1 || id > count || slices.Contains(ids[:i], id) {
+	seen := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		if id < 1 || id > count || seen[id] {
 			return false
 		}
+		seen[id] = true
 	}
 	return true
 }

@@ -636,14 +636,16 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 	}
 	if raw, exists := input["attachmentIds"]; exists {
 		items, ok := raw.([]any)
-		if !ok || len(items) > maxTurnAttachments {
+		if !ok {
 			return submission, conversationInvalid
 		}
+		seen := make(map[string]bool, len(items))
 		for _, item := range items {
 			id := strings.ToLower(textValue(item))
-			if !uuidPattern.MatchString(id) || slices.Contains(submission.attachments, id) {
+			if !uuidPattern.MatchString(id) || seen[id] {
 				return submission, conversationInvalid
 			}
+			seen[id] = true
 			submission.attachments = append(submission.attachments, id)
 		}
 	}

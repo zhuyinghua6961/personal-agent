@@ -218,6 +218,7 @@ jobs:
         run: |
           trap 'node backend-go/scripts/stack.mjs stop auth-test' EXIT
           node backend-go/scripts/stack.mjs start auth-test
+          node backend-go/scripts/verify-conversation-attachment-quota.mjs
           node backend-go/scripts/verify-document-exports.mjs
           node backend-go/scripts/verify-file-reader.mjs
 
