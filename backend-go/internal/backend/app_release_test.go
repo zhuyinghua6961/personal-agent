@@ -70,16 +70,22 @@ func TestAndroidReleaseLifecycle(t *testing.T) {
 		VersionCode     int    `json:"versionCode"`
 		Notes           string `json:"notes"`
 		DownloadURL     string `json:"downloadUrl"`
+		SHA256          string `json:"sha256"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &update); err != nil || !update.UpdateAvailable ||
-		update.VersionName != "1.3.0" || update.VersionCode != 130 || update.Notes != "修复登录问题" || update.DownloadURL != "/download" {
+		update.VersionName != "1.3.0" || update.VersionCode != 130 || update.Notes != "修复登录问题" || update.DownloadURL != "/download" || update.SHA256 != "" {
 		t.Fatalf("unexpected update: %+v (%v)", update, err)
+	}
+	if strings.Contains(response.Body.String(), `"sha256"`) {
+		t.Fatalf("expected sha256 to be omitted when unset: %s", response.Body.String())
 	}
 	expect(download(http.MethodGet, "?versionCode=130", 200), 200, `"updateAvailable":false`)
 	expect(download(http.MethodGet, "?versionCode=131", 200), 200, `"updateAvailable":false`)
 
 	const second = `{"revision":3,"versionName":"1.4.0","versionCode":140,"apkUrl":"https://downloads.example.test/new.apk","notes":"新版"}`
 	expect(write(true, strings.Replace(second, "140", "130", 1), "owner"), 409, "APP_VERSION_CODE_TOO_LOW")
+	expect(write(false, `{"revision":3,"versionName":"1.4.0","versionCode":140,"apkUrl":"https://downloads.example.test/new.apk","sha256":"bad-hash","notes":"新版"}`, "owner"), 400, "INVALID_APP_RELEASE")
+	expect(write(false, `{"revision":3,"versionName":"1.4.0","versionCode":140,"apkUrl":"https://downloads.example.test/new.apk","sha256":123,"notes":"新版"}`, "owner"), 400, "INVALID_APP_RELEASE")
 	expect(write(false, second, "owner"), 200, `"revision":4`)
 	if location := download(http.MethodGet, "", 302).Header().Get("Location"); location != firstURL {
 		t.Fatalf("saving a new draft changed the download to %q", location)
@@ -89,8 +95,16 @@ func TestAndroidReleaseLifecycle(t *testing.T) {
 	expect(write(true, strings.Replace(second, `"revision":3`, `"revision":4`, 1), "owner"), 200, `"revision":5`)
 	expect(download(http.MethodGet, "?versionCode=130", 200), 200, `"versionCode":140`)
 
+	const upperHash = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"
+	const lowerHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const third = `{"revision":5,"versionName":"1.5.0","versionCode":150,"apkUrl":"https://downloads.example.test/150.apk","sha256":"` + upperHash + `","notes":"支持断点续传"}`
+	expect(write(true, third, "owner"), 200, `"sha256":"`+lowerHash+`"`)
+	expect(write(true, third, "owner"), 200, `"revision":6`)
+	thirdUpdate := download(http.MethodGet, "?versionCode=140", 200)
+	expect(thirdUpdate, 200, `"sha256":"`+lowerHash+`"`)
+
 	var auditCount int
-	if err := db.QueryRow(ctx, "SELECT count(*) FROM admin_audit_events WHERE action LIKE 'android.release.%'").Scan(&auditCount); err != nil || auditCount != 4 {
-		t.Fatalf("expected 4 successful audited mutations, got %d: %v", auditCount, err)
+	if err := db.QueryRow(ctx, "SELECT count(*) FROM admin_audit_events WHERE action LIKE 'android.release.%'").Scan(&auditCount); err != nil || auditCount != 5 {
+		t.Fatalf("expected 5 successful audited mutations, got %d: %v", auditCount, err)
 	}
 }

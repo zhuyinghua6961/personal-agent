@@ -7,7 +7,7 @@ import Modal from '../components/Modal.vue';
 import PageHeading from '../components/PageHeading.vue';
 import { api } from '../session';
 
-type Release = { versionName: string; versionCode: number; apkUrl: string; notes: string };
+type Release = { versionName: string; versionCode: number; apkUrl: string; sha256?: string; notes: string };
 type ReleaseState = { revision: number; draft: Release | null; published: Release | null; publishedAt: string | null };
 
 const path = '/v1/admin/app-release';
@@ -16,6 +16,7 @@ const form = ref<HTMLFormElement>();
 const versionName = ref('');
 const versionCode = ref<number | ''>('');
 const apkUrl = ref('');
+const sha256 = ref('');
 const notes = ref('');
 const confirming = ref(false);
 const busy = ref(false);
@@ -28,6 +29,7 @@ function fill(draft: Release | null) {
   versionName.value = draft?.versionName ?? '';
   versionCode.value = draft?.versionCode ?? '';
   apkUrl.value = draft?.apkUrl ?? '';
+  sha256.value = draft?.sha256 ?? '';
   notes.value = draft?.notes ?? '';
 }
 
@@ -62,11 +64,13 @@ async function save(publish: boolean) {
   error.value = '';
   notice.value = '';
   try {
+    const normalizedSha256 = sha256.value.trim().toLowerCase();
     const result = await api<ReleaseState>(path + (publish ? '/publish' : '/draft'), payload(publish ? 'POST' : 'PUT', {
       revision: state.value.revision,
       versionName: versionName.value,
       versionCode: versionCode.value,
       apkUrl: apkUrl.value,
+      ...(normalizedSha256 ? { sha256: normalizedSha256 } : {}),
       notes: notes.value,
     }));
     state.value = result;
@@ -107,6 +111,7 @@ onMounted(load);
         <template v-if="state.published">
           <p><strong>Android {{ state.published.versionName }}</strong> · 构建号 {{ state.published.versionCode }}</p>
           <p class="muted">发布于 {{ dateLabel(state.publishedAt) }}</p>
+          <p v-if="state.published.sha256" class="muted release-hash">SHA-256：<code>{{ state.published.sha256 }}</code></p>
           <p class="release-notes">{{ state.published.notes }}</p>
           <a href="/download">下载当前 APK</a>
         </template>
@@ -127,6 +132,10 @@ onMounted(load);
           <label>APK 下载地址
             <input v-model.trim="apkUrl" name="apkUrl" type="url" pattern="https://.+" placeholder="https://"
               maxlength="2048" spellcheck="false" :disabled="busy" required />
+          </label>
+          <label>APK SHA-256（可选）
+            <input v-model.trim="sha256" name="sha256" type="text" pattern="[0-9a-fA-F]{64}"
+              placeholder="64 位十六进制校验和，用于 App 内下载校验" maxlength="64" spellcheck="false" :disabled="busy" />
           </label>
           <label>更新说明
             <textarea v-model.trim="notes" name="notes" rows="4" maxlength="4000" :disabled="busy" required />
@@ -157,6 +166,7 @@ onMounted(load);
 .release-panel :is(h2, p) { margin: 0; overflow-wrap: anywhere; }
 .release-panel a { justify-self: start; }
 .release-notes { white-space: pre-wrap; }
+.release-hash code { font-size: 0.85em; overflow-wrap: anywhere; }
 .release-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .form-actions { justify-content: end; flex-wrap: wrap; }
 @media (max-width: 550px) {
