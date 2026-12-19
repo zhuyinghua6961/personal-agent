@@ -45,6 +45,9 @@ func (input *chatInput) addAttachmentLink(id, name, href string, priority bool) 
 
 func (input chatInput) answerSourceFooter() string {
 	var sections []string
+	if input.documentReadNotice != "" {
+		sections = append(sections, input.documentReadNotice)
+	}
 	if len(input.recalledMessageLinks) != 0 {
 		sections = append(sections, "回读记录 · "+strings.Join(input.recalledMessageLinks, " · "))
 	}

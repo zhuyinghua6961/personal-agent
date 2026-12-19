@@ -105,6 +105,8 @@ type chatInput struct {
 	webSubmissions              []webSubmission
 	reusedAttachmentIDs         []string
 	recalledMessageLinks        []string
+	documentReadNotice          string
+	quotedMessage               bool
 	attachmentLinks             []attachmentLink
 	attachmentLinkPriority      int
 	deferredCompression         *deferredCompression

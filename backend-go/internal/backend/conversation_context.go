@@ -535,6 +535,9 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	if err := execution.runHarness(ctx, storage, budget, &input, question, position, summaryBackground(summary)); err != nil {
 		return input, err
 	}
+	if input.quotedMessage {
+		return input, recordContextDependencies(ctx, db, t, summary.Revision, false, input.reusedAttachmentIDs)
+	}
 	if t.clarification != nil || t.mcpPlan != nil {
 		return input, nil
 	}
