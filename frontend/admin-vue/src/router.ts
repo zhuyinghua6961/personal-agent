@@ -8,6 +8,7 @@ import {
   Link2,
   Mail,
   Megaphone,
+  Paperclip,
   ReceiptText,
   ScrollText,
   Smartphone,
@@ -27,6 +28,7 @@ import MCPTemplates from './pages/MCPTemplates.vue';
 import ModelMonitoring from './pages/ModelMonitoring.vue';
 import ScheduledWork from './pages/ScheduledWork.vue';
 import MailSettings from './pages/MailSettings.vue';
+import ConversationAttachmentSettings from './pages/ConversationAttachmentSettings.vue';
 import ConversationShareSettings from './pages/ConversationShareSettings.vue';
 import PriceSync from './pages/billing/PriceSync.vue';
 import BillingReconciliation from './pages/BillingReconciliation.vue';
@@ -46,6 +48,7 @@ export const pages = [
   { path: '/announcements', label: '站内公告', icon: Megaphone, group: 'account' as NavGroupId, component: Announcements, ownerOnly: false },
   { path: '/app-release', label: 'App 发版', icon: Smartphone, group: 'account' as NavGroupId, component: AppRelease, ownerOnly: true },
   { path: '/requirements', label: '需求池', icon: ClipboardList, group: 'account' as NavGroupId, component: Requirements, ownerOnly: false },
+  { path: '/conversation-attachments', label: '会话附件', icon: Paperclip, group: 'account' as NavGroupId, component: ConversationAttachmentSettings, ownerOnly: true },
   { path: '/conversation-sharing', label: '会话分享', icon: Link2, group: 'account' as NavGroupId, component: ConversationShareSettings, ownerOnly: true },
   { path: '/models', label: '模型配置', icon: Layers3, group: 'ai' as NavGroupId, component: Models, ownerOnly: false },
   { path: '/builtin-tools', label: '内置能力', icon: Wrench, group: 'ai' as NavGroupId, component: BuiltinTools, ownerOnly: false },

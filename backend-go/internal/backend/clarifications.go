@@ -242,15 +242,9 @@ func validateClarificationSubmission(ctx context.Context, tx pgx.Tx, conversatio
 	if len(reply.Answers) > 0 {
 		submission.content = request.replyContent(reply)
 	}
-	var inherited int
-	err = tx.QueryRow(ctx, `SELECT COALESCE(NULLIF(requested_skill_id,''),named_skill_id,''),requested_export,attachment_ids::text[],
-		(SELECT count(*) FROM conversation_files WHERE conversation_id=$2 AND object_id=ANY($3::text[]::uuid[]))
-		FROM conversation_turns WHERE id=$1 AND conversation_id=$2`,
-		request.RootTurnID, conversationID, request.AttachmentIDs).Scan(&submission.resumeSkillID, &submission.resumeExport, &submission.resumeAttachmentIDs, &inherited)
-	if err == nil && inherited+len(submission.attachments) > maxTurnAttachments {
-		return problem(422, "TOO_MANY_ATTACHMENTS", "已有附件和新增附件合计最多 24 个。")
-	}
-	return err
+	return tx.QueryRow(ctx, `SELECT COALESCE(NULLIF(requested_skill_id,''),named_skill_id,''),requested_export,attachment_ids::text[]
+		FROM conversation_turns WHERE id=$1 AND conversation_id=$2`, request.RootTurnID, conversationID).
+		Scan(&submission.resumeSkillID, &submission.resumeExport, &submission.resumeAttachmentIDs)
 }
 
 func clarificationAllowsWeb(context *clarificationContext) bool {

@@ -364,7 +364,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
       id: z.number().int().positive(), ordinal: z.number().int().positive(),
       named: z.boolean().optional(), recent: z.boolean().optional(), match: z.string().max(600).optional(),
       nameOrdinal: z.number().int().positive().optional(), imageOrdinal: z.number().int().positive().optional(),
-    })).max(24).optional(),
+    })).optional(),
     sessionRefined: z.boolean().optional(),
     sessionSummary: z.string().max(2400).optional(),
     sessionMessages: z.array(z.strictObject({
@@ -376,7 +376,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
         sheet: z.string().max(128).optional(), first: z.number().int(), last: z.number().int(),
         header: z.array(z.string().max(640)).max(24),
       })).max(12).optional(),
-    })).max(48).optional(),
+    })).optional(),
   });
   const imageLimit = bodyLimit({ maxSize: 4 * 1024 * 1024 + 16_384,
     onError: (c) => errorResponse('PAYLOAD_TOO_LARGE', c.get('requestId')) });

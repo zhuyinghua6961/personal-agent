@@ -617,6 +617,8 @@ button[aria-pressed="true"] { background: var(--accent-soft); color: var(--ink);
 .sidebar-content { flex: 1; overflow: auto; overscroll-behavior: contain; padding: 12px; }
 .sidebar-empty { display: flex; align-items: center; gap: 7px; padding: 10px 4px; font-size: 12.5px; }
 .file-toolbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.file-toolbar .icon-button[aria-disabled="true"] { opacity: 0.48; cursor: default; }
+.attachment-upload-retry { max-inline-size: 100%; overflow-wrap: anywhere; text-align: start; }
 .file-toolbar h2, .generated-files-heading { font-size: 12.5px; font-weight: 600; color: var(--secondary); }
 .generated-files-heading { margin-block: 18px 8px; }
 .sidebar-resize {

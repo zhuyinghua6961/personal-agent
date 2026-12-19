@@ -174,8 +174,8 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 		(i.Attachment && !question.HasAttachments) || len(i.Links) > maxFetches {
 		return i, invalidIntent
 	}
-	if !validCandidateIDs(i.AttachmentIDs, len(question.Attachments), maxTurnAttachments) ||
-		!validCandidateIDs(i.MessageIDs, len(question.SessionMessages), maxSessionMessages) || !validEvidenceQuery(i.ImageSearch) || !validEvidenceQuery(i.RecallQuery) {
+	if !validCandidateIDs(i.AttachmentIDs, len(question.Attachments)) ||
+		len(i.MessageIDs) > maxSessionMessages || !validCandidateIDs(i.MessageIDs, len(question.SessionMessages)) || !validEvidenceQuery(i.ImageSearch) || !validEvidenceQuery(i.RecallQuery) {
 		return i, invalidIntent
 	}
 	if len(i.AttachmentIDs) > 0 {

@@ -29,6 +29,7 @@ import { ConversationShareControls } from './ConversationShare';
 import { SidebarResize, useSidebarWidths } from './SidebarResize';
 import { keepDrawerFocus } from './drawerFocus';
 import { useDraftAttachments } from './useDraftAttachments';
+import { useAttachmentQuota } from './useAttachmentQuota';
 import { initTheme } from '../../theme';
 import { initToast } from '../../toast';
 import '../../workspace.css';
@@ -211,6 +212,8 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
     (thinking?.efforts ?? []).filter((value) => mode !== 'enabled' || value !== 'none');
   const effort = availableEfforts.includes(thinkingEffort) ? thinkingEffort : '';
   const drafts = useDraftAttachments(api);
+  const attachmentRevision = detail?.messages.flatMap(({ attachments }) => attachments?.map(({ id }) => id) ?? []).join(',') ?? '';
+  const { quota, error: quotaError, refresh: refreshQuota } = useAttachmentQuota(api, selected, attachmentRevision);
   const widths = useSidebarWidths();
   const [prompt, setPrompt] = useState('');
   const [replyToClarification, setReplyToClarification] = useState('');
@@ -560,6 +563,7 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
         signal: AbortSignal.timeout(15_000),
       });
       if (!selected && result.id) select(result.id);
+      if (attachmentIds.length && !retryOf) refreshQuota();
       if (detail?.hasNewer) {
         following.current = true;
         setTargetMessage('');
@@ -583,6 +587,7 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
           pendingSubmission.current = null;
           resync();
         }
+        if (error.code === 'ATTACHMENT_LIMIT_REACHED') refreshQuota();
         if (['MODEL_NOT_FOUND', 'BILLING_PRICE_CHANGED'].includes(error.code)) await refreshModels().catch(() => undefined);
         if (['SKILL_NOT_INSTALLED', 'SKILL_DISABLED'].includes(error.code)) await refreshSkills().catch(() => undefined);
       }
@@ -758,7 +763,7 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
             mcp={mcpSettings?.available ? { selection: mcpSelection, items: mcpSettings.items, change: setMCPSelection, manage: () => openMCPSettings() } : undefined}
             onStop={activeTurn && !activeTurn.scheduledRunId ? () => void stopTurn(activeTurn.turnId) : undefined} stopping={!!activeTurn && stoppingTurn === activeTurn.turnId}
             usage={<ContextUsage key={modelId} model={currentModel} messages={detail?.messages} prompt={prompt} hasAttachments={drafts.files.length > 0} />}
-            onSubmit={(event) => void submit(event)} drafts={drafts}>
+            onSubmit={(event) => void submit(event)} drafts={drafts} quota={quota} quotaError={quotaError} refreshQuota={refreshQuota}>
               <label className="visually-hidden" htmlFor="conversation-model">模型</label>
               <span className="select-pill model-select-pill">
                 <Bot size={14} className="select-pill-icon" aria-hidden="true" />
@@ -813,7 +818,7 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
     {modalDrawer && <button className="drawer-backdrop" type="button" tabIndex={-1} aria-hidden="true"
       onClick={() => historyOpen ? closeHistory() : closeDetails()} />}
     <ConversationSidebar selected={selected} api={api} messages={detail?.messages} error={detailError}
-      hidden={!sidebarVisible} drawer={narrow} close={closeDetails} locate={locateSourceMessage} documentTarget={documentTarget}
+      quota={quota} quotaError={quotaError} refreshQuota={refreshQuota} hidden={!sidebarVisible} drawer={narrow} close={closeDetails} locate={locateSourceMessage} documentTarget={documentTarget}
       openFileReader={openFileReader} activeFileId={activeReader?.file.id} />
     {activeReader && <FileReader key={activeReader.conversation + ':' + activeReader.file.id} file={activeReader.file}
       path={'/v1/conversations/' + activeReader.conversation + '/files/' + activeReader.file.id}

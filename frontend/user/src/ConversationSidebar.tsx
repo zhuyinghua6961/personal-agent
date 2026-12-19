@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, FileImage, FileText, Files, FolderOpen, List, LocateFixed, MessageSquare, PanelRightClose, RefreshCw, RotateCw, Trash2 } from 'lucide-react';
+import { Download, FileImage, FileText, Files, FolderOpen, List, LocateFixed, MessageSquare, PanelRightClose, RefreshCw, RotateCw, Trash2, Upload } from 'lucide-react';
 import { FileTypeIcon, filePresentation } from './FileTypeIcon';
 import { keepDrawerFocus } from './drawerFocus';
 import { readerFormat, type OpenFileReader } from './fileReaderTypes';
 import type { Api, Message } from './conversations';
+import type { AttachmentQuota } from './useAttachmentQuota';
 import { DocumentPreview, type AttachmentDocument, type DocumentLocation } from './DocumentPreview';
 
 type ConversationFile = { id: string; name: string; contentType: string; size: number; document?: AttachmentDocument; generated?: boolean; messageId?: string };
@@ -15,14 +16,20 @@ function fileSize(size: number) {
   return size < 1024 ** 2 ? `${(size / 1024).toFixed(1)} KiB` : `${(size / 1024 ** 2).toFixed(1)} MiB`;
 }
 
-function ConversationFiles({ conversationId, api, active, target, messageRevision, locate, openFileReader, activeFileId }: {
+type QuotaProps = { quota?: AttachmentQuota; quotaError?: string; refreshQuota: () => void };
+
+function ConversationFiles({ conversationId, api, active, target, messageRevision, locate, openFileReader, activeFileId, quota, quotaError, refreshQuota }: {
   conversationId: string; api: Api; active: boolean; target?: DocumentLocation; messageRevision?: string; locate: (id: string) => void;
   openFileReader: OpenFileReader; activeFileId?: string;
-}) {
+} & QuotaProps) {
   const [files, setFiles] = useState<ConversationFile[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [pendingUpload, setPendingUpload] = useState<File>();
+  const picker = useRef<HTMLInputElement>(null);
+  const uploadButton = useRef<HTMLButtonElement>(null);
+  const canUpload = !busy && !loading && !!quota?.remaining;
   const [preview, setPreview] = useState(target?.attachment ?? '');
   const [source, setSource] = useState(target?.source);
   const [previewFailed, setPreviewFailed] = useState(false);
@@ -90,6 +97,23 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
     }
   }
 
+  function upload(file: File) {
+    if (!canUpload) return;
+    setPendingUpload(file);
+    uploadButton.current?.focus();
+    void mutate(async () => {
+      const body = new FormData();
+      body.append('file', file);
+      try {
+        const saved = await api<ConversationFile>(root, { method: 'POST', body });
+        setFiles((current) => [...current.filter(({ id }) => id !== saved.id), saved]);
+        setPendingUpload(undefined);
+      } finally {
+        refreshQuota();
+      }
+    });
+  }
+
   function togglePreview(id: string) {
     setPreview(preview === id ? '' : id);
     setPreviewFailed(false);
@@ -122,6 +146,7 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
             <button type="button" className="icon-button" title="删除文件" aria-label={`删除 ${name}`} disabled={busy || loading}
               onClick={() => void mutate(async () => {
                 await api(root + '/' + id, { method: 'DELETE' });
+                refreshQuota();
                 setFiles((current) => current.filter((item) => item.id !== id));
                 if (preview === id) {
                   setPreview('');
@@ -153,9 +178,24 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
   return <>
     <div className="file-toolbar">
       <h2>上传的文件</h2>
-      <button type="button" className="icon-button" disabled={busy || loading} aria-label="刷新文件列表" title="刷新文件列表"
-        onClick={() => void load()}><RefreshCw size={16} /></button>
+      <div className="attachment-actions">
+        <input ref={picker} type="file" hidden aria-label="选择要直接上传的文件" onChange={(event) => {
+          const file = event.target.files?.[0];
+          if (file) upload(file);
+          event.target.value = '';
+        }} />
+        <button ref={uploadButton} type="button" className="icon-button" aria-disabled={!canUpload}
+          aria-label="上传文件" title="上传文件" onClick={() => { if (canUpload) picker.current?.click(); }}><Upload size={16} /></button>
+        <button type="button" className="icon-button" disabled={busy || loading} aria-label="刷新文件列表" title="刷新文件列表"
+          onClick={() => { refreshQuota(); void load(); }}><RefreshCw size={16} /></button>
+      </div>
     </div>
+    <p className="muted" role={quotaError ? 'alert' : 'status'}>
+      {quota ? `会话上限 ${quota.limit} 个，剩余 ${quota.remaining} 个` : quotaError || '正在加载附件额度…'}
+    </p>
+    {pendingUpload && !busy && <button type="button" className="attachment-upload-retry" disabled={!canUpload} onClick={() => upload(pendingUpload)}>
+      <RotateCw size={14} aria-hidden="true" /> 重试上传 {pendingUpload.name}
+    </button>}
     {error && <p className="error" role="alert">{error}</p>}
     {loading && <p className="muted" role="status">正在加载文件…</p>}
     {source && !loading && !error && !files.some(({ id }) => id === preview) &&
@@ -169,11 +209,11 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
   </>;
 }
 
-export function ConversationSidebar({ selected, api, messages, error, close, locate, hidden, drawer, documentTarget, openFileReader, activeFileId }: {
+export function ConversationSidebar({ selected, api, messages, error, close, locate, hidden, drawer, documentTarget, openFileReader, activeFileId, quota, quotaError, refreshQuota }: {
   selected: string; api: Api; messages?: Message[]; error: string;
   close: () => void; locate: (id: string) => void; hidden: boolean; drawer: boolean;
   documentTarget?: DocumentLocation; openFileReader: OpenFileReader; activeFileId?: string;
-}) {
+} & QuotaProps) {
   const [tab, setTab] = useState<'files' | 'questions'>('files');
   const questions = messages?.filter(({ role }) => role === 'user');
   return <aside className="conversation-sidebar" id="conversation-sidebar" aria-label="对话侧栏" hidden={hidden}
@@ -202,7 +242,7 @@ export function ConversationSidebar({ selected, api, messages, error, close, loc
     </div>
     <div id="sidebar-files" className="sidebar-content" role="tabpanel" aria-labelledby="sidebar-tab-files" hidden={tab !== 'files'}>
       {selected ? <ConversationFiles key={selected} conversationId={selected} api={api} active={!hidden && tab === 'files'} openFileReader={openFileReader} activeFileId={activeFileId}
-        messageRevision={messages?.flatMap(({ attachments, artifacts, steps }) => [
+        quota={quota} quotaError={quotaError} refreshQuota={refreshQuota} messageRevision={messages?.flatMap(({ attachments, artifacts, steps }) => [
           ...(attachments?.map(({ id }) => id) ?? []),
           ...(artifacts?.map(({ id }) => id) ?? []),
           ...(steps?.filter(({ kind, status, errorCode }) => kind === 'ocr' &&
