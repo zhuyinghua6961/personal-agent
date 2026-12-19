@@ -1,0 +1,56 @@
+appId: com.personalagent.desktop
+productName: Personal Agent
+copyright: Personal Agent
+directories:
+  output: release
+  buildResources: assets
+files:
+  - dist/**/*
+  - web-dist/**/*
+  - assets/tray-*.png
+  - assets/icon.png
+  - package.json
+asar: true
+extraMetadata:
+  main: dist/main.js
+mac:
+  category: public.app-category.productivity
+  icon: assets/icon.png
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: assets/entitlements.mac.plist
+  entitlementsInherit: assets/entitlements.mac.plist
+  extendInfo:
+    NSMicrophoneUsageDescription: Personal Agent 需要麦克风权限以进行语音输入转写。
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+    - target: zip
+      arch:
+        - arm64
+        - x64
+win:
+  icon: assets/icon.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+        - arm64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+linux:
+  icon: assets/icon.png
+  category: Utility
+  maintainer: Personal Agent
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
