@@ -45,6 +45,10 @@ func (u meteredUsage) counts(format string) ([4]int, bool) {
 }
 
 func registerMeteredRequest(ctx context.Context, tx pgx.Tx, channel, source, owner, model, phase string, turnID, version *string, deadline *time.Time) error {
+	return registerMeteredUsage(ctx, tx, channel, source, owner, model, phase, turnID, nil, version, deadline)
+}
+
+func registerMeteredUsage(ctx context.Context, tx pgx.Tx, channel, source, owner, model, phase string, turnID, agentTurnID, version *string, deadline *time.Time) error {
 	if phase == "" || version == nil {
 		return nil
 	}
@@ -57,9 +61,9 @@ func registerMeteredRequest(ctx context.Context, tx pgx.Tx, channel, source, own
 		return billingUnavailable
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO billing_requests(channel,source_id,turn_id,account_id,model_version,model_id,
-		provider_id,upstream_model,currency,phase,prices,usage_format,delivery_deadline,next_check)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13) ON CONFLICT(channel,source_id) DO NOTHING`,
-		channel, source, turnID, owner, *version, model, provider, upstream, price.Currency, phase, rates, price.Format, deadline)
+		provider_id,upstream_model,currency,phase,prices,usage_format,delivery_deadline,next_check,agent_turn_id)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13,$14) ON CONFLICT(channel,source_id) DO NOTHING`,
+		channel, source, turnID, owner, *version, model, provider, upstream, price.Currency, phase, rates, price.Format, deadline, agentTurnID)
 	return err
 }
 
@@ -86,15 +90,17 @@ func reserveMeteredRequest(ctx context.Context, db *pgxpool.Pool, channel, sourc
 		var rates []int64
 		var deadline *time.Time
 		var at time.Time
+		var closed bool
 		err := tx.QueryRow(ctx, "SELECT state,prices,delivery_deadline FROM billing_requests WHERE id=$1 FOR UPDATE", id).
 			Scan(&state, &rates, &deadline)
 		if err != nil {
 			return false, err
 		}
-		if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&at); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT clock_timestamp(),EXISTS(SELECT FROM billing_delivery_facts WHERE request_id=$1)", id).
+			Scan(&at, &closed); err != nil {
 			return false, err
 		}
-		if deadline == nil || !at.Before(*deadline) || !at.Before(startBy) {
+		if closed || deadline == nil || !at.Before(*deadline) || !at.Before(startBy) {
 			return false, billingUnavailable
 		}
 		if state == "reserved" {
@@ -198,8 +204,11 @@ func finishTurnMetering(ctx context.Context, tx pgx.Tx, t *turn, failure *apiErr
 
 func markBillingDelivery(ctx context.Context, tx pgx.Tx, keyKind, key string, outcome, reason string) error {
 	condition := "turn_id=$1"
-	if keyKind == "qq" {
+	switch keyKind {
+	case "qq":
 		condition = "channel='qq' AND source_id=$1"
+	case "agent_report":
+		condition = "channel='web' AND source_id=$1 AND agent_turn_id IS NOT NULL"
 	}
 	var id, state string
 	err := tx.QueryRow(ctx, "SELECT id,state FROM billing_requests WHERE "+condition+" FOR UPDATE", key).Scan(&id, &state)

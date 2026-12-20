@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -197,7 +198,7 @@ func TestAgentTaskUpdateAndRetryFence(t *testing.T) {
 }
 
 func TestAgentTurnRecovery(t *testing.T) {
-	for _, mode := range []string{"postgres", "rabbitmq-outbox"} {
+	for _, mode := range []string{"postgres", "rabbitmq-outbox", "shutdown-postgres", "shutdown-rabbitmq"} {
 		t.Run(mode, func(t *testing.T) {
 			db := integrationDB(t)
 			ctx := t.Context()
@@ -229,32 +230,45 @@ func TestAgentTurnRecovery(t *testing.T) {
 			if err != nil || unsent == nil {
 				t.Fatalf("claim undispatched task: %+v %v", unsent, err)
 			}
-			if _, err := db.Exec(ctx, "UPDATE conversation_turns SET lease_expires_at=clock_timestamp() WHERE id=$1", parent.TurnID); err != nil {
-				t.Fatal(err)
+			shutdown := strings.HasPrefix(mode, "shutdown-")
+			rabbit := strings.Contains(mode, "rabbitmq")
+			if !shutdown {
+				if _, err := db.Exec(ctx, "UPDATE conversation_turns SET lease_expires_at=clock_timestamp() WHERE id=$1", parent.TurnID); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if mode == "rabbitmq-outbox" {
+			if rabbit {
 				_, err := db.Exec(ctx, `INSERT INTO message_outbox(id,topic,aggregate_id,published_at)
 					VALUES(gen_random_uuid(),$1,$2,clock_timestamp())`, interactiveTopic, parent.TurnID)
 				if err != nil {
 					t.Fatal(err)
 				}
+			}
+			switch {
+			case shutdown:
+				if err := yieldAgentExecution(ctx, db, parent, rabbit); err != nil {
+					t.Fatal(err)
+				}
+			case rabbit:
 				if err := recoverInteractiveWork(ctx, db); err != nil {
 					t.Fatal(err)
 				}
+			default:
+				recovery, err := claimTurn(ctx, db, turnLease())
+				if err != nil || !recovery.recovered {
+					t.Fatalf("recover expired turn: %+v %v", recovery, err)
+				}
+			}
+			if rabbit {
 				var unpublished bool
 				err = db.QueryRow(ctx, "SELECT published_at IS NULL FROM message_outbox WHERE topic=$1 AND aggregate_id=$2",
 					interactiveTopic, parent.TurnID).Scan(&unpublished)
 				if err != nil || !unpublished {
 					t.Fatalf("expected redispatch of previously published work: %v %v", unpublished, err)
 				}
-			} else {
-				recovery, err := claimTurn(ctx, db, turnLease())
-				if err != nil || !recovery.recovered {
-					t.Fatalf("recover expired turn: %+v %v", recovery, err)
-				}
 			}
 			var next *turn
-			if mode == "rabbitmq-outbox" {
+			if rabbit {
 				next, err = claimInteractiveWork(ctx, db, parent.TurnID)
 			} else {
 				claim, claimErr := claimTurn(ctx, db, turnLease())

@@ -1,0 +1,227 @@
+package backend
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+func TestAgentHarnessToolResultAndRecovery(t *testing.T) {
+	db := integrationDB(t)
+	parent := startAgentTestTurn(t, db, insertAgentTestConversation(t, db))
+	ctx, stop := context.WithDeadline(t.Context(), *parent.agentDeadline)
+	defer stop()
+	var calls atomic.Int32
+	requests := make(chan chatInput, 4)
+	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var input chatInput
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		requests <- input
+		var action string
+		switch calls.Add(1) {
+		case 1:
+			action = `{"kind":"tool","tool":{"name":"calculator","args":{"expression":"2+3"}}}`
+		case 2:
+			action = `{"kind":"command","command":{"kind":"create","spec":{"goal":"Compare the actual sum with the invoice","reportFormat":"Markdown","input":{"total":"5"}}}}`
+		case 3:
+			action = `{"kind":"finalize"}`
+		default:
+			t.Error("recovery sent a committed decision again")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		frame, err := marshalJSON(object{"text": action})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "event: delta\ndata: %s\n\nevent: done\ndata: {}\n\n", frame)
+	}))
+	defer runtime.Close()
+	t.Setenv("LLM_RUNTIME_URL", runtime.URL)
+	t.Setenv("RUNTIME_SERVICE_TOKEN", "agent-fixture")
+	client, err := newRuntimeClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	execution := agentDecisionRun{turnExecution: turnExecution{db: db, client: client, turn: parent}}
+	input := chatInput{
+		contextInput: contextInput{ModelID: "mock/chat"},
+		Messages:     []message{{Role: "user", Content: "Calculate 2+3 before comparing the invoice."}},
+	}
+	budget := modelBudget{ContextWindow: 16000, OutputReserve: 1024}
+	first, err := execution.runAgentDecisions(ctx, input, budget, nil)
+	if err != nil || !first.Final {
+		t.Fatalf("first run: %+v %v", first, err)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("expected three decisions, got %d", calls.Load())
+	}
+	<-requests
+	secondInput := <-requests
+	data, err := marshalJSON(secondInput.Messages)
+	if err != nil || !strings.Contains(string(data), `\"value\":\"5\"`) {
+		t.Fatalf("next model step did not receive the actual calculator result: %s %v", data, err)
+	}
+	thirdInput := <-requests
+	if data, _ := marshalJSON(thirdInput.Messages); !strings.Contains(string(data), `\"status\":\"queued\"`) {
+		t.Fatalf("third step did not receive the committed create result: %s", data)
+	}
+
+	if err := yieldAgentExecution(ctx, db, parent, false); err != nil {
+		t.Fatal(err)
+	}
+	next, err := claimTurn(ctx, db, turnLease())
+	if err != nil || next.turn == nil {
+		t.Fatalf("claim after yield: %+v %v", next, err)
+	}
+	execution.turn = next.turn
+	replayed, err := execution.runAgentDecisions(ctx, input, budget, nil)
+	if err != nil || !replayed.Final || calls.Load() != 3 {
+		t.Fatalf("replayed decision loop: %+v, calls=%d, error=%v", replayed, calls.Load(), err)
+	}
+	var tasks int
+	if err := db.QueryRow(ctx, "SELECT count(*) FROM agent_tasks WHERE turn_id=$1", parent.TurnID).Scan(&tasks); err != nil || tasks != 1 {
+		t.Fatalf("creation replayed: count=%d error=%v", tasks, err)
+	}
+}
+
+func TestAgentDecisionPossibleDispatch(t *testing.T) {
+	db := integrationDB(t)
+	parent := startAgentTestTurn(t, db, insertAgentTestConversation(t, db))
+	ctx := t.Context()
+	callID := uuid.NewString()
+	if _, err := db.Exec(ctx, `INSERT INTO agent_decisions(turn_id,position,model_call_id,instruction_cursor) VALUES ($1,1,$2,0)`, parent.TurnID, callID); err != nil {
+		t.Fatal(err)
+	}
+	const action = `{"kind":"tool","tool":{"name":"calculator","args":{"expression":"2+3"}}}`
+	if _, err := db.Exec(ctx, `INSERT INTO agent_decisions(turn_id,position,model_call_id,instruction_cursor,action,action_started_at)
+		VALUES ($1,2,$2,0,$3,clock_timestamp())`, parent.TurnID, uuid.NewString(), action); err != nil {
+		t.Fatal(err)
+	}
+	execution := agentDecisionRun{turnExecution: turnExecution{db: db, turn: parent}}
+	decision, err := execution.nextDecision(ctx, 1, 0, chatInput{AgentStep: &agentModelStep{Kind: "decision"}})
+	if err != nil || decision.ErrorCode != "AGENT_CALL_OUTCOME_UNKNOWN" || decision.CallID != callID {
+		t.Fatalf("unknown model dispatch: %+v %v", decision, err)
+	}
+	for _, position := range []int{1, 2} {
+		result, err := execution.executeAgentDecision(ctx, position, nil, time.Now())
+		if err != nil || result.Error != "AGENT_CALL_OUTCOME_UNKNOWN" || result.Tool != nil {
+			t.Fatalf("unknown action %d: %+v %v", position, result, err)
+		}
+	}
+	if _, err := parseAgentAction(action + ` {"kind":"finalize"}`); !errors.Is(err, agentModelOutputInvalid) {
+		t.Fatalf("trailing model output accepted: %v", err)
+	}
+}
+
+func TestMainAndChildAgentShareToolResults(t *testing.T) {
+	db := integrationDB(t)
+	parent := startAgentTestTurn(t, db, insertAgentTestConversation(t, db))
+	ctx, stop := context.WithDeadline(t.Context(), *parent.agentDeadline)
+	defer stop()
+	store := agentTaskStore{db}
+	var mainSteps, childSteps atomic.Int32
+	var taskID string
+	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/internal/v1/llm/context":
+			_, _ = fmt.Fprint(w, `{"contextWindow":16000,"outputReserve":1024,"tokenizer":"utf8","upstreamModel":"mock","systemPrompt":"system","summaryPrompt":"summary"}`)
+			return
+		case "/internal/v1/llm/stream":
+		default:
+			t.Errorf("unexpected runtime route %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var input chatInput
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.AgentStep == nil || input.BillingPurpose != "platform" {
+			t.Errorf("unexpected agent input: %+v %v", input, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		data, _ := marshalJSON(input.Messages)
+		var value string
+		switch {
+		case input.AgentStep.Kind == "report":
+			if !strings.Contains(string(data), `\"value\":\"10\"`) {
+				t.Errorf("report missing verified tool result: %s", data)
+			}
+			value = "The amount is 10."
+		case strings.Contains(input.AgentStep.Instructions, "assigned task"):
+			if childSteps.Add(1) == 1 {
+				if !strings.Contains(string(data), `\"base\": \"5\"`) {
+					t.Errorf("task omitted main agent context: %s", data)
+				}
+				value = `{"kind":"tool","tool":{"name":"calculator","args":{"expression":"5*2"}}}`
+			} else {
+				value = `{"kind":"report"}`
+			}
+		default:
+			switch mainSteps.Add(1) {
+			case 1:
+				value = `{"kind":"tool","tool":{"name":"calculator","args":{"expression":"2+3"}}}`
+			case 2:
+				if !strings.Contains(string(data), `\"value\":\"5\"`) {
+					t.Errorf("delegation didn't use the main agent's calculator result: %s", data)
+				}
+				value = `{"kind":"command","command":{"kind":"create","spec":{"goal":"Check double the base","reportFormat":"A short answer","input":{"base":"5"}}}}`
+			case 3:
+				err := db.QueryRow(r.Context(), "SELECT id FROM agent_tasks WHERE turn_id=$1", parent.TurnID).Scan(&taskID)
+				if err != nil {
+					t.Errorf("child task was not committed: %v", err)
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				value = fmt.Sprintf(`{"kind":"wait_all","tasks":[{"taskId":%q,"version":1}]}`, taskID)
+			case 4:
+				if !strings.Contains(string(data), "The amount is 10.") {
+					t.Errorf("main agent did not see the child report: %s", data)
+				}
+				value = fmt.Sprintf(`{"kind":"finalize","tasks":[{"taskId":%q,"version":1}]}`, taskID)
+			default:
+				t.Error("unexpected main agent decision after report")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+		}
+		frame, _ := marshalJSON(object{"text": value})
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "event: delta\ndata: %s\n\nevent: done\ndata: {}\n\n", frame)
+	}))
+	defer runtime.Close()
+	execution := turnExecution{db: db, client: &runtimeClient{base: runtime.URL, token: "fixture", timeout: time.Second}, turn: parent}
+	result, err := execution.runAgentTurn(ctx, make(chan struct{}, 1), chatInput{
+		contextInput: contextInput{ModelID: "mock/chat"},
+		Messages:     []message{{Role: "user", Content: "Compute 2+3 and have a child agent check twice that amount."}},
+	}, modelBudget{ContextWindow: 16000, OutputReserve: 1024}, nil)
+	if err != nil || !result.Final || result.State == nil || len(result.State.Tasks) != 1 {
+		t.Fatalf("invalid final state: %+v %v", result, err)
+	}
+	report := result.State.Tasks[0]
+	if string(report.Report) != `"The amount is 10."` || report.AttemptID == "" || childSteps.Load() != 2 {
+		t.Fatalf("unexpected accepted report: %+v", report)
+	}
+	if evidence, _ := marshalJSON(result.input.Messages); !strings.Contains(string(evidence), "The amount is 10.") ||
+		!strings.Contains(string(evidence), `\"value\":\"5\"`) {
+		t.Fatalf("final model did not receive accepted evidence: %s", evidence)
+	}
+	current, err := store.observe(ctx, parent, []agentTaskRef{{report.ID, report.Version}}, 0)
+	if err != nil || len(current.Tasks) != 1 || current.Tasks[0].Status != "completed" {
+		t.Fatalf("accepted result wasn't committed: %+v %v", current, err)
+	}
+}

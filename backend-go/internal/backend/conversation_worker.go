@@ -716,6 +716,11 @@ generating:
 	// post-answer compression, which checks the saved turn and context revision.
 	stopWatching()
 	<-watcherDone
+	if t.agentDeadline != nil && shutdown.Err() != nil && turnInterruption(ctx, shutdown) == generationInterrupted {
+		writeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), timeouts.Current().Control)
+		defer stop()
+		return yieldAgentExecution(writeCtx, db, t, os.Getenv("CONVERSATION_DISPATCH_MODE") == "rabbitmq")
+	}
 	if err := finishGeneratedTurn(ctx, shutdown, db, t, failure); err != nil {
 		return err
 	}

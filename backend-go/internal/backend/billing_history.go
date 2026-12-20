@@ -43,7 +43,7 @@ const billingHistoryFrom = `FROM billing_requests b
 	LEFT JOIN billing_reversals rv ON rv.charge_id=b.ledger_id
 	LEFT JOIN billing_ledger_entries l ON l.id=rv.entry_id
 	LEFT JOIN model_calls c ON c.id=b.id
-	LEFT JOIN conversation_turns t ON t.id=b.turn_id
+	LEFT JOIN conversation_turns t ON t.id=COALESCE(b.turn_id,b.agent_turn_id)
 `
 
 const billingHistoryFilter = ` WHERE ($1='' OR (b.account_id=$1 AND b.phase='live'))
@@ -238,7 +238,7 @@ func (s *Service) getBillingHistoryDetail(admin bool) endpoint {
 			'providerId',b.provider_id,'upstreamModel',b.upstream_model,'channel',b.channel,'phase',b.phase,'state',b.state,
 			'currency',b.currency,'createdAt',b.created_at,'settledAt',b.settled_at,'reason',b.reason,'ledgerId',b.ledger_id,
 			'reversalId',rv.entry_id,'reversed',(coalesce(l.amount,0)*0.000001)::text,'reversedAt',l.created_at,
-			'conversationId',t.conversation_id,'turnId',t.id,
+			'conversationId',t.conversation_id,'turnId',t.id,'agentReport',b.agent_turn_id IS NOT NULL,
 			'accountId',CASE WHEN $2='' THEN b.account_id END,'sourceId',CASE WHEN $2='' THEN b.source_id END,
 			'requestId',CASE WHEN $2='' THEN coalesce(c.request_id,t.request_id) END,
 			'deliveryDeadline',CASE WHEN $2='' THEN b.delivery_deadline END,'nextCheck',CASE WHEN $2='' THEN b.next_check END,
@@ -252,7 +252,7 @@ func (s *Service) getBillingHistoryDetail(admin bool) endpoint {
 			FROM billing_requests b LEFT JOIN billing_usage_events e ON e.request_id=b.id
 			LEFT JOIN billing_delivery_facts f ON f.request_id=b.id LEFT JOIN billing_usage_conflicts z ON z.request_id=b.id
 			LEFT JOIN billing_reversals rv ON rv.charge_id=b.ledger_id LEFT JOIN billing_ledger_entries l ON l.id=rv.entry_id
-			LEFT JOIN model_calls c ON c.id=b.id LEFT JOIN conversation_turns t ON t.id=b.turn_id
+			LEFT JOIN model_calls c ON c.id=b.id LEFT JOIN conversation_turns t ON t.id=COALESCE(b.turn_id,b.agent_turn_id)
 			WHERE b.id=$1 AND ($2='' OR (b.account_id=$2 AND b.phase='live'))`, id, account).
 			Scan(&result, &raw, &rates, &price.Format, &price.Currency, &calculated, &charged)
 		if errors.Is(err, pgx.ErrNoRows) {
