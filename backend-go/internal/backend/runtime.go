@@ -121,9 +121,10 @@ type chatInput struct {
 	Messages          []message        `json:"messages"`
 	Images            []streamImage    `json:"images,omitempty"`
 	createSkill       bool
-	SkillInstructions string `json:"skillInstructions,omitempty"`
-	ThinkingMode      string `json:"thinkingMode,omitempty"`
-	ThinkingEffort    string `json:"thinkingEffort,omitempty"`
+	SkillInstructions string          `json:"skillInstructions,omitempty"`
+	ThinkingMode      string          `json:"thinkingMode,omitempty"`
+	ThinkingEffort    string          `json:"thinkingEffort,omitempty"`
+	AgentStep         *agentModelStep `json:"agentStep,omitempty"`
 }
 
 func (c *runtimeClient) call(ctx context.Context, path, id string, body any) (*http.Response, error) {
