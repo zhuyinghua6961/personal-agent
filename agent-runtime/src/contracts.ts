@@ -22,6 +22,12 @@ export const streamImage = z.strictObject({
 });
 export type StreamImage = z.infer<typeof streamImage>;
 
+const agentStep = z.strictObject({
+  kind: z.enum(['decision', 'report']),
+  instructions: z.string().trim().min(1).max(8192),
+  maxOutputTokens: z.number().int().positive(),
+});
+
 export const streamRequest = z.strictObject({
   billingAttempt: z.uuid().optional(),
   billingPurpose: z.enum(['unmetered', 'platform', 'metered']).optional(),
@@ -36,11 +42,13 @@ export const streamRequest = z.strictObject({
   thinkingEffort: thinkingEffort.optional(),
   intent: z.enum(['chat', 'attachment', 'search', 'read']).optional(),
   images: z.array(streamImage).max(6).optional(),
+  agentStep: agentStep.optional(),
   messages: z.array(z.strictObject({
     role: z.enum(['user', 'assistant']),
     content: z.string().refine((text) => text.trim().length > 0),
   })).min(1).max(4095).refine((messages) => messages.at(-1)?.role === 'user'),
-}).refine(({ preferences, promptVersion }) => !preferences || !!promptVersion);
+}).refine(({ preferences, promptVersion }) => !preferences || !!promptVersion)
+  .refine(({ agentStep, webEnabled }) => !agentStep || !webEnabled);
 export const summaryRequest = versionedModel.extend({
   content: z.string().min(1),
   maxOutputTokens: z.number().int().positive(),

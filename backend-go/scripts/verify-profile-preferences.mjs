@@ -42,7 +42,9 @@ const requests = async (endpoint) => {
 
 async function open(page, keyboard = false) {
   const menu = page.getByRole('button', { name: '账号菜单' });
-  if (!await menu.isVisible()) await page.getByRole('button', { name: '会话列表', exact: true }).click();
+  const historyToggle = page.getByRole('button', { name: '会话列表', exact: true });
+  await historyToggle.waitFor();
+  if (await historyToggle.getAttribute('aria-expanded') === 'false') await historyToggle.click();
   if (keyboard) {
     await menu.focus();
     await page.keyboard.press('Enter');

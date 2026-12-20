@@ -53,6 +53,13 @@ const mock = createServer(async (request, response) => {
     send('response.reasoning_summary_text.done', { text: 'private upstream diagnostic ' + key });
     send('response.reasoning_summary_text.done', { text: publicSummary });
   }
+  if (input === 'decide') {
+    const decision = '{"kind":"respond"}';
+    send('response.output_text.delta', { delta: decision });
+    send('response.completed', { response: result(decision) });
+    response.end('data: [DONE]\n\n');
+    return;
+  }
   send('response.output_text.delta', { delta: 'First' });
   if (input === 'cancel' || input === 'timeout') {
     if (input === 'cancel') response.on('close', () => cancelled.resolve());
@@ -242,6 +249,23 @@ try {
   assert.match(await manual.text(), /event: done/);
   assert.deepEqual(calls.at(-1)?.body.reasoning, { effort: 'high' });
   assert.equal(calls.at(-1)?.body.max_output_tokens, 100_000);
+
+  const decisionRequest = {
+    ...session,
+    messages: [{ role: 'user', content: 'decide' }],
+    agentStep: { kind: 'decision', instructions: 'Choose the next action.', maxOutputTokens: 128 },
+  };
+  const decision = await post('/llm/stream', decisionRequest);
+  assert.equal(decision.status, 200);
+  assert.match(await decision.text(), /respond/);
+  assert.match(String(calls.at(-1)?.body.instructions), /Choose the next action.*Return exactly one JSON object/s);
+  assert.equal(calls.at(-1)?.body.max_output_tokens, 128);
+  const upstreamCalls = calls.length;
+  assert.equal((await post('/llm/stream', { ...decisionRequest, webEnabled: true })).status, 400);
+  assert.equal((await post('/llm/stream', {
+    ...decisionRequest, agentStep: { ...decisionRequest.agentStep, maxOutputTokens: 1 },
+  })).status, 400);
+  assert.equal(calls.length, upstreamCalls);
 
   for (const [trigger, code] of [
     ['failed', 'UPSTREAM_ERROR'], ['incomplete', 'UPSTREAM_ERROR'],
