@@ -30,6 +30,48 @@ func scanAgentSession(row rowScanner) (agentSessionSummary, error) {
 	return item, err
 }
 
+type agentActivity struct {
+	Cursor    int64           `json:"-"`
+	ID        string          `json:"id"`
+	Kind      string          `json:"kind"`
+	At        string          `json:"at"`
+	TurnID    string          `json:"turnId"`
+	TaskID    string          `json:"taskId"`
+	SessionID string          `json:"sessionId"`
+	Name      string          `json:"name"`
+	Version   int             `json:"version"`
+	Status    string          `json:"status"`
+	AttemptID *string         `json:"attemptId,omitempty"`
+	ErrorCode *string         `json:"errorCode,omitempty"`
+	Goal      *string         `json:"goal,omitempty"`
+	Report    json.RawMessage `json:"report,omitempty"`
+	Tool      *string         `json:"tool,omitempty"`
+	CallID    *string         `json:"callId,omitempty"`
+	Summary   *string         `json:"summary,omitempty"`
+}
+
+const agentActivitySQL = `SELECT e.id,e.kind,e.at,a.turn_id,a.id,s.id,s.name,e.version,
+	e.data->>'status',e.data->>'attemptId',NULLIF(e.data->>'errorCode',''),
+	CASE WHEN e.kind IN ('create','wake','update') THEN v.spec->>'goal' END,
+	CASE WHEN e.kind='completed' THEN x.report END,
+	CASE WHEN e.kind IN ('tool.started','tool.completed') THEN NULLIF(e.data->>'tool','') END,
+	CASE WHEN e.kind IN ('tool.started','tool.completed') THEN NULLIF(e.data->>'callId','') END,
+	CASE WHEN e.kind IN ('reasoning','tool.completed') THEN NULLIF(e.data->>'summary','') END
+	FROM agent_task_events e JOIN agent_tasks a ON a.id=e.task_id
+	JOIN agent_sessions s ON s.id=a.session_id
+	JOIN agent_task_versions v ON v.task_id=e.task_id AND v.version=e.version
+	LEFT JOIN agent_task_attempts x ON x.task_id=e.task_id AND x.version=e.version
+		AND x.id=NULLIF(e.data->>'attemptId','')::uuid`
+
+func scanAgentActivity(row rowScanner) (agentActivity, error) {
+	var item agentActivity
+	var at time.Time
+	err := row.Scan(&item.Cursor, &item.Kind, &at, &item.TurnID, &item.TaskID, &item.SessionID,
+		&item.Name, &item.Version, &item.Status, &item.AttemptID, &item.ErrorCode, &item.Goal, &item.Report, &item.Tool, &item.CallID, &item.Summary)
+	item.ID, item.At = strconv.FormatInt(item.Cursor, 10), isoTime(at)
+	return item, err
+}
+
 func (s *Service) listAgentSessions(r *request) error {
 	ctx, conversationID := r.Context(), r.param("id")
 	if !uuidPattern.MatchString(conversationID) {
@@ -106,44 +148,14 @@ func (s *Service) getAgentSession(r *request) error {
 		if err != nil {
 			return nil, err
 		}
-		events, err := queryRows(ctx, tx, `SELECT e.id,e.kind,e.at,a.turn_id,a.id,e.version,
-			e.data->>'status',e.data->>'attemptId',e.data->>'errorCode',
-			CASE WHEN e.kind IN ('create','wake','update') THEN v.spec->>'goal' END,
-			CASE WHEN e.kind='completed' THEN x.report END
-			FROM agent_task_events e JOIN agent_tasks a ON a.id=e.task_id
-			JOIN agent_task_versions v ON v.task_id=e.task_id AND v.version=e.version
-			LEFT JOIN agent_task_attempts x ON x.task_id=e.task_id AND x.version=e.version
-				AND x.id=NULLIF(e.data->>'attemptId','')::uuid
-			WHERE a.session_id=$1 AND ($2::bigint IS NULL OR e.id<$2) ORDER BY e.id DESC LIMIT $3`,
-			func(row rowScanner) (object, error) {
-				var id int64
-				var at time.Time
-				var kind, turnID, taskID, status string
-				var version int
-				var attemptID, code, goal *string
-				var report json.RawMessage
-				err := row.Scan(&id, &kind, &at, &turnID, &taskID, &version, &status, &attemptID, &code, &goal, &report)
-				out := object{"id": strconv.FormatInt(id, 10), "kind": kind, "at": isoTime(at),
-					"turnId": turnID, "taskId": taskID, "version": version, "status": status}
-				if attemptID != nil {
-					out["attemptId"] = *attemptID
-				}
-				if code != nil && *code != "" {
-					out["errorCode"] = *code
-				}
-				if goal != nil {
-					out["goal"] = *goal
-				}
-				if len(report) != 0 {
-					out["report"] = report
-				}
-				return out, err
-			}, sessionID, before, limit+1)
+		events, err := queryRows(ctx, tx, agentActivitySQL+
+			" WHERE a.session_id=$1 AND ($2::bigint IS NULL OR e.id<$2) ORDER BY e.id DESC LIMIT $3",
+			scanAgentActivity, sessionID, before, limit+1)
 		if err != nil {
 			return nil, err
 		}
 		cursor, _, err := eventCursor(ctx, tx, r.account.ID)
-		out := page(events, limit, func(event object) string { return textValue(event["id"]) })
+		out := page(events, limit, func(event agentActivity) string { return event.ID })
 		out["session"], out["lastEventId"] = item, strconv.FormatInt(cursor, 10)
 		return out, err
 	})

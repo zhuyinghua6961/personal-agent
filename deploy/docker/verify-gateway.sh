@@ -44,6 +44,7 @@ server {
     location = /v1/attachments/drafts { return 204; }
     location = /v1/conversations/1/files/1 { return 204; }
     location = /v1/events { return 204; }
+    location = /v1/admin/conversation-trace-events { return 204; }
     location / { return 404; }
 }
 NGINX
@@ -173,7 +174,7 @@ route=/v1/admin/billing/price-sync/runs
 printf '%s\n' 'PASS the public share host serves the isolated share page and API'
 
 
-for route in /v1/attachments/drafts /v1/conversations/1/files/1 /v1/events; do
+for route in /v1/attachments/drafts /v1/conversations/1/files/1 /v1/events /v1/admin/conversation-trace-events; do
     [ "$(status "$public" GET)" = 204 ]
 done
 rendered=$(docker exec "$container" nginx -T 2>/dev/null)
@@ -193,6 +194,7 @@ assert_read_timeout '= /internal/v1/builtin-tools/asr' 320s
 assert_read_timeout '= /v1/speech/transcriptions' 440s
 assert_read_timeout '^/v1/(attachments/drafts|conversations/[^/]+/files)$' 250s
 assert_read_timeout '= /v1/events' 60s
+assert_read_timeout '= /v1/admin/conversation-trace-events' 60s
 assert_read_timeout '= /v1/admin/billing/price-sync/runs' 140s
 assert_read_timeout '^/v1/public/conversation-share/files/[1-9][0-9]?$' 130s
 printf '%s\n' 'PASS rendered model, catalog sync, speech, uploads, SSE and downloads use their route timeouts'
