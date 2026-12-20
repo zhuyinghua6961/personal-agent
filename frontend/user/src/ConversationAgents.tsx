@@ -2,25 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Bot } from 'lucide-react';
 import { AnswerMarkdown } from './AnswerMarkdown';
 import type { Api } from './conversations';
+import { agentActions, agentStatuses, type AgentActivity } from '../../agent-activity';
 
 type Agent = { sessionId: string; name: string; taskId: string; turnId: string; status: string; version: number };
-type Activity = {
-  id: string; kind: string; at: string; taskId: string; version: number;
-  status: string; goal?: string; report?: unknown; errorCode?: string;
-};
 type AgentPage = { items: Agent[]; active: Agent[]; nextCursor: string | null };
-type ActivityPage = { items: Activity[]; session: Agent; nextCursor: string | null };
-
-const statuses: Record<string, string> = {
-  queued: '排队中', running: '进行中', waiting_confirmation: '等待确认', stopping: '正在停止',
-  completed: '已完成', failed: '失败', interrupted: '已中断',
-};
-const actions: Record<string, string> = {
-  create: '收到任务', wake: '唤醒后收到任务', update: '收到新版本', started: '开始执行',
-  completed: '提交报告', hint: '收到补充提示', retry: '排队重试', interrupt: '收到中断指令',
-  failed: '执行失败', interrupted: '已中断', queued: '重新排队', superseded: '任务已替换',
-  'attempt.interrupted': '本次尝试已中断', 'attempt.superseded': '旧版本尝试已结束',
-};
+type ActivityPage = { items: AgentActivity[]; session: Agent; nextCursor: string | null };
 
 function usePage<T>(api: Api, path: string, revision: number) {
   const [state, setState] = useState<{ path: string; data?: T; error?: boolean }>();
@@ -48,7 +34,7 @@ export function useConversationAgents(api: Api, conversationId: string, revision
 type AgentList = ReturnType<typeof useConversationAgents>;
 
 function AgentState({ status }: { status: string }) {
-  return <span className="agent-state muted" role="status">{statuses[status] ?? '状态更新'}</span>;
+  return <span className="agent-state muted" role="status">{agentStatuses[status] ?? '状态更新'}</span>;
 }
 
 export function ConversationAgents({ conversationId, api, live, revision, visible }: {
@@ -86,11 +72,13 @@ export function ConversationAgents({ conversationId, api, live, revision, visibl
           {[...detail.data.items].reverse().map((item) => <li className="turn-stage" key={item.id}>
             <span className="turn-stage-icon"><Bot size={15} aria-hidden="true" /></span>
             <div className="turn-stage-content">
-              <div className="turn-stage-line"><strong>{actions[item.kind] ?? '任务进度'}</strong>
+              <div className="turn-stage-line"><strong>{agentActions[item.kind] ?? '任务进度'}</strong>
+                {item.tool && <span className="muted">{item.tool}</span>}
                 <time dateTime={item.at}>{new Date(item.at).toLocaleString('zh-CN')}</time>
               </div>
               {item.version > 1 && <span className="muted">任务版本 {item.version}</span>}
               {item.goal && <p>{item.goal}</p>}
+              {item.summary && <p className="turn-stage-reasoning">{item.summary}</p>}
               {item.report != null && (typeof item.report === 'string'
                 ? <AnswerMarkdown content={item.report} externalOnly />
                 : <pre>{JSON.stringify(item.report, null, 2)}</pre>)}

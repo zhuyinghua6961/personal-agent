@@ -173,7 +173,7 @@ func (a *authenticator) authenticate(req *http.Request, admin bool) (account, st
 	return current, key, err
 }
 
-func (a *authenticator) monitorStream(r *request) func() {
+func (a *authenticator) monitorStream(r *request, roles ...string) func() {
 	ctx, cancel := context.WithCancel(r.Context())
 	req := r.Request.WithContext(ctx)
 	r.Request = req
@@ -192,7 +192,8 @@ func (a *authenticator) monitorStream(r *request) func() {
 					}
 					continue
 				}
-				if _, _, err := a.authenticate(req, false); err != nil {
+				current, _, err := a.authenticate(req, len(roles) > 0)
+				if err != nil || len(roles) > 0 && !oneOf(current.Role, roles...) {
 					return
 				}
 			}
