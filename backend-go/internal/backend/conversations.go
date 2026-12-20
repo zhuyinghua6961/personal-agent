@@ -54,6 +54,8 @@ type turn struct {
 	requestedSkill                                      string
 	skillDraft                                          *skillDraft
 	queuedAt                                            time.Time
+	agentDeadline                                       *time.Time
+	agentLeaseGeneration                                int64
 	timeZone                                            string
 	thinkingMode, thinkingEffort                        string
 	retryOf                                             *string
@@ -150,6 +152,8 @@ func (s *Service) conversationRoutes(handle func(string, string, endpoint)) {
 	handle("GET", "/v1/conversations", s.listConversations)
 	handle("GET", "/v1/conversations/search", s.searchConversations)
 	handle("GET", "/v1/conversations/{id}", s.conversationDetail)
+	handle("GET", "/v1/conversations/{id}/agents", s.listAgentSessions)
+	handle("GET", "/v1/conversations/{id}/agents/{agentID}", s.getAgentSession)
 	handle("GET", "/v1/conversations/{id}/web-snapshots/{snapshotID}", s.getWebSnapshot)
 	handle("PATCH", "/v1/conversations/{id}", s.updateConversation)
 	handle("POST", "/v1/conversations/{id}/turns", s.enqueueTurn)
@@ -848,10 +852,10 @@ func cancelConversationTurn(ctx context.Context, db *pgxpool.Pool, accountID, co
 		var empty struct{}
 		t := turn{turnIDs: turnIDs{TurnID: turnID}, accountID: accountID, conversationID: conversationID}
 		var status string
-		err := tx.QueryRow(ctx, `SELECT t.assistant_message_id,t.status FROM conversation_turns t
+		err := tx.QueryRow(ctx, `SELECT t.assistant_message_id,t.status,t.agent_deadline_at FROM conversation_turns t
 			JOIN conversations c ON c.id=t.conversation_id
 			WHERE c.account_id=$1 AND c.id=$2 AND t.id=$3 AND t.dispatch_kind='interactive' FOR UPDATE OF t`,
-			accountID, conversationID, turnID).Scan(&t.AssistantID, &status)
+			accountID, conversationID, turnID).Scan(&t.AssistantID, &status, &t.agentDeadline)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return empty, conversationMissing
 		}
