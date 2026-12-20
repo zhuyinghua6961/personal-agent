@@ -46,7 +46,7 @@ export function builtinFailure(code: string) {
 
 const number = new Intl.NumberFormat('zh-CN');
 const seconds = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
-const duration = (ms: number) => ms < 1000 ? number.format(Math.max(0, ms)) + ' 毫秒' : seconds.format(ms / 1000) + ' 秒';
+export const duration = (ms: number) => ms < 1000 ? number.format(Math.max(0, ms)) + ' 毫秒' : seconds.format(ms / 1000) + ' 秒';
 const stepStyle = (step: TurnStep) => styles[step.kind as keyof typeof styles] ?? ['处理请求', '正在处理…', ListTree] as const;
 
 const toolLabels: Record<string, string> = {

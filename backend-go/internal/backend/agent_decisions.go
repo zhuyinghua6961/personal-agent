@@ -134,6 +134,11 @@ func (e agentDecisionRun) nextDecision(ctx context.Context, position int, cursor
 		id := uuid.NewString()
 		_, err = tx.Exec(ctx, `INSERT INTO agent_decisions(turn_id,position,model_call_id,instruction_cursor,attempt_id) VALUES ($1,$2,$3,$4,$5)`,
 			e.turn.TurnID, position, id, cursor, e.attemptID())
+		if err == nil && e.attempt != nil {
+			err = recordAgentEvent(ctx, tx, e.turn, e.attempt.Task, "model.started", object{
+				"attemptId": e.attempt.ID, "callId": id, "modelId": input.ModelID,
+			})
+		}
 		send = err == nil
 		return agentDecision{CallID: id, InstructionCursor: cursor}, err
 	})
@@ -147,7 +152,21 @@ func (e agentDecisionRun) nextDecision(ctx context.Context, position int, cursor
 		return decision, nil
 	}
 
-	result, err := e.client.runAgentModelStep(ctx, decision.CallID, input, nil)
+	var progress func(string) error
+	if e.attempt != nil {
+		var previous string
+		progress = func(summary string) error {
+			summary = toolSummary(summary)
+			if summary == previous {
+				return nil
+			}
+			previous = summary
+			return (agentTaskStore{e.db}).recordReportProgress(ctx, e.turn, e.attempt, "reasoning", object{
+				"callId": decision.CallID, "modelId": input.ModelID, "summary": summary,
+			})
+		}
+	}
+	result, err := e.client.runAgentModelStep(ctx, decision.CallID, input, progress)
 	if ctx.Err() != nil {
 		return agentDecision{}, context.Cause(ctx)
 	}
@@ -192,6 +211,11 @@ func (e agentDecisionRun) nextDecision(ctx context.Context, position int, cursor
 		}
 		_, err := tx.Exec(ctx, `UPDATE agent_decisions SET action=$3,error_code=NULLIF($4,''),mcp_invocation=$5,action_result=$6
 			WHERE turn_id=$1 AND model_call_id=$2`, e.turn.TurnID, decision.CallID, action, decision.ErrorCode, invocation, invalidMCP)
+		if err == nil && e.attempt != nil {
+			err = recordAgentEvent(ctx, tx, e.turn, e.attempt.Task, "model.completed", object{
+				"attemptId": e.attempt.ID, "callId": decision.CallID, "modelId": input.ModelID, "errorCode": decision.ErrorCode,
+			})
+		}
 		return decision, err
 	})
 }
@@ -240,7 +264,11 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 		if decision.Action.Kind != "tool" {
 			return empty, nil
 		}
-		return empty, e.markAgentActionDispatch(ctx, tx, decision.CallID, "tool.started", decision.Action.Tool.Name, nil)
+		source := ""
+		if strings.HasPrefix(decision.Action.Tool.Name, "table_") {
+			source = tableSourceSummary(files, decision.Action.Tool.Args)
+		}
+		return empty, e.markAgentActionDispatch(ctx, tx, decision.CallID, "tool.started", decision.Action.Tool.Name, source, nil)
 	})
 	if err != nil {
 		return agentDecisionResult{}, err
@@ -410,7 +438,7 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 
 // Called under the parent and attempt locks immediately before the external
 // operation. Custom MCP calls must also have the matching affirmative receipt.
-func (e agentDecisionRun) markAgentActionDispatch(ctx context.Context, tx pgx.Tx, callID, kind, label string, approval *mcpInvocation) error {
+func (e agentDecisionRun) markAgentActionDispatch(ctx context.Context, tx pgx.Tx, callID, kind, label, source string, approval *mcpInvocation) error {
 	tag, err := tx.Exec(ctx, `UPDATE agent_decisions SET action_started_at=clock_timestamp()
 		WHERE model_call_id=$1 AND action_started_at IS NULL AND action_result IS NULL
 		AND ($2::jsonb IS NULL OR EXISTS (SELECT FROM agent_mcp_confirmations WHERE call_id=$1
@@ -425,5 +453,5 @@ func (e agentDecisionRun) markAgentActionDispatch(ctx context.Context, tx pgx.Tx
 		return nil
 	}
 	return recordAgentEvent(ctx, tx, e.turn, e.attempt.Task, kind,
-		object{"attemptId": e.attempt.ID, "callId": callID, "tool": label})
+		object{"attemptId": e.attempt.ID, "callId": callID, "tool": label, "source": source})
 }

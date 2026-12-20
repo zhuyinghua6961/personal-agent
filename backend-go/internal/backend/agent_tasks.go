@@ -24,13 +24,15 @@ var (
 )
 
 type agentTaskSpec struct {
-	Goal          string          `json:"goal"`
-	ModelID       string          `json:"modelId,omitempty"`
-	ReportFormat  string          `json:"reportFormat"`
-	ReportKind    string          `json:"reportKind,omitempty"`
-	AttachmentIDs []string        `json:"attachmentIds,omitempty"`
-	ReportFields  []string        `json:"reportFields,omitempty"`
-	Input         json.RawMessage `json:"input,omitempty"`
+	Goal             string            `json:"goal"`
+	ModelID          string            `json:"modelId,omitempty"`
+	ReportFormat     string            `json:"reportFormat"`
+	ReportKind       string            `json:"reportKind,omitempty"`
+	AttachmentIDs    []string          `json:"attachmentIds,omitempty"`
+	ReportFields     []string          `json:"reportFields,omitempty"`
+	ReportFieldTypes map[string]string `json:"reportFieldTypes,omitempty"`
+	RequireSources   bool              `json:"requireSources,omitempty"`
+	Input            json.RawMessage   `json:"input,omitempty"`
 }
 
 func (s *agentTaskSpec) valid() bool {
@@ -49,7 +51,7 @@ func (s *agentTaskSpec) valid() bool {
 	}
 	switch s.ReportKind {
 	case "", "text", "markdown":
-		return len(s.ReportFields) == 0
+		return len(s.ReportFields) == 0 && len(s.ReportFieldTypes) == 0
 	case "json":
 		if len(s.ReportFields) == 0 || len(s.ReportFields) > 32 {
 			return false
@@ -60,6 +62,11 @@ func (s *agentTaskSpec) valid() bool {
 				return false
 			}
 			seen[field] = true
+		}
+		for name, kind := range s.ReportFieldTypes {
+			if !seen[name] || !oneOf(kind, "string", "boolean", "number", "array", "object") {
+				return false
+			}
 		}
 		return true
 	default:
@@ -395,12 +402,22 @@ func (s agentTaskStore) dispatch(ctx context.Context, t *turn, id string) error 
 }
 
 func (s agentTaskStore) finishAttempt(ctx context.Context, t *turn, id string, report json.RawMessage, code string) error {
+	return s.finishReportedAttempt(ctx, t, id, report, code, nil)
+}
+
+func (s agentTaskStore) finishReportedAttempt(ctx context.Context, t *turn, id string, report json.RawMessage,
+	code string, details *agentReportDetails) error {
 	if !uuidPattern.MatchString(id) || (len(report) == 0) == (code == "") || len(report) > 128<<10 ||
 		(len(report) != 0 && !json.Valid(report)) || (code != "" && !validText(code, 128)) {
 		return agentCommandInvalid
 	}
 	_, err := transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
 		var zero struct{}
+		if details != nil && len(details.RequestedIDs) > 0 {
+			if err := lockContextEvidence(ctx, tx, t.conversationID); err != nil {
+				return zero, err
+			}
+		}
 		if err := lockAgentExecution(ctx, tx, t); err != nil {
 			return zero, err
 		}
@@ -429,6 +446,19 @@ func (s agentTaskStore) finishAttempt(ctx context.Context, t *turn, id string, r
 			outcome, task.Status = "failed", "failed"
 		default:
 			task.Status = "completed"
+		}
+		if details != nil && oneOf(outcome, "completed", "failed") {
+			if code == "" {
+				if err := verifyAgentReportSources(ctx, tx, t, id, details); err != nil {
+					return zero, err
+				}
+				if len(details.Issues) != 0 {
+					outcome, task.Status, report, code = "failed", "failed", nil, agentReportInvalid.Code
+				}
+			}
+			if _, err := tx.Exec(ctx, "UPDATE agent_task_attempts SET report_details=$2 WHERE id=$1", id, details); err != nil {
+				return zero, err
+			}
 		}
 		if err := closeAgentAttempt(ctx, tx, id, outcome, report, code); err != nil {
 			return zero, err

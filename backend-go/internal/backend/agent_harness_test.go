@@ -353,6 +353,11 @@ func TestConversationWorkerRunsDelegatedTurn(t *testing.T) {
 			if answer != "The delegated check returned 42." || finalCalls.Load() != 1 || decisions.Load() != 3 {
 				t.Fatalf("unexpected published answer %q final=%d decisions=%d", answer, finalCalls.Load(), decisions.Load())
 			}
+			var adopted int
+			if err := db.QueryRow(ctx, `SELECT count(*) FROM agent_report_uses u
+				JOIN agent_answer_calls a ON a.call_id=u.answer_call_id WHERE a.turn_id=$1`, ids.TurnID).Scan(&adopted); err != nil || adopted != 1 {
+				t.Fatalf("accepted report was not linked to the actual final call: %d %v", adopted, err)
+			}
 			return
 		}
 		pause(ctx, 50*time.Millisecond)

@@ -38,46 +38,57 @@ func scanAgentSession(row rowScanner) (agentSessionSummary, error) {
 }
 
 type agentActivity struct {
-	Cursor    int64           `json:"-"`
-	ID        string          `json:"id"`
-	Kind      string          `json:"kind"`
-	At        string          `json:"at"`
-	TurnID    string          `json:"turnId"`
-	TaskID    string          `json:"taskId"`
-	SessionID string          `json:"sessionId"`
-	Name      string          `json:"name"`
-	Version   int             `json:"version"`
-	Status    string          `json:"status"`
-	AttemptID *string         `json:"attemptId,omitempty"`
-	ErrorCode *string         `json:"errorCode,omitempty"`
-	Goal      *string         `json:"goal,omitempty"`
-	Report    json.RawMessage `json:"report,omitempty"`
-	Tool      *string         `json:"tool,omitempty"`
-	CallID    *string         `json:"callId,omitempty"`
-	Summary   *string         `json:"summary,omitempty"`
-	Artifact  *agentArtifact  `json:"artifact,omitempty"`
+	Cursor        int64               `json:"-"`
+	ID            string              `json:"id"`
+	Kind          string              `json:"kind"`
+	At            string              `json:"at"`
+	TurnID        string              `json:"turnId"`
+	TaskID        string              `json:"taskId"`
+	SessionID     string              `json:"sessionId"`
+	Name          string              `json:"name"`
+	Version       int                 `json:"version"`
+	Status        string              `json:"status"`
+	AttemptID     *string             `json:"attemptId,omitempty"`
+	ErrorCode     *string             `json:"errorCode,omitempty"`
+	Goal          *string             `json:"goal,omitempty"`
+	Report        json.RawMessage     `json:"report,omitempty"`
+	Tool          *string             `json:"tool,omitempty"`
+	CallID        *string             `json:"callId,omitempty"`
+	Summary       *string             `json:"summary,omitempty"`
+	Artifact      *agentArtifact      `json:"artifact,omitempty"`
+	ModelID       *string             `json:"modelId,omitempty"`
+	Source        *string             `json:"source,omitempty"`
+	Duration      *int64              `json:"durationMs,omitempty"`
+	ReportDetails *agentReportDetails `json:"reportDetails,omitempty"`
 }
 
 const agentActivitySQL = `SELECT e.id,e.kind,e.at,a.turn_id,a.id,s.id,s.name,e.version,
 	e.data->>'status',e.data->>'attemptId',NULLIF(e.data->>'errorCode',''),
 	CASE WHEN e.kind IN ('create','wake','update') THEN v.spec->>'goal' END,
-	CASE WHEN e.kind='completed' THEN x.report END,
+	CASE WHEN e.kind IN ('completed','report.adopted') THEN x.report END,
 	CASE WHEN e.kind IN ('tool.confirmation','tool.started','tool.completed','skill.started','skill.published') THEN NULLIF(e.data->>'tool','') END,
-	CASE WHEN e.kind IN ('tool.confirmation','tool.started','tool.completed','skill.started','skill.published') THEN NULLIF(e.data->>'callId','') END,
+	NULLIF(e.data->>'callId',''),
 	CASE WHEN e.kind IN ('reasoning','tool.completed') THEN NULLIF(e.data->>'summary','') END,
-	CASE WHEN o.id IS NOT NULL THEN jsonb_build_object('id',o.id,'name',o.filename,'format',p.format) END
+	CASE WHEN o.id IS NOT NULL THEN jsonb_build_object('id',o.id,'name',o.filename,'format',p.format) END,
+	NULLIF(e.data->>'modelId',''),NULLIF(e.data->>'source',''),
+	CASE WHEN e.kind IN ('model.completed','tool.completed','skill.published','completed','failed') THEN
+		(extract(epoch FROM (e.at - CASE WHEN e.kind='model.completed' THEN d.dispatched_at
+			WHEN e.kind IN ('tool.completed','skill.published') THEN d.action_started_at
+			ELSE COALESCE(x.report_dispatched_at,x.started_at) END))*1000)::bigint END,
+	CASE WHEN e.kind IN ('completed','failed','report.adopted') THEN x.report_details END
 	FROM agent_task_events e JOIN agent_tasks a ON a.id=e.task_id
 	JOIN agent_sessions s ON s.id=a.session_id
 	JOIN agent_task_versions v ON v.task_id=e.task_id AND v.version=e.version
 	LEFT JOIN agent_task_attempts x ON x.task_id=e.task_id AND x.version=e.version
 		AND x.id=NULLIF(e.data->>'attemptId','')::uuid
+	LEFT JOIN agent_decisions d ON d.model_call_id::text=e.data->>'callId' AND d.attempt_id=x.id
 	LEFT JOIN agent_artifacts p ON p.activity_id=e.id LEFT JOIN stored_objects o ON o.id=p.object_id`
 
 func scanAgentActivity(row rowScanner) (agentActivity, error) {
 	var item agentActivity
 	var at time.Time
 	err := row.Scan(&item.Cursor, &item.Kind, &at, &item.TurnID, &item.TaskID, &item.SessionID,
-		&item.Name, &item.Version, &item.Status, &item.AttemptID, &item.ErrorCode, &item.Goal, &item.Report, &item.Tool, &item.CallID, &item.Summary, &item.Artifact)
+		&item.Name, &item.Version, &item.Status, &item.AttemptID, &item.ErrorCode, &item.Goal, &item.Report, &item.Tool, &item.CallID, &item.Summary, &item.Artifact, &item.ModelID, &item.Source, &item.Duration, &item.ReportDetails)
 	item.ID, item.At = strconv.FormatInt(item.Cursor, 10), isoTime(at)
 	return item, err
 }

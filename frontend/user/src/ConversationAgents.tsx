@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Bot } from 'lucide-react';
+import { duration } from './TurnProcess';
 import { AnswerMarkdown } from './AnswerMarkdown';
 import type { Api } from './conversations';
-import { agentActions, agentStatuses, type AgentActivity, type AgentThreadTarget } from '../../agent-activity';
+import { activeAgentStep, agentActions, agentStatuses, latestAgentProgress, type AgentActivity, type AgentThreadTarget } from '../../agent-activity';
 
 type Agent = { sessionId: string; name: string; taskId: string; turnId: string; status: string; version: number };
 type AgentPage = { items: Agent[]; active: Agent[]; nextCursor: string | null };
@@ -73,6 +74,15 @@ export function ConversationAgents({ conversationId, api, live, revision, visibl
     return () => cancelAnimationFrame(frame);
   }, [at, detail.data, target, visible]);
 
+  const activeStep = visible && !historyBefore && !at ? activeAgentStep(detail.data?.items ?? []) : undefined;
+  const [now, tick] = useState(Date.now);
+  useEffect(() => {
+    if (!activeStep) return;
+    tick(Date.now());
+    const timer = window.setInterval(() => tick(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [activeStep?.id]);
+
   if (opened) {
     const current = detail.data?.session ?? agents.find(({ sessionId }) => sessionId === opened);
     return <>
@@ -92,19 +102,30 @@ export function ConversationAgents({ conversationId, api, live, revision, visibl
       {detail.data && <>
         {detail.data.nextCursor && <button type="button" onClick={() => setHistoryBefore(detail.data?.nextCursor ?? '')}>查看更早活动</button>}
         <ol className="agent-activity turn-timeline">
-          {[...detail.data.items].reverse().map((item) => <li className="turn-stage" key={item.id} id={'agent-activity-' + item.id} tabIndex={item.id === at ? -1 : undefined}>
+          {latestAgentProgress(detail.data.items).reverse().map((item) => <li className="turn-stage" key={item.id} id={'agent-activity-' + item.id} tabIndex={item.id === at ? -1 : undefined}>
             <span className="turn-stage-icon"><Bot size={15} aria-hidden="true" /></span>
             <div className="turn-stage-content">
               <div className="turn-stage-line"><strong>{agentActions[item.kind] ?? '任务进度'}</strong>
                 {item.tool && <span className="muted">{item.tool}</span>}
+                {item.modelId && <span className="muted">{item.modelId}</span>}
+                {item.durationMs != null && <span className="turn-time">{duration(item.durationMs)}</span>}
+                {activeStep?.id === item.id && <span className="turn-time">{duration(Math.max(0, now - Date.parse(item.at)))}</span>}
                 <time dateTime={item.at}>{new Date(item.at).toLocaleString('zh-CN')}</time>
               </div>
-              {item.version > 1 && <span className="muted">任务版本 {item.version}</span>}
+              <span className="muted">版本 {item.version}{item.attemptId && ` · 尝试 ${item.attemptId.slice(0, 8)}`}</span>
+              {item.source && <p className="muted">{item.source}</p>}
               {item.goal && <p>{item.goal}</p>}
               {item.summary && <p className="turn-stage-reasoning">{item.summary}</p>}
               {item.report != null && (typeof item.report === 'string'
                 ? <AnswerMarkdown content={item.report} externalOnly />
                 : <pre>{JSON.stringify(item.report, null, 2)}</pre>)}
+              {!!item.reportDetails?.sources?.length && <p>来源 {item.reportDetails.sources.map(({ title }) => title).join('、')}</p>}
+              {!!item.reportDetails?.issues?.length && <ul aria-label="验收问题">
+                {item.reportDetails.issues.map((issue, index) => <li key={index}>{issue}</li>)}
+              </ul>}
+              {!!item.reportDetails?.unresolved?.length && <ul aria-label="未解决项">
+                {item.reportDetails.unresolved.map((item, index) => <li key={index}>{item}</li>)}
+              </ul>}
               {item.artifact && <a href={`/v1/conversations/${conversationId}/files/${item.artifact.id}`} download={item.artifact.name}>
                 {item.artifact.name}
               </a>}

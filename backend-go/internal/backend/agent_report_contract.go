@@ -1,0 +1,150 @@
+package backend
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type agentReportSource struct {
+	CallID string `json:"callId"`
+	Title  string `json:"title"`
+}
+
+type agentReportDetails struct {
+	Sources      []agentReportSource `json:"sources,omitempty"`
+	Unresolved   []string            `json:"unresolved,omitempty"`
+	Issues       []string            `json:"issues,omitempty"`
+	RequestedIDs []string            `json:"-"`
+}
+
+func parseAgentReport(spec agentTaskSpec, text string) (json.RawMessage, *agentReportDetails) {
+	details := &agentReportDetails{}
+	if len(text) > 128<<10 || trim(text) == "" {
+		details.Issues = []string{"报告为空或超过长度上限"}
+		return nil, details
+	}
+	var envelope struct {
+		Version    *int            `json:"reportVersion"`
+		Report     json.RawMessage `json:"report"`
+		SourceIDs  []string        `json:"sourceCallIds"`
+		Unresolved []string        `json:"unresolved"`
+	}
+	var report json.RawMessage
+	if json.Unmarshal([]byte(text), &envelope) == nil && envelope.Version != nil {
+		if *envelope.Version != 1 || len(envelope.SourceIDs) > 16 || len(envelope.Unresolved) > 16 {
+			details.Issues = []string{"报告版本或来源与缺项数量不符合约定"}
+			return nil, details
+		}
+		report = envelope.Report
+		for _, id := range envelope.SourceIDs {
+			if !uuidPattern.MatchString(id) || slices.Contains(details.RequestedIDs, id) {
+				details.Issues = append(details.Issues, "来源调用标识格式无效或重复")
+				break
+			}
+			details.RequestedIDs = append(details.RequestedIDs, id)
+		}
+		for _, item := range envelope.Unresolved {
+			if validText(item, 512) {
+				details.Unresolved = append(details.Unresolved, item)
+			} else {
+				details.Issues = append(details.Issues, "缺项说明为空或超过长度上限")
+				break
+			}
+		}
+	} else if spec.ReportKind == "json" {
+		report = json.RawMessage(text)
+	} else {
+		report, _ = json.Marshal(text)
+	}
+	if spec.RequireSources && len(details.RequestedIDs) == 0 {
+		details.Issues = append(details.Issues, "缺少报告约定的证据来源")
+	}
+	if spec.ReportKind != "json" {
+		var body string
+		if json.Unmarshal(report, &body) != nil || trim(body) == "" {
+			details.Issues = append(details.Issues, "报告正文必须为非空文本")
+		}
+	} else {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(report, &fields) != nil || fields == nil || !uniqueToolFields(report) {
+			details.Issues = append(details.Issues, "报告必须是字段不重复的 JSON 对象")
+		} else {
+			for _, field := range spec.ReportFields {
+				value, ok := fields[field]
+				if !ok {
+					details.Issues = append(details.Issues, "缺少字段 "+field)
+				} else if kind := spec.ReportFieldTypes[field]; kind != "" && !reportFieldMatches(value, kind) {
+					details.Issues = append(details.Issues, "字段 "+field+" 应为 "+kind)
+				}
+			}
+			for field := range fields {
+				if !slices.Contains(spec.ReportFields, field) {
+					details.Issues = append(details.Issues, "报告包含约定以外的字段")
+					break
+				}
+			}
+		}
+	}
+	if len(details.Issues) != 0 {
+		return nil, details
+	}
+	return report, details
+}
+
+func reportFieldMatches(value json.RawMessage, kind string) bool {
+	value = json.RawMessage(strings.TrimSpace(string(value)))
+	if len(value) == 0 {
+		return false
+	}
+	switch value[0] {
+	case '"':
+		return kind == "string"
+	case '[':
+		return kind == "array"
+	case '{':
+		return kind == "object"
+	case 'f', 't':
+		return kind == "boolean"
+	case 'n':
+		return false
+	default:
+		return kind == "number"
+	}
+}
+
+func verifyAgentReportSources(ctx context.Context, tx pgx.Tx, t *turn, attemptID string, details *agentReportDetails) error {
+	for _, id := range details.RequestedIDs {
+		var title *string
+		err := tx.QueryRow(ctx, `SELECT (
+			SELECT CASE d.action->>'kind'
+				WHEN 'tool' THEN d.action_result->'tool'->>'name'
+				WHEN 'mcp' THEN d.action_result->'mcp'->>'tool'
+				WHEN 'skill' THEN (SELECT o.filename FROM agent_artifacts p JOIN stored_objects o ON o.id=p.object_id WHERE p.call_id=d.model_call_id)
+			END FROM agent_decisions d WHERE d.attempt_id=$1 AND d.model_call_id=$2
+			AND d.action_result IS NOT NULL AND NOT d.action_result ? 'error' AND (`+agentSourceConnectionCurrent+`)
+		) FROM (SELECT $3::text AS account_id) scope`, attemptID, id, t.accountID).Scan(&title)
+		if err != nil {
+			return err
+		}
+		if title == nil || trim(*title) == "" {
+			details.Issues = append(details.Issues, "来源调用 "+id+" 不属于本次尝试、尚未完成或已经失效")
+		} else {
+			details.Sources = append(details.Sources, agentReportSource{id, *title})
+		}
+	}
+	return nil
+}
+
+// For a templated connection, both the account connection and shared template
+// revision must still match. Local tools have no remote connection to recheck.
+const agentSourceConnectionCurrent = `d.action->>'kind'<>'mcp' OR EXISTS(
+	SELECT FROM mcp_connections c LEFT JOIN mcp_template_settings s ON s.id=c.template
+	WHERE c.id::text=d.mcp_invocation->'Revision'->>'id' AND c.account_id=scope.account_id AND c.enabled
+	AND c.revision=(d.mcp_invocation->'Revision'->>'version')::bigint
+	AND (c.template IS NULL AND (d.mcp_invocation->'Revision'->>'template')::bigint=0
+		OR s.enabled AND s.revision=c.template_revision AND s.revision=(d.mcp_invocation->'Revision'->>'template')::bigint)
+)`

@@ -113,7 +113,7 @@ func (e agentDecisionRun) executeAgentFileSkill(ctx context.Context, callID stri
 			e.turn.conversationID).Scan(&revision); err != nil {
 			return 0, err
 		}
-		if err := e.markAgentActionDispatch(ctx, tx, callID, "skill.started", definition.Name, nil); err != nil {
+		if err := e.markAgentActionDispatch(ctx, tx, callID, "skill.started", definition.Name, strings.ToUpper(request.Format), nil); err != nil {
 			return 0, err
 		}
 		_, err := tx.Exec(ctx, "UPDATE agent_decisions SET action_provider_call_id=$2 WHERE model_call_id=$1",
