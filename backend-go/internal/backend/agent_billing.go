@@ -30,17 +30,14 @@ func (e turnExecution) reserveAgentReport(ctx context.Context, attempt *agentAtt
 		if err := lockAgentExecution(ctx, tx, e.turn); err != nil {
 			return result, err
 		}
-		var active, protected bool
-		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM agent_task_attempts x JOIN agent_tasks a ON a.id=x.task_id
-			WHERE x.id=$1 AND a.id=$2 AND a.turn_id=$3 AND a.version=x.version
-			AND x.finished_at IS NULL AND a.status='running'),
-			NOT EXISTS(SELECT 1 FROM billing_requests WHERE turn_id=$3 AND state<>'reserved')`,
-			attempt.ID, attempt.Task.ID, e.turn.TurnID).Scan(&active, &protected)
-		if err != nil {
+		if err := lockAgentAttempt(ctx, tx, e.turn, attempt.ID); err != nil {
 			return result, err
 		}
-		if !active {
-			return result, agentConflict
+		var protected bool
+		err := tx.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM billing_requests WHERE turn_id=$1 AND state<>'reserved')`,
+			e.turn.TurnID).Scan(&protected)
+		if err != nil {
+			return result, err
 		}
 		if !protected {
 			return result, billingUnavailable
