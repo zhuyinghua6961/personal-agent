@@ -38,6 +38,7 @@ func (s *Service) billingRoutes(handle func(string, string, endpoint)) {
 	handle("POST", wallet+"/adjustments", ownerOnly(s.adjustBillingWallet))
 	handle("GET", "/v1/billing/usage", s.billingHistory(false))
 	handle("GET", "/v1/billing/usage/{id}", s.getBillingHistoryDetail(false))
+	handle("GET", "/v1/conversations/{id}/turns/{turnID}/billing", s.getAgentTurnBilling)
 	handle("PUT", "/v1/admin/billing/live-control", ownerOnly(s.setBillingLiveControl))
 	handle("GET", "/v1/admin/billing/reconciliation", ownerOnly(s.billingHistory(true)))
 	handle("GET", "/v1/admin/billing/requests/{id}", ownerOnly(s.getBillingHistoryDetail(true)))

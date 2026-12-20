@@ -381,7 +381,11 @@ func (s *Service) conversationDetail(r *request) error {
               (SELECT jsonb_agg(jsonb_build_object('id',i.id::text,'content',i.content,'at',i.created_at) ORDER BY i.id)
                FROM agent_turn_instructions i WHERE i.turn_id=t.id) END,
 			CASE WHEN m.role='assistant' THEN t.agent_answer_call_id END,
-			CASE WHEN m.role='assistant' THEN EXISTS(SELECT FROM agent_answer_calls a WHERE a.turn_id=t.id AND a.superseded_at IS NOT NULL) ELSE false END
+			CASE WHEN m.role='assistant' THEN EXISTS(SELECT FROM agent_answer_calls a WHERE a.turn_id=t.id AND a.superseded_at IS NOT NULL) ELSE false END,
+			CASE WHEN m.role='assistant' AND m.source_conversation IS NULL AND t.agent_deadline_at IS NOT NULL THEN
+				EXISTS (SELECT FROM billing_requests b WHERE b.account_id=$2 AND b.phase='live' AND (b.turn_id=t.id OR
+					(b.agent_turn_id=t.id AND EXISTS (SELECT FROM billing_delivery_facts f WHERE f.request_id=b.id AND f.outcome='delivered'))))
+				ELSE false END
 			FROM (
     SELECT m.id,m.turn_id,m.role,m.content,m.web,m.position,m.conversation_id,r.id AS scheduled_run_id,NULL::uuid AS source_conversation
      FROM conversation_messages m LEFT JOIN scheduled_task_runs r ON r.turn_id=m.turn_id
@@ -398,11 +402,14 @@ func (s *Service) conversationDetail(r *request) error {
 				var queuedAt time.Time
 				var web, attachments, steps, budget, skill, artifacts, exportResult, clarification, followUps, agentInstructions json.RawMessage
 				var clarificationReplyTo, billingID, answerCallID *string
-				var answerReplaced bool
-				err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure, &web, &retryOf, &queuedAt, &attachments, &steps, &budget, &skill, &scheduledRun, &sourceConversation, &exportResult, &artifacts, &clarification, &clarificationReplyTo, &billingID, &followUps, &agentInstructions, &answerCallID, &answerReplaced)
+				var answerReplaced, agentTurnBilling bool
+				err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure, &web, &retryOf, &queuedAt, &attachments, &steps, &budget, &skill, &scheduledRun, &sourceConversation, &exportResult, &artifacts, &clarification, &clarificationReplyTo, &billingID, &followUps, &agentInstructions, &answerCallID, &answerReplaced, &agentTurnBilling)
 				out := object{"id": id, "turnId": turnID, "role": role, "content": content}
 				if billingID != nil {
 					out["billingId"] = *billingID
+				}
+				if agentTurnBilling {
+					out["agentTurnBilling"] = true
 				}
 				if len(clarification) > 0 {
 					out["clarification"] = clarification

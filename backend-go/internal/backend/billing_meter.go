@@ -339,26 +339,30 @@ func finishMeteredSettlement(ctx context.Context, tx pgx.Tx, id, owner, phase, t
 	} else {
 		charge = 0
 	}
-	var turnID *string
-	err = tx.QueryRow(ctx, `UPDATE billing_requests SET state=$2,charged=$3,calculated=$4,
-		ledger_id=$5,reason=NULLIF($6,''),next_check=NULL,settled_at=$7 WHERE id=$1 RETURNING turn_id`, id, target, charge, calculated, ledgerID, reason, at).Scan(&turnID)
+	_, err = tx.Exec(ctx, `UPDATE billing_requests SET state=$2,charged=$3,calculated=$4,
+		ledger_id=$5,reason=NULLIF($6,''),next_check=NULL,settled_at=$7 WHERE id=$1`, id, target, charge, calculated, ledgerID, reason, at)
+	if err != nil || phase != "live" {
+		return err
+	}
+	return notifyBillingUpdated(ctx, tx, owner, id)
+}
+
+func notifyBillingUpdated(ctx context.Context, tx pgx.Tx, owner, id string) error {
+	var turnID, answerCallID *string
+	var agentTurn, agentReport, deliveredReport bool
+	err := tx.QueryRow(ctx, `SELECT COALESCE(b.turn_id,b.agent_turn_id),a.call_id,
+		t.agent_deadline_at IS NOT NULL,b.agent_turn_id IS NOT NULL AND a.call_id IS NULL,
+		COALESCE(f.outcome='delivered',false)
+		FROM billing_requests b LEFT JOIN agent_answer_calls a ON a.billing_request_id=b.id
+		LEFT JOIN billing_delivery_facts f ON f.request_id=b.id
+		LEFT JOIN conversation_turns t ON t.id=COALESCE(b.turn_id,b.agent_turn_id) WHERE b.id=$1`, id).
+		Scan(&turnID, &answerCallID, &agentTurn, &agentReport, &deliveredReport)
 	if err != nil {
 		return err
 	}
-	if phase == "live" {
-		var answerCallID string
-		err := tx.QueryRow(ctx, `SELECT a.call_id,a.turn_id FROM agent_answer_calls a
-			WHERE a.billing_request_id=$1`, id).Scan(&answerCallID, &turnID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		payload := object{"id": id, "turnId": turnID}
-		if answerCallID != "" {
-			payload["answerCallId"] = answerCallID
-		}
-		return appendEvent(ctx, tx, owner, "billing.updated", payload)
-	}
-	return nil
+	return appendEvent(ctx, tx, owner, "billing.updated", object{
+		"id": id, "turnId": turnID, "answerCallId": answerCallID, "agentTurn": agentTurn && (!agentReport || deliveredReport), "agentReport": agentReport,
+	})
 }
 
 func releaseMeteredHolds(ctx context.Context, tx pgx.Tx, id, owner string, charge int64, at time.Time) (*string, error) {

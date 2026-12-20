@@ -112,7 +112,7 @@ export type Clarification = { rootTurnId: string; round: number; questions: Clar
 export type ClarificationAnswer = { questionId: string; optionId?: string; text?: string; skipped?: boolean };
 export type ClarificationReply = { turnId: string; answers?: ClarificationAnswer[] };
 type AgentInstruction = { id: string; content: string; at: string };
-export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; billingId?: string; answerCallId?: string; answerReplaced?: boolean; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; artifacts?: Artifact[]; export?: ExportResult; steps?: readonly TurnStep[]; contextBudget?: ContextBudget; queuedAt?: string; skill?: SkillRun; scheduledRunId?: string; sourceConversationId?: string; clarification?: Clarification; clarificationReplyTo?: string; followUpQuestions?: string[]; agentInstructions?: AgentInstruction[] };
+export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; billingId?: string; agentTurnBilling?: boolean; answerCallId?: string; answerReplaced?: boolean; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; artifacts?: Artifact[]; export?: ExportResult; steps?: readonly TurnStep[]; contextBudget?: ContextBudget; queuedAt?: string; skill?: SkillRun; scheduledRunId?: string; sourceConversationId?: string; clarification?: Clarification; clarificationReplyTo?: string; followUpQuestions?: string[]; agentInstructions?: AgentInstruction[] };
 type WindowMessage = Message & { snapshotEventId?: string };
 type Detail = { conversation: Summary; messages: WindowMessage[]; lastEventId: string; scheduledExecution?: boolean;
   agentInputTurnId?: string; hasOlder?: boolean; hasNewer?: boolean; oldestPosition?: number; newestPosition?: number; latestModelId?: string;
@@ -294,7 +294,7 @@ export function useConversations(api: Api, request: Request, selected: string, t
     const { signal } = controller;
     const options = { signal };
     let cursor: string | undefined;
-    let fileSnapshotExpired = false;
+    let cursorExpired = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
     windowRequest.current?.controller.abort();
     windowRequest.current = null;
@@ -338,9 +338,10 @@ export function useConversations(api: Api, request: Request, selected: string, t
           setDetailError('');
           cursor = snapshot.lastEventId;
           if (selected) setAgentRevision((revision) => revision + 1);
-          if (selected && fileSnapshotExpired) {
-            fileSnapshotExpired = false;
-            setFileRevision((revision) => revision + 1);
+          if (cursorExpired) {
+            cursorExpired = false;
+            if (selected) setFileRevision((revision) => revision + 1);
+            window.dispatchEvent(new Event('billing.resync'));
           }
         }
         const response = await requireOk(await request(`/v1/events?after=${cursor}`, options));
@@ -364,11 +365,15 @@ export function useConversations(api: Api, request: Request, selected: string, t
             setAgentRevision((revision) => revision + 1);
           }
           if (frame.event === 'billing.updated') {
-            const update = JSON.parse(frame.data) as { id: string; turnId?: string; answerCallId?: string };
+            const update = JSON.parse(frame.data) as { id: string; turnId?: string; answerCallId?: string; agentTurn?: boolean; agentReport?: boolean };
             window.dispatchEvent(new CustomEvent('billing.updated', { detail: update }));
             if (update.turnId) setDetail((current) => current && ({ ...current, messages: current.messages.map((message) =>
-              message.role === 'assistant' && message.turnId === update.turnId &&
-              (!message.answerCallId || update.answerCallId === message.answerCallId) ? { ...message, billingId: update.id } : message) }));
+              message.role === 'assistant' && message.turnId === update.turnId ? {
+                ...message,
+                agentTurnBilling: message.agentTurnBilling || update.agentTurn,
+                billingId: !update.agentReport && (!message.answerCallId || update.answerCallId === message.answerCallId)
+                  ? update.id : message.billingId,
+              } : message) }));
           }
           if (knownEvents.has(frame.event)) {
             const event = { type: frame.event, data: JSON.parse(frame.data) } as Event;
@@ -401,7 +406,7 @@ export function useConversations(api: Api, request: Request, selected: string, t
         if (selected && cursor === undefined) setDetailError('无法加载对话，请重试。');
         if (failure instanceof ApiError && failure.status === 410) {
           cursor = undefined;
-          fileSnapshotExpired = true;
+          cursorExpired = true;
         } else if (failure instanceof ApiError && [401, 403, 404].includes(failure.status)) {
           setError(failure.message);
           setConnection('同步已停止');

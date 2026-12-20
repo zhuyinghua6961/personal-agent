@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -240,28 +242,75 @@ func TestMainAndChildAgentShareToolResults(t *testing.T) {
 }
 
 func TestConversationWorkerRunsDelegatedTurn(t *testing.T) {
+	for _, mode := range []string{"postgres", "rabbitmq"} {
+		t.Run(mode, func(t *testing.T) {
+			runDelegatedTurnFixture(t, mode)
+		})
+	}
+}
+
+func runDelegatedTurnFixture(t *testing.T, mode string) {
+	t.Helper()
+	broker := os.Getenv("TEST_RABBITMQ_URL")
+	if mode == "rabbitmq" && broker == "" {
+		t.Skip("set TEST_RABBITMQ_URL to an isolated virtual host")
+	}
+	t.Setenv("CONVERSATION_DISPATCH_MODE", mode)
+	t.Setenv("BILLING_METERING_TOKEN", "metered-worker-fixture")
+	t.Setenv("BILLING_METERING_MODE", "live")
+	t.Setenv("BILLING_METERING_ACCOUNTS", agentTestAccount)
+	t.Setenv("BILLING_CURRENCY", "CNY")
 	db := integrationDB(t)
 	ctx, stop := context.WithTimeout(t.Context(), 12*time.Second)
 	defer stop()
 	conversation := insertAgentTestConversation(t, db)
-	version, err := prompts.DefaultVersion()
+	prompt, err := prompts.DefaultVersion()
 	if err != nil {
 		t.Fatal(err)
 	}
+	version := uuid.NewString()
+	catalog := []provider{{ID: "mock", Protocol: "openai-compatible", Models: []providerModel{
+		{ID: "chat", UpstreamModel: "chat", BillingPrice: &billingPrice{"CNY", "uncached", "2", "0", "0", "8"}},
+		{ID: "report", UpstreamModel: "report", BillingPrice: &billingPrice{"CNY", "uncached", "4", "0", "0", "10"}},
+	}}}
+	if _, err := db.Exec(ctx, "INSERT INTO model_config_versions(id,providers,published_by,reason) VALUES($1,$2,'test','test')", version, catalog); err != nil {
+		t.Fatal(err)
+	}
 	ids, err := transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (turnIDs, error) {
+		if _, err := lockBillingWallet(ctx, tx, agentTestAccount, "CNY"); err != nil {
+			return turnIDs{}, err
+		}
+		if _, _, err := creditBillingWallet(ctx, tx, agentTestAccount, "CNY", "grant", nil, 100_000, time.Now(), nil); err != nil {
+			return turnIDs{}, err
+		}
 		return queueTurn(ctx, tx, agentTestAccount, conversation, "agent-worker-fixture",
 			turnSubmission{key: uuid.NewString(), content: "Delegate the check of 6*7.", model: "mock/chat",
-				thinkingMode: "default", timeZone: "UTC"}, turnConfig{promptVersion: version})
+				thinkingMode: "default", timeZone: "UTC", billingQuoteVersion: version}, turnConfig{promptVersion: prompt, modelVersion: &version})
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	billing := &Service{db: db, auth: &authenticator{}}
+	handler := billing.Handler()
+	meter := func(method, id, suffix, body string, expected int) bool {
+		t.Helper()
+		req := httptest.NewRequest(method, "/internal/v1/billing/attempts/"+id+"/"+suffix, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer metered-worker-fixture")
+		out := httptest.NewRecorder()
+		handler.ServeHTTP(out, req)
+		if out.Code != expected {
+			t.Errorf("billing %s: %d %s", suffix, out.Code, out.Body.String())
+			return false
+		}
+		return true
 	}
 	var decisions atomic.Int32
 	var finalCalls atomic.Int32
 	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/internal/v1/models":
-			_, _ = fmt.Fprint(w, `{"models":[{"id":"mock/chat","name":"Chat","providerId":"mock","providerName":"Mock","intentPriority":1}]}`)
+			_, _ = fmt.Fprint(w, `{"models":[{"id":"mock/chat","name":"Chat","providerId":"mock","providerName":"Mock","intentPriority":1},{"id":"mock/report","name":"Report","providerId":"mock","providerName":"Mock"}]}`)
 			return
 		case "/internal/v1/llm/context":
 			_, _ = fmt.Fprint(w, `{"contextWindow":16384,"outputReserve":512,"tokenizer":"utf8","upstreamModel":"chat","systemPrompt":"system","summaryPrompt":"summary"}`)
@@ -283,6 +332,27 @@ func TestConversationWorkerRunsDelegatedTurn(t *testing.T) {
 			t.Error(err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
+		}
+		if input.AgentStep == nil || input.AgentStep.Kind == "report" {
+			expected, providerModel := "mock/chat", "chat"
+			if input.AgentStep != nil {
+				expected, providerModel = "mock/report", "report"
+			}
+			if input.ModelID != expected || input.BillingAttempt == "" || input.BillingPurpose != "metered" {
+				t.Errorf("unexpected final model or meter: %s %q %q", input.ModelID, input.BillingAttempt, input.BillingPurpose)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			start := fmt.Sprintf(`{"modelVersion":%q,"modelId":%q,"providerId":"mock","upstreamModel":%q}`, version, expected, providerModel)
+			const usage = `{"status":"completed","final":true,"inputTokens":1000,"outputTokens":100}`
+			if !meter("POST", input.BillingAttempt, "start", start, 200) ||
+				!meter("PUT", input.BillingAttempt, "usage", usage, 204) ||
+				!meter("PUT", input.BillingAttempt, "usage", usage, 204) {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+		} else if input.BillingAttempt != "" || input.BillingPurpose != "platform" {
+			t.Errorf("decision received user charging identity: %q %q", input.BillingAttempt, input.BillingPurpose)
 		}
 		var value string
 		switch {
@@ -306,7 +376,7 @@ func TestConversationWorkerRunsDelegatedTurn(t *testing.T) {
 		default:
 			switch decisions.Add(1) {
 			case 1:
-				value = `{"kind":"command","command":{"kind":"create","spec":{"goal":"Calculate 6*7","reportFormat":"A short conclusion"}}}`
+				value = `{"kind":"command","command":{"kind":"create","spec":{"goal":"Calculate 6*7","reportFormat":"A short conclusion","modelId":"mock/report"}}}`
 			case 2, 3:
 				var task string
 				if err := db.QueryRow(r.Context(), "SELECT id FROM agent_tasks WHERE turn_id=$1", ids.TurnID).Scan(&task); err != nil {
@@ -331,14 +401,20 @@ func TestConversationWorkerRunsDelegatedTurn(t *testing.T) {
 	}))
 	defer runtime.Close()
 	client := &runtimeClient{base: runtime.URL, token: "fixture", timeout: 4 * time.Second}
-	workerDone := make(chan struct{})
-	go func() {
-		defer close(workerDone)
-		runPostgresConversations(ctx, db, client, nil, 1)
-	}()
+	var workers sync.WaitGroup
+	workers.Go(func() {
+		if mode == "postgres" {
+			runPostgresConversations(ctx, db, client, nil, 1)
+		} else if err := runRabbitConversations(ctx, db, client, nil, broker, 1); err != nil && ctx.Err() == nil {
+			t.Error(err)
+		}
+	})
+	if mode == "rabbitmq" {
+		workers.Go(func() { runPublisher(ctx, db, broker) })
+	}
 	defer func() {
 		stop()
-		<-workerDone
+		workers.Wait()
 	}()
 	for ctx.Err() == nil {
 		var state, answer, code string
@@ -357,6 +433,17 @@ func TestConversationWorkerRunsDelegatedTurn(t *testing.T) {
 			if err := db.QueryRow(ctx, `SELECT count(*) FROM agent_report_uses u
 				JOIN agent_answer_calls a ON a.call_id=u.answer_call_id WHERE a.turn_id=$1`, ids.TurnID).Scan(&adopted); err != nil || adopted != 1 {
 				t.Fatalf("accepted report was not linked to the actual final call: %d %v", adopted, err)
+			}
+			if err := billing.settleMeteringDue(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var mainCharge, reportCharge, receipts int64
+			err := db.QueryRow(ctx, `SELECT COALESCE(sum(b.charged) FILTER (WHERE b.turn_id=$1),0),
+				COALESCE(sum(b.charged) FILTER (WHERE b.agent_turn_id=$1),0),count(u.request_id)
+				FROM billing_requests b LEFT JOIN billing_usage_events u ON u.request_id=b.id
+				WHERE b.turn_id=$1 OR b.agent_turn_id=$1`, ids.TurnID).Scan(&mainCharge, &reportCharge, &receipts)
+			if err != nil || mainCharge != 2800 || reportCharge != 5000 || receipts != 2 {
+				t.Fatalf("turn charges: main=%d report=%d receipts=%d %v", mainCharge, reportCharge, receipts, err)
 			}
 			return
 		}

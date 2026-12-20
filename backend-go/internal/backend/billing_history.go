@@ -43,13 +43,14 @@ const billingHistoryFrom = `FROM billing_requests b
 	LEFT JOIN billing_reversals rv ON rv.charge_id=b.ledger_id
 	LEFT JOIN billing_ledger_entries l ON l.id=rv.entry_id
 	LEFT JOIN model_calls c ON c.id=b.id
+	LEFT JOIN agent_answer_calls answer ON answer.billing_request_id=b.id
 	LEFT JOIN conversation_turns t ON t.id=COALESCE(b.turn_id,b.agent_turn_id)
 `
 
 const billingHistoryFilter = ` WHERE ($1='' OR (b.account_id=$1 AND b.phase='live'))
 		AND ($4='' OR b.channel=$4) AND ($5='' OR b.model_id=$5) AND ($6='' OR b.state=$6)
 		AND ($9='' OR b.phase=$9) AND ($10='' OR b.account_id=$10)
-		AND ($7='' OR b.id::text=$7 OR c.request_id=$7 OR t.request_id=$7) AND (NOT $8 OR ` + historyAnomaly + `) `
+		AND ($7='' OR b.id::text=$7 OR c.request_id=$7 OR answer.provider_request_id=$7 OR t.request_id=$7) AND (NOT $8 OR ` + historyAnomaly + `) `
 
 const billingHistoryRows = billingHistoryFrom + billingHistoryFilter
 
@@ -77,7 +78,7 @@ SELECT jsonb_build_object('key',key,'requests',requests,'charged',(charged*0.000
 	'costUsd',cost_usd::text,'costKnown',cost_known,'costCurrency','USD','costSource','model_calls','costComplete',requests=cost_known)
 FROM totals ORDER BY key`
 
-const billingHistorySelect = `SELECT b.id,CASE WHEN $1='' THEN b.account_id ELSE '' END,CASE WHEN $1='' THEN coalesce(c.request_id,t.request_id) END,
+const billingHistorySelect = `SELECT b.id,CASE WHEN $1='' THEN b.account_id ELSE '' END,CASE WHEN $1='' THEN coalesce(answer.provider_request_id,c.request_id,t.request_id) END,
 	b.model_id,b.channel,b.state,b.phase,b.currency,b.created_at,b.settled_at,b.charged,coalesce(l.amount,0),b.calculated,b.reason,
 	coalesce(` + historyAnomaly + `,false) `
 
@@ -238,9 +239,9 @@ func (s *Service) getBillingHistoryDetail(admin bool) endpoint {
 			'providerId',b.provider_id,'upstreamModel',b.upstream_model,'channel',b.channel,'phase',b.phase,'state',b.state,
 			'currency',b.currency,'createdAt',b.created_at,'settledAt',b.settled_at,'reason',b.reason,'ledgerId',b.ledger_id,
 			'reversalId',rv.entry_id,'reversed',(coalesce(l.amount,0)*0.000001)::text,'reversedAt',l.created_at,
-			'conversationId',t.conversation_id,'turnId',t.id,'agentReport',b.agent_turn_id IS NOT NULL,
+			'conversationId',t.conversation_id,'turnId',t.id,'agentReport',b.agent_turn_id IS NOT NULL AND answer.call_id IS NULL,
 			'accountId',CASE WHEN $2='' THEN b.account_id END,'sourceId',CASE WHEN $2='' THEN b.source_id END,
-			'requestId',CASE WHEN $2='' THEN coalesce(c.request_id,t.request_id) END,
+			'requestId',CASE WHEN $2='' THEN coalesce(answer.provider_request_id,c.request_id,t.request_id) END,
 			'deliveryDeadline',CASE WHEN $2='' THEN b.delivery_deadline END,'nextCheck',CASE WHEN $2='' THEN b.next_check END,
 			'startBy',CASE WHEN $2='' THEN b.start_deadline END,'startedAt',CASE WHEN $2='' THEN b.started_at END,
 			'costUsd',CASE WHEN $2='' THEN c.cost_usd::text END,'usageReceivedAt',e.received_at,'deliveryOutcome',f.outcome,
@@ -253,6 +254,7 @@ func (s *Service) getBillingHistoryDetail(admin bool) endpoint {
 			LEFT JOIN billing_delivery_facts f ON f.request_id=b.id LEFT JOIN billing_usage_conflicts z ON z.request_id=b.id
 			LEFT JOIN billing_reversals rv ON rv.charge_id=b.ledger_id LEFT JOIN billing_ledger_entries l ON l.id=rv.entry_id
 			LEFT JOIN model_calls c ON c.id=b.id LEFT JOIN conversation_turns t ON t.id=COALESCE(b.turn_id,b.agent_turn_id)
+			LEFT JOIN agent_answer_calls answer ON answer.billing_request_id=b.id
 			WHERE b.id=$1 AND ($2='' OR (b.account_id=$2 AND b.phase='live'))`, id, account).
 			Scan(&result, &raw, &rates, &price.Format, &price.Currency, &calculated, &charged)
 		if errors.Is(err, pgx.ErrNoRows) {
