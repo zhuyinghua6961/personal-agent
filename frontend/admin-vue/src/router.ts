@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import {
+  Bot,
   CalendarClock,
   ClipboardList,
   Gauge,
@@ -8,6 +9,7 @@ import {
   Link2,
   Mail,
   Megaphone,
+  Paperclip,
   ReceiptText,
   ScrollText,
   Smartphone,
@@ -24,9 +26,11 @@ import Audit from './pages/Audit.vue';
 import Models from './pages/Models.vue';
 import BuiltinTools from './pages/BuiltinTools.vue';
 import MCPTemplates from './pages/MCPTemplates.vue';
+import AgentCapacitySettings from './pages/AgentCapacitySettings.vue';
 import ModelMonitoring from './pages/ModelMonitoring.vue';
 import ScheduledWork from './pages/ScheduledWork.vue';
 import MailSettings from './pages/MailSettings.vue';
+import ConversationAttachmentSettings from './pages/ConversationAttachmentSettings.vue';
 import ConversationShareSettings from './pages/ConversationShareSettings.vue';
 import PriceSync from './pages/billing/PriceSync.vue';
 import BillingReconciliation from './pages/BillingReconciliation.vue';
@@ -46,9 +50,11 @@ export const pages = [
   { path: '/announcements', label: '站内公告', icon: Megaphone, group: 'account' as NavGroupId, component: Announcements, ownerOnly: false },
   { path: '/app-release', label: 'App 发版', icon: Smartphone, group: 'account' as NavGroupId, component: AppRelease, ownerOnly: true },
   { path: '/requirements', label: '需求池', icon: ClipboardList, group: 'account' as NavGroupId, component: Requirements, ownerOnly: false },
+  { path: '/conversation-attachments', label: '会话附件', icon: Paperclip, group: 'account' as NavGroupId, component: ConversationAttachmentSettings, ownerOnly: true },
   { path: '/conversation-sharing', label: '会话分享', icon: Link2, group: 'account' as NavGroupId, component: ConversationShareSettings, ownerOnly: true },
   { path: '/models', label: '模型配置', icon: Layers3, group: 'ai' as NavGroupId, component: Models, ownerOnly: false },
   { path: '/builtin-tools', label: '内置能力', icon: Wrench, group: 'ai' as NavGroupId, component: BuiltinTools, ownerOnly: false },
+  { path: '/agent-capacity', label: '子 Agent 上限', icon: Bot, group: 'ai' as NavGroupId, component: AgentCapacitySettings, ownerOnly: true },
   { path: '/mcp-templates', label: 'MCP 模板', icon: Wrench, group: 'ai' as NavGroupId, component: MCPTemplates, ownerOnly: true },
   { path: '/model-cache', label: '模型监测', icon: Gauge, group: 'ai' as NavGroupId, component: ModelMonitoring, ownerOnly: true },
   { path: '/redemption-codes', label: '兑换码', icon: Ticket, group: 'billing' as NavGroupId, component: RedemptionCodes, ownerOnly: true },
@@ -56,9 +62,7 @@ export const pages = [
   { path: '/scheduled-work', label: '定时任务监控', icon: CalendarClock, group: 'ops' as NavGroupId, component: ScheduledWork, ownerOnly: true },
   { path: '/conversation-traces', label: '对话轨迹', icon: GitBranch, group: 'ops' as NavGroupId, component: ConversationTraces, ownerOnly: true },
   { path: '/audit', label: '操作日志', icon: ScrollText, group: 'ops' as NavGroupId, component: Audit, ownerOnly: true },
-  ...(import.meta.env.VITE_ACCOUNT_SELF_SERVICE === 'true'
-    ? [{ path: '/mail', label: '发件邮箱', icon: Mail, group: 'ops' as NavGroupId, component: MailSettings, ownerOnly: true }]
-    : []),
+  { path: '/mail', label: '发件邮箱', icon: Mail, group: 'ops' as NavGroupId, component: MailSettings, ownerOnly: true },
 ];
 
 export const router = createRouter({

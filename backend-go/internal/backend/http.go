@@ -317,6 +317,7 @@ func (s *Service) Handler() http.Handler {
 	s.auth.loginRoutes(handle)
 	s.auth.mobileRoutes(handle)
 	s.accountRoutes(handle)
+	s.featureSettingsRoutes(handle)
 	s.billingRoutes(handle)
 	s.meteringRoutes(handle)
 	if s.self != nil {
@@ -370,6 +371,7 @@ func (s *Service) Handler() http.Handler {
 				}
 				public := req.Method == http.MethodPost && oneOf(path,
 					"/v1/session/challenge", "/v1/session/login", "/v1/session/logout")
+				public = public || oneOf(req.Method, http.MethodGet, http.MethodHead) && path == "/v1/account/capabilities"
 				if !public && !publicAccountRoute(path, req.Method) {
 					admin := path == "/v1/admin" || strings.HasPrefix(path, "/v1/admin/")
 					account, key, err := s.auth.authenticate(req, admin)

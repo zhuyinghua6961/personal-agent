@@ -65,6 +65,11 @@ server {
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://go_api;
     }
+    location = /v1/admin/conversation-trace-events {
+        proxy_read_timeout ${HTTP_IDLE_TIMEOUT_SECONDS}s;
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://go_api;
+    }
     location ^~ /v1/admin/ {
         client_max_body_size 1m;
         include /etc/nginx/snippets/proxy.conf;
@@ -117,6 +122,10 @@ server {
         proxy_pass http://go_api;
     }
     location = /download {
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://go_api;
+    }
+    location = /download/desktop {
         include /etc/nginx/snippets/proxy.conf;
         proxy_pass http://go_api;
     }

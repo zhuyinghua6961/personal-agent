@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"net/http"
 	"os"
 	"slices"
@@ -111,11 +110,8 @@ func requestDocumentRender(ctx context.Context, format string, data io.Reader, l
 	if path == "" {
 		return nil, exportFailed
 	}
-	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{Timeout: timeouts.Current().Control}).DialContext(ctx, "unix", path)
-	}, DisableKeepAlives: true}
-	defer transport.CloseIdleConnections()
-	client := http.Client{Transport: transport}
+	client, closeIdle := newUnixHTTPClient(path)
+	defer closeIdle()
 	wait, cancel, deadline := timeouts.Downstream(ctx, timeouts.Current().Standard)
 	defer cancel()
 	req, err := http.NewRequestWithContext(wait, http.MethodPost, "http://renderer/"+format, data)
@@ -215,7 +211,11 @@ func renderAnswerWorkbook(body string) ([]byte, error) {
 }
 
 func renderWorkbook(ctx context.Context, db database, storage *objectStorage, t *turn) ([]byte, error) {
-	files, err := turnAttachments(ctx, db, t)
+	var selected []string
+	if t.exportPlan != nil && t.exportPlan.TableFileID != "" {
+		selected = []string{t.exportPlan.TableFileID}
+	}
+	files, err := conversationAttachments(ctx, db, t.conversationID, t.TurnID, selected)
 	if err != nil {
 		return nil, err
 	}

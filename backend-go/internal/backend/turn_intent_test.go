@@ -126,3 +126,30 @@ func TestHarnessSnapshotRequiresSavedEvidenceOrExplicitRead(t *testing.T) {
 		})
 	}
 }
+
+func TestHarnessIntentCanSelectAllRetainedAttachments(t *testing.T) {
+	question := intentQuestion{HasAttachments: true, Attachments: make([]intentAttachment, 50)}
+	plan := turnIntent{Web: "none", Attachment: true, Links: []int{}, AttachmentIDs: make([]int, len(question.Attachments))}
+	for i := range question.Attachments {
+		question.Attachments[i] = intentAttachment{ID: i + 1, Kind: "txt"}
+		plan.AttachmentIDs[i] = i + 1
+	}
+	raw, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := parseTurnIntent(string(raw), question)
+	if err != nil || !slices.Equal(got.AttachmentIDs, plan.AttachmentIDs) {
+		t.Fatalf("intent selection = %v, %v", got.AttachmentIDs, err)
+	}
+	for _, ids := range [][]int{{50, 50}, {51}} {
+		plan.AttachmentIDs = ids
+		raw, err := json.Marshal(plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := parseTurnIntent(string(raw), question); err == nil {
+			t.Fatalf("accepted invalid attachment IDs %v", ids)
+		}
+	}
+}

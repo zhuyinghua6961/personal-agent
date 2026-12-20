@@ -154,3 +154,16 @@ func (s Store) History(ctx context.Context) ([]json.RawMessage, error) {
 	}
 	return history, err
 }
+
+// The shipped Intent prompt describes the same built-in tools used by the
+// execution loop. Reuse its argument and source rules in both entry points.
+func BuiltinToolInstructions() string {
+	data, _ := defaults.ReadFile("intent.txt")
+	_, tools, ok := strings.Cut(string(data), "Return up to six tools, each ")
+	if !ok {
+		return ""
+	}
+	rules, _, _ := strings.Cut(tools, "\n\nReturn up to six vision requests")
+	_, rules, _ = strings.Cut(rules, "Use only these tools and argument names:")
+	return strings.TrimSpace(rules)
+}

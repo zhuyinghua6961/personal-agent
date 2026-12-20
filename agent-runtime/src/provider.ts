@@ -5,7 +5,7 @@ import type { ConfiguredModel } from './config.js';
 import { apiError, upstreamErrorCode } from './contracts.js';
 import type { ChatMessage, StreamImage, Usage, UpstreamErrorCode } from './contracts.js';
 import type { OutboundPolicy } from './outbound.js';
-import { thinkingParameters, usesLucooFlash, type ThinkingMode, type ThinkingEffort } from './thinking.js';
+import { intentThinkingMode, thinkingParameters, usesLucooFlash, type ThinkingMode, type ThinkingEffort } from './thinking.js';
 import { generateResponsesText, ResponsesError, streamResponses } from './openai-responses.js';
 import { openDeepSeekWebStream } from './deepseek-web.js';
 import { completeUsage, mergeUsage, openAICacheParameters, providerUsage, reportsCacheHit, type ModelMeasurement } from './model-usage.js';
@@ -62,6 +62,17 @@ export function generateVision(model: ConfiguredModel, policy: OutboundPolicy, i
 export function generateSummary(model: ConfiguredModel, policy: OutboundPolicy, system: string,
   content: string, maxOutputTokens: number, abortSignal: AbortSignal, measurement?: ModelMeasurement) {
   return generateText(model, policy, system, content, maxOutputTokens, abortSignal, false, undefined, undefined, false, measurement);
+}
+
+export async function generateContextSummary(model: ConfiguredModel, policy: OutboundPolicy, system: string,
+  content: string, maxOutputTokens: number, signal: AbortSignal, measurement?: ModelMeasurement) {
+  const mode = intentThinkingMode(model);
+  const effort = mode === undefined
+    ? (['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const).find((value) => model.reasoning.efforts.includes(value))
+    : undefined;
+  const text = await generateText(model, policy, system, content, maxOutputTokens, signal, false, effort, mode, false, measurement);
+  if (!text.trim()) throw new Error('Provider returned an empty conversation summary.');
+  return text;
 }
 
 export async function generateAuxiliary(model: ConfiguredModel, policy: OutboundPolicy, system: string,

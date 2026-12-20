@@ -55,6 +55,20 @@ docker compose ps
 
 在管理端配置并测试 SMTP，再通过统一入口验证角色跳转、邮件流程和两台设备的独立会话。常规停止使用 `docker compose stop`。
 
+## 将功能开关交给管理后台
+
+先完成数据库迁移，升级 API、会话 Worker、渲染器、Web 和已部署的 Publisher。旧进程全部退出前沿用部署配置。确认各副本的现有开关值一致，核对 RabbitMQ、表格 Worker 和 SMTP 等已启用功能的依赖。随后以部署人员身份运行一次接管命令。
+
+```sh
+docker compose run --rm db-migrate /usr/local/bin/db adopt-feature-settings false false false false false true
+```
+
+参数依次是定时任务、定时任务邮件、推荐追问、文件导出、表格模板转换和账号自助服务。示例使用 Compose 默认值。升级现有站点时传入部署实际生效的六个值。接管命令一次性初始化配置，重复执行会保留后台已保存的设置。
+
+接管后，所有者在「定时任务监控」管理定时任务和邮件通知，在「内置能力」管理推荐追问、文件导出和表格模板转换，在「账号」管理自助注册、找回和改密。「发件邮箱」仍用于保存和测试 SMTP。RabbitMQ 及表格 Worker 的 Compose profile 和服务凭据继续由部署维护。后台会显示启用所缺的依赖。
+
+回退旧镜像前，从后台记录当前六个开关，按需要同步旧版 API、Worker 和前端构建配置，保留数据库内容和操作审计。请排空正在执行的工作，并为账号验证码保留原本的有效期窗口再重新升级。旧版的邮件通知依赖账号自助服务，回退到该版本时若两项当前设定不同，先确认采用的旧版状态。再次升级将继续使用已接管的设置。
+
 ## 模型计量试运行
 
 ### 部署和试算
@@ -122,35 +136,35 @@ docker compose exec -T api prompts rollback <version>
 
 每个对话 Worker 默认最多同时处理 10 个交互式会话轮次。可在 `deploy/docker/.env` 中设置 `CONVERSATION_WORKER_CONCURRENCY=10`，将值改为所需的正整数。已部署支持此配置的版本后，在该目录执行 `docker compose up -d --no-deps --no-build conversation-worker`，由新启动的 Worker 读取设置。PostgreSQL 和 RabbitMQ 两种调度模式都使用这个设置。
 
-Web 聊天的推荐追问默认关闭。完成数据库迁移并更新 Go API、Runtime、Web 和对话 Worker 后，可在 `deploy/docker/.env` 设置 `CHAT_FOLLOW_UP_QUESTIONS_ENABLED=true`，再执行 `docker compose up -d --no-deps --no-build conversation-worker` 启用生成。设回 `false` 并重建 Worker 后停止生成，已经发布的问题仍可点击。
+Web 聊天的推荐追问默认关闭。升级 Go API、Runtime、Web 和对话 Worker 后，在「内置能力」中启用。关闭时停止领取新任务，已经发布的问题仍可点击。接管前沿用 `CHAT_FOLLOW_UP_QUESTIONS_ENABLED`。
 
 ## RabbitMQ 和定时任务
 
 默认使用 PostgreSQL 对话队列。要验证 RabbitMQ 模式，在部署环境设置 `RABBITMQ_USER`、`RABBITMQ_PASSWORD` 和 `RABBITMQ_URL`，由应用进程连接内部 `queue` 网络上的 broker。这三个值须指向同一个账号，URL 中的凭据需编码。RabbitMQ 使用 `rabbitmq-data` 数据卷和独立的 `personal-agent` vhost。
 
-迁移并重建 Go API、Worker 和 Publisher。先排空正在生成的交互轮次，再切换 `CONVERSATION_DISPATCH_MODE=rabbitmq`。交互链路通过验证后，设置 `SCHEDULED_TASKS_ENABLED=true` 并重建 API、Worker。启动时使用 `docker compose --profile rabbitmq up -d --build`，也可以在环境中设置 `COMPOSE_PROFILES=rabbitmq`。现有 PostgreSQL 上尚未领取的交互轮次由恢复扫描补建 Outbox。消费者验证轮次类型和数据库状态，重复唤醒只会取得一份业务执行权。
+迁移并重建 Go API、Worker 和 Publisher。先排空正在生成的交互轮次，再切换 `CONVERSATION_DISPATCH_MODE=rabbitmq`。交互链路通过验证后，在「定时任务监控」启用定时任务。接管前可用 `SCHEDULED_TASKS_ENABLED` 配置初始值。启动时使用 `docker compose --profile rabbitmq up -d --build`，也可以在环境中设置 `COMPOSE_PROFILES=rabbitmq`。现有 PostgreSQL 上尚未领取的交互轮次由恢复扫描补建 Outbox。消费者验证轮次类型和数据库状态，重复唤醒只会取得一份业务执行权。
 
 回滚可先关闭定时功能并停止 Publisher，等待运行中的 Worker 收尾，然后由包含 0210 迁移适配的兼容 Worker 以 `postgres` 模式领取交互轮次。保留数据库与 RabbitMQ 卷。恢复 RabbitMQ 后重新启用对应角色和定时功能，由业务状态及截止时间收敛待处理记录。
 
 ### 定时任务邮件通知
 
-先执行 `0440_scheduled_task_email.sql` 迁移，再部署包含邮件支持的 API、会话 Worker 和 Web。已有任务的成功和失败通知都默认为关闭。保持 RabbitMQ 调度与 `SCHEDULED_TASKS_ENABLED=true`，并开启 `ACCOUNT_SELF_SERVICE=true`。在管理后台的发件邮箱设置中配置并测试 SMTP，确保所有 API 副本都可访问 SMTP 主机和端口、读取对应凭证。邮件链接使用 API 的 `PUBLIC_USER_ORIGIN`。
+先执行 `0440_scheduled_task_email.sql` 迁移，再部署包含邮件支持的 API、会话 Worker 和 Web。已有任务的成功和失败通知都默认为关闭。保持 RabbitMQ 调度和定时任务开启，API 配置邮件验证码密钥及 SMTP 凭据存储。接管后，任务邮件可独立于账号自助服务开启。在管理后台的发件邮箱设置中配置并测试 SMTP，确保所有 API 副本都可访问 SMTP 主机和端口、读取对应凭证。邮件链接使用 API 的 `PUBLIC_USER_ORIGIN`。
 
-在部署环境中设置 `SCHEDULED_TASK_EMAIL_ENABLED=true`，替换所有 API 副本，再用受控已验证邮箱验收一次成功和一次失败通知。管理后台的「定时任务监控」显示待发送、失败、跳过、结果未知和最早积压时间。邮件服务器接收后，站内状态显示「邮件服务器已接收」。
+在「定时任务监控」启用邮件通知，再用受控已验证邮箱验收一次成功和一次失败通知。接管前沿用 `SCHEDULED_TASK_EMAIL_ENABLED`。管理后台的「定时任务监控」显示待发送、失败、跳过、结果未知和最早积压时间。邮件服务器接收后，站内状态显示「邮件服务器已接收」。
 
-关闭时将开关设回 `false` 并替换所有启用了邮件的 API 副本。已经授权的 SMTP 提交会尝试写回结果。保留数据库记录及任务设置。再次启用时，发送窗口及授权版本仍有效的记录可以继续处理。
+关闭后停止登记、领取及授权新邮件。已经授权的 SMTP 提交会尝试写回结果。保留数据库记录及任务设置。再次启用时，发送窗口及授权版本仍有效的记录可以继续处理。
 
 ### 聊天文件导出
 
-迁移数据库并部署 API、会话 Worker、Runtime 和 `document-renderer` 后，通过 `DOCUMENT_EXPORTS_ENABLED=true` 启用 Web 聊天文件导出。文件预览使用同一个渲染器，Compose 默认启动它。渲染服务以非 root 身份运行，通过共享卷内的 Unix socket 接收 Word 和 PDF 渲染请求，使用镜像内的简体中文 A4 模板。Markdown 和 Excel 在会话 Worker 中生成。回滚时先关闭新导出入口，让在途轮次结束。已生成的文件可继续从聊天卡片下载。
+迁移数据库并部署 API、会话 Worker、Runtime 和 `document-renderer` 后，在「内置能力」启用聊天文件导出。接管前沿用 `DOCUMENT_EXPORTS_ENABLED`。文件预览使用同一个渲染器，Compose 默认启动它。渲染服务以非 root 身份运行，通过共享卷内的 Unix socket 接收 Word 和 PDF 渲染请求，使用镜像内的简体中文 A4 模板。Markdown 和 Excel 在会话 Worker 中生成。回滚时先关闭新导出入口，让在途轮次结束。已生成的文件可继续从聊天卡片下载。
 
 排版镜像使用 Debian Bookworm 的 Pandoc 与 Writer。Pandoc 接收 Go 从已校验 Markdown 节点生成的静态 HTML。Bookworm 的 Pandoc 沙箱无法读取 DOCX writer 所需的包数据，因此文件与网络隔离由独立容器、只读根文件系统、固定转换参数及无网络运行提供。
 
 ### 表格模板转换（`table-worker`）
 
-迁移数据库（`0340_table_transforms.sql`）并部署 API、会话 Worker、Runtime 和 `table-worker` 后，通过 `TABLE_TRANSFORM_ENABLED=true` 启用「表格模板转换」内置技能，启动 Compose 时加上 `--profile table-transform`（或在环境变量中将 `table-transform` 加入 `COMPOSE_PROFILES`）。
+迁移数据库（`0340_table_transforms.sql`）并部署 API、会话 Worker、Runtime 和 `table-worker` 后，在「内置能力」启用表格模板转换。启动 Compose 时加上 `--profile table-transform`（或在环境变量中将 `table-transform` 加入 `COMPOSE_PROFILES`）。接管前沿用 `TABLE_TRANSFORM_ENABLED`。
 
-`table-worker` 与 `document-renderer` 保持同等安全边界：非 root（UID 10001）、`network_mode: none`、只读根文件系统、`cap_drop: [ALL]`、独立的磁盘暂存卷和共享卷 Unix Socket（`/run/table-worker/worker.sock`）。镜像内置 Python 表格处理栈（`python-calamine`、`openpyxl`、`pandas`、`pandera`）及 `libreoffice-calc`，用于无头公式重算与零错误校验。回滚时关闭 `TABLE_TRANSFORM_ENABLED=false`，待在途轮次结束后移除 `table-worker` 服务，已生成的成品表继续走现有下载接口。
+`table-worker` 与 `document-renderer` 保持同等安全边界：非 root（UID 10001）、`network_mode: none`、只读根文件系统、`cap_drop: [ALL]`、独立的磁盘暂存卷和共享卷 Unix Socket（`/run/table-worker/worker.sock`）。镜像内置 Python 表格处理栈（`python-calamine`、`openpyxl`、`pandas`、`pandera`）及 `libreoffice-calc`，用于无头公式重算与零错误校验。移除服务前先关闭表格模板转换，等待在途轮次结束，已生成的成品表继续走现有下载接口。
 
 每个会话轮次最多关联 24 个附件，单文件最大 50 MiB。沙箱用 `table-worker-scratch` 暂存上传、试算和成品，每个满载任务最多约需 2.4 GiB 的上传及输入副本空间，另需预留 Calc 和输出空间。线上应按并发数预留磁盘容量。超过 10 MiB 或超过 5,000 个可索引行的表格不写入逐行问答段落。
 

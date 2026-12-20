@@ -255,4 +255,31 @@ func TestScheduledEmailClaimAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	status(runID, "skipped", "NOTIFICATION_REVOKED", 1)
+
+	if changed, err := AdoptFeatureSettings(ctx, db, []string{"true", "true", "false", "false", "false", "false"}); !changed || err != nil {
+		t.Fatalf("adopt: %v %v", changed, err)
+	}
+	runID = makeRun(false)
+	exec("UPDATE scheduled_task_emails SET attempts=2 WHERE run_id=$1", runID)
+	claim = claimOnce()
+	status(runID, "preparing", "", 3)
+	exec("UPDATE admin_feature_settings SET enabled=false,revision=revision+1 WHERE key='scheduled_task_email'")
+	pausedID := makeRun(false)
+	if err := db.QueryRow(ctx, "SELECT count(*) FROM scheduled_task_emails WHERE run_id=$1", pausedID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("paused completion created %d notifications: %v", count, err)
+	}
+	authorize(claim, "")
+	status(runID, "pending", "", 2)
+	if claim, err := s.claimTaskEmail(ctx); claim != nil || err != nil {
+		t.Fatalf("paused claim: %+v %v", claim, err)
+	}
+	exec("UPDATE admin_feature_settings SET enabled=true,revision=revision+1 WHERE key='scheduled_task_email'")
+	claim = claimOnce()
+	status(runID, "preparing", "", 3)
+	authorize(claim, "latest@example.test")
+	exec("UPDATE admin_feature_settings SET enabled=false,revision=revision+1 WHERE key='scheduled_tasks'")
+	if err := s.finishTaskEmail(ctx, claim, "sending", smtpOutcome{status: "sent"}); err != nil {
+		t.Fatal(err)
+	}
+	status(runID, "sent", "", 3)
 }

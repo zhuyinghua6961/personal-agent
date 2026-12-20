@@ -111,12 +111,13 @@ export type ClarificationQuestion = {
 export type Clarification = { rootTurnId: string; round: number; questions: ClarificationQuestion[]; deferred?: boolean };
 export type ClarificationAnswer = { questionId: string; optionId?: string; text?: string; skipped?: boolean };
 export type ClarificationReply = { turnId: string; answers?: ClarificationAnswer[] };
-export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; billingId?: string; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; artifacts?: Artifact[]; export?: ExportResult; steps?: readonly TurnStep[]; contextBudget?: ContextBudget; queuedAt?: string; skill?: SkillRun; scheduledRunId?: string; sourceConversationId?: string; clarification?: Clarification; clarificationReplyTo?: string; followUpQuestions?: string[] };
+type AgentInstruction = { id: string; content: string; at: string };
+export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; billingId?: string; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; artifacts?: Artifact[]; export?: ExportResult; steps?: readonly TurnStep[]; contextBudget?: ContextBudget; queuedAt?: string; skill?: SkillRun; scheduledRunId?: string; sourceConversationId?: string; clarification?: Clarification; clarificationReplyTo?: string; followUpQuestions?: string[]; agentInstructions?: AgentInstruction[] };
 type WindowMessage = Message & { snapshotEventId?: string };
 type Detail = { conversation: Summary; messages: WindowMessage[]; lastEventId: string; scheduledExecution?: boolean;
-  hasOlder?: boolean; hasNewer?: boolean; oldestPosition?: number; newestPosition?: number; latestModelId?: string;
+  agentInputTurnId?: string; hasOlder?: boolean; hasNewer?: boolean; oldestPosition?: number; newestPosition?: number; latestModelId?: string;
   newerEventId?: string };
-type List = { conversations: Summary[]; lastEventId: string; scheduledTasksEnabled?: boolean; exportFormats?: ExportFormat[] };
+type List = { conversations: Summary[]; lastEventId: string; scheduledTasksEnabled?: boolean; hasScheduledTasks?: boolean; exportFormats?: ExportFormat[] };
 type TurnEvent = { conversationId: string; turnId: string; assistantMessageId: string };
 type Event =
   | { type: 'conversation.created'; data: { conversation: Summary } }
@@ -126,6 +127,8 @@ type Event =
   | { type: 'turn.queued'; data: TurnEvent & { userMessageId: string; content: string; modelId: string; updatedAt: string; attachments?: Attachment[]; scheduledRunId?: string; clarificationReplyTo?: string } }
   | { type: 'message.attachment_removed'; data: { conversationId: string; attachmentId: string } }
   | { type: 'turn.started'; data: TurnEvent }
+  | { type: 'turn.agent.inputs'; data: TurnEvent & { accepting: boolean } }
+  | { type: 'turn.agent.instruction'; data: TurnEvent & { instruction: AgentInstruction } }
   | { type: 'turn.skill'; data: TurnEvent & { skill: SkillRun } }
   | { type: 'turn.context'; data: TurnEvent & { contextBudget: ContextBudget } }
   | { type: 'turn.step'; data: TurnEvent & { step: TurnStep } }
@@ -177,6 +180,17 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
   const { data } = event;
   if (data.conversationId !== detail.conversation.id) return detail;
   const inSnapshot = (message: WindowMessage) => !!message.snapshotEventId && BigInt(id) <= BigInt(message.snapshotEventId);
+  if (event.type === 'turn.agent.inputs') {
+    return { ...detail, lastEventId: id, agentInputTurnId: event.data.accepting ? event.data.turnId
+      : detail.agentInputTurnId === event.data.turnId ? undefined : detail.agentInputTurnId };
+  }
+  if (event.type === 'turn.agent.instruction') {
+    return { ...detail, lastEventId: id, messages: detail.messages.map((message) =>
+      !inSnapshot(message) && message.id === event.data.assistantMessageId &&
+        !message.agentInstructions?.some(({ id }) => id === event.data.instruction.id)
+        ? { ...message, agentInstructions: [...(message.agentInstructions ?? []), event.data.instruction] }
+        : message) };
+  }
   if (event.type === 'message.attachment_removed') {
     return { ...detail, lastEventId: id, messages: detail.messages.map((message) => inSnapshot(message) ? message : ({
       ...message, attachments: message.attachments?.filter(({ id }) => id !== event.data.attachmentId),
@@ -205,7 +219,9 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
   const executedDraftId = event.type === 'turn.completed' ? event.data.executedDraftId : undefined;
   const supersededDraftId = event.type === 'turn.completed' ? event.data.supersededDraftId : undefined;
   const failedDraftId = event.type === 'turn.failed' ? event.data.failedDraftId : undefined;
-  return { ...detail, lastEventId: id, conversation, messages: detail.messages.map((message) => {
+  const agentInputTurnId = (event.type === 'turn.completed' || event.type === 'turn.failed') && detail.agentInputTurnId === event.data.turnId
+    ? undefined : detail.agentInputTurnId;
+  return { ...detail, lastEventId: id, conversation, agentInputTurnId, messages: detail.messages.map((message) => {
     if (inSnapshot(message)) return message;
     if (message.id !== event.data.assistantMessageId) {
       const td = message.skill?.transformDraft;
@@ -239,11 +255,12 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
   }) };
 }
 
-const knownEvents = new Set(['conversation.created', 'conversation.updated', 'conversation.task_result_added', 'conversation.result_read', 'turn.queued', 'turn.started', 'turn.step', 'turn.skill', 'turn.context', 'message.delta', 'message.web', 'message.follow_up_questions', 'message.attachment_removed', 'turn.completed', 'turn.failed']);
+const knownEvents = new Set(['conversation.created', 'conversation.updated', 'conversation.task_result_added', 'conversation.result_read', 'turn.queued', 'turn.started', 'turn.step', 'turn.skill', 'turn.context', 'turn.agent.inputs', 'turn.agent.instruction', 'message.delta', 'message.web', 'message.follow_up_questions', 'message.attachment_removed', 'turn.completed', 'turn.failed']);
 
 export function useConversations(api: Api, request: Request, selected: string, targetMessage = '') {
   const [exportFormats, setExportFormats] = useState<ExportFormat[]>([]);
   const [scheduledTasksEnabled, setScheduledTasksEnabled] = useState(false);
+  const [hasScheduledTasks, setHasScheduledTasks] = useState(false);
   const [list, setList] = useState<Summary[]>([]);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [connection, setConnection] = useState('正在同步…');
@@ -256,7 +273,13 @@ export function useConversations(api: Api, request: Request, selected: string, t
   const windowRequest = useRef<{ controller: AbortController; events: { id: string; event: Event }[] } | null>(null);
   const windowInFlight = useRef<'' | 'older' | 'newer'>('');
   const [syncRevision, setSyncRevision] = useState(0);
+  const [agentRevision, setAgentRevision] = useState(0);
   const resync = () => setSyncRevision((revision) => revision + 1);
+  useEffect(() => {
+    const refresh = () => setSyncRevision((revision) => revision + 1);
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -299,10 +322,12 @@ export function useConversations(api: Api, request: Request, selected: string, t
           signal.throwIfAborted();
           setList(snapshot.conversations);
           setScheduledTasksEnabled(snapshot.scheduledTasksEnabled === true);
+          setHasScheduledTasks(snapshot.hasScheduledTasks === true);
           setExportFormats(snapshot.exportFormats ?? []);
           setDetail(current);
           setDetailError('');
           cursor = snapshot.lastEventId;
+          if (selected) setAgentRevision((revision) => revision + 1);
         }
         const response = await requireOk(await request(`/v1/events?after=${cursor}`, options));
         signal.throwIfAborted();
@@ -317,6 +342,9 @@ export function useConversations(api: Api, request: Request, selected: string, t
           }
           if (!frame.id || BigInt(frame.id) <= BigInt(cursor)) continue;
           const eventId = frame.id;
+          if ((frame.event === 'turn.agent' || frame.event === 'turn.agent.confirmation') && (JSON.parse(frame.data) as TurnEvent).conversationId === selected) {
+            setAgentRevision((revision) => revision + 1);
+          }
           if (frame.event === 'billing.updated') {
             const update = JSON.parse(frame.data) as { id: string; turnId?: string };
             window.dispatchEvent(new CustomEvent('billing.updated', { detail: update }));
@@ -427,8 +455,8 @@ export function useConversations(api: Api, request: Request, selected: string, t
   }
 
   return {
-    list, scheduledTasksEnabled, exportFormats, detail: detail?.conversation.id === selected ? detail : null,
-    detailError, detailNotice, connection, error, resync,
+    list, scheduledTasksEnabled, hasScheduledTasks, exportFormats, detail: detail?.conversation.id === selected ? detail : null,
+    detailError, detailNotice, connection, error, resync, agentRevision,
     windowLoading, windowError, loadOlder: () => loadMessageWindow('older'), loadNewer: () => loadMessageWindow('newer'), retryWindow,
   };
 }

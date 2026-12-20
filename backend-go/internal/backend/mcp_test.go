@@ -21,10 +21,14 @@ func TestMCPStreamableHTTP(t *testing.T) {
 	for _, version := range []string{"2026-07-28", "2025-11-25"} {
 		t.Run(version, func(t *testing.T) {
 			server := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, &mcp.ServerOptions{SupportedProtocolVersions: []string{version}})
+			type lookupResult struct {
+				Order string `json:"order"`
+				Count int    `json:"count"`
+			}
 			mcp.AddTool(server, &mcp.Tool{Name: "lookup"}, func(_ context.Context, _ *mcp.CallToolRequest, input struct {
 				ID string `json:"id"`
-			}) (*mcp.CallToolResult, map[string]string, error) {
-				return nil, map[string]string{"order": input.ID}, nil
+			}) (*mcp.CallToolResult, lookupResult, error) {
+				return nil, lookupResult{Order: input.ID, Count: 1}, nil
 			})
 			handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: version == "2026-07-28"})
 			endpoint := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -58,7 +62,7 @@ func TestMCPStreamableHTTP(t *testing.T) {
 				t.Fatalf("call: %v %v", reply, err)
 			}
 			value, code := mcpResult(reply, tools[0])
-			if code != "" || value.(map[string]any)["order"] != "10482" {
+			if code != "" || value.(map[string]any)["order"] != "10482" || value.(map[string]any)["count"] != json.Number("1") {
 				t.Fatalf("unexpected result: %v %s", value, code)
 			}
 		})

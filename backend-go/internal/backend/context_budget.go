@@ -117,8 +117,10 @@ func (b modelBudget) applyWebEvidenceThinking(input *chatInput) {
 
 const estimatedImageTokens = 1024
 
+func (input chatInput) imageTokens() int { return len(input.Images) * estimatedImageTokens }
+
 func (b modelBudget) fits(input chatInput) bool {
-	if len(input.Messages)+1 > maxModelMessages || b.inputTokens(input.Messages)+len(input.Images)*estimatedImageTokens > b.inputLimit() {
+	if len(input.Messages)+1 > maxModelMessages || b.inputTokens(input.Messages)+input.imageTokens() > b.inputLimit() {
 		return false
 	}
 	body, _ := marshalJSON(input)
@@ -157,11 +159,13 @@ func (b modelBudget) summaryFits(input summaryInput) bool {
 	return len(body) <= internalContextBodyLimit
 }
 
+const conversationSummaryPrefix = "Conversation summary (historical background). Apply an earlier constraint only within its recorded scope. Follow the current request for this turn.\n"
+
 func summaryBackground(summary conversationSummary) []message {
 	if len(summary.Content) == 0 {
 		return nil
 	}
-	return []message{{"user", "Conversation summary (historical background):\n" + string(summary.Content)}}
+	return []message{{"user", conversationSummaryPrefix + string(summary.Content)}}
 }
 
 func minimumSummaryInput(b modelBudget, input summaryInput) bool {

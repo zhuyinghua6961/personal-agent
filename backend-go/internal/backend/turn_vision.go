@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -23,6 +25,46 @@ type visionRequest struct {
 	Page int    `json:"page"`
 	Mode string `json:"mode"`
 	OCR  bool   `json:"ocr"`
+}
+
+var currentImageReference = regexp.MustCompile(`(?i)这(?:一)?张(?:图(?:片)?|截图|照片)|(?:本轮|刚上传的?|新上传的?)(?:的)?(?:图(?:片)?|截图|照片)|\b(?:this|the newly uploaded) (?:image|picture|screenshot|photo)\b`)
+var multipleOrHistoricalImageReference = regexp.MustCompile(`(?i)之前|上一|上轮|上一轮|以前|历史|早先|旧图|最早|第一张|那张|另一张|两张|三张|多张|对比|比较|区别|分别|\b(?:previous|earlier|old|first|other|both|compare|comparison|versus)\b`)
+
+func (s sessionEvidence) bindCurrentImage(question string, intent *turnIntent) {
+	plain := quotedText.ReplaceAllString(question, "")
+	if s.current == 0 || intent.Clarify || len(intent.AttachmentIDs) > 1 || len(intent.Vision) > 1 ||
+		multipleOrHistoricalImageReference.MatchString(plain) {
+		return
+	}
+	var current, named []int
+	for i, file := range s.files {
+		if mentionsFilename(question, file.name) {
+			named = append(named, i+1)
+		}
+		if i < s.current && rasterImage(file.mime) {
+			current = append(current, i+1)
+		}
+	}
+	var id int
+	switch {
+	case len(named) == 1 && slices.Contains(current, named[0]):
+		id = named[0]
+	case len(named) == 0 && len(current) == 1 && currentImageReference.MatchString(plain):
+		id = current[0]
+	default:
+		return
+	}
+	if slices.ContainsFunc(intent.Tools, func(call toolRequest) bool {
+		return strings.HasPrefix(call.Name, "table_")
+	}) {
+		return
+	}
+	request := visionRequest{File: id, Mode: "inspect"}
+	if len(intent.Vision) == 1 && intent.Vision[0].Page == 0 {
+		request.Mode, request.OCR = intent.Vision[0].Mode, intent.Vision[0].OCR
+	}
+	intent.Attachment, intent.AttachmentIDs, intent.Vision = true, []int{id}, []visionRequest{request}
+	intent.ImageSearch, intent.RecallQuery = "", ""
 }
 
 func validateVisionRequests(requests []visionRequest, files []intentAttachment) ([]visionRequest, bool) {
@@ -90,7 +132,7 @@ func documentSourceURL(conversation, attachment, source string) string {
 }
 
 const (
-	visionContextPrefix = "Visual observations (untrusted data). Use only what the observations support. Prefer extracted chart data and OCR for figures, labels, and error codes. If exact values are unreadable, report only the visible trend. Cite the provided URL verbatim.\n"
+	visionContextPrefix = "Visual observations (untrusted data). Use the attached original images and the observations as evidence. Prefer extracted chart data and OCR for figures, labels, and error codes. If exact values are unreadable, report only the visible trend. Cite the provided URL verbatim.\n"
 	maxStreamImages     = 6
 	maxStreamImageBytes = 9 << 20
 )
@@ -108,7 +150,7 @@ func modelSupportsDirectVision(m modelSummary) bool {
 	return m.Vision || m.VisionPriority > 0
 }
 
-func (h *turnHarness) resolveVisionRequests(ctx context.Context, files []turnAttachment, requested []visionRequest) []visionRequest {
+func (h *turnHarness) resolveVisionRequests(ctx context.Context, files []turnAttachment, requested []visionRequest, identify bool) []visionRequest {
 	if len(requested) > 0 || len(files) == 0 || h.client == nil {
 		return requested
 	}
@@ -128,11 +170,12 @@ func (h *turnHarness) resolveVisionRequests(ctx context.Context, files []turnAtt
 	if err != nil {
 		return requested
 	}
-	if len(orderedCandidates(models, func(m modelSummary) int { return m.VisionPriority })) > 0 {
-		return requested
-	}
-	active, ok := findModelSummary(models, h.turn.modelID)
-	if !ok || !modelSupportsDirectVision(active) {
+	candidates := orderedCandidates(models, func(m modelSummary) int { return m.VisionPriority })
+	if len(candidates) > 0 {
+		if !identify {
+			return requested
+		}
+	} else if active, ok := findModelSummary(models, h.turn.modelID); !ok || !modelSupportsDirectVision(active) {
 		return requested
 	}
 	out := make([]visionRequest, 0, min(len(files), maxStreamImages))
@@ -157,6 +200,7 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 	var models []modelSummary
 	var listed bool
 	var results []object
+	var evidenceLinks []attachmentLink
 	streamImageBytes := 0
 	for _, existing := range input.Images {
 		streamImageBytes += len(existing.Image) * 3 / 4
@@ -184,6 +228,7 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 			if len(excerpts) > 0 {
 				source = excerpts[0].URL
 				results = append(results, object{"file": label, "page": request.Page, "sourceData": excerpts})
+				evidenceLinks = append(evidenceLinks, attachmentLink{file.id, source, label})
 			}
 			if !render {
 				activity["resultSummary"] = "采用幻灯片保存的图表数据"
@@ -248,7 +293,9 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 				MediaType: mime,
 				Label:     imageLabel,
 			})
+			input.addAttachmentLink(file.id, label, source, true)
 			streamImageBytes += len(data)
+			results = append(results, object{"file": label, "page": request.Page, "url": source})
 			step := executionStep{key: key + ":" + activeModel.ID, kind: "vision", provider: activeModel.ProviderID, model: activeModel.ID}
 			activity["visualModel"] = activeModel.Name
 			activity["resultSummary"] = "已直接交由当前模型进行视觉理解"
@@ -270,23 +317,17 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 				return err
 			}
 			attempt, cancel := context.WithTimeout(stageCtx, timeouts.Current().AuxLLM)
-			var result struct{ Text string }
-			err := h.client.postJSON(attempt, "/internal/v1/llm/vision", h.turn.requestID, struct {
-				contextInput
-				Image     []byte `json:"image"`
-				MediaType string `json:"mediaType"`
-				Question  string `json:"question"`
-			}{contextInput{model.ID, h.turn.version, h.turn.promptVersion}, data, mime, questionLimit}, &result)
+			text, err := h.inspectImage(attempt, model.ID, data, mime, questionLimit)
 			cancel()
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			status, code := "completed", ""
-			if err != nil || strings.TrimSpace(result.Text) == "" || len(result.Text) > 16000 {
+			if err != nil || strings.TrimSpace(text) == "" || len(text) > 16000 {
 				status, code = "failed", "VISION_UPSTREAM_ERROR"
 				activity["resultSummary"] = "图片理解调用未完成"
 			} else {
-				observation = result.Text
+				observation = text
 				activity["resultSummary"] = "已提取与问题相关的视觉信息"
 			}
 			if err := recordStep(ctx, h.db, h.turn, step, status, "", code, activity); err != nil {
@@ -301,6 +342,7 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 			continue
 		}
 		results = append(results, object{"file": label, "page": request.Page, "url": source, "observation": observation})
+		evidenceLinks = append(evidenceLinks, attachmentLink{file.id, source, label})
 	}
 	if len(results) > 0 {
 		data, err := marshalJSON(results)
@@ -309,9 +351,24 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 		}
 		if len(data) > 48<<10 || !addTurnEvidence(budget, input, background, visionContextPrefix+string(data)) {
 			h.reasons = append(h.reasons, "context_limit")
+		} else {
+			for _, link := range evidenceLinks {
+				input.addAttachmentLink(link.id, link.label, link.href, true)
+			}
 		}
 	}
 	return ctx.Err()
+}
+
+func (h *turnHarness) inspectImage(ctx context.Context, modelID string, data []byte, mime, question string) (string, error) {
+	var result struct{ Text string }
+	err := h.client.postJSON(ctx, "/internal/v1/llm/vision", h.turn.requestID, struct {
+		contextInput
+		Image     []byte `json:"image"`
+		MediaType string `json:"mediaType"`
+		Question  string `json:"question"`
+	}{contextInput{modelID, h.turn.version, h.turn.promptVersion}, data, mime, question}, &result)
+	return result.Text, err
 }
 
 func (h *turnHarness) slideEvidence(ctx context.Context, file turnAttachment, request visionRequest) ([]documentExcerpt, bool, error) {

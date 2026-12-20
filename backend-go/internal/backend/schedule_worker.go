@@ -39,6 +39,12 @@ func insertTaskRun(ctx context.Context, tx pgx.Tx, task scheduledTask, trigger s
 
 func scanDueTask(ctx context.Context, db *pgxpool.Pool) error {
 	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		if err := requireScheduled(ctx, tx, true); err != nil {
+			if err == featureUnavailable {
+				return nil
+			}
+			return err
+		}
 		task, err := scanTask(tx.QueryRow(ctx, "SELECT "+taskColumns+" FROM scheduled_tasks WHERE state='active' AND next_at<=clock_timestamp() ORDER BY next_at,id LIMIT 1 FOR UPDATE SKIP LOCKED"))
 		if errors.Is(err, taskMissing) {
 			return nil
@@ -192,6 +198,12 @@ func deferTaskDispatch(ctx context.Context, tx pgx.Tx, id string) error {
 }
 
 func (s *Service) dispatchTaskRun(ctx context.Context, id string) error {
+	if err := requireScheduled(ctx, s.db, false); err != nil {
+		if err == featureUnavailable {
+			return nil
+		}
+		return err
+	}
 	var draft taskInput
 	err := s.db.QueryRow(ctx, `SELECT r.snapshot FROM scheduled_task_runs r JOIN message_outbox o ON o.topic='schedule.run' AND o.aggregate_id=r.id
  WHERE r.id=$1 AND r.status='queued' AND o.available_at<=clock_timestamp()`, id).Scan(&draft)
@@ -205,6 +217,12 @@ func (s *Service) dispatchTaskRun(ctx context.Context, id string) error {
 	requestID := uuid.NewString()
 	config, resolveErr := s.prepareTurn(ctx, requestID, submission)
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if err := requireScheduled(ctx, tx, true); err != nil {
+			if err == featureUnavailable {
+				return nil
+			}
+			return err
+		}
 		task, err := lockTaskForRun(ctx, tx, id)
 		if errors.Is(err, taskMissing) {
 			return nil
@@ -260,6 +278,12 @@ func (s *Service) dispatchTaskRun(ctx context.Context, id string) error {
 
 func claimScheduledTurn(ctx context.Context, db *pgxpool.Pool, id string, lease time.Duration) (*turn, error) {
 	return transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (*turn, error) {
+		if err := requireScheduled(ctx, tx, true); err != nil {
+			if err == featureUnavailable {
+				return nil, nil
+			}
+			return nil, err
+		}
 		var runID string
 		err := tx.QueryRow(ctx, "SELECT id FROM scheduled_task_runs WHERE turn_id=$1", id).Scan(&runID)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -383,7 +407,7 @@ func finishScheduledTurn(ctx context.Context, tx pgx.Tx, t *turn, failure *apiEr
 }
 
 func (s *Service) MaintainScheduledTasks(ctx context.Context) {
-	if os.Getenv("SCHEDULED_TASKS_ENABLED") != "true" {
+	if !scheduledInfrastructure() {
 		return
 	}
 	url := os.Getenv("RABBITMQ_URL")
@@ -392,7 +416,7 @@ func (s *Service) MaintainScheduledTasks(ctx context.Context) {
 		return
 	}
 	var wg sync.WaitGroup
-	if s.scheduledEmailEnabled() {
+	if s.self != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -404,7 +428,7 @@ func (s *Service) MaintainScheduledTasks(ctx context.Context) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			consumeWork(ctx, url, topic, func(ctx context.Context, work messaging.Work, _ func() error) error {
+			consumeWork(ctx, s.db, url, topic, func(ctx context.Context, work messaging.Work, _ func() error) error {
 				if !uuidPattern.MatchString(work.Target) {
 					return nil
 				}

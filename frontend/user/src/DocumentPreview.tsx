@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ChevronLeft, ChevronRight, Link } from 'lucide-react';
 import type { Api } from './conversations';
+import { uuidPattern } from './links';
 
 type DocumentKind = 'pdf' | 'txt' | 'markdown' | 'image' | 'docx' | 'pptx' | 'xlsx' | 'csv';
 export type AttachmentDocument =
@@ -20,8 +21,7 @@ export function parseDocumentLocation(query: URLSearchParams): DocumentLocation 
   const attachment = query.get('attachment') ?? '';
   const source = query.get('source') ?? '';
   const cell = query.get('cell') ?? '';
-  const id = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
-  if (id.test(conversation) && id.test(attachment) && (!source || /^[pl][1-9]\d{0,7}-[1-9]\d{0,7}$/.test(source)) &&
+  if (uuidPattern.test(conversation) && uuidPattern.test(attachment) && (!source || /^[pl][1-9]\d{0,7}-[1-9]\d{0,7}$/.test(source)) &&
     (!cell || (source && /^[A-Z]{1,3}[1-9]\d{0,6}$/.test(cell)))) {
     return { conversation, attachment, source, cell: cell || undefined };
   }

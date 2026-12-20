@@ -204,6 +204,12 @@ type skillAnalysisInput struct {
 	Operation string `json:"operation"`
 }
 
+func (c *runtimeClient) skillAnalysis(ctx context.Context, requestID string, input skillAnalysisInput) (json.RawMessage, error) {
+	var response struct{ Analysis string }
+	err := c.postJSON(ctx, "/internal/v1/llm/skill-analysis", requestID, input, &response)
+	return json.RawMessage(response.Analysis), err
+}
+
 func (h *turnHarness) analyzeSkillStage(ctx context.Context, input skillAnalysisInput, output any, maxBytes int, valid func() bool) (bool, error) {
 	var version string
 	if err := h.db.QueryRow(ctx, "SELECT skill->>'version' FROM conversation_turns WHERE id=$1", h.turn.TurnID).Scan(&version); err != nil {
@@ -233,11 +239,10 @@ func (h *turnHarness) analyzeSkillStage(ctx context.Context, input skillAnalysis
 		}
 	}
 	if !decode(result) {
-		var response struct{ Analysis string }
-		if err := h.client.postJSON(ctx, "/internal/v1/llm/skill-analysis", h.turn.requestID, input, &response); err != nil {
+		result, err = h.client.skillAnalysis(ctx, h.turn.requestID, input)
+		if err != nil {
 			return false, ctx.Err()
 		}
-		result = json.RawMessage(response.Analysis)
 		if !decode(result) {
 			return false, nil
 		}
@@ -296,7 +301,7 @@ func (h *turnHarness) skillDocuments(ctx context.Context, storage *objectStorage
 		return err
 	}
 	ocrCtx, stop := context.WithTimeout(ctx, timeouts.Current().Recognition)
-	err = h.recognizeAttachments(ocrCtx, storage, files)
+	err = h.recognizeAttachments(ocrCtx, storage, files, nil)
 	stop()
 	if err != nil {
 		return err
@@ -306,10 +311,17 @@ func (h *turnHarness) skillDocuments(ctx context.Context, storage *objectStorage
 			return err
 		}
 	}
-	visionRequests := h.resolveVisionRequests(ctx, files, intent.Vision)
+	visionRequests := h.resolveVisionRequests(ctx, files, intent.Vision, false)
 	if len(visionRequests) > 0 {
 		if err := h.runVision(ctx, storage, budget, input, background, question.Content, files, visionRequests); err != nil {
 			return err
+		}
+	}
+	if skill == "material-comparison" && !slices.ContainsFunc(files, func(file turnAttachment) bool {
+		return visualOnlyAttachment(file, files, visionRequests)
+	}) {
+		if scopes := scopedDocumentReading(question.Content, files); len(scopes) > 0 {
+			return h.readDocumentScopes(ctx, budget, input, question.Content, files, scopes)
 		}
 	}
 	readSources, segments := 0, 0
@@ -413,6 +425,18 @@ type sourcedSkillFact struct {
 	SourceURL string `json:"url"`
 }
 
+type documentFacts struct {
+	Facts []sourcedSkillFact `json:"facts"`
+}
+
+func (f documentFacts) valid(hasSource func(string) bool) bool {
+	return f.Facts != nil && len(f.Facts) <= 24 && !slices.ContainsFunc(f.Facts, func(fact sourcedSkillFact) bool {
+		return !validText(fact.Text, 1000) || !hasSource(fact.SourceURL)
+	})
+}
+
+const maxDocumentFactsBytes = 16 << 10
+
 func (h *turnHarness) analyzeDocument(ctx context.Context, config contextInput, question, skill string, excerpts []skillExcerpt, budget modelBudget) ([]sourcedSkillFact, error) {
 	runes := []rune(question)
 	data, err := marshalJSON(object{"question": string(runes[:min(1000, len(runes))]), "task": skill, "excerpts": excerpts})
@@ -421,13 +445,11 @@ func (h *turnHarness) analyzeDocument(ctx context.Context, config contextInput, 
 	}
 	callCtx, cancel := context.WithTimeout(ctx, timeouts.Current().Standard)
 	defer cancel()
-	var out struct {
-		Facts []sourcedSkillFact `json:"facts"`
-	}
+	var out documentFacts
 	input := skillAnalysisInput{summaryInput{config, string(data), min(1024, budget.OutputReserve)}, "document_facts"}
-	valid, err := h.analyzeSkillStage(callCtx, input, &out, 16<<10, func() bool {
-		return len(out.Facts) > 0 && len(out.Facts) <= 24 && !slices.ContainsFunc(out.Facts, func(fact sourcedSkillFact) bool {
-			return !validText(fact.Text, 1000) || !slices.ContainsFunc(excerpts, func(e skillExcerpt) bool { return fact.SourceURL == e.URL })
+	valid, err := h.analyzeSkillStage(callCtx, input, &out, maxDocumentFactsBytes, func() bool {
+		return len(out.Facts) > 0 && out.valid(func(href string) bool {
+			return slices.ContainsFunc(excerpts, func(e skillExcerpt) bool { return href == e.URL })
 		})
 	})
 	if err != nil && callCtx.Err() == nil {

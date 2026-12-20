@@ -16,19 +16,21 @@ import { clearTaskRunLocation, readTaskRunLocation } from './taskRunLocation';
 import { ScheduledTasks } from './ScheduledTasks';
 import { SkillMarket } from './SkillMarket';
 import { Composer } from './Composer';
-import { MCPConnections, MCPConfirmation, type MCPReply, type MCPSelection, type MCPSettings } from './MCP';
+import { AgentMCPConfirmations, MCPConnections, MCPConfirmation, type MCPReply, type MCPSelection, type MCPSettings } from './MCP';
 import { ContextUsage, type ModelContext } from './ContextUsage';
 import { trackSessionActivity } from '../../session-activity';
-import { AccountForm, selfServiceEnabled } from './account';
+import { AccountForm, useAccountCapabilities } from './account';
 import { AccountMenu } from './Profile';
 import { QQSessions } from './QQSessions';
-import { ConversationSidebar } from './ConversationSidebar';
+import { ConversationSidebar, type SidebarTab } from './ConversationSidebar';
+import { useConversationAgents } from './ConversationAgents';
 import { readDocumentLocation } from './DocumentPreview';
 import { ConversationHistory } from './ConversationHistory';
 import { ConversationShareControls } from './ConversationShare';
 import { SidebarResize, useSidebarWidths } from './SidebarResize';
 import { keepDrawerFocus } from './drawerFocus';
 import { useDraftAttachments } from './useDraftAttachments';
+import { useAttachmentQuota } from './useAttachmentQuota';
 import { initTheme } from '../../theme';
 import { initToast } from '../../toast';
 import '../../workspace.css';
@@ -58,7 +60,7 @@ function linkedMessage() {
   return /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(id) ? id : '';
 }
 
-const publicAccountPurpose = selfServiceEnabled && ({ '/register': 'register', '/forgot-password': 'reset' } as const)
+const publicAccountPurpose = ({ '/register': 'register', '/forgot-password': 'reset' } as const)
   [location.pathname as '/register' | '/forgot-password'];
 
 function AccountLayout({ children }: { children: ReactNode }) {
@@ -71,6 +73,7 @@ function AccountLayout({ children }: { children: ReactNode }) {
 }
 
 function App() {
+  const selfServiceEnabled = useAccountCapabilities();
   const [user, setUser] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -109,13 +112,17 @@ function App() {
     setAccountNotice(message);
   }
 
+  if (publicAccountPurpose && !selfServiceEnabled) return <AccountLayout>
+    <p role="status">{selfServiceEnabled === undefined ? '正在读取账号服务状态…' : '此账号服务暂不可用。'}</p>
+    <a href="/">返回登录</a>
+  </AccountLayout>;
   if (publicAccountPurpose) return <AccountLayout>
     <AccountForm purpose={publicAccountPurpose} finished={(message) => {
       sessionStorage.setItem('personal-agent:account-notice', message);
       location.replace('/');
     }} />
   </AccountLayout>;
-  if (user) return <Workspace authFailed={clearSession} passwordChanged={passwordChanged} signOut={async () => {
+  if (user) return <Workspace selfServiceEnabled={selfServiceEnabled === true} authFailed={clearSession} passwordChanged={passwordChanged} signOut={async () => {
     const response = await fetch('/v1/session/logout', { method: 'POST' });
     if (!response.ok) throw new Error('退出失败，请重试。');
     await clearSession();
@@ -137,7 +144,8 @@ function App() {
   </AccountLayout>;
 }
 
-function Workspace({ signOut, authFailed, passwordChanged }: {
+function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }: {
+  selfServiceEnabled: boolean;
   signOut: () => Promise<void>; authFailed: (message: string) => Promise<void>;
   passwordChanged: (message: string) => Promise<void>;
 }) {
@@ -191,8 +199,12 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const [models, setModels] = useState<Model[]>([]);
   const [defaultModel, setDefaultModel] = useState('');
   const [conversationModels, setConversationModels] = useState<Record<string, string>>({});
-  const { list, scheduledTasksEnabled, exportFormats, detail, detailError, detailNotice, connection, error, resync,
-    windowLoading, windowError, loadOlder, loadNewer, retryWindow } = useConversations(api, request, selected, targetMessage);
+  const { list, scheduledTasksEnabled, hasScheduledTasks, exportFormats, detail, detailError, detailNotice, connection, error, resync,
+    windowLoading, windowError, loadOlder, loadNewer, retryWindow, agentRevision } = useConversations(api, request, selected, targetMessage);
+  const agents = useConversationAgents(api, selected, agentRevision);
+  const activeAgents = agents.data?.active?.length ?? 0;
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('files');
+  const sidebarOpener = useRef<HTMLButtonElement | null>(null);
   const previousModel = detail?.hasNewer ? detail.latestModelId
     : [...(detail?.messages ?? [])].reverse().find(({ role, modelId, scheduledRunId }) => role === 'assistant' && !!modelId && !scheduledRunId)?.modelId;
   const modelId = (selected && (conversationModels[selected] || previousModel)) || defaultModel;
@@ -205,6 +217,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     (thinking?.efforts ?? []).filter((value) => mode !== 'enabled' || value !== 'none');
   const effort = availableEfforts.includes(thinkingEffort) ? thinkingEffort : '';
   const drafts = useDraftAttachments(api);
+  const attachmentRevision = detail?.messages.flatMap(({ attachments }) => attachments?.map(({ id }) => id) ?? []).join(',') ?? '';
+  const { quota, error: quotaError, refresh: refreshQuota } = useAttachmentQuota(api, selected, attachmentRevision);
   const widths = useSidebarWidths();
   const [prompt, setPrompt] = useState('');
   const [replyToClarification, setReplyToClarification] = useState('');
@@ -215,6 +229,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const inFlight = useRef(false);
   const [dismissedFollowUp, setDismissedFollowUp] = useState<{ conversationId: string; messageId: string }>();
   const pendingSubmission = useRef<{ body: string; key: string } | null>(null);
+  const pendingInstruction = useRef<{ turnId: string; content: string; operationId: string } | undefined>(undefined);
   const composer = useRef<HTMLTextAreaElement>(null);
   const [failure, setFailure] = useState('');
   const [linkedRun, setLinkedRun] = useState(readTaskRunLocation);
@@ -250,6 +265,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   const following = useRef(true);
   const activeTurn = detail?.messages.find(({ status }) => status === 'queued' || status === 'generating');
   const generating = !!activeTurn || !!list.find(({ id }) => id === selected)?.activeStatus;
+  const instructionTurnId = !detail?.conversation.archived ? detail?.agentInputTurnId : undefined;
+  const canSendInstruction = !!(instructionTurnId && prompt.trim() && !sending && !drafts.files.length);
   const canSend = !!(prompt.trim() && currentModel && !generating && !sending && drafts.files.every(({ remote }) => remote));
 
   useEffect(() => {
@@ -346,6 +363,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     }
     if (id !== selected || !id) {
       pendingSubmission.current = null;
+      pendingInstruction.current = undefined;
       setDismissedFollowUp(undefined);
       if (!id) setNewDraft((draft) => draft + 1);
       setPrompt('');
@@ -372,7 +390,15 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
   function closeDetails() {
     setDetailsOpen(false);
     if (!narrow) { try { localStorage.setItem(detailsKey, 'false'); } catch { /* ignore */ } }
-    requestAnimationFrame(() => detailsToggle.current?.focus());
+    const trigger = sidebarOpener.current;
+    sidebarOpener.current = null;
+    requestAnimationFrame(() => (trigger?.isConnected ? trigger : detailsToggle.current)?.focus());
+  }
+  function showAgentSidebar(trigger: HTMLButtonElement) {
+    sidebarOpener.current = trigger;
+    setSidebarTab('agents');
+    if (!detailsOpen) toggleDetails();
+    requestAnimationFrame(() => document.getElementById('sidebar-tab-agents')?.focus());
   }
   function toggleDetails() {
     const next = !detailsOpen;
@@ -487,7 +513,12 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if ((selected && !detail) || !canSend || inFlight.current) return;
+    if ((selected && !detail) || inFlight.current) return;
+    if (instructionTurnId) {
+      if (canSendInstruction) await sendAgentInstruction(instructionTurnId);
+      return;
+    }
+    if (!canSend) return;
     if (mcpSelection.mode === 'manual' && !mcpSelection.ids.length && !replyToClarification) {
       setFailure('请为本轮选择一个 MCP 连接。');
       return;
@@ -505,6 +536,31 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     }
     await enqueue(prompt.trim(), drafts.files.flatMap(({ remote }) => remote ? [remote] : []),
       undefined, undefined, command?.skill?.id);
+  }
+
+  async function sendAgentInstruction(turnId: string) {
+    const content = prompt.trim();
+    const previous = pendingInstruction.current;
+    const operationId = previous?.turnId === turnId && previous.content === content ? previous.operationId : crypto.randomUUID();
+    pendingInstruction.current = { turnId, content, operationId };
+    inFlight.current = true;
+    setSending(true);
+    setFailure('');
+    try {
+      await api(`/v1/conversations/${selected}/turns/${turnId}/instructions`, {
+        method: 'POST', body: JSON.stringify({ content, operationId }), signal: AbortSignal.timeout(15_000),
+      });
+      if (pendingInstruction.current?.operationId === operationId) {
+        pendingInstruction.current = undefined;
+        setPrompt((value) => value.trim() === content ? '' : value);
+      }
+    } catch (failure) {
+      setFailure(failure instanceof ApiError ? failure.message : '指令未获确认，请重试。');
+      if (failure instanceof ApiError && failure.code === 'AGENT_INPUT_CLOSED') resync();
+    } finally {
+      inFlight.current = false;
+      setSending(false);
+    }
   }
 
   async function retryTurn(turnId: string) {
@@ -554,6 +610,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
         signal: AbortSignal.timeout(15_000),
       });
       if (!selected && result.id) select(result.id);
+      if (attachmentIds.length && !retryOf) refreshQuota();
       if (detail?.hasNewer) {
         following.current = true;
         setTargetMessage('');
@@ -577,6 +634,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
           pendingSubmission.current = null;
           resync();
         }
+        if (error.code === 'ATTACHMENT_LIMIT_REACHED') refreshQuota();
         if (['MODEL_NOT_FOUND', 'BILLING_PRICE_CHANGED'].includes(error.code)) await refreshModels().catch(() => undefined);
         if (['SKILL_NOT_INSTALLED', 'SKILL_DISABLED'].includes(error.code)) await refreshSkills().catch(() => undefined);
       }
@@ -611,6 +669,10 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
         {showChat && detail?.conversation.archived && <span className="archived-status" role="status">
           <Archive size={14} /> 已归档
         </span>}
+        {showChat && activeAgents > 0 && <button className="agent-indicator" type="button"
+          aria-controls="conversation-sidebar" aria-expanded={sidebarVisible && sidebarTab === 'agents'}
+          aria-label={'查看 ' + activeAgents + ' 个运行中的子 Agent'}
+          onClick={(event) => showAgentSidebar(event.currentTarget)}><Bot size={16} aria-hidden="true" /> {activeAgents}</button>}
         {showChat && <span className="sync-status connection-dot" role="status" data-connected={connection === '实时同步'}>{connection}</span>}
         <button className="icon-button announcement-toggle" aria-label="公告" title="公告" aria-pressed={workspacePage === 'announcements'}
           onClick={() => { if (narrow) setHistoryOpen(false); setWorkspacePage((value) => value === 'announcements' ? 'chat' : 'announcements'); }}>
@@ -620,6 +682,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
         {showChat && <button ref={detailsToggle} className="icon-button" type="button" aria-label="对话侧栏" title="对话侧栏"
           aria-controls="conversation-sidebar" aria-expanded={sidebarVisible}
           onClick={() => {
+            sidebarOpener.current = detailsToggle.current;
             if (activeReader) {
               closeFileReader();
               if (!sidebarVisible) toggleDetails();
@@ -642,7 +705,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
           <SquarePen size={16} aria-hidden="true" /><span>新建对话</span><kbd className="shortcut-hint" aria-hidden="true">⌘⇧O</kbd>
         </button>
         <div className="history-features">
-          {scheduledTasksEnabled && <button type="button" className="history-schedules" aria-current={workspacePage === 'tasks' ? 'page' : undefined}
+          {(scheduledTasksEnabled || hasScheduledTasks || workspacePage === 'tasks') && <button type="button" className="history-schedules" aria-current={workspacePage === 'tasks' ? 'page' : undefined}
             onClick={() => {
               setCreatingTask(false);
               if (narrow) setDetailsOpen(false);
@@ -679,7 +742,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
       </div>
       <ConversationHistory list={list} selected={selected} disabled={sending} api={api}
         open={(id, messageId) => { setFailure(''); openConversation(id, messageId); }} />
-      <AccountMenu toggleRef={accountToggle} api={api} openMCP={() => openMCPSettings()} signOut={signOut} changePassword={() => setShowPassword(true)} />
+      <AccountMenu selfServiceEnabled={selfServiceEnabled} toggleRef={accountToggle} api={api} openMCP={() => openMCPSettings()} signOut={signOut} changePassword={() => setShowPassword(true)} />
     </aside>
     <MCPConnections api={api} dialog={mcpDialog} visible={mcpDialogOpen} target={mcpTarget} onChange={updateMCPSettings}
       onClose={() => {
@@ -692,7 +755,7 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     {!narrow && sidebarVisible && !activeReader && <SidebarResize side="right" width={widths.right} maximum={widths.limit('right')} change={(width) => widths.set('right', width)} />}
     <main id="workspace-main" tabIndex={-1} className={showChat && !selected ? 'main main-welcome' : 'main'} inert={modalDrawer}>
       {(failure || error) && <p role="alert" className="error workspace-error"><CircleAlert size={16} /> {failure || error}</p>}
-      {workspacePage === 'qq' ? <QQSessions api={api} /> : workspacePage === 'skills' ? <SkillMarket api={api} onChange={refreshSkills} /> : workspacePage === 'tasks' ? <ScheduledTasks api={api} conversations={list} models={models} preferredModel={modelId} openConversation={openConversation}
+      {workspacePage === 'qq' ? <QQSessions api={api} /> : workspacePage === 'skills' ? <SkillMarket api={api} onChange={refreshSkills} /> : workspacePage === 'tasks' ? <ScheduledTasks enabled={scheduledTasksEnabled} refreshCapability={resync} api={api} conversations={list} models={models} preferredModel={modelId} openConversation={openConversation}
         linkedRun={linkedRun} closeLinkedRun={() => { clearTaskRunLocation(); setLinkedRun(undefined); }} /> : workspacePage === 'files' ? <FileLibrary api={api} openConversation={openConversation} openFileReader={openFileReader} activeFileId={activeReader?.file.id} /> : workspacePage === 'announcements' ? <div className="announcement-area"><Announcements client={announcements} onReadChange={setUnreadAnnouncements} /></div> : <>
         {detail || !selected ? <>
           {detailNotice && <p role="status" className="workspace-notice">{detailNotice}</p>}
@@ -738,8 +801,10 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
                 if (!error) composer.current?.focus({ preventScroll: true });
                 return error;
               }} />}
+          {instructionTurnId && <AgentMCPConfirmations key={instructionTurnId} api={api} conversationId={selected}
+            turnId={instructionTurnId} revision={agentRevision} returnFocus={composer} />}
           {scheduleNotice && <p role="status" className="schedule-notice">{scheduleNotice}</p>}
-          {creatingTask && detail && !detail.conversation.archived && <ScheduledTasks key={`schedule-${selected}`} api={api} conversations={list} models={models}
+          {creatingTask && detail && !detail.conversation.archived && <ScheduledTasks key={`schedule-${selected}`} enabled={scheduledTasksEnabled} refreshCapability={resync} api={api} conversations={list} models={models}
             preferredModel={modelId} openConversation={openConversation} inConversation={{ id: selected, title: detail.conversation.title, description: prompt,
               close: (saved) => {
                 setCreatingTask(false);
@@ -748,11 +813,12 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
               } }} />}
           {!detail?.scheduledExecution && <Composer key={selected || `new-${newDraft}`} composer={composer} prompt={prompt} onPromptChange={setPrompt}
             api={api} onTranscript={(text) => setPrompt((draft) => draft + (draft && !/\s$/u.test(draft) ? '\n' : '') + text)}
-            sending={sending} canSend={canSend && (mcpSelection.mode !== 'manual' || mcpSelection.ids.length > 0)} skills={skills}
+            sending={sending} instructionMode={!!instructionTurnId} canSend={instructionTurnId ? canSendInstruction :
+              canSend && (mcpSelection.mode !== 'manual' || mcpSelection.ids.length > 0)} skills={skills}
             mcp={mcpSettings?.available ? { selection: mcpSelection, items: mcpSettings.items, change: setMCPSelection, manage: () => openMCPSettings() } : undefined}
             onStop={activeTurn && !activeTurn.scheduledRunId ? () => void stopTurn(activeTurn.turnId) : undefined} stopping={!!activeTurn && stoppingTurn === activeTurn.turnId}
             usage={<ContextUsage key={modelId} model={currentModel} messages={detail?.messages} prompt={prompt} hasAttachments={drafts.files.length > 0} />}
-            onSubmit={(event) => void submit(event)} drafts={drafts}>
+            onSubmit={(event) => void submit(event)} drafts={drafts} quota={quota} quotaError={quotaError} refreshQuota={refreshQuota}>
               <label className="visually-hidden" htmlFor="conversation-model">模型</label>
               <span className="select-pill model-select-pill">
                 <Bot size={14} className="select-pill-icon" aria-hidden="true" />
@@ -807,7 +873,8 @@ function Workspace({ signOut, authFailed, passwordChanged }: {
     {modalDrawer && <button className="drawer-backdrop" type="button" tabIndex={-1} aria-hidden="true"
       onClick={() => historyOpen ? closeHistory() : closeDetails()} />}
     <ConversationSidebar selected={selected} api={api} messages={detail?.messages} error={detailError}
-      hidden={!sidebarVisible} drawer={narrow} close={closeDetails} locate={locateSourceMessage} documentTarget={documentTarget}
+      agents={agents} agentRevision={agentRevision} tab={sidebarTab} setTab={setSidebarTab}
+      quota={quota} quotaError={quotaError} refreshQuota={refreshQuota} hidden={!sidebarVisible} drawer={narrow} close={closeDetails} locate={locateSourceMessage} documentTarget={documentTarget}
       openFileReader={openFileReader} activeFileId={activeReader?.file.id} />
     {activeReader && <FileReader key={activeReader.conversation + ':' + activeReader.file.id} file={activeReader.file}
       path={'/v1/conversations/' + activeReader.conversation + '/files/' + activeReader.file.id}

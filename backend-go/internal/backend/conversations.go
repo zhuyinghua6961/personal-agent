@@ -50,9 +50,12 @@ type turn struct {
 	promptVersion                                       string
 	preferences                                         *chatPreferences
 	hasAttachments                                      bool
+	recalledAttachments                                 []string
 	requestedSkill                                      string
 	skillDraft                                          *skillDraft
 	queuedAt                                            time.Time
+	agentDeadline                                       *time.Time
+	agentLeaseGeneration                                int64
 	timeZone                                            string
 	thinkingMode, thinkingEffort                        string
 	retryOf                                             *string
@@ -149,10 +152,15 @@ func (s *Service) conversationRoutes(handle func(string, string, endpoint)) {
 	handle("GET", "/v1/conversations", s.listConversations)
 	handle("GET", "/v1/conversations/search", s.searchConversations)
 	handle("GET", "/v1/conversations/{id}", s.conversationDetail)
+	handle("GET", "/v1/conversations/{id}/agents", s.listAgentSessions)
+	handle("GET", "/v1/conversations/{id}/agents/{agentID}", s.getAgentSession)
 	handle("GET", "/v1/conversations/{id}/web-snapshots/{snapshotID}", s.getWebSnapshot)
 	handle("PATCH", "/v1/conversations/{id}", s.updateConversation)
 	handle("POST", "/v1/conversations/{id}/turns", s.enqueueTurn)
 	handle("POST", "/v1/conversations/{id}/turns/{turnID}/cancel", s.cancelTurn)
+	handle("POST", "/v1/conversations/{id}/turns/{turnID}/instructions", s.submitAgentInstruction)
+	handle("GET", "/v1/conversations/{id}/turns/{turnID}/agent-confirmations", s.listAgentMCPConfirmations)
+	handle("POST", "/v1/conversations/{id}/turns/{turnID}/agent-confirmations/{callID}", s.submitAgentMCPConfirmation)
 	handle("POST", "/v1/conversations/{id}/results/{messageID}/read", s.readConversationResult)
 	handle("GET", "/v1/events", s.events)
 }
@@ -189,7 +197,22 @@ func (s *Service) listConversations(r *request) error {
 			return nil, err
 		}
 		latest, _, err := eventCursor(ctx, tx, r.account.ID)
-		return object{"conversations": items, "exportFormats": availableExportFormats(), "lastEventId": strconv.FormatInt(latest, 10), "scheduledTasksEnabled": os.Getenv("SCHEDULED_TASKS_ENABLED") == "true"}, err
+		if err != nil {
+			return nil, err
+		}
+		formats, err := availableExportFormats(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		scheduled, err := scheduledEnabled(ctx, tx, false)
+		if err != nil {
+			return nil, err
+		}
+		var hasTasks bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM scheduled_tasks WHERE account_id=$1 AND state<>'deleted')", r.account.ID).Scan(&hasTasks); err != nil {
+			return nil, err
+		}
+		return object{"conversations": items, "exportFormats": formats, "lastEventId": strconv.FormatInt(latest, 10), "scheduledTasksEnabled": scheduled, "hasScheduledTasks": hasTasks}, nil
 	})
 	if err != nil {
 		return err
@@ -348,7 +371,10 @@ func (s *Service) conversationDetail(r *request) error {
             CASE WHEN m.role='user' THEN t.clarification_reply->>'turnId' END,
             CASE WHEN m.role='assistant' THEN (SELECT id FROM billing_requests b
               WHERE b.turn_id=t.id AND b.account_id=$2 AND b.phase='live') END,
-            CASE WHEN m.role='assistant' AND m.source_conversation IS NULL THEN t.follow_up_questions END
+            CASE WHEN m.role='assistant' AND m.source_conversation IS NULL THEN t.follow_up_questions END,
+            CASE WHEN m.role='assistant' AND m.source_conversation IS NULL AND t.agent_deadline_at IS NOT NULL THEN
+              (SELECT jsonb_agg(jsonb_build_object('id',i.id::text,'content',i.content,'at',i.created_at) ORDER BY i.id)
+               FROM agent_turn_instructions i WHERE i.turn_id=t.id) END
 			FROM (
     SELECT m.id,m.turn_id,m.role,m.content,m.web,m.position,m.conversation_id,r.id AS scheduled_run_id,NULL::uuid AS source_conversation
      FROM conversation_messages m LEFT JOIN scheduled_task_runs r ON r.turn_id=m.turn_id
@@ -363,9 +389,9 @@ func (s *Service) conversationDetail(r *request) error {
 				var id, turnID, role, content, model, status string
 				var code, failure, retryOf, scheduledRun, sourceConversation *string
 				var queuedAt time.Time
-				var web, attachments, steps, budget, skill, artifacts, exportResult, clarification, followUps json.RawMessage
+				var web, attachments, steps, budget, skill, artifacts, exportResult, clarification, followUps, agentInstructions json.RawMessage
 				var clarificationReplyTo, billingID *string
-				err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure, &web, &retryOf, &queuedAt, &attachments, &steps, &budget, &skill, &scheduledRun, &sourceConversation, &exportResult, &artifacts, &clarification, &clarificationReplyTo, &billingID, &followUps)
+				err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure, &web, &retryOf, &queuedAt, &attachments, &steps, &budget, &skill, &scheduledRun, &sourceConversation, &exportResult, &artifacts, &clarification, &clarificationReplyTo, &billingID, &followUps, &agentInstructions)
 				out := object{"id": id, "turnId": turnID, "role": role, "content": content}
 				if billingID != nil {
 					out["billingId"] = *billingID
@@ -402,6 +428,9 @@ func (s *Service) conversationDetail(r *request) error {
 					if retryOf != nil {
 						out["retryOf"] = *retryOf
 					}
+					if len(agentInstructions) > 0 {
+						out["agentInstructions"] = agentInstructions
+					}
 					if len(followUps) > 0 {
 						out["followUpQuestions"] = followUps
 					}
@@ -418,8 +447,20 @@ func (s *Service) conversationDetail(r *request) error {
 		if err != nil {
 			return nil, err
 		}
+		var accepting *string
+		if !c.Archived {
+			err := tx.QueryRow(ctx, `SELECT (SELECT id FROM conversation_turns WHERE conversation_id=$1
+				AND status IN ('queued','generating') AND agent_deadline_at>clock_timestamp()
+				AND agent_inputs_frozen_at IS NULL AND NOT skill_evidence_invalid)`, id).Scan(&accepting)
+			if err != nil {
+				return nil, err
+			}
+		}
 		latest, _, err := eventCursor(ctx, tx, r.account.ID)
 		result := object{"conversation": c, "messages": messages, "lastEventId": strconv.FormatInt(latest, 10), "scheduledExecution": scheduledExecution}
+		if accepting != nil {
+			result["agentInputTurnId"] = *accepting
+		}
 		if windowed {
 			result["hasOlder"] = hasOlder
 			result["hasNewer"] = hasNewer
@@ -620,14 +661,16 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 	}
 	if raw, exists := input["attachmentIds"]; exists {
 		items, ok := raw.([]any)
-		if !ok || len(items) > maxTurnAttachments {
+		if !ok {
 			return submission, conversationInvalid
 		}
+		seen := make(map[string]bool, len(items))
 		for _, item := range items {
 			id := strings.ToLower(textValue(item))
-			if !uuidPattern.MatchString(id) || slices.Contains(submission.attachments, id) {
+			if !uuidPattern.MatchString(id) || seen[id] {
 				return submission, conversationInvalid
 			}
+			seen[id] = true
 			submission.attachments = append(submission.attachments, id)
 		}
 	}
@@ -830,10 +873,10 @@ func cancelConversationTurn(ctx context.Context, db *pgxpool.Pool, accountID, co
 		var empty struct{}
 		t := turn{turnIDs: turnIDs{TurnID: turnID}, accountID: accountID, conversationID: conversationID}
 		var status string
-		err := tx.QueryRow(ctx, `SELECT t.assistant_message_id,t.status FROM conversation_turns t
+		err := tx.QueryRow(ctx, `SELECT t.assistant_message_id,t.status,t.agent_deadline_at FROM conversation_turns t
 			JOIN conversations c ON c.id=t.conversation_id
 			WHERE c.account_id=$1 AND c.id=$2 AND t.id=$3 AND t.dispatch_kind='interactive' FOR UPDATE OF t`,
-			accountID, conversationID, turnID).Scan(&t.AssistantID, &status)
+			accountID, conversationID, turnID).Scan(&t.AssistantID, &status, &t.agentDeadline)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return empty, conversationMissing
 		}
@@ -931,8 +974,8 @@ func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, 
 		}
 	}
 	if plan != nil {
-		if !exportAvailable(plan.Format) {
-			return turnIDs{}, exportUnavailable
+		if err := admitExport(ctx, tx, plan.Format); err != nil {
+			return turnIDs{}, err
 		}
 		if plan.Table != nil && plan.TableFileID == "" {
 			files := submission.attachments
@@ -1087,6 +1130,8 @@ func (s *Service) eventPage(ctx context.Context, accountID string, after int64) 
 	})
 }
 
+const conversationEventPollInterval = 250 * time.Millisecond
+
 func (s *Service) events(r *request) error {
 	defer s.auth.monitorStream(r)()
 	cursor := "0"
@@ -1116,7 +1161,7 @@ func (s *Service) events(r *request) error {
 			}
 			after = e.id
 		}
-		if len(events) < 100 && !pause(ctx, 250*time.Millisecond) {
+		if len(events) < 100 && !pause(ctx, conversationEventPollInterval) {
 			return nil
 		}
 		if time.Now().After(heartbeat) {

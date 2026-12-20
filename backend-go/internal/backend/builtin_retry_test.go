@@ -77,7 +77,7 @@ func TestHarnessRetriesAfterReadingOtherPages(t *testing.T) {
 	}))
 	defer server.Close()
 	client := &runtimeClient{base: server.URL, timeout: 15 * time.Second, client: *server.Client()}
-	h := turnHarness{turnExecution: turnExecution{db, client, claimed.turn}}
+	h := turnHarness{turnExecution: turnExecution{db: db, client: client, turn: claimed.turn}}
 	if err := h.research(ctx, turnIntent{Web: "search_then_read_multiple", Topic: "world models"}, nil); err != nil {
 		t.Fatal(err)
 	}

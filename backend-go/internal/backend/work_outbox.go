@@ -36,6 +36,13 @@ func publishWork(ctx context.Context, db *pgxpool.Pool, url string) error {
 	if err != nil {
 		return err
 	}
+	stopReady := maintainFeatureRoles(ctx, db, func(context.Context) []string {
+		if conn.IsClosed() {
+			return nil
+		}
+		return []string{featurePublisherRole}
+	})
+	defer stopReady()
 
 	for ctx.Err() == nil && !conn.IsClosed() {
 		var work messaging.Work
@@ -84,7 +91,7 @@ func RunWorkPublisher(ctx context.Context, db *pgxpool.Pool) error {
 	return nil
 }
 
-func consumeWork(ctx context.Context, url, topic string, handle func(context.Context, messaging.Work, func() error) error) {
+func consumeWork(ctx context.Context, db *pgxpool.Pool, url, topic string, handle func(context.Context, messaging.Work, func() error) error) {
 	for ctx.Err() == nil {
 		err := func() error {
 			conn, err := messaging.Open(ctx, url)
@@ -92,7 +99,17 @@ func consumeWork(ctx context.Context, url, topic string, handle func(context.Con
 				return err
 			}
 			defer conn.Close()
-			return messaging.Consume(ctx, conn, topic, handle)
+			if !oneOf(topic, scheduledConversationTopic, scheduledRunTopic, scheduledDeliveryTopic) {
+				return messaging.Consume(ctx, conn, topic, handle)
+			}
+			return messaging.Consume(ctx, conn, topic, handle, func() func() {
+				return maintainFeatureRoles(ctx, db, func(context.Context) []string {
+					if conn.IsClosed() {
+						return nil
+					}
+					return []string{topic}
+				})
+			})
 		}()
 		if ctx.Err() == nil {
 			log.Printf("RabbitMQ consumer %s reconnecting (%T)", topic, err)
@@ -108,8 +125,14 @@ func recoverInteractiveWork(ctx context.Context, db *pgxpool.Pool) error {
 			return err
 		}
 		if turn != nil {
-			if err := finishLocked(ctx, tx, turn, generationInterrupted); err != nil {
+			requeued, err := recoverExpiredTurn(ctx, tx, turn)
+			if err != nil {
 				return err
+			}
+			if requeued {
+				if err := redispatchInteractiveTurn(ctx, tx, turn.TurnID); err != nil {
+					return err
+				}
 			}
 		}
 		_, err = tx.Exec(ctx, `WITH due AS (
@@ -125,4 +148,12 @@ func recoverInteractiveWork(ctx context.Context, db *pgxpool.Pool) error {
 			WHERE message_outbox.published_at<=clock_timestamp()-interval '60 seconds'`)
 		return err
 	})
+}
+
+func redispatchInteractiveTurn(ctx context.Context, tx pgx.Tx, turnID string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO message_outbox(id,topic,aggregate_id)
+		VALUES(gen_random_uuid(),$1,$2) ON CONFLICT (topic,aggregate_id) DO UPDATE SET
+		published_at=NULL,claimed_until=NULL,available_at=clock_timestamp(),
+		generation=message_outbox.generation+1`, interactiveTopic, turnID)
+	return err
 }

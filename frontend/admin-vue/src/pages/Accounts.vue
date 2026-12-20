@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FeatureSettings from '../components/FeatureSettings.vue';
 import RecordTable from '../components/RecordTable.vue';
 import FilterToolbar from '../components/FilterToolbar.vue';
 import PageHeading from '../components/PageHeading.vue';
@@ -31,6 +32,7 @@ function filter() {
 <template>
   <section>
     <PageHeading title="账号管理" />
+    <FeatureSettings v-if="owner" :features="['account_self_service']" />
     <FilterToolbar>
       <form class="filters account-filters" autocomplete="off" @submit.prevent="filter">
         <label class="search-field"><Search :size="18" aria-hidden="true" />

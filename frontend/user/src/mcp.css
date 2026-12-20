@@ -1,3 +1,6 @@
+.profile-dialog.mcp-dialog {
+  width: min(520px, calc(100% - 24px));
+}
 .mcp-dialog .account-form { margin-top: 12px; }
 .mcp-connection-row {
   display: flex;
@@ -8,14 +11,177 @@
   border-bottom: 1px solid var(--divider);
   overflow-wrap: anywhere;
 }
-.mcp-connection-row small, .mcp-check small, .mcp-confirmation-call small { display: block; color: var(--secondary); }
-.account-form .mcp-check, .composer .mcp-check { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; }
-.account-form .mcp-check input, .composer .mcp-check input { width: auto; margin-top: 3px; }
-.mcp-tool-list { min-width: 0; max-height: 260px; overflow: auto; border: 1px solid var(--divider); border-radius: var(--control-radius); }
-.mcp-tool-list label + label { margin-top: 8px; }
+.mcp-connection-row small,
+.mcp-check small,
+.mcp-confirmation-call small {
+  display: block;
+  color: var(--secondary);
+}
+
+/* Checkbox & radio reset to prevent global .account-form / input styles from stretching or squeezing controls */
+.account-form .mcp-check,
+.composer .mcp-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.45;
+  cursor: pointer;
+}
+.account-form .mcp-check > span,
+.composer .mcp-check > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.account-form .mcp-check :is(input[type="checkbox"], input[type="radio"]),
+.composer .mcp-check :is(input[type="checkbox"], input[type="radio"]) {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  min-height: 0;
+  margin: 2px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.account-form .mcp-check :is(input[type="checkbox"], input[type="radio"]):focus-visible,
+.composer .mcp-check :is(input[type="checkbox"], input[type="radio"]):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.account-form .mcp-check :is(input[type="checkbox"], input[type="radio"]):disabled,
+.composer .mcp-check :is(input[type="checkbox"], input[type="radio"]):disabled {
+  cursor: not-allowed;
+}
+.account-form .mcp-check:has(input:disabled),
+.composer .mcp-check:has(input:disabled) {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+.account-form .mcp-check-plain {
+  align-items: center;
+  min-height: 36px;
+  padding-block: 4px;
+}
+.account-form .mcp-check-plain input[type="checkbox"] {
+  margin-top: 0;
+}
+.account-form .mcp-option-title {
+  display: block;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.45;
+  color: var(--ink);
+}
+.account-form .mcp-check small {
+  margin-top: 3px;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+}
+
+/* Auto-match option card */
+.account-form .mcp-auto-option {
+  padding: 11px 12px;
+  border: 1px solid var(--divider);
+  border-radius: var(--panel-radius);
+  background: var(--rail);
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.account-form .mcp-auto-option:not(:has(input:disabled)):hover {
+  border-color: var(--control-border-hover);
+}
+.account-form .mcp-auto-option:has(input:checked) {
+  border-color: var(--control-border-hover);
+}
+
+/* Tool selection fieldset & scrollable card list */
+.mcp-tool-list {
+  display: grid;
+  gap: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.mcp-tool-legend {
+  float: none;
+  width: 100%;
+  margin: 0 0 6px;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--ink);
+}
+.mcp-tool-legend-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mcp-tool-count {
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--secondary);
+}
+.mcp-tool-count[data-limit="true"] {
+  color: var(--warning-ink);
+  font-weight: 500;
+}
+.mcp-tool-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  max-height: min(320px, 44dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scroll-padding-block: 10px;
+  padding: 10px;
+  border: 1px solid var(--divider);
+  border-radius: var(--panel-radius);
+  background: var(--rail);
+}
+.account-form .mcp-tool-item {
+  flex: none;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--divider);
+  border-radius: var(--control-radius);
+  background: var(--paper);
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.account-form .mcp-tool-item:not(:has(input:disabled)):hover {
+  border-color: var(--control-border-hover);
+  background: var(--surface-hover);
+}
+.account-form .mcp-tool-item:has(input:checked) {
+  border-color: var(--control-border-hover);
+  background: var(--accent-soft);
+}
+.account-form .mcp-tool-item small {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+
 .composer-mcp-picker { display: grid; gap: 10px; max-height: min(360px, 45dvh); overflow: auto; }
 .composer-mcp-picker .preferences-actions { padding: 0; }
 .mcp-confirmation { margin-block: 8px; padding: 12px; border: 1px solid var(--divider); border-radius: var(--panel-radius); }
 .mcp-confirmation p { margin-block: 6px; }
 .mcp-confirmation-call { margin-block: 8px; overflow-wrap: anywhere; }
 .mcp-confirmation-call pre { max-height: 140px; overflow: auto; background: var(--surface-subtle); padding: 8px; border-radius: var(--control-radius); font-size: 12px; white-space: pre-wrap; }
+
+.agent-mcp-confirmations { max-height: min(360px, 35dvh); overflow: auto; }

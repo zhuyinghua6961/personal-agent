@@ -26,7 +26,12 @@ type database interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-func transaction[T any](ctx context.Context, db *pgxpool.Pool, options pgx.TxOptions, run func(pgx.Tx) (T, error)) (T, error) {
+type transactionalDatabase interface {
+	database
+	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
+}
+
+func transaction[T any](ctx context.Context, db transactionalDatabase, options pgx.TxOptions, run func(pgx.Tx) (T, error)) (T, error) {
 	var zero T
 	tx, err := db.BeginTx(ctx, options)
 	if err != nil {
@@ -151,8 +156,16 @@ func NewService(db *pgxpool.Pool) (*Service, error) {
 	if err := timeouts.Validate(); err != nil {
 		return nil, err
 	}
-	if os.Getenv("SCHEDULED_TASKS_ENABLED") == "true" && (os.Getenv("RABBITMQ_URL") == "" || os.Getenv("CONVERSATION_DISPATCH_MODE") != "rabbitmq") {
-		return nil, fmt.Errorf("scheduled tasks require RABBITMQ_URL and CONVERSATION_DISPATCH_MODE=rabbitmq")
+	if legacyFeature(featureScheduled) && !scheduledInfrastructure() {
+		ctx, cancel := context.WithTimeout(context.Background(), timeouts.Current().Control)
+		setting, err := readFeature(ctx, db, featureScheduled, false)
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+		if setting.Revision == 0 {
+			return nil, fmt.Errorf("scheduled tasks require RABBITMQ_URL and CONVERSATION_DISPATCH_MODE=rabbitmq")
+		}
 	}
 	qq, err := newQQBindings()
 	if err != nil {

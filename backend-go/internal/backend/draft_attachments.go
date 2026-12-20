@@ -75,6 +75,9 @@ func (s *Service) discardAttachment(r *request) error {
 }
 
 func linkDraftAttachments(ctx context.Context, tx pgx.Tx, accountID, conversationID, messageID string, ids []string) error {
+	if err := admitConversationUploads(ctx, tx, accountID, conversationID, len(ids)); err != nil {
+		return err
+	}
 	ordered := slices.Clone(ids)
 	slices.Sort(ordered)
 	for _, id := range ordered {

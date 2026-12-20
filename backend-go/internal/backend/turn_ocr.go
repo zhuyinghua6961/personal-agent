@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -50,7 +51,7 @@ func conversationAttachments(ctx context.Context, db database, conversation, tur
 		}, conversation, turnID, previousIDs)
 }
 
-func (e turnExecution) recognizeAttachments(ctx context.Context, storage *objectStorage, files []turnAttachment) error {
+func (e turnExecution) recognizeAttachments(ctx context.Context, storage *objectStorage, files []turnAttachment, pages []int) error {
 	if storage == nil {
 		return nil
 	}
@@ -60,7 +61,7 @@ func (e turnExecution) recognizeAttachments(ctx context.Context, storage *object
 		}
 		isPDF := documentKind(file.name, file.mime) == "pdf"
 		if isPDF && (file.status == "ready" || file.code == string(parseNoPDFText)) {
-			if err := e.recognizePDF(ctx, storage, file); err != nil {
+			if err := e.recognizePDF(ctx, storage, file, pages); err != nil {
 				return ocrStageError(err)
 			}
 		} else if rasterImage(file.mime) && file.status != "ready" {
@@ -102,13 +103,14 @@ func ocrStageError(err error) error {
 	return err
 }
 
-func (e turnExecution) recognizePDF(ctx context.Context, storage *objectStorage, file turnAttachment) error {
+func (e turnExecution) recognizePDF(ctx context.Context, storage *objectStorage, file turnAttachment, pages []int) error {
 	var missing []int
 	if file.pages > 0 {
 		err := e.db.QueryRow(ctx, `SELECT ARRAY(SELECT page FROM generate_series(1,$2::integer) page
-          WHERE NOT EXISTS(SELECT 1 FROM attachment_document_segments s WHERE s.attachment_id=$1 AND s.page=page.page)
+          WHERE (COALESCE(cardinality($3::int[]),0)=0 OR page.page=ANY($3))
+		  AND NOT EXISTS(SELECT 1 FROM attachment_document_segments s WHERE s.attachment_id=$1 AND s.page=page.page)
           AND NOT EXISTS(SELECT 1 FROM attachment_ocr_pages o WHERE o.attachment_id=$1 AND o.page=page.page)
-          ORDER BY page)`, file.id, file.pages).Scan(&missing)
+          ORDER BY page)`, file.id, file.pages, pages).Scan(&missing)
 		if err != nil || len(missing) == 0 {
 			return err
 		}
@@ -142,7 +144,9 @@ func (e turnExecution) recognizePDF(ctx context.Context, storage *objectStorage,
 			return e.ocrFailure(ctx, file, 0, "OCR_PDF_UNAVAILABLE")
 		}
 		for page := 1; page <= file.pages; page++ {
-			missing = append(missing, page)
+			if len(pages) == 0 || slices.Contains(pages, page) {
+				missing = append(missing, page)
+			}
 		}
 	}
 	for _, page := range missing {
@@ -293,11 +297,11 @@ func (e turnExecution) saveOCRPage(ctx context.Context, file turnAttachment, pag
 		var one int
 		err = tx.QueryRow(ctx, `SELECT 1 FROM conversation_files f JOIN conversation_turns t ON t.conversation_id=f.conversation_id
             WHERE f.object_id=$1 AND t.id=$2 AND NOT f.generated
-              AND (f.object_id=ANY(t.attachment_ids) OR EXISTS (
+              AND (f.object_id=ANY(t.attachment_ids) OR f.object_id=ANY($3::text[]::uuid[]) OR EXISTS (
                 SELECT 1 FROM conversation_turns prior
                 WHERE prior.conversation_id=t.conversation_id AND prior.id::text=t.clarification_reply->>'turnId'
                   AND prior.status='completed' AND prior.clarification->'attachmentIds' ? f.object_id::text
-              )) FOR UPDATE OF f`, file.id, e.turn.TurnID).Scan(&one)
+              )) FOR UPDATE OF f`, file.id, e.turn.TurnID, e.turn.recalledAttachments).Scan(&one)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return zero, nil
 		}

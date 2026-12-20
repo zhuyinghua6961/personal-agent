@@ -4,11 +4,12 @@ import type { MCPConnection, MCPSelection } from './MCP';
 import type { Api, Skill } from './conversations';
 import { readSkillCommand, skillCommand, skillNames } from './skillCommand';
 import { useSpeechInput } from './useSpeechInput';
-import { MAX_DRAFT_ATTACHMENTS, type useDraftAttachments } from './useDraftAttachments';
+import type { useDraftAttachments } from './useDraftAttachments';
 import { FileTypeIcon, filePresentation, fileSizeLabel } from './FileTypeIcon';
+import type { AttachmentQuota } from './useAttachmentQuota';
 import './skills.css';
 
-export function Composer({ composer, prompt, onPromptChange, sending, canSend, onSubmit, drafts, api, onTranscript, usage, skills, onStop, stopping, mcp, children }: {
+export function Composer({ composer, prompt, onPromptChange, sending, canSend, onSubmit, drafts, quota, quotaError, refreshQuota, api, onTranscript, usage, skills, onStop, stopping, instructionMode, mcp, children }: {
   composer: RefObject<HTMLTextAreaElement | null>;
   prompt: string;
   onPromptChange: (prompt: string) => void;
@@ -16,12 +17,16 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
   canSend: boolean;
   onSubmit: FormEventHandler<HTMLFormElement>;
   drafts: ReturnType<typeof useDraftAttachments>;
+  quota?: AttachmentQuota;
+  quotaError?: string;
+  refreshQuota: () => void;
   api: Api;
   onTranscript: (text: string) => void;
   usage: ReactNode;
   skills: Skill[];
   onStop?: () => void;
   stopping: boolean;
+  instructionMode?: boolean;
   mcp?: { selection: MCPSelection; items: MCPConnection[]; change: (selection: MCPSelection) => void; manage: () => void };
   children: ReactNode;
 }) {
@@ -29,6 +34,18 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const [dragging, setDragging] = useState(false);
+  const [attachmentNotice, setAttachmentNotice] = useState('');
+  const draftSlots = quota ? Math.max(0, quota.remaining - drafts.files.length) : 0;
+
+  function addFiles(files: ArrayLike<File>) {
+    if (!quota || files.length > draftSlots) {
+      setAttachmentNotice(quota ? `当前还可添加 ${draftSlots} 个待发送附件。` : quotaError || '正在加载附件额度…');
+      refreshQuota();
+      return;
+    }
+    setAttachmentNotice('');
+    drafts.add(files);
+  }
   const dragDepth = useRef(0);
   const form = useRef<HTMLFormElement>(null);
   const add = useRef<HTMLButtonElement>(null);
@@ -36,7 +53,7 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
   const mcpPicker = useRef<HTMLDivElement>(null);
   const addChoices = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
-  const command = readSkillCommand(prompt, skills);
+  const command = instructionMode ? undefined : readSkillCommand(prompt, skills);
   const activeSkill = command?.skill;
   const picker = useRef<HTMLInputElement>(null);
   const mic = useRef<HTMLButtonElement>(null);
@@ -79,6 +96,7 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
     setQuery(value);
     setActiveIndex(0);
     setPopup(mode);
+    if (mode === 'add') refreshQuota();
   }
 
   useEffect(() => {
@@ -147,9 +165,7 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
     event.preventDefault();
     dragDepth.current = 0;
     setDragging(false);
-    if (!sending && drafts.files.length < MAX_DRAFT_ATTACHMENTS) {
-      drafts.add(event.dataTransfer.files);
-    }
+    if (!sending) addFiles(event.dataTransfer.files);
   }
 
   return (
@@ -176,11 +192,14 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
           <Upload size={16} aria-hidden="true" /><span>松开即可添加附件</span>
         </div>}
         {popup === 'add' && !sending && <div ref={addChoices} id="composer-add-options" className="composer-popover composer-add-options" role="group" aria-label="添加内容">
-          <button type="button" disabled={drafts.files.length >= MAX_DRAFT_ATTACHMENTS} onClick={() => {
+          <button type="button" disabled={draftSlots === 0} onClick={() => {
             add.current?.focus();
             setPopup(undefined);
             picker.current?.click();
           }}><Paperclip size={16} aria-hidden="true" /> 添加文件</button>
+          <p className="muted composer-quota" role={quotaError ? 'alert' : 'status'}>
+            {quota ? `会话上限 ${quota.limit} 个，剩余 ${quota.remaining} 个` : quotaError || '正在加载附件额度…'}
+          </p>
           <button type="button" onClick={() => openPopup('skills')}><Sparkles size={16} aria-hidden="true" /> 添加技能</button>
         </div>}
         {popup === 'mcp' && mcp && !sending && <div ref={mcpPicker} id="composer-mcp-options" className="composer-popover composer-skill-picker composer-mcp-picker" role="group" aria-label="本轮 MCP">
@@ -218,6 +237,7 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
           </div>
           {!matches.length && <p role="status">{query ? '没有匹配的技能' : '暂无可用技能，请到技能市场安装或启用。'}</p>}
         </div>}
+        {attachmentNotice && <p className="muted composer-quota" role="status">{attachmentNotice}</p>}
         {drafts.files.length > 0 && <ul className="draft-attachments" aria-label="待发送附件">
           {drafts.files.map((draft) => {
             const type = filePresentation(draft.file.name);
@@ -226,25 +246,26 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
               <div className="draft-attachment-meta">
                 <span className="draft-attachment-name" title={draft.file.name}>{draft.file.name}</span>
                 {draft.error ? <small className="field-error">{draft.error}</small>
-                  : <small className="muted draft-attachment-status"><span>{fileSizeLabel(draft.file.size)}</span><span aria-hidden="true"> · </span><span role="status">{draft.remote ? '待发送' : '上传中…'}</span></small>}
+                  : <small className="muted draft-attachment-status"><span>{fileSizeLabel(draft.file.size)}</span><span aria-hidden="true"> · </span><span role="status">{draft.remote ? '待发送' : draft.uploading ? '上传中…' : '等待上传…'}</span></small>}
               </div>
-              {draft.error && <button type="button" className="compact-action" disabled={sending} onClick={() => void drafts.upload(draft)}>
+              {draft.error && <button type="button" className="compact-action" disabled={sending} onClick={() => drafts.retry(draft)}>
                 <RotateCw size={13} aria-hidden="true" /> 重试上传
               </button>}
               <button type="button" className="icon-button" disabled={sending} aria-label={`移除 ${draft.file.name}`}
-                onClick={() => drafts.remove(draft)}><X size={15} aria-hidden="true" /></button>
+                onClick={() => { drafts.remove(draft); setAttachmentNotice(''); }}><X size={15} aria-hidden="true" /></button>
             </li>;
           })}
         </ul>}
         <div className="input-label">
           <label className="visually-hidden" htmlFor="conversation-message">消息</label>
-          <textarea ref={composer} id="conversation-message" name="message" autoComplete="off" rows={2} placeholder="向 Personal Agent 提问，输入 / 调用技能，或拖入文件…" value={prompt} readOnly={sending}
+          <textarea ref={composer} id="conversation-message" name="message" autoComplete="off" rows={2} placeholder={instructionMode ? "向主 Agent 补充本轮指令…" : "向 Personal Agent 提问，输入 / 调用技能，或拖入文件…"} value={prompt} readOnly={sending}
             aria-controls={popup === 'slash' ? 'composer-skill-options' : undefined}
             aria-activedescendant={popup === 'slash' ? activeOption : undefined}
-            onFocus={() => { if (prompt === skillCommand + ' ') openPopup('slash'); }}
+            onFocus={() => { if (!instructionMode && prompt === skillCommand + ' ') openPopup('slash'); }}
             onChange={(event) => {
               const { value } = event.target;
               onPromptChange(value);
+              if (instructionMode) return;
               const next = readSkillCommand(value, skills);
               if (next && (!next.skill || !next.request)) {
                 openPopup('slash', next.request);
@@ -253,14 +274,15 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
               } else if (popup === 'slash') setPopup(undefined);
             }}
             onPaste={(event) => {
+              if (instructionMode) return;
               const images = [...event.clipboardData.files].filter(({ type }) => /^image\/(png|jpeg|webp|gif)$/.test(type));
-              if (!sending && drafts.files.length < MAX_DRAFT_ATTACHMENTS && images.length) {
+              if (!sending && images.length) {
                 if (!event.clipboardData.getData('text/plain')) event.preventDefault();
-                drafts.add(images);
+                addFiles(images);
               }
             }}
             onKeyDown={(event) => {
-              if (popup === 'slash' && navigateSkills(event)) return;
+              if (!instructionMode && popup === 'slash' && navigateSkills(event)) return;
               if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
               event.preventDefault();
               event.currentTarget.form?.requestSubmit();
@@ -285,10 +307,10 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
         </div>
         <div className="composer-actions">
           <input ref={picker} type="file" multiple hidden aria-label="选择附件" onChange={(event) => {
-            if (event.target.files?.length) drafts.add(event.target.files);
+            if (event.target.files?.length) addFiles(event.target.files);
             event.target.value = '';
           }} />
-          <button ref={add} type="button" className="icon-button add-attachment" disabled={sending}
+          <button ref={add} type="button" className="icon-button add-attachment" disabled={sending || instructionMode}
             aria-label="添加内容" title="添加内容" aria-expanded={popup === 'add' || popup === 'skills'}
             aria-controls={popup === 'add' ? 'composer-add-options' : popup === 'skills' ? 'composer-skill-options' : undefined}
             onClick={() => openPopup(popup === 'add' || popup === 'skills' ? undefined : 'add')}><Plus size={18} aria-hidden="true" /></button>
@@ -303,9 +325,12 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
               title="语音输入" aria-disabled={busy || sending} data-active={busy}
               onClick={() => { if (!busy && !sending) void voice.start(); }}><Mic size={17} aria-hidden="true" /></button>
             {usage}
-            {onStop ? <button type="button" className="primary send" disabled={stopping} aria-label="停止生成" onClick={onStop}>
-              <Square size={14} aria-hidden="true" /><span>{stopping ? '正在停止…' : '停止'}</span>
-            </button> : <button className="primary send" disabled={!canSend || busy} aria-label="发送"><ArrowUp size={16} aria-hidden="true" /><span>{sending ? '正在发送…' : '发送'}</span></button>}
+            {onStop && <button type="button" className={instructionMode ? 'icon-button' : 'primary send'} disabled={stopping} aria-label="停止生成" onClick={onStop}>
+              <Square size={14} aria-hidden="true" />{!instructionMode && <span>{stopping ? '正在停止…' : '停止'}</span>}
+            </button>}
+            {(!onStop || instructionMode) && <button className="primary send" disabled={!canSend || busy} aria-label={instructionMode ? '发送本轮指令' : '发送'}>
+              <ArrowUp size={16} aria-hidden="true" /><span>{sending ? '正在发送…' : instructionMode ? '补充指令' : '发送'}</span>
+            </button>}
           </div>
         </div>
       </form>

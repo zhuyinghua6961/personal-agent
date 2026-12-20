@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
-import { api, clearLoginLimits, login } from './app-login-fixture.mjs';
+import { api, builtinFixtureKey, builtinPath, clearLoginLimits, login } from './app-login-fixture.mjs';
 import { localConfig, pgBin } from './local-config.mjs';
 
 const target = localConfig('auth-test');
@@ -121,6 +121,43 @@ try {
     const response = await post;
     assert.equal(response.status(), 202, await response.text());
     return response;
+  }
+  const deltaCount = (id) => Number(sql(`SELECT count(*) FROM conversation_account_events
+    WHERE event_type='message.delta' AND payload->>'turnId'='${id}'`));
+  const delivered = async (turn, format) => {
+    const href = await verifyArtifact(turn.assistantMessageId, format);
+    const message = (await getDetail()).messages.find(({ id }) => id === turn.assistantMessageId);
+    assert.ok(message.content.length > 0 && message.content.length <= 240, message.content);
+    assert.equal(message.clarification, undefined);
+    assert.equal(deltaCount(turn.turnId), 0);
+    return { href, message };
+  };
+  if (exportFormats.includes('pdf')) {
+    const owner = await device();
+    await login(await owner.newPage(), target, 'owner', { entry: '/builtin-tools', destination: '/builtin-tools' });
+    await api(owner, user, builtinPath + '/credential', { method: 'PUT', data: { apiKey: builtinFixtureKey } });
+    const research = await (await send('搜索一下人工智能最新进展，整理成 PDF 文档')).json();
+    const { message } = await delivered(research, 'pdf');
+    assert.equal(message.skill.id, 'research-brief');
+    assert.ok(message.steps.some(({ kind }) => kind === 'web_search'));
+    assert.equal(message.content, '简报汇总了茶叶销量，包含商品和销量明细表。');
+
+    const revision = await (await send('给上一版报告补一节风险分析，再更新一下。')).json();
+    const { href } = await delivered(revision, 'pdf');
+    const revisedText = execFileSync('pdftotext', ['-', '-'], {
+      input: await (await api(context, user, href)).body(), encoding: 'utf8',
+    });
+    assert.match(revisedText, /茶叶/u);
+    assert.match(revisedText, /风险分析/u);
+
+    const chat = await (await send('列出三条方案建议。')).json();
+    await assistant(chat.assistantMessageId).locator('.turn-overview[data-status="completed"]').waitFor();
+    const plain = (await getDetail()).messages.find(({ id }) => id === chat.assistantMessageId);
+    assert.ok(!plain.artifacts?.length);
+    assert.ok(deltaCount(chat.turnId) > 0);
+    const copy = await (await send('把上一条方案导出成 PDF。')).json();
+    const result = await delivered(copy, 'pdf');
+    assert.ok(!result.message.steps.some(({ kind }) => kind === 'model'));
   }
   const dialog = page.getByRole('dialog', { name: '补充信息' });
   const formatQuestion = dialog.getByRole('group', { name: '你希望生成哪种文件格式？' });
@@ -249,7 +286,15 @@ try {
     await verifyArtifact(composed.assistantMessageId, 'xlsx', '中文经营简报.xlsx');
     const answer = (await getDetail()).messages.find(({ id }) => id === composed.assistantMessageId);
     assert.equal(answer.skill?.id, personalSkill);
-    assert.match(answer.content, /^# 中文经营简报/u);
+    assert.equal(answer.content, '简报汇总了茶叶销量，包含商品和销量明细表。');
+    assert.equal(deltaCount(composed.turnId), 0);
+
+    const editable = await (await api(context, user, base + '/turns', {
+      method: 'POST', status: 202, headers: { 'Idempotency-Key': randomUUID() },
+      data: { modelId: 'mock-a/chat', content: '把附件里的报价单整理成一份可编辑的表格', attachmentIds: [await uploadSource()] },
+    })).json();
+    const { message } = await delivered(editable, 'xlsx');
+    assert.equal(message.content, '简报汇总了茶叶销量，包含商品和销量明细表。');
   }
   const attachmentId = await uploadSource();
   const ordinary = await api(context, user, base + '/turns', {

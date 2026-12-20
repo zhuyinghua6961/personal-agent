@@ -169,6 +169,9 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
             const hasActions = showCopy || showRetryExport || showExportSelect || (role === 'assistant' && !!message.billingId) || showRetryTurn;
 
             return <article aria-label={role === 'assistant' ? '助手回答' : '用户提问'} key={id} id={'message-' + id} tabIndex={-1} className={role} data-highlighted={highlighted === id}>
+              {!!message.agentInstructions?.length && <ol className="turn-instructions" aria-label="本轮补充指令">
+                {message.agentInstructions.map(({ id, content }) => <li key={id}>{content}</li>)}
+              </ol>}
               {role === 'assistant' && <div className="answer-meta">
                 <header className="answer-heading"><BrandMark /><span>{message.scheduledRunId ? '定时任务报告' : '助手'}</span></header>
                 <TurnProcess message={message} openSource={openSource} openMCP={openMCP} retryMCP={canRetry ? () => retryMCP?.(message.turnId) : undefined} />

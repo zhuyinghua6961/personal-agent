@@ -112,7 +112,7 @@ try {
   await page.getByRole('button', { name: '定位 待发送.txt 的来源消息' }).click();
   await page.waitForFunction((id) => document.activeElement?.id === 'message-' + id, turn.userMessageId);
   await page.getByRole('button', { name: '预览 待发送.txt', exact: true }).click();
-  await page.getByText('第 1 行', { exact: false }).waitFor();
+  await page.locator('#sidebar-files').getByText('第 1 行', { exact: false }).waitFor();
 
   sql(`INSERT INTO conversation_context_summaries
     (conversation_id,through_position,through_message_id,summary,prompt_version,model_id,upstream_model,config_version_id)

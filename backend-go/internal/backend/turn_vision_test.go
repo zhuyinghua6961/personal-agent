@@ -1,7 +1,13 @@
 package backend
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 func TestParseModelsPreservesVisionCapabilityFlag(t *testing.T) {
@@ -69,5 +75,62 @@ func TestModelBudgetFitsAccountsForStreamImages(t *testing.T) {
 	)
 	if budget.fits(base) {
 		t.Fatal("expected 4 images (4096 estimated tokens) to exceed 3072 input limit")
+	}
+}
+
+func TestImageIdentificationUsesConfiguredVision(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		model modelSummary
+		want  int
+	}{
+		{"dedicated vision", modelSummary{ID: evalIntentModel, VisionPriority: 1}, 1},
+		{"active vision", modelSummary{ID: evalModel, Vision: true}, 1},
+		{"text only uses OCR fallback", modelSummary{ID: evalModel}, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			model := test.model
+			model.Name, model.ProviderID, model.ProviderName = "Fixture", "eval", "Fixture provider"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(object{"models": []modelSummary{model}})
+			}))
+			defer server.Close()
+			client := &runtimeClient{base: server.URL, timeout: timeouts.Current().LLM, client: *server.Client()}
+			harness := turnHarness{turnExecution: turnExecution{client: client, turn: &turn{modelID: evalModel}}}
+			request := documentRequestFor("请问这是什么？")
+			got := harness.resolveVisionRequests(t.Context(), []turnAttachment{{mime: "image/png"}}, nil, request.identify)
+			if len(got) != test.want || (len(got) > 0 && got[0] != (visionRequest{File: 1, Mode: "inspect"})) {
+				t.Fatalf("identification vision requests=%+v", got)
+			}
+		})
+	}
+}
+
+func TestSelectRecentReservesOriginalImageTokens(t *testing.T) {
+	budget := modelBudget{ContextWindow: 4096, OutputReserve: 1024, Tokenizer: "utf8"}
+	input := chatInput{Images: []streamImage{{Image: "AQID", MediaType: "image/png"}}}
+	current := []message{{"user", "What is in the image?"}}
+	recent := []historyTurn{
+		{messages: []message{{"user", strings.Repeat("x", 1300)}}},
+		{messages: []message{{"user", strings.Repeat("y", 1300)}}},
+	}
+	messages, start, _ := selectRecent(budget, input, conversationSummary{}, recent, current, budget.inputLimit())
+	input.Messages = messages
+	if start != 1 || !budget.fits(input) {
+		t.Fatalf("kept history from %d with %d text tokens and 1 image", start, budget.inputTokens(messages))
+	}
+}
+
+func TestCurrentImageBindingKeepsExplicitHistoricalReferences(t *testing.T) {
+	evidence := sessionEvidence{current: 1, files: []turnAttachment{
+		{name: "current.png", mime: "image/png"},
+		{name: "old.png", mime: "image/png"},
+	}}
+	for _, question := range []string{"这张图和之前的图有什么区别？", "看一下这张图里的标记在 old.png 上是什么样？"} {
+		intent := turnIntent{Attachment: true, AttachmentIDs: []int{2}, Vision: []visionRequest{{File: 2, Mode: "inspect"}}}
+		evidence.bindCurrentImage(question, &intent)
+		if intent.Vision[0].File != 2 {
+			t.Fatalf("historical selection changed for %q", question)
+		}
 	}
 }

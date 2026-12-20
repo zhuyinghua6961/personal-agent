@@ -17,6 +17,9 @@ func (s *Service) storageRoutes(handle func(string, string, endpoint)) {
 	handle("PATCH", "/v1/profile/preferences", s.updateProfilePreferences)
 	handle("PUT", "/v1/profile/avatar", s.limitUploads(s.updateAvatar))
 	handle("GET", "/v1/profile/avatar/{id}", s.getAvatar)
+	handle("GET", "/v1/admin/conversation-attachment-settings", ownerOnly(s.getAttachmentSettings))
+	handle("PUT", "/v1/admin/conversation-attachment-settings", ownerOnly(s.updateAttachmentSettings))
+	handle("GET", "/v1/attachments/quota", s.getAttachmentQuota)
 	handle("POST", "/v1/attachments/drafts", s.limitUploads(s.stageAttachment))
 	handle("DELETE", "/v1/attachments/drafts/{uploadID}", s.discardAttachment)
 	handle("GET", "/v1/files", s.listAccountFiles)
@@ -173,14 +176,11 @@ func (s *Service) addFile(r *request) error {
 		}
 	}
 	err = s.saveSpooledObjectWithExpiry(r.Context(), file, spool, "", func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `INSERT INTO conversation_files (object_id,conversation_id)
-			SELECT $1,id FROM conversations WHERE id=$2 AND account_id=$3
-			`, file.ID, id, r.account.ID)
-		if err != nil {
+		if err := admitConversationUploads(ctx, tx, r.account.ID, id, 1); err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return conversationMissing
+		if _, err := tx.Exec(ctx, `INSERT INTO conversation_files (object_id,conversation_id) VALUES ($1,$2)`, file.ID, id); err != nil {
+			return err
 		}
 		if parseSegments {
 			return enqueueAttachmentDocument(ctx, tx, file.ID)
@@ -272,8 +272,8 @@ func (s *Service) deleteFile(r *request) error {
 func invalidateAttachmentContext(ctx context.Context, tx pgx.Tx, conversationID, fileID string) error {
 	_, err := tx.Exec(ctx, `WITH affected AS (
 		UPDATE conversation_turns SET submitted_messages=NULL,
-			skill_evidence_invalid=(skill_evidence_invalid OR $2::uuid=ANY(skill_attachment_ids))
-		WHERE conversation_id=$1 AND ($2::uuid=ANY(attachment_ids) OR $2::uuid=ANY(skill_attachment_ids))
+			skill_evidence_invalid=(skill_evidence_invalid OR $2::uuid=ANY(skill_attachment_ids) OR $2::uuid=ANY(session_attachment_ids))
+		WHERE conversation_id=$1 AND ($2::uuid=ANY(attachment_ids) OR $2::uuid=ANY(skill_attachment_ids) OR $2::uuid=ANY(session_attachment_ids))
 		RETURNING id,user_message_id
 	), removed_stages AS (
 		DELETE FROM conversation_skill_stage_results s USING affected a WHERE s.turn_id=a.id

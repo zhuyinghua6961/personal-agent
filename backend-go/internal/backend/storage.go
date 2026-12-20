@@ -37,7 +37,6 @@ const (
 	maxAvatarBytes      = 5 << 20
 	maxFileBytes        = 50 << 20
 	spoolThresholdBytes = 4 << 20
-	maxTurnAttachments  = 24
 	multipartExtra      = 16 << 10
 	maxUploads          = 4
 )

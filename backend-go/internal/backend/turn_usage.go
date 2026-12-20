@@ -42,16 +42,25 @@ func markSubmitted(ctx context.Context, db *pgxpool.Pool, t *turn, input chatInp
 			submitted_messages=CASE WHEN EXISTS (
 				SELECT 1 FROM unnest(attachment_ids) a(id)
 				WHERE NOT EXISTS (SELECT 1 FROM conversation_files f WHERE f.conversation_id=$3 AND f.object_id=a.id)
-			) THEN NULL ELSE $2::jsonb END
-			WHERE id=$1 AND context_budget->'submitted' IS DISTINCT FROM 'true'::jsonb`, t.TurnID, input.turnMessages, t.conversationID)
+			) THEN NULL ELSE $2::jsonb END,
+			session_attachment_ids=COALESCE($4::text[]::uuid[],'{}')
+			WHERE id=$1 AND context_budget->'submitted' IS DISTINCT FROM 'true'::jsonb`, t.TurnID, input.turnMessages, t.conversationID, input.sessionAttachmentIDs)
 		if err != nil || result.RowsAffected() == 0 {
 			return false, err
 		}
 		if err := exposeTurnBudget(ctx, tx, t); err != nil {
 			return false, err
 		}
+		recordSources := t.dispatchKind == "interactive" && t.exportPlan != nil
+		if t.dispatchKind == "interactive" && !recordSources {
+			setting, err := readFeature(ctx, tx, featureExports, false)
+			if err != nil {
+				return false, err
+			}
+			recordSources = setting.Enabled
+		}
 		if submissions == nil {
-			if exportsEnabled() && t.dispatchKind == "interactive" {
+			if recordSources {
 				return false, recordAnswerSources(ctx, tx, t)
 			}
 			return false, nil
@@ -69,7 +78,7 @@ func markSubmitted(ctx context.Context, db *pgxpool.Pool, t *turn, input chatInp
 			reference["excerpted"] = len(submission.ranges) != 1 || submission.ranges[0] != (snapshotPassage{0, len(submission.source.Text)})
 			references = append(references, reference)
 		}
-		if exportsEnabled() && t.dispatchKind == "interactive" {
+		if recordSources {
 			if err := recordAnswerSources(ctx, tx, t); err != nil {
 				return false, err
 			}

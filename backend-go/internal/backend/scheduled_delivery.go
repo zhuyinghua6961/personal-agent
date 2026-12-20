@@ -113,18 +113,46 @@ func (s *Service) cancelTaskRun(r *request) error {
 }
 
 func recoverScheduledWork(ctx context.Context, db *pgxpool.Pool) error {
-	// Re-arm durable work if the broker lost a previously confirmed wakeup.
-	_, err := db.Exec(ctx, `WITH pending AS (
-   SELECT o.id FROM message_outbox o
-   LEFT JOIN scheduled_task_runs r ON o.topic='schedule.run' AND r.id=o.aggregate_id
-   LEFT JOIN conversation_turns t ON o.topic='conversation.scheduled' AND t.id=o.aggregate_id
-   LEFT JOIN task_run_deliveries d ON o.topic='result.conversation' AND d.run_id=o.aggregate_id
-   WHERE o.published_at<=clock_timestamp()-interval '60 seconds'
-   AND (r.status='queued' OR t.status='queued' OR d.status='pending')
-   ORDER BY o.published_at LIMIT 50 FOR UPDATE OF o SKIP LOCKED
-  ) UPDATE message_outbox o SET published_at=NULL,claimed_until=NULL,generation=generation+1,
-  available_at=clock_timestamp() FROM pending WHERE pending.id=o.id`)
-	if err != nil {
+	if err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		setting, err := readFeature(ctx, tx, featureScheduled, true)
+		if err != nil {
+			return err
+		}
+		// Re-arm lost broker wakeups without waking paused execution work.
+		_, err = tx.Exec(ctx, `WITH pending AS (
+		   SELECT o.id FROM message_outbox o
+		   LEFT JOIN scheduled_task_runs r ON o.topic='schedule.run' AND r.id=o.aggregate_id
+		   LEFT JOIN conversation_turns t ON o.topic='conversation.scheduled' AND t.id=o.aggregate_id
+		   LEFT JOIN task_run_deliveries d ON o.topic='result.conversation' AND d.run_id=o.aggregate_id
+		   WHERE o.published_at<=clock_timestamp()-interval '60 seconds'
+		   AND ($1 AND (r.status='queued' OR t.status='queued') OR d.status='pending')
+		   ORDER BY o.published_at LIMIT 50 FOR UPDATE OF o SKIP LOCKED
+		  ) UPDATE message_outbox o SET published_at=NULL,claimed_until=NULL,generation=generation+1,
+		  available_at=clock_timestamp() FROM pending WHERE pending.id=o.id`, setting.Enabled)
+		return err
+	}); err != nil {
+		return err
+	}
+	if err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		var id string
+		err := tx.QueryRow(ctx, `SELECT id FROM scheduled_task_runs WHERE status IN ('queued','ready')
+		  AND deadline_at<=clock_timestamp() ORDER BY deadline_at LIMIT 1`).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		task, err := lockTaskForRun(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		run, err := lockTaskRun(ctx, tx, id)
+		if err != nil || !oneOf(run.Status, "queued", "ready") {
+			return err
+		}
+		return cancelQueuedTaskTurn(ctx, tx, task, run, "skipped", "START_DEADLINE_EXPIRED")
+	}); err != nil {
 		return err
 	}
 	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {

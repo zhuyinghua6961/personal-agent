@@ -63,6 +63,15 @@ func (e turnExecution) skillCandidates(ctx context.Context) ([]skillCandidate, e
 	}
 	out := make([]skillCandidate, 0, len(catalog))
 	for _, item := range catalog {
+		if item.ID == skills.TableTransformID {
+			enabled, err := tableTransformEnabled(ctx, e.db, false)
+			if err != nil {
+				return nil, err
+			}
+			if !enabled {
+				continue
+			}
+		}
 		if (item.ID == skills.CreatorID || !knownSkill(item.ID)) && item.ID != e.turn.requestedSkill {
 			continue
 		}
@@ -129,7 +138,7 @@ func (h *turnHarness) selectedSkill(ctx context.Context, proposed *skillSelectio
 	return pinnedSkill{}, skillSelection{}, "", err
 }
 
-func recordContextDependencies(ctx context.Context, db *pgxpool.Pool, t *turn, revision int64, history bool, clarificationIDs []string) error {
+func recordContextDependencies(ctx context.Context, db transactionalDatabase, t *turn, revision int64, history bool, reusedAttachmentIDs []string) error {
 	_, err := transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
 		var empty struct{}
 		if err := lockContextEvidence(ctx, tx, t.conversationID); err != nil {
@@ -149,7 +158,20 @@ func recordContextDependencies(ctx context.Context, db *pgxpool.Pool, t *turn, r
 		if current != revision {
 			return empty, contextEvidenceChanged
 		}
-		// Retain dependencies from clarification attachments and eligible historical answers.
+		if len(reusedAttachmentIDs) > 0 {
+			var missing bool
+			err := tx.QueryRow(ctx, `SELECT EXISTS (
+				SELECT FROM unnest($2::text[]::uuid[]) id
+				WHERE NOT EXISTS (SELECT FROM conversation_files f WHERE f.conversation_id=$1 AND f.object_id=id)
+			)`, t.conversationID, reusedAttachmentIDs).Scan(&missing)
+			if err != nil {
+				return empty, err
+			}
+			if missing {
+				return empty, contextEvidenceChanged
+			}
+		}
+		// Retain dependencies from reused attachments and eligible historical answers.
 		// A compressed summary may contain their evidence even after raw turns leave the window.
 		_, err = tx.Exec(ctx, `WITH dependencies AS (
 			SELECT DISTINCT source.id
@@ -163,7 +185,7 @@ func recordContextDependencies(ctx context.Context, db *pgxpool.Pool, t *turn, r
 			UNION ALL SELECT id FROM dependencies
 		) sources),
 		skill_evidence_revision=$4
-		WHERE t.id=$1 AND (t.skill IS NOT NULL OR cardinality($5::text[])>0 OR EXISTS (SELECT 1 FROM dependencies))`, t.TurnID, t.conversationID, history, revision, clarificationIDs)
+		WHERE t.id=$1 AND (t.skill IS NOT NULL OR cardinality($5::text[])>0 OR EXISTS (SELECT 1 FROM dependencies))`, t.TurnID, t.conversationID, history, revision, reusedAttachmentIDs)
 		return empty, err
 	})
 	return err
@@ -172,6 +194,17 @@ func recordContextDependencies(ctx context.Context, db *pgxpool.Pool, t *turn, r
 func (h *turnHarness) saveSkill(ctx context.Context, metadata object, attachmentIDs []string, revision int64) error {
 	_, err := transaction(ctx, h.db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
 		var empty struct{}
+		// This is where a new transform plan starts. Confirmations have already
+		// been admitted while their drafts were locked at submission.
+		if h.turn.transformConfirm == nil && textValue(metadata["id"]) == skills.TableTransformID && textValue(metadata["status"]) == "running" {
+			enabled, err := tableTransformEnabled(ctx, tx, true)
+			if err != nil {
+				return empty, err
+			}
+			if !enabled {
+				return empty, tableWorkerUnavailable
+			}
+		}
 		if err := lockContextEvidence(ctx, tx, h.turn.conversationID); err != nil {
 			return empty, err
 		}
