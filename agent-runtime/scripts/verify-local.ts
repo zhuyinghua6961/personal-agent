@@ -249,6 +249,21 @@ try {
   } }]);
   console.log('PASS per-turn routing, vendor paths/keys, ordered deltas, token usage and request ID');
 
+  const agentReport = await fetch(runtimeUrl + '/internal/v1/llm/stream', {
+    method: 'POST',
+    headers: { ...runtimeHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      modelId: 'alpha/small',
+      messages: [{ role: 'user', content: 'Report on the supplied evidence' }],
+      agentStep: { kind: 'report', instructions: 'Return a short Markdown report.', maxOutputTokens: 128 },
+    }),
+  });
+  assert.equal(agentReport.status, 200);
+  assert.equal(sse(await agentReport.text()).at(-1)?.[0], 'done');
+  const agentCall = calls.at(-1)?.body;
+  assert.equal(agentCall?.max_tokens, 128);
+  assert.match(String(agentCall?.messages[0]?.content), /short Markdown report/);
+
   await expectError(await chat('alpha/unknown', 'unknown'), 404, 'MODEL_NOT_FOUND');
   await expectError(await chat('alpha/disabled', 'disabled'), 404, 'MODEL_NOT_FOUND');
   await expectError(await chat('alpha/small', '  '), 400, 'INVALID_REQUEST');

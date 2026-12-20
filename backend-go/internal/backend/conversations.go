@@ -158,6 +158,7 @@ func (s *Service) conversationRoutes(handle func(string, string, endpoint)) {
 	handle("PATCH", "/v1/conversations/{id}", s.updateConversation)
 	handle("POST", "/v1/conversations/{id}/turns", s.enqueueTurn)
 	handle("POST", "/v1/conversations/{id}/turns/{turnID}/cancel", s.cancelTurn)
+	handle("POST", "/v1/conversations/{id}/turns/{turnID}/instructions", s.submitAgentInstruction)
 	handle("POST", "/v1/conversations/{id}/results/{messageID}/read", s.readConversationResult)
 	handle("GET", "/v1/events", s.events)
 }
@@ -1109,6 +1110,8 @@ func (s *Service) eventPage(ctx context.Context, accountID string, after int64) 
 	})
 }
 
+const conversationEventPollInterval = 250 * time.Millisecond
+
 func (s *Service) events(r *request) error {
 	defer s.auth.monitorStream(r)()
 	cursor := "0"
@@ -1138,7 +1141,7 @@ func (s *Service) events(r *request) error {
 			}
 			after = e.id
 		}
-		if len(events) < 100 && !pause(ctx, 250*time.Millisecond) {
+		if len(events) < 100 && !pause(ctx, conversationEventPollInterval) {
 			return nil
 		}
 		if time.Now().After(heartbeat) {
