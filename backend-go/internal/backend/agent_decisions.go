@@ -10,13 +10,16 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"personal-agent/backend-go/internal/skills"
 )
 
 type agentAction struct {
-	Kind    string         `json:"kind"`
-	Command *agentCommand  `json:"command,omitempty"`
-	Tasks   []agentTaskRef `json:"tasks,omitempty"`
-	Tool    *toolRequest   `json:"tool,omitempty"`
+	Kind       string             `json:"kind"`
+	Command    *agentCommand      `json:"command,omitempty"`
+	Tasks      []agentTaskRef     `json:"tasks,omitempty"`
+	ArtifactID string             `json:"artifactId,omitempty"`
+	Skill      *agentSkillRequest `json:"skill,omitempty"`
+	Tool       *toolRequest       `json:"tool,omitempty"`
 }
 
 func parseAgentAction(value string) (agentAction, error) {
@@ -24,6 +27,10 @@ func parseAgentAction(value string) (agentAction, error) {
 	decoder := json.NewDecoder(strings.NewReader(value))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&action) != nil || decoder.Decode(new(any)) != io.EOF {
+		return agentAction{}, agentModelOutputInvalid
+	}
+	if action.Kind != "skill" && action.Skill != nil || action.ArtifactID != "" &&
+		(action.Kind != "finalize" || !uuidPattern.MatchString(action.ArtifactID)) {
 		return agentAction{}, agentModelOutputInvalid
 	}
 	switch action.Kind {
@@ -48,6 +55,11 @@ func parseAgentAction(value string) (agentAction, error) {
 		}
 	case "report":
 		if action.Command != nil || action.Tool != nil || len(action.Tasks) != 0 {
+			return agentAction{}, agentModelOutputInvalid
+		}
+	case "skill":
+		if action.Skill == nil || action.Skill.ID != skills.GenerateID || !oneOf(action.Skill.Format, "markdown", "docx", "pdf", "xlsx") ||
+			action.Tool != nil || action.Command != nil || len(action.Tasks) != 0 {
 			return agentAction{}, agentModelOutputInvalid
 		}
 	case "tool", "mcp":
@@ -136,7 +148,7 @@ func (e agentDecisionRun) nextDecision(ctx context.Context, position int, cursor
 	if err == nil {
 		action, parseErr := parseAgentAction(result.Text)
 		if parseErr == nil && (e.attempt == nil && action.Kind == "report" ||
-			e.attempt != nil && !oneOf(action.Kind, "tool", "mcp", "report")) {
+			e.attempt != nil && !oneOf(action.Kind, "tool", "mcp", "skill", "report")) {
 			parseErr = agentModelOutputInvalid
 		}
 		if parseErr == nil {
@@ -170,20 +182,22 @@ func (e agentDecisionRun) nextDecision(ctx context.Context, position int, cursor
 }
 
 type agentDecisionResult struct {
-	input   chatInput
-	Command *agentTask        `json:"command,omitempty"`
-	State   *agentObservation `json:"state,omitempty"`
-	MCP     object            `json:"mcp,omitempty"`
-	Tool    *toolResult       `json:"tool,omitempty"`
-	Source  object            `json:"source,omitempty"`
-	Final   bool              `json:"final,omitempty"`
-	Error   string            `json:"error,omitempty"`
+	input           chatInput
+	Command         *agentTask        `json:"command,omitempty"`
+	State           *agentObservation `json:"state,omitempty"`
+	MCP             object            `json:"mcp,omitempty"`
+	Tool            *toolResult       `json:"tool,omitempty"`
+	AdoptedArtifact *agentArtifact    `json:"adoptedArtifact,omitempty"`
+	Artifact        *agentArtifact    `json:"artifact,omitempty"`
+	Source          object            `json:"source,omitempty"`
+	Final           bool              `json:"final,omitempty"`
+	Error           string            `json:"error,omitempty"`
 }
 
 // Commands have transaction-level idempotency, and reads can safely be
 // repeated when they haven't produced a committed result. A tool cannot be
 // repeated implicitly once its dispatch marker has been committed.
-func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int, files []turnAttachment, until time.Time) (agentDecisionResult, error) {
+func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int, files []turnAttachment, until time.Time, input chatInput, budget modelBudget) (agentDecisionResult, error) {
 	var decision agentDecision
 	var saved *agentDecisionResult
 	var unknown bool
@@ -203,20 +217,14 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 		if err != nil || saved != nil || decision.Action == nil {
 			return empty, err
 		}
-		if started && oneOf(decision.Action.Kind, "tool", "mcp") {
+		if started && oneOf(decision.Action.Kind, "tool", "mcp", "skill") {
 			unknown = true
 			return empty, nil
 		}
 		if decision.Action.Kind != "tool" {
 			return empty, nil
 		}
-		_, err = tx.Exec(ctx, `UPDATE agent_decisions SET action_started_at=clock_timestamp()
-			WHERE model_call_id=$1`, decision.CallID)
-		if err == nil && e.attempt != nil {
-			err = recordAgentEvent(ctx, tx, e.turn, e.attempt.Task, "tool.started",
-				object{"attemptId": e.attempt.ID, "callId": decision.CallID, "tool": decision.Action.Tool.Name})
-		}
-		return empty, err
+		return empty, e.markAgentActionDispatch(ctx, tx, decision.CallID, "tool.started", decision.Action.Tool.Name, nil)
 	})
 	if err != nil {
 		return agentDecisionResult{}, err
@@ -236,6 +244,7 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 	}
 
 	var result agentDecisionResult
+	var staged *stagedAgentArtifact
 	store := agentTaskStore{e.db}
 	action := decision.Action
 	switch action.Kind {
@@ -278,6 +287,15 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 		if err != nil {
 			return result, err
 		}
+	case "skill":
+		staged, err = e.executeAgentFileSkill(ctx, decision.CallID, *action.Skill, input, budget)
+		if err != nil {
+			var issue *apiError
+			if ctx.Err() != nil || !errors.As(err, &issue) || errors.Is(err, generationInterrupted) || errors.Is(err, agentConflict) {
+				return result, err
+			}
+			result.Error = issue.Code
+		}
 	case "report":
 		result.Final = true
 	case "finalize":
@@ -301,6 +319,11 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 		result.Final, result.State = true, &observation
 	}
 	return transaction(ctx, e.db, pgx.TxOptions{}, func(tx pgx.Tx) (agentDecisionResult, error) {
+		if staged != nil || action.ArtifactID != "" {
+			if err := lockContextEvidence(ctx, tx, e.turn.conversationID); err != nil {
+				return result, err
+			}
+		}
 		if err := e.lock(ctx, tx); err != nil {
 			return agentDecisionResult{}, err
 		}
@@ -311,11 +334,37 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 				}
 				result = agentDecisionResult{Error: agentInputPending.Code}
 			}
+			if result.Final && action.ArtifactID != "" {
+				artifact, err := e.adoptAgentArtifact(ctx, tx, action.ArtifactID, result.State.Tasks)
+				if errors.Is(err, fileMissing) {
+					// The report still exists. The regular export can produce the requested file.
+					artifact, err = nil, nil
+				}
+				if err != nil {
+					return result, err
+				}
+				result.AdoptedArtifact = artifact
+			}
 			if result.Final {
 				if err := closeAgentWork(ctx, tx, e.turn, false, "AGENT_SUMMARIZING"); err != nil {
 					return agentDecisionResult{}, err
 				}
 			}
+		}
+		if staged != nil {
+			artifact, err := e.publishAgentArtifact(ctx, tx, decision.CallID, staged)
+			if err != nil {
+				if !errors.Is(err, skillEvidenceChanged) && !errors.Is(err, skillDisabledError) &&
+					!errors.Is(err, skillNotInstalled) && !errors.Is(err, exportUnavailable) {
+					return result, err
+				}
+				var issue *apiError
+				if !errors.As(err, &issue) {
+					return result, err
+				}
+				result.Error = issue.Code
+			}
+			result.Artifact = artifact
 		}
 		var committed agentDecisionResult
 		err := tx.QueryRow(ctx, `UPDATE agent_decisions SET action_result=$2
@@ -341,4 +390,24 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 		}
 		return committed, err
 	})
+}
+
+// Called under the parent and attempt locks immediately before the external
+// operation. Custom MCP calls must also have the matching affirmative receipt.
+func (e agentDecisionRun) markAgentActionDispatch(ctx context.Context, tx pgx.Tx, callID, kind, label string, approval *mcpInvocation) error {
+	tag, err := tx.Exec(ctx, `UPDATE agent_decisions SET action_started_at=clock_timestamp()
+		WHERE model_call_id=$1 AND action_started_at IS NULL AND action_result IS NULL
+		AND ($2::jsonb IS NULL OR EXISTS (SELECT FROM agent_mcp_confirmations WHERE call_id=$1
+			AND decision='allow' AND invocation=$2::jsonb))`, callID, approval)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return agentConflict
+	}
+	if e.attempt == nil {
+		return nil
+	}
+	return recordAgentEvent(ctx, tx, e.turn, e.attempt.Task, kind,
+		object{"attemptId": e.attempt.ID, "callId": callID, "tool": label})
 }

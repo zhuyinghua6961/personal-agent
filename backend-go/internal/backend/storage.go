@@ -103,6 +103,7 @@ type storedFile struct {
 	Document    *attachmentDocument `json:"document,omitempty"`
 	MessageID   *string             `json:"messageId,omitempty"`
 	Generated   bool                `json:"generated,omitempty"`
+	AgentSource *agentFileSource    `json:"agentSource,omitempty"`
 	key         string
 }
 

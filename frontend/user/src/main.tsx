@@ -16,6 +16,7 @@ import { clearTaskRunLocation, readTaskRunLocation } from './taskRunLocation';
 import { ScheduledTasks } from './ScheduledTasks';
 import { SkillMarket } from './SkillMarket';
 import { Composer } from './Composer';
+import type { AgentFileSource, AgentThreadTarget } from '../../agent-activity';
 import { AgentMCPConfirmations, MCPConnections, MCPConfirmation, type MCPReply, type MCPSelection, type MCPSettings } from './MCP';
 import { ContextUsage, type ModelContext } from './ContextUsage';
 import { trackSessionActivity } from '../../session-activity';
@@ -200,10 +201,11 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
   const [defaultModel, setDefaultModel] = useState('');
   const [conversationModels, setConversationModels] = useState<Record<string, string>>({});
   const { list, scheduledTasksEnabled, hasScheduledTasks, exportFormats, detail, detailError, detailNotice, connection, error, resync,
-    windowLoading, windowError, loadOlder, loadNewer, retryWindow, agentRevision } = useConversations(api, request, selected, targetMessage);
+    windowLoading, windowError, loadOlder, loadNewer, retryWindow, agentRevision, fileRevision } = useConversations(api, request, selected, targetMessage);
   const agents = useConversationAgents(api, selected, agentRevision);
   const activeAgents = agents.data?.active?.length ?? 0;
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('files');
+  const [agentTarget, setAgentTarget] = useState<AgentThreadTarget>();
   const sidebarOpener = useRef<HTMLButtonElement | null>(null);
   const previousModel = detail?.hasNewer ? detail.latestModelId
     : [...(detail?.messages ?? [])].reverse().find(({ role, modelId, scheduledRunId }) => role === 'assistant' && !!modelId && !scheduledRunId)?.modelId;
@@ -339,7 +341,7 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
   }, []);
   useEffect(() => {
     if (narrow && historyOpen) historyClose.current?.focus();
-    if (narrow && detailsOpen && showChat) {
+    if (narrow && detailsOpen && showChat && !document.getElementById('conversation-sidebar')?.contains(document.activeElement)) {
       document.querySelector<HTMLButtonElement>('#conversation-sidebar [aria-selected="true"]')?.focus();
     }
   }, [narrow, historyOpen, detailsOpen, showChat]);
@@ -352,7 +354,7 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
     if (region && following.current) region.scrollTop = region.scrollHeight;
   }, [detail?.messages, showChat, showPassword]);
 
-  function openConversation(id: string, messageId?: string) {
+  function openConversation(id: string, messageId?: string, source?: AgentFileSource) {
     if (inFlight.current) return;
     if (id !== selected && readerHistory.current) closeFileReader();
     if (documentTarget && documentTarget.conversation !== id) {
@@ -371,8 +373,11 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
       drafts.clear(true);
     }
     select(id);
-    setTargetMessage(messageId ?? '');
-    setJumpTarget(messageId ?? '');
+    const sourceMessage = source?.sessionId ? '' : messageId ?? '';
+    setTargetMessage(sourceMessage);
+    setJumpTarget(sourceMessage);
+    setAgentTarget(undefined);
+    if (source?.sessionId) locateAgent(source);
     setHighlighted('');
     setWorkspacePage('chat');
     setCreatingTask(false);
@@ -392,7 +397,19 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
     if (!narrow) { try { localStorage.setItem(detailsKey, 'false'); } catch { /* ignore */ } }
     const trigger = sidebarOpener.current;
     sidebarOpener.current = null;
-    requestAnimationFrame(() => (trigger?.isConnected ? trigger : detailsToggle.current)?.focus());
+    requestAnimationFrame(() => (trigger?.getClientRects().length ? trigger : detailsToggle.current)?.focus());
+  }
+  function locateAgent(source: AgentFileSource, trigger?: HTMLButtonElement) {
+    if (!source.sessionId) return;
+    setAgentTarget({ sessionId: source.sessionId, activityId: source.activityId });
+    sidebarOpener.current = trigger ?? null;
+    setSidebarTab('agents');
+    if (!detailsOpen) toggleDetails();
+    requestAnimationFrame(() => {
+      if (document.activeElement?.id !== 'agent-activity-' + source.activityId) {
+        document.getElementById('sidebar-tab-agents')?.focus();
+      }
+    });
   }
   function showAgentSidebar(trigger: HTMLButtonElement) {
     sidebarOpener.current = trigger;
@@ -873,7 +890,7 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
     {modalDrawer && <button className="drawer-backdrop" type="button" tabIndex={-1} aria-hidden="true"
       onClick={() => historyOpen ? closeHistory() : closeDetails()} />}
     <ConversationSidebar selected={selected} api={api} messages={detail?.messages} error={detailError}
-      agents={agents} agentRevision={agentRevision} tab={sidebarTab} setTab={setSidebarTab}
+      agents={agents} agentRevision={agentRevision} fileRevision={fileRevision} agentTarget={agentTarget} locateAgent={locateAgent} tab={sidebarTab} setTab={setSidebarTab}
       quota={quota} quotaError={quotaError} refreshQuota={refreshQuota} hidden={!sidebarVisible} drawer={narrow} close={closeDetails} locate={locateSourceMessage} documentTarget={documentTarget}
       openFileReader={openFileReader} activeFileId={activeReader?.file.id} />
     {activeReader && <FileReader key={activeReader.conversation + ':' + activeReader.file.id} file={activeReader.file}

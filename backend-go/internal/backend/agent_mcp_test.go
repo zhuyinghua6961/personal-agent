@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"personal-agent/backend-go/internal/skills"
 )
 
 func TestAgentMCPUsesMainCatalogAndConsent(t *testing.T) {
@@ -55,7 +57,7 @@ func TestAgentMCPUsesMainCatalogAndConsent(t *testing.T) {
 			VALUES ($1,$2,$3,0,$4)`, parent.TurnID, position, uuid.NewString(), test.action); err != nil {
 			t.Fatal(err)
 		}
-		result, err := run.executeAgentDecision(ctx, position, nil, time.Now())
+		result, err := run.executeAgentDecision(ctx, position, nil, time.Now(), chatInput{}, modelBudget{})
 		if err != nil || result.Error != test.code || result.MCP != nil {
 			t.Fatalf("MCP decision %d: %+v %v", position, result, err)
 		}
@@ -68,11 +70,31 @@ func TestAgentMCPUsesMainCatalogAndConsent(t *testing.T) {
 }
 
 func TestAgentMCPConfirmationResumesChildWithSharedWorkerSlot(t *testing.T) {
+	t.Setenv("DOCUMENT_EXPORTS_ENABLED", "true")
 	db := integrationDB(t)
 	conversation := insertAgentTestConversation(t, db)
 	parent := startAgentTestTurn(t, db, conversation)
 	ctx, stop := context.WithTimeout(t.Context(), 12*time.Second)
 	defer stop()
+	var published bytes.Buffer
+	storage := newEvalStorage(t, &published)
+	toolFile := turnAttachment{id: uuid.NewString(), name: "orders.csv", mime: "text/csv", status: "ready"}
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("INSERT INTO stored_objects(id,object_key,filename,content_type,size_bytes) VALUES($1,$1::uuid::text,$2,$3,50)",
+		toolFile.id, toolFile.name, toolFile.mime)
+	exec("INSERT INTO conversation_files(object_id,conversation_id) VALUES($1,$2)", toolFile.id, conversation)
+	exec("INSERT INTO attachment_documents(attachment_id,status,segment_count) VALUES($1,'ready',2)", toolFile.id)
+	exec(`INSERT INTO attachment_document_segments(attachment_id,ordinal,source_id,line_start,line_end,content,location)
+		VALUES ($1,1,'l1-1',1,1,'SKU,Quantity',$2),($1,2,'l2-2',2,2,'42,16',$3)`, toolFile.id,
+		documentLocation{Row: 1, Header: true, Cells: []documentCell{{Column: "SKU", Value: "SKU"}, {Column: "Quantity", Value: "Quantity"}}},
+		documentLocation{Row: 2, Cells: []documentCell{{Column: "SKU", Type: "text", Value: "42"}, {Column: "Quantity", Type: "number", Value: "16"}}})
+	skill, _ := skills.Find(skills.GenerateID)
+	exec("UPDATE conversation_turns SET skill_catalog=$2 WHERE id=$1", parent.TurnID, []pinnedSkill{{skill, skill.Prompt}})
 	var remoteCalls atomic.Int32
 	server := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil)
 	mcp.AddTool(server, &mcp.Tool{Name: "lookup", Title: "Lookup order"}, func(_ context.Context, _ *mcp.CallToolRequest, input struct {
@@ -115,16 +137,42 @@ func TestAgentMCPConfirmationResumesChildWithSharedWorkerSlot(t *testing.T) {
 		}
 		messages, _ := marshalJSON(input.Messages)
 		value := `{"kind":"report"}`
-		if input.AgentStep.Kind == "report" {
+		if strings.Contains(input.AgentStep.Instructions, "The user requested a markdown file") {
+			var fileID string
+			var taskID string
+			if err := db.QueryRow(r.Context(), `SELECT p.object_id,x.task_id FROM agent_artifacts p
+				JOIN agent_decisions d ON d.model_call_id=p.call_id JOIN agent_task_attempts x ON x.id=d.attempt_id
+				WHERE d.turn_id=$1`, parent.TurnID).Scan(&fileID, &taskID); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			value = fmt.Sprintf(`{"kind":"finalize","tasks":[{"taskId":%q,"version":1}],"artifactId":%q}`, taskID, fileID)
+		} else if input.AgentStep.Kind == "report" {
 			value = "The other task finished."
 			if strings.Contains(string(messages), "Check order") {
-				if !strings.Contains(string(messages), `\"quantity\":\"18\"`) {
-					t.Errorf("report did not receive committed MCP result: %s", messages)
+				if !strings.Contains(string(messages), `\"quantity\":\"18\"`) ||
+					!strings.Contains(string(messages), `\"sum\":\"16\"`) {
+					t.Errorf("missing committed MCP or table result: %s", messages)
 				}
-				value = "Order 42 has 18 units."
+				if input.SkillInstructions != "" {
+					value = "# Order 42\n\nThe MCP stock is 18. The sheet shows 16. The difference is 2."
+				} else {
+					if !strings.Contains(string(messages), `\"format\":\"markdown\"`) {
+						t.Errorf("report missed the published file: %s", messages)
+					}
+					value = "Order 42 has 18 units."
+				}
 			}
-		} else if strings.Contains(string(messages), "Check order") && !strings.Contains(string(messages), "Committed action and result") {
-			value = `{"kind":"mcp","tool":{"name":"mcp_1","args":{"id":"42"}}}`
+		} else if strings.Contains(string(messages), "Check order") {
+			switch {
+			case !strings.Contains(string(messages), "Committed action and result"):
+				value = `{"kind":"mcp","tool":{"name":"mcp_1","args":{"id":"42"}}}`
+			case !strings.Contains(string(messages), "table_group"):
+				value = `{"kind":"tool","tool":{"name":"table_group","args":{"range":{"file":1,"start":2,"end":2},"key":"SKU","amount":"Quantity","filters":[{"column":"SKU","operator":"eq","value":"42"}]}}}`
+			case !strings.Contains(string(messages), `\"artifact\"`) && !strings.Contains(string(messages), "generate-file"):
+				value = `{"kind":"skill","skill":{"id":"generate-file","format":"markdown"}}`
+			}
 		}
 		frame, _ := marshalJSON(object{"text": value})
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -132,20 +180,21 @@ func TestAgentMCPConfirmationResumesChildWithSharedWorkerSlot(t *testing.T) {
 	}))
 	defer runtime.Close()
 	execution := turnExecution{db: db, client: &runtimeClient{base: runtime.URL, token: "fixture", timeout: time.Second},
-		turn: parent, connectMCP: connect}
+		turn: parent, storage: storage, connectMCP: connect}
 	if _, err := execution.mcpCatalog(ctx, "Check order", nil); err != nil {
 		t.Fatal(err)
 	}
 	store := agentTaskStore{db}
 	first := newAgentTestCommand("create")
 	first.Spec.Goal = "Check order"
+	first.Spec.AttachmentIDs = []string{toolFile.id}
 	task, err := store.command(ctx, parent, first)
 	if err != nil {
 		t.Fatal(err)
 	}
 	work, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { done <- execution.serveAgentAttempts(work, make(chan struct{}, 1), nil) }()
+	go func() { done <- execution.serveAgentAttempts(work, make(chan struct{}, 1), []turnAttachment{toolFile}) }()
 	defer func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -222,8 +271,61 @@ func TestAgentMCPConfirmationResumesChildWithSharedWorkerSlot(t *testing.T) {
 		t.Fatalf("conflicting decision: %v", err)
 	}
 	result, err := store.wait(ctx, parent, refs, true, 0, time.Now().Add(4*time.Second))
-	if err != nil || result.Reason != "ready" || string(result.Tasks[0].Report) != `"Order 42 has 18 units."` || remoteCalls.Load() != 1 {
-		t.Fatalf("same-child resume: %+v %v, calls=%d", result, err, remoteCalls.Load())
+	if err != nil || len(result.Tasks) != 1 {
+		t.Fatalf("no task result: %+v %v", result, err)
+	}
+	if result.Reason != "ready" || string(result.Tasks[0].Report) != `"Order 42 has 18 units."` || remoteCalls.Load() != 1 {
+		rows, _ := queryRows(ctx, db, `SELECT concat(position,':',action,' => ',action_result,' ',error_code)
+			FROM agent_decisions WHERE attempt_id=$1 ORDER BY position LIMIT 5`, func(row rowScanner) (string, error) {
+			var step string
+			err := row.Scan(&step)
+			return step, err
+		}, result.Tasks[0].AttemptID)
+		t.Fatalf("same-child resume: %+v %v, calls=%d, decisions=%v", result, err, remoteCalls.Load(), rows)
+	}
+	artifacts := result.Tasks[0].Artifacts
+	if len(artifacts) != 1 || !strings.Contains(published.String(), "The difference is 2") {
+		t.Fatalf("unexpected published work: %+v %s", artifacts, published.String())
+	}
+	attestation := func(path string, handler func(*request) error) []storedFile {
+		t.Helper()
+		out := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(reqCtx, "GET", path, nil)
+		if err := handler(&request{Request: req, ResponseWriter: out, account: account{ID: agentTestAccount}}); err != nil {
+			t.Fatal(err)
+		}
+		var data struct{ Files []storedFile }
+		if err := json.Unmarshal(out.Body.Bytes(), &data); err != nil {
+			t.Fatal(err)
+		}
+		return data.Files
+	}
+	sidebar := attestation("/", service.listFiles)
+	library := attestation("/?source=generated", service.listAccountFiles)
+	if len(sidebar) != 2 || len(library) != 1 || sidebar[1].ID != artifacts[0].ID || library[0].ID != artifacts[0].ID ||
+		sidebar[1].AgentSource == nil || library[0].AgentSource == nil || *sidebar[1].AgentSource != *library[0].AgentSource ||
+		library[0].AgentSource.SessionID != task.SessionID || library[0].AgentSource.ActivityID == "" {
+		t.Fatalf("incorrect file provenance: %+v %+v", sidebar, library)
+	}
+	route.URLParams.Add("agentID", task.SessionID)
+	req := httptest.NewRequestWithContext(reqCtx, "GET", "/?at="+library[0].AgentSource.ActivityID, nil)
+	response := httptest.NewRecorder()
+	if err := service.getAgentSession(&request{Request: req, ResponseWriter: response, account: account{ID: agentTestAccount}}); err != nil {
+		t.Fatal(err)
+	}
+	var trace struct{ Items []agentActivity }
+	if err := json.Unmarshal(response.Body.Bytes(), &trace); err != nil || len(trace.Items) == 0 || trace.Items[0].Artifact == nil ||
+		trace.Items[0].Artifact.ID != artifacts[0].ID || trace.Items[0].ID != library[0].AgentSource.ActivityID {
+		t.Fatalf("source thread: %s %v", response.Body.String(), err)
+	}
+	parent.exportPlan = &documentExport{Format: "markdown"}
+	main := agentDecisionRun{turnExecution: execution}
+	decision, err := main.runAgentDecisions(ctx, chatInput{
+		contextInput: contextInput{ModelID: "mock/chat"},
+		Messages:     []message{{Role: "user", Content: "核对库存并生成 Markdown 文件。"}},
+	}, modelBudget{ContextWindow: 16000, OutputReserve: 1024}, []turnAttachment{toolFile})
+	if err != nil || decision.AdoptedArtifact == nil || decision.AdoptedArtifact.ID != artifacts[0].ID {
+		t.Fatalf("main Agent did not adopt the same file: %+v %v", decision, err)
 	}
 }
 

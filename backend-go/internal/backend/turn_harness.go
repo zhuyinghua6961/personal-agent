@@ -282,7 +282,11 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	if input.createSkill {
 		return nil
 	}
-	if (definition.ID != "" || intent.Skill != nil || e.turn.exportPlan != nil) && len(intent.MCP) > 0 {
+	agentFileChain := e.turn.agentDeadline != nil || e.turn.dispatchKind == "interactive" && e.turn.exportPlan != nil &&
+		e.turn.exportPlan.Table == nil && e.turn.exportPlan.SourceMessageID == "" &&
+		oneOf(definition.ID, "", skills.GenerateID) && (intent.Skill == nil || intent.Skill.ID == skills.GenerateID) &&
+		(intent.Delegate || len(intent.MCP) > 0 || intent.MCPNeeded)
+	if !agentFileChain && (definition.ID != "" || intent.Skill != nil || e.turn.exportPlan != nil) && len(intent.MCP) > 0 {
 		if err := h.noteMCPFailure(ctx, budget, input, background, "MCP_SKILL_UNSUPPORTED"); err != nil {
 			return err
 		}
@@ -307,7 +311,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 			return err
 		}
 	}
-	if !customSkill {
+	if !customSkill && !agentFileChain {
 		if e.turn.exportPlan != nil && definition.ID == "" && intent.Skill == nil {
 			intent.Skill = &skillSelection{ID: skills.GenerateID}
 		}
@@ -369,7 +373,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	if terminal == "answer" {
 		// Tool results are obtained in the execution loop for delegated turns.
 		// Existing skill/export and web preparation retain their own entry paths.
-		delegated := e.turn.agentDeadline != nil || intent.Delegate && input.SkillInstructions == "" &&
+		delegated := agentFileChain || intent.Delegate && input.SkillInstructions == "" &&
 			!search && !read && !intent.usesSnapshot() && e.turn.exportPlan == nil
 		if delegated {
 			input.agentFiles = append([]turnAttachment{}, evidence.files...)

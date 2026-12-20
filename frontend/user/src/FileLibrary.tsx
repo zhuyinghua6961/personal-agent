@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, Eye, FolderOpen, MessageSquare, RefreshCw, Search, Trash2, X } from 'lucide-react';
+import type { AgentFileSource } from '../../agent-activity';
 import type { Api } from './conversations';
 import type { AttachmentDocument } from './DocumentPreview';
 import { readerFormat, type OpenFileReader } from './fileReaderTypes';
@@ -12,6 +13,7 @@ export interface LibraryFile {
   size: number;
   generated?: boolean;
   messageId?: string;
+  agentSource?: AgentFileSource;
   createdAt: string;
   conversationId: string;
   conversationTitle: string;
@@ -55,7 +57,7 @@ function formatCreatedAt(value: string) {
 
 export function FileLibrary({ api, openConversation, openFileReader, activeFileId }: {
   api: Api;
-  openConversation: (conversationId: string, messageId?: string) => void;
+  openConversation: (conversationId: string, messageId?: string, source?: AgentFileSource) => void;
   openFileReader: OpenFileReader;
   activeFileId?: string;
 }) {
@@ -228,7 +230,7 @@ export function FileLibrary({ api, openConversation, openFileReader, activeFileI
               <td data-label="所属对话">
                 <button type="button" className="file-library-conversation-link"
                   title={file.conversationTitle}
-                  onClick={() => openConversation(file.conversationId, file.messageId)}>
+                  onClick={() => openConversation(file.conversationId, file.messageId ?? file.agentSource?.messageId, file.agentSource)}>
                   <MessageSquare size={14} aria-hidden="true" />
                   <span>{file.conversationTitle || '未命名对话'}</span>
                 </button>

@@ -1,0 +1,242 @@
+package backend
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"personal-agent/backend-go/internal/skills"
+	"personal-agent/backend-go/internal/timeouts"
+)
+
+type agentSkillRequest struct {
+	ID     string `json:"id"`
+	Format string `json:"format"`
+}
+
+type agentArtifact struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Format string `json:"format"`
+}
+
+type agentFileSource struct {
+	SessionID  string `json:"sessionId,omitempty"`
+	ActivityID string `json:"activityId,omitempty"`
+	MessageID  string `json:"messageId,omitempty"`
+	CallID     string `json:"callId"`
+	Format     string `json:"format"`
+}
+
+const agentFileOriginSQL = `(SELECT jsonb_build_object('callId',p.call_id,'format',p.format,
+	'activityId',COALESCE(p.activity_id::text,''),'sessionId',COALESCE(a.session_id::text,''),
+	'messageId',t.assistant_message_id)
+	FROM agent_artifacts p JOIN agent_decisions d ON d.model_call_id=p.call_id
+	JOIN conversation_turns t ON t.id=d.turn_id
+	LEFT JOIN agent_task_attempts x ON x.id=d.attempt_id LEFT JOIN agent_tasks a ON a.id=x.task_id
+	WHERE p.object_id=f.object_id AND t.conversation_id=f.conversation_id)`
+
+type stagedAgentArtifact struct {
+	file     storedFile
+	format   string
+	revision int64
+	skill    pinnedSkill
+}
+
+func (e agentDecisionRun) agentFileSkill(ctx context.Context) (pinnedSkill, []string, error) {
+	if e.storage == nil {
+		return pinnedSkill{}, nil, nil
+	}
+	catalog, err := e.skillCatalog(ctx)
+	if err != nil {
+		return pinnedSkill{}, nil, err
+	}
+	index := slices.IndexFunc(catalog, func(skill pinnedSkill) bool { return skill.ID == skills.GenerateID })
+	if index < 0 {
+		return pinnedSkill{}, nil, nil
+	}
+	if err := checkAvailableSkill(ctx, e.db, e.turn.accountID, skills.GenerateID); err != nil {
+		if errors.Is(err, skillDisabledError) || errors.Is(err, skillNotInstalled) {
+			return pinnedSkill{}, nil, nil
+		}
+		return pinnedSkill{}, nil, err
+	}
+	formats, err := availableExportFormats(ctx, e.db)
+	return catalog[index], formats, err
+}
+
+func (e agentDecisionRun) executeAgentFileSkill(ctx context.Context, callID string, request agentSkillRequest,
+	input chatInput, budget modelBudget) (*stagedAgentArtifact, error) {
+	definition, formats, err := e.agentFileSkill(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if definition.ID != request.ID {
+		return nil, skillUnavailable
+	}
+	if !slices.Contains(formats, request.Format) {
+		return nil, exportUnavailable
+	}
+
+	input.BillingAttempt, input.BillingPurpose = "", "platform"
+	input.SkillInstructions = definition.Instructions
+	rules := "Write the complete file content using the committed results and verified sources in this request. " +
+		"Do not include download links or claim the file was delivered."
+	if request.Format == "xlsx" {
+		rules += " Write the content as Markdown tables with descriptive headers."
+	}
+	input.AgentStep = &agentModelStep{Kind: "report", Instructions: rules, MaxOutputTokens: budget.OutputReserve}
+	budget.SystemPrompt += "\n\n" + definition.Instructions + "\n\n" + rules
+	if !budget.fits(input) {
+		return nil, contextTooLarge
+	}
+
+	providerCallID := uuid.NewString()
+	revision, err := transaction(ctx, e.db, pgx.TxOptions{}, func(tx pgx.Tx) (int64, error) {
+		if err := lockContextEvidence(ctx, tx, e.turn.conversationID); err != nil {
+			return 0, err
+		}
+		if err := e.lock(ctx, tx); err != nil {
+			return 0, err
+		}
+		if err := checkAvailableSkill(ctx, tx, e.turn.accountID, definition.ID); err != nil {
+			return 0, err
+		}
+		if err := admitExport(ctx, tx, request.Format); err != nil {
+			return 0, err
+		}
+		var revision int64
+		if err := tx.QueryRow(ctx, "SELECT context_revision FROM conversations WHERE id=$1",
+			e.turn.conversationID).Scan(&revision); err != nil {
+			return 0, err
+		}
+		if err := e.markAgentActionDispatch(ctx, tx, callID, "skill.started", definition.Name, nil); err != nil {
+			return 0, err
+		}
+		_, err := tx.Exec(ctx, "UPDATE agent_decisions SET action_provider_call_id=$2 WHERE model_call_id=$1",
+			callID, providerCallID)
+		return revision, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	settings := timeouts.Current()
+	renderParent, release := timeouts.Reserve(ctx, settings.FileIO)
+	defer release()
+	modelParent, releaseModel := timeouts.Reserve(renderParent, settings.Standard)
+	defer releaseModel()
+	modelCtx, cancel := context.WithTimeout(modelParent, settings.LLM)
+	generated, err := e.client.runAgentModelStep(modelCtx, providerCallID, input, nil)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	doc, err := parseGeneratedDocument(generated.Text)
+	if err != nil {
+		return nil, err
+	}
+	doc.body, _ = verifySkillCitations(doc.body, skillCitationURLs(input.Messages[:len(input.Messages)-1], input.webSubmissions))
+	title := exportHeading(doc.body)
+	if title == "" {
+		title, _, _ = strings.Cut(input.Messages[len(input.Messages)-1].Content, "\n")
+	}
+	name := cleanExportName(title)
+	if name == "" {
+		name = "生成文档"
+	}
+	renderCtx, cancel := context.WithTimeout(renderParent, settings.Standard)
+	exportTurn := turn{exportPlan: &documentExport{Format: request.Format}, exportFromAnswer: true}
+	data, err := renderExport(renderCtx, e.db, e.storage, &exportTurn, doc.body)
+	if errors.Is(renderCtx.Err(), context.DeadlineExceeded) {
+		err = exportRenderTimeout
+	}
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	fileType := exportTypes[request.Format]
+	file, err := stageRenderedExport(ctx, e.db, e.storage, name+"."+fileType.extension, fileType.mime, data)
+	if err != nil {
+		return nil, err
+	}
+	return &stagedAgentArtifact{file: file, format: request.Format, revision: revision, skill: definition}, nil
+}
+
+// The caller holds the evidence and turn locks. File ownership, provenance,
+// public activity and the action outcome are committed together.
+func (e agentDecisionRun) publishAgentArtifact(ctx context.Context, tx pgx.Tx, callID string,
+	staged *stagedAgentArtifact) (*agentArtifact, error) {
+	var revision int64
+	if err := tx.QueryRow(ctx, "SELECT context_revision FROM conversations WHERE id=$1",
+		e.turn.conversationID).Scan(&revision); err != nil {
+		return nil, err
+	}
+	if revision != staged.revision {
+		return nil, skillEvidenceChanged
+	}
+	if err := checkAvailableSkill(ctx, tx, e.turn.accountID, staged.skill.ID); err != nil {
+		return nil, err
+	}
+	if err := admitExport(ctx, tx, staged.format); err != nil {
+		return nil, err
+	}
+	if err := retainStagedExport(ctx, tx, staged.file.ID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO conversation_files(object_id,conversation_id,generated) VALUES($1,$2,true)`,
+		staged.file.ID, e.turn.conversationID); err != nil {
+		return nil, err
+	}
+	var activityID *int64
+	if e.attempt != nil {
+		id, err := recordAgentActivity(ctx, tx, e.turn, e.attempt.Task, "skill.published", object{
+			"attemptId": e.attempt.ID, "callId": callID, "tool": staged.skill.Name,
+			"skillId": staged.skill.ID, "skillVersion": staged.skill.Version,
+		})
+		if err != nil {
+			return nil, err
+		}
+		activityID = &id
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO agent_artifacts(object_id,call_id,activity_id,format) VALUES($1,$2,$3,$4)`,
+		staged.file.ID, callID, activityID, staged.format); err != nil {
+		return nil, err
+	}
+	if err := appendEvent(ctx, tx, e.turn.accountID, "conversation.files.changed", e.turn.event()); err != nil {
+		return nil, err
+	}
+	return &agentArtifact{ID: staged.file.ID, Name: staged.file.Name, Format: staged.format}, nil
+}
+
+// Adopt a file only from this turn and, for a child producer, from the
+// completed report attempt selected by the main Agent.
+func (e agentDecisionRun) adoptAgentArtifact(ctx context.Context, tx pgx.Tx, fileID string,
+	tasks []agentTaskSnapshot) (*agentArtifact, error) {
+	plan := e.turn.exportPlan
+	if plan == nil || plan.Table != nil || plan.SourceMessageID != "" {
+		return nil, fileMissing
+	}
+	attempts := make([]string, 0, len(tasks))
+	for _, task := range tasks {
+		attempts = append(attempts, task.AttemptID)
+	}
+	var artifact agentArtifact
+	err := tx.QueryRow(ctx, `SELECT o.id,o.filename,p.format FROM agent_artifacts p
+		JOIN stored_objects o ON o.id=p.object_id JOIN agent_decisions d ON d.model_call_id=p.call_id
+		JOIN conversation_files f ON f.object_id=p.object_id
+		WHERE o.id=$1 AND d.turn_id=$2 AND f.conversation_id=$3 AND p.format=$4
+		AND (d.attempt_id IS NULL OR d.attempt_id::text=ANY($5::text[]))`,
+		fileID, e.turn.TurnID, e.turn.conversationID, plan.Format, attempts).Scan(&artifact.ID, &artifact.Name, &artifact.Format)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fileMissing
+	}
+	if err != nil {
+		return nil, err
+	}
+	_, err = tx.Exec(ctx, `UPDATE conversation_turns SET agent_adopted_artifact_id=$2,
+		skill_attachment_ids=array_append(skill_attachment_ids,$2::uuid) WHERE id=$1`, e.turn.TurnID, fileID)
+	return &artifact, err
+}

@@ -123,7 +123,7 @@ func (s *Service) listAccountFiles(r *request) error {
 	}
 	limitArg := nextArg(limit + 1)
 
-	sql := `SELECT ` + storedFileColumns + `,` + attachmentDocumentColumns + `,f.message_id,f.generated,
+	sql := `SELECT ` + storedFileColumns + `,` + attachmentDocumentColumns + `,f.message_id,f.generated,` + agentFileOriginSQL + `,
 		f.created_at,c.id,c.title,c.archived
 		FROM conversation_files f
 		JOIN conversations c ON c.id=f.conversation_id
@@ -140,7 +140,7 @@ func (s *Service) listAccountFiles(r *request) error {
 		err := row.Scan(
 			&item.ID, &item.Name, &item.ContentType, &item.Size, &item.key,
 			&status, &code, &doc.PageCount, &doc.SegmentCount,
-			&item.MessageID, &item.Generated,
+			&item.MessageID, &item.Generated, &item.AgentSource,
 			&item.CreatedAt, &item.ConversationID, &item.ConversationTitle, &item.ConversationArchived,
 		)
 		if err != nil {

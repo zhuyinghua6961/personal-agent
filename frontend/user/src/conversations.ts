@@ -274,6 +274,7 @@ export function useConversations(api: Api, request: Request, selected: string, t
   const windowInFlight = useRef<'' | 'older' | 'newer'>('');
   const [syncRevision, setSyncRevision] = useState(0);
   const [agentRevision, setAgentRevision] = useState(0);
+  const [fileRevision, setFileRevision] = useState(0);
   const resync = () => setSyncRevision((revision) => revision + 1);
   useEffect(() => {
     const refresh = () => setSyncRevision((revision) => revision + 1);
@@ -327,7 +328,10 @@ export function useConversations(api: Api, request: Request, selected: string, t
           setDetail(current);
           setDetailError('');
           cursor = snapshot.lastEventId;
-          if (selected) setAgentRevision((revision) => revision + 1);
+          if (selected) {
+            setAgentRevision((revision) => revision + 1);
+            setFileRevision((revision) => revision + 1);
+          }
         }
         const response = await requireOk(await request(`/v1/events?after=${cursor}`, options));
         signal.throwIfAborted();
@@ -343,6 +347,10 @@ export function useConversations(api: Api, request: Request, selected: string, t
           if (!frame.id || BigInt(frame.id) <= BigInt(cursor)) continue;
           const eventId = frame.id;
           if ((frame.event === 'turn.agent' || frame.event === 'turn.agent.confirmation') && (JSON.parse(frame.data) as TurnEvent).conversationId === selected) {
+            setAgentRevision((revision) => revision + 1);
+          }
+          if (frame.event === 'conversation.files.changed' && (JSON.parse(frame.data) as TurnEvent).conversationId === selected) {
+            setFileRevision((revision) => revision + 1);
             setAgentRevision((revision) => revision + 1);
           }
           if (frame.event === 'billing.updated') {
@@ -456,7 +464,7 @@ export function useConversations(api: Api, request: Request, selected: string, t
 
   return {
     list, scheduledTasksEnabled, hasScheduledTasks, exportFormats, detail: detail?.conversation.id === selected ? detail : null,
-    detailError, detailNotice, connection, error, resync, agentRevision,
+    detailError, detailNotice, connection, error, resync, agentRevision, fileRevision,
     windowLoading, windowError, loadOlder: () => loadMessageWindow('older'), loadNewer: () => loadMessageWindow('newer'), retryWindow,
   };
 }

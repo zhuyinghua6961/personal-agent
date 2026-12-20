@@ -149,7 +149,7 @@ func (s *Service) listFiles(r *request) error {
 	if err != nil {
 		return err
 	}
-	files, err := queryRows(r.Context(), s.db, `SELECT `+storedFileColumns+","+attachmentDocumentColumns+`,f.message_id,f.generated
+	files, err := queryRows(r.Context(), s.db, `SELECT `+storedFileColumns+","+attachmentDocumentColumns+`,f.message_id,f.generated,`+agentFileOriginSQL+`
 		FROM conversation_files f JOIN stored_objects o ON o.id=f.object_id
 		LEFT JOIN attachment_documents d ON d.attachment_id=f.object_id
 		WHERE f.conversation_id=$1 ORDER BY f.created_at,f.object_id`, scanAttachmentFile, id)
@@ -238,27 +238,27 @@ func (s *Service) deleteFile(r *request) error {
 	}
 	_, err = transaction(r.Context(), s.db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
 		var zero struct{}
-		var messageID *string
 		if err := lockContextEvidence(r.Context(), tx, id); err != nil {
 			return zero, err
 		}
-		err := tx.QueryRow(r.Context(), `DELETE FROM conversation_files f USING conversations c
-            WHERE f.conversation_id=c.id AND c.account_id=$1 AND c.id=$2 AND f.object_id=$3
-            RETURNING f.message_id`, r.account.ID, id, fileID).Scan(&messageID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return zero, fileMissing
-		}
+		tag, err := tx.Exec(r.Context(), `DELETE FROM conversation_files f USING conversations c
+            WHERE f.conversation_id=c.id AND c.account_id=$1 AND c.id=$2 AND f.object_id=$3`, r.account.ID, id, fileID)
 		if err != nil {
 			return zero, err
+		}
+		if tag.RowsAffected() != 1 {
+			return zero, fileMissing
 		}
 		if err := invalidateAttachmentContext(r.Context(), tx, id, fileID); err != nil {
 			return zero, err
 		}
-		if messageID != nil {
-			if err := appendEvent(r.Context(), tx, r.account.ID, "message.attachment_removed",
-				object{"conversationId": id, "attachmentId": fileID}); err != nil {
-				return zero, err
-			}
+		if err := appendEvent(r.Context(), tx, r.account.ID, "message.attachment_removed",
+			object{"conversationId": id, "attachmentId": fileID}); err != nil {
+			return zero, err
+		}
+		if err := appendEvent(r.Context(), tx, r.account.ID, "conversation.files.changed",
+			object{"conversationId": id}); err != nil {
+			return zero, err
 		}
 		return zero, queueCleanup(r.Context(), tx, fileID)
 	})

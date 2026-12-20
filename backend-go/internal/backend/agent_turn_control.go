@@ -137,6 +137,7 @@ type agentTaskSnapshot struct {
 	AttemptID string          `json:"attemptId,omitempty"`
 	ErrorCode string          `json:"errorCode,omitempty"`
 	Report    json.RawMessage `json:"report,omitempty"`
+	Artifacts []agentArtifact `json:"artifacts,omitempty"`
 }
 
 type agentObservation struct {
@@ -175,7 +176,10 @@ func (s agentTaskStore) observe(ctx context.Context, t *turn, refs []agentTaskRe
 				SELECT FROM agent_decisions d JOIN agent_mcp_confirmations c ON c.call_id=d.model_call_id
 				WHERE d.attempt_id=x.id AND c.decision IS NULL AND c.expires_at>clock_timestamp()
 			) THEN 'waiting_confirmation' ELSE a.status END,
-			COALESCE(x.id::text,''),COALESCE(x.error_code,''),x.report
+			COALESCE(x.id::text,''),COALESCE(x.error_code,''),x.report,
+			(SELECT jsonb_agg(jsonb_build_object('id',o.id,'name',o.filename,'format',p.format) ORDER BY o.id)
+				FROM agent_decisions d JOIN agent_artifacts p ON p.call_id=d.model_call_id
+				JOIN stored_objects o ON o.id=p.object_id WHERE d.attempt_id=x.id)
 			FROM unnest($2::uuid[],$3::int[]) WITH ORDINALITY AS ref(task_id,version,position)
 			JOIN agent_tasks a ON a.id=ref.task_id AND a.turn_id=$1
 			JOIN agent_sessions s ON s.id=a.session_id
@@ -187,7 +191,7 @@ func (s agentTaskStore) observe(ctx context.Context, t *turn, refs []agentTaskRe
 			) x ON true ORDER BY ref.position`, func(row rowScanner) (agentTaskSnapshot, error) {
 			var item agentTaskSnapshot
 			err := row.Scan(&item.ID, &item.SessionID, &item.Name, &item.Version, &item.Status,
-				&item.AttemptID, &item.ErrorCode, &item.Report)
+				&item.AttemptID, &item.ErrorCode, &item.Report, &item.Artifacts)
 			return item, err
 		}, t.TurnID, ids, versions)
 		if err == nil && len(result.Tasks) != len(refs) {

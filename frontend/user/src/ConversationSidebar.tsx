@@ -8,7 +8,9 @@ import type { Api, Message } from './conversations';
 import type { AttachmentQuota } from './useAttachmentQuota';
 import { DocumentPreview, type AttachmentDocument, type DocumentLocation } from './DocumentPreview';
 
-type ConversationFile = { id: string; name: string; contentType: string; size: number; document?: AttachmentDocument; generated?: boolean; messageId?: string };
+import type { AgentFileSource, AgentThreadTarget } from '../../agent-activity';
+
+type ConversationFile = { id: string; name: string; contentType: string; size: number; document?: AttachmentDocument; generated?: boolean; messageId?: string; agentSource?: AgentFileSource };
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 const documentStatus = { unparsed: '未解析', queued: '等待解析', parsing: '解析中', ready: '可预览', failed: '解析失败' };
 
@@ -19,8 +21,8 @@ function fileSize(size: number) {
 
 type QuotaProps = { quota?: AttachmentQuota; quotaError?: string; refreshQuota: () => void };
 
-function ConversationFiles({ conversationId, api, active, target, messageRevision, locate, openFileReader, activeFileId, quota, quotaError, refreshQuota }: {
-  conversationId: string; api: Api; active: boolean; target?: DocumentLocation; messageRevision?: string; locate: (id: string) => void;
+function ConversationFiles({ conversationId, api, active, target, messageRevision, locate, locateAgent, openFileReader, activeFileId, quota, quotaError, refreshQuota }: {
+  conversationId: string; api: Api; active: boolean; target?: DocumentLocation; messageRevision?: string; locate: (id: string) => void; locateAgent: (source: AgentFileSource, trigger: HTMLButtonElement) => void;
   openFileReader: OpenFileReader; activeFileId?: string;
 } & QuotaProps) {
   const [files, setFiles] = useState<ConversationFile[]>([]);
@@ -123,7 +125,7 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
 
   function list(items: ConversationFile[]) {
     return <ul className="attachment-list">
-      {items.map(({ id, name, contentType, size, document, generated, messageId }) => <li key={id}>
+      {items.map(({ id, name, contentType, size, document, generated, messageId, agentSource }) => <li key={id}>
         <div className="attachment-row">
           <FileTypeIcon type={filePresentation(name, document?.kind)} />
           <div className="attachment-info">
@@ -134,8 +136,11 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
             <small className="muted"><span>{fileSize(size)}</span>{document && <> · <span aria-live="polite">{documentStatus[document.status]}</span></>}</small>
           </div>
           <div className="attachment-actions">
-            {messageId && <button type="button" className="icon-button" aria-label={`定位 ${name} 的来源消息`}
-              title="定位来源消息" onClick={() => locate(messageId)}><LocateFixed size={16} /></button>}
+            {agentSource?.sessionId ? <button type="button" className="icon-button" aria-label={`定位 ${name} 的来源子线程`}
+              title="定位来源子线程" onClick={(event) => locateAgent(agentSource, event.currentTarget)}><LocateFixed size={16} /></button>
+              : (messageId || agentSource?.messageId) && <button type="button" className="icon-button"
+                aria-label={`定位 ${name} 的来源消息`} title="定位来源消息"
+                onClick={() => locate(messageId ?? agentSource!.messageId!)}><LocateFixed size={16} /></button>}
             {(document?.status === 'ready' || (!document && imageTypes.has(contentType))) &&
               <button type="button" className="icon-button" title={document ? '预览文档' : '预览图片'}
                 aria-label={`预览 ${name}`} aria-expanded={preview === id} onClick={() => togglePreview(id)}>
@@ -217,12 +222,13 @@ const sidebarTabs = [
 ] as const;
 export type SidebarTab = typeof sidebarTabs[number]['id'];
 
-export function ConversationSidebar({ selected, api, messages, error, close, locate, hidden, drawer, documentTarget, openFileReader, activeFileId, quota, quotaError, refreshQuota, tab, setTab, agents, agentRevision }: {
+export function ConversationSidebar({ selected, api, messages, error, close, locate, hidden, drawer, documentTarget, openFileReader, activeFileId, quota, quotaError, refreshQuota, tab, setTab, agents, agentRevision, fileRevision, agentTarget, locateAgent }: {
   selected: string; api: Api; messages?: Message[]; error: string;
   close: () => void; locate: (id: string) => void; hidden: boolean; drawer: boolean;
   documentTarget?: DocumentLocation; openFileReader: OpenFileReader; activeFileId?: string;
   tab: SidebarTab; setTab: (tab: SidebarTab) => void;
-  agents: React.ComponentProps<typeof ConversationAgents>['live']; agentRevision: number;
+  agents: React.ComponentProps<typeof ConversationAgents>['live']; agentRevision: number; fileRevision: number;
+  agentTarget?: AgentThreadTarget; locateAgent: (source: AgentFileSource, trigger: HTMLButtonElement) => void;
 } & QuotaProps) {
   const questions = messages?.filter(({ role }) => role === 'user');
   return <aside className="conversation-sidebar" id="conversation-sidebar" aria-label="对话侧栏" hidden={hidden}
@@ -253,12 +259,12 @@ export function ConversationSidebar({ selected, api, messages, error, close, loc
     </div>
     <div id="sidebar-files" className="sidebar-content" role="tabpanel" aria-labelledby="sidebar-tab-files" hidden={tab !== 'files'}>
       {selected ? <ConversationFiles key={selected} conversationId={selected} api={api} active={!hidden && tab === 'files'} openFileReader={openFileReader} activeFileId={activeFileId}
-        quota={quota} quotaError={quotaError} refreshQuota={refreshQuota} messageRevision={messages?.flatMap(({ attachments, artifacts, steps }) => [
+        quota={quota} quotaError={quotaError} refreshQuota={refreshQuota} messageRevision={[fileRevision, ...(messages?.flatMap(({ attachments, artifacts, steps }) => [
           ...(attachments?.map(({ id }) => id) ?? []),
           ...(artifacts?.map(({ id }) => id) ?? []),
           ...(steps?.filter(({ kind, status, errorCode }) => kind === 'ocr' &&
             (status === 'completed' || errorCode === 'OCR_OUTPUT_TRUNCATED')).map(({ id }) => id) ?? []),
-        ]).join(',')} locate={locate}
+        ]) ?? [])].join(',')} locate={locate} locateAgent={locateAgent}
         target={documentTarget?.conversation === selected ? documentTarget : undefined} /> :
         <p className="muted">开始对话后，可在这里查看相关内容。</p>}
     </div>
@@ -273,7 +279,7 @@ export function ConversationSidebar({ selected, api, messages, error, close, loc
     </div>
     <div id="sidebar-agents" className="sidebar-content" role="tabpanel" aria-labelledby="sidebar-tab-agents" hidden={tab !== 'agents'}>
       {selected ? <ConversationAgents key={selected} conversationId={selected} api={api} live={agents}
-        revision={agentRevision} visible={!hidden && tab === 'agents'} /> :
+        target={agentTarget} revision={agentRevision} visible={!hidden && tab === 'agents'} /> :
         <p className="muted">开始对话后，可在这里查看子 Agent。</p>}
     </div>
   </aside>;

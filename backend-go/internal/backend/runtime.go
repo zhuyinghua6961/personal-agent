@@ -99,6 +99,7 @@ type contextInput struct {
 type chatInput struct {
 	agentFiles                  []turnAttachment
 	agentBudget                 modelBudget
+	agentAnswerSkill            string
 	BillingPurpose              string `json:"billingPurpose,omitempty"`
 	BillingAttempt              string `json:"billingAttempt,omitempty"`
 	billingInput, billingOutput int
