@@ -247,11 +247,93 @@ export function MCPConnections({ api, dialog, onClose, onChange, target, visible
   </dialog>;
 }
 
+type MCPCallPreview = { target: string; tool: string; arguments: Record<string, unknown> };
+
+function MCPCallDetails({ call, label }: { call: MCPCallPreview; label: string }) {
+  return <>
+    <strong>{label} · {call.tool}</strong><small>{call.target}</small>
+    <pre tabIndex={0} aria-label="待发送参数">{JSON.stringify(call.arguments, null, 2)}</pre>
+  </>;
+}
+
+type AgentMCPCall = MCPCallPreview & { id: string; agent: string; sessionId?: string; source: string };
+
+export function AgentMCPConfirmations({ api, conversationId, turnId, revision, returnFocus }: {
+  api: Api; conversationId: string; turnId: string; revision: number; returnFocus: RefObject<HTMLElement | null>;
+}) {
+  const path = `/v1/conversations/${conversationId}/turns/${turnId}/agent-confirmations`;
+  const [calls, setCalls] = useState<AgentMCPCall[]>([]);
+  const [handled, setHandled] = useState<string[]>([]);
+  const [failure, setFailure] = useState('');
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    const request = new AbortController();
+    void api<{ calls: AgentMCPCall[] }>(path, { signal: request.signal })
+      .then(({ calls }) => {
+        if (request.signal.aborted) return;
+        setCalls(calls);
+        setFailure('');
+      }).catch((error) => {
+        if (!request.signal.aborted) setFailure(message(error));
+      });
+    return () => request.abort();
+  }, [api, path, revision, retry]);
+
+  const pending = calls.filter(({ id }) => !handled.includes(id));
+  if (pending.length === 0 && !failure) return null;
+  return <section className="clarification-panel mcp-confirmation agent-mcp-confirmations" aria-label="确认本轮 MCP 调用">
+    <strong>确认本轮 MCP 调用</strong>
+    {failure && <p className="error" role="alert">{failure} <button type="button" onClick={() => setRetry((value) => value + 1)}>重试</button></p>}
+    {pending.map((call) => <AgentMCPConfirmation key={call.id} api={api} call={call} path={path}
+      returnFocus={returnFocus} onDone={() => setHandled((ids) => [...ids, call.id])} />)}
+  </section>;
+}
+
+function AgentMCPConfirmation({ api, call, path, onDone, returnFocus }: {
+  api: Api; call: AgentMCPCall; path: string; onDone: () => void; returnFocus: RefObject<HTMLElement | null>;
+}) {
+  const [submitting, setSubmitting] = useState(false);
+  const [failure, setFailure] = useState('');
+  const card = useRef<HTMLElement>(null);
+  const focused = useRef(false);
+  useEffect(() => () => {
+    if (focused.current && document.activeElement === document.body) returnFocus.current?.focus({ preventScroll: true });
+  }, [returnFocus]);
+
+  async function decide(decision: MCPReply['decision']) {
+    if (submitting) return;
+    setFailure('');
+    setSubmitting(true);
+    try {
+      await api(`${path}/${call.id}`, { method: 'POST', body: JSON.stringify({ decision }) });
+      if (card.current?.contains(document.activeElement)) returnFocus.current?.focus({ preventScroll: true });
+      onDone();
+    } catch (error) {
+      setFailure(message(error));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return <article ref={card} className="mcp-confirmation-call" aria-label={`${call.agent} · ${call.tool}`}
+    onFocus={() => { focused.current = true; }}
+    onBlur={(event) => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) focused.current = false; }}>
+    <MCPCallDetails call={call} label={`${call.agent} · ${call.source}`} />
+    {failure && <p className="error" role="alert">{failure}</p>}
+    <div className="preferences-actions">
+      <button type="button" aria-disabled={submitting} onClick={() => void decide('skip')}>跳过</button>
+      <button type="button" className="primary" aria-disabled={submitting} onClick={() => void decide('allow')}>
+        {submitting ? '正在提交…' : '允许本次'}
+      </button>
+    </div>
+  </article>;
+}
+
 export function MCPConfirmation({ api, conversationId, turnId, disabled, onDecide }: {
   api: Api; conversationId: string; turnId: string; disabled: boolean;
   onDecide: (reply: MCPReply) => Promise<string | undefined>;
 }) {
-  const [calls, setCalls] = useState<{ name: string; target: string; tool: string; arguments: Record<string, unknown> }[]>();
+  const [calls, setCalls] = useState<(MCPCallPreview & { name: string })[]>();
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   useEffect(() => {
@@ -275,8 +357,7 @@ export function MCPConfirmation({ api, conversationId, turnId, disabled, onDecid
     {calls?.length ? <>
       <p>工具由外部服务执行。确认后会将以下参数发送给对应服务。</p>
       {calls.map((call, index) => <div key={index} className="mcp-confirmation-call">
-        <strong>{call.name} · {call.tool}</strong><small>{call.target}</small>
-        <pre>{JSON.stringify(call.arguments, null, 2)}</pre>
+        <MCPCallDetails call={call} label={call.name} />
       </div>)}
       <div className="preferences-actions">
         <button type="button" disabled={disabled || submitting} onClick={() => void decide('skip')}>跳过</button>

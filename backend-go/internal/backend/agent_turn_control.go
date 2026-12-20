@@ -171,7 +171,10 @@ func (s agentTaskStore) observe(ctx context.Context, t *turn, refs []agentTaskRe
 			return result, err
 		}
 		result.Tasks, err = queryRows(ctx, tx, `SELECT a.id,a.session_id,s.name,v.version,
-			CASE WHEN v.version<>a.version THEN 'superseded' ELSE a.status END,
+			CASE WHEN v.version<>a.version THEN 'superseded' WHEN a.status='running' AND EXISTS (
+				SELECT FROM agent_decisions d JOIN agent_mcp_confirmations c ON c.call_id=d.model_call_id
+				WHERE d.attempt_id=x.id AND c.decision IS NULL AND c.expires_at>clock_timestamp()
+			) THEN 'waiting_confirmation' ELSE a.status END,
 			COALESCE(x.id::text,''),COALESCE(x.error_code,''),x.report
 			FROM unnest($2::uuid[],$3::int[]) WITH ORDINALITY AS ref(task_id,version,position)
 			JOIN agent_tasks a ON a.id=ref.task_id AND a.turn_id=$1

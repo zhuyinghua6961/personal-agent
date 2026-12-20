@@ -585,7 +585,11 @@ func (e turnExecution) invokeMCP(ctx, stage context.Context, connection mcpConne
 		token = string(plain)
 		clear(plain)
 	}
-	session, err := openMCP(stage, connection.Endpoint, token)
+	connect := e.connectMCP
+	if connect == nil {
+		connect = openMCP
+	}
+	session, err := connect(stage, connection.Endpoint, token)
 	if err != nil {
 		return nil, fail(err), nil
 	}

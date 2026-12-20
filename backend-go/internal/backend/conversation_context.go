@@ -484,7 +484,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 		return input, err
 	}
 	if _, found := slashSkillArgs(question.Content); t.requestedSkill != "" && found {
-		catalog, err := (turnExecution{db, client, t}).skillCatalog(ctx)
+		catalog, err := (turnExecution{db: db, client: client, turn: t}).skillCatalog(ctx)
 		if err != nil {
 			return input, err
 		}
@@ -531,7 +531,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	if !budget.fits(input) {
 		return input, contextTooLarge
 	}
-	execution := turnExecution{db, client, t}
+	execution := turnExecution{db: db, client: client, turn: t}
 	ctx = context.WithValue(ctx, skillRevisionKey{}, summary.Revision)
 	if err := execution.runHarness(ctx, storage, budget, &input, question, position, summaryBackground(summary)); err != nil {
 		return input, err

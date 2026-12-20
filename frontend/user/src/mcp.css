@@ -183,3 +183,5 @@
 .mcp-confirmation p { margin-block: 6px; }
 .mcp-confirmation-call { margin-block: 8px; overflow-wrap: anywhere; }
 .mcp-confirmation-call pre { max-height: 140px; overflow: auto; background: var(--surface-subtle); padding: 8px; border-radius: var(--control-radius); font-size: 12px; white-space: pre-wrap; }
+
+.agent-mcp-confirmations { max-height: min(360px, 35dvh); overflow: auto; }

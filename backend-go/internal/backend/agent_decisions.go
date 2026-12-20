@@ -77,6 +77,7 @@ func scanAgentDecision(row rowScanner) (agentDecision, error) {
 type agentDecisionRun struct {
 	turnExecution
 	attempt *agentAttempt
+	park    func() func(context.Context) error
 }
 
 func (e agentDecisionRun) attemptID() *string {
@@ -273,7 +274,7 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 		}
 		result.Source, result.Tool, result.Error = source, &tool, code
 	case "mcp":
-		result.MCP, result.Error, err = e.executeAgentMCP(ctx, decision.CallID, *action.Tool)
+		result.MCP, result.Error, err = e.executeAgentMCP(ctx, decision.CallID, *action.Tool, until)
 		if err != nil {
 			return result, err
 		}
