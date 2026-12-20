@@ -436,6 +436,10 @@ func mcpPublicError(code string) string {
 		return "请求过于频繁，请稍后重试。"
 	case "MCP_TIMEOUT":
 		return "服务响应超时。"
+	case "MCP_CONFIRMATION_SKIPPED":
+		return "用户跳过了本次调用。"
+	case "MCP_CONFIRMATION_EXPIRED":
+		return "本次调用等待确认已到期。"
 	case "MCP_CONNECTION_CHANGED":
 		return "连接已更新，请重新选择。"
 	case "MCP_TOOL_CHANGED":

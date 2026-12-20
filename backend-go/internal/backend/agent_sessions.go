@@ -18,7 +18,14 @@ type agentSessionSummary struct {
 	Version int    `json:"version"`
 }
 
-const agentSessionSummarySQL = `SELECT s.id,s.name,a.id,a.turn_id,a.status,a.version FROM agent_sessions s
+const agentSessionStatus = `CASE WHEN a.status='running' AND EXISTS (
+	SELECT FROM agent_task_attempts x JOIN agent_decisions d ON d.attempt_id=x.id
+	JOIN agent_mcp_confirmations c ON c.call_id=d.model_call_id
+	WHERE x.task_id=a.id AND x.version=a.version AND x.finished_at IS NULL
+	AND c.decision IS NULL AND c.expires_at>clock_timestamp()
+) THEN 'waiting_confirmation' ELSE a.status END`
+
+const agentSessionSummarySQL = `SELECT s.id,s.name,a.id,a.turn_id,` + agentSessionStatus + `,a.version FROM agent_sessions s
 	JOIN LATERAL (
 		SELECT id,turn_id,status,version,queued_at FROM agent_tasks WHERE session_id=s.id
 		ORDER BY queued_at DESC,id DESC LIMIT 1
@@ -54,8 +61,8 @@ const agentActivitySQL = `SELECT e.id,e.kind,e.at,a.turn_id,a.id,s.id,s.name,e.v
 	e.data->>'status',e.data->>'attemptId',NULLIF(e.data->>'errorCode',''),
 	CASE WHEN e.kind IN ('create','wake','update') THEN v.spec->>'goal' END,
 	CASE WHEN e.kind='completed' THEN x.report END,
-	CASE WHEN e.kind IN ('tool.started','tool.completed') THEN NULLIF(e.data->>'tool','') END,
-	CASE WHEN e.kind IN ('tool.started','tool.completed') THEN NULLIF(e.data->>'callId','') END,
+	CASE WHEN e.kind IN ('tool.confirmation','tool.started','tool.completed') THEN NULLIF(e.data->>'tool','') END,
+	CASE WHEN e.kind IN ('tool.confirmation','tool.started','tool.completed') THEN NULLIF(e.data->>'callId','') END,
 	CASE WHEN e.kind IN ('reasoning','tool.completed') THEN NULLIF(e.data->>'summary','') END
 	FROM agent_task_events e JOIN agent_tasks a ON a.id=e.task_id
 	JOIN agent_sessions s ON s.id=a.session_id
@@ -105,7 +112,7 @@ func (s *Service) listAgentSessions(r *request) error {
 			return nil, err
 		}
 		// Active sessions remain visible even when their IDs fall beyond this page.
-		out["active"], err = queryRows(ctx, tx, `SELECT s.id,s.name,a.id,a.turn_id,a.status,a.version
+		out["active"], err = queryRows(ctx, tx, `SELECT s.id,s.name,a.id,a.turn_id,`+agentSessionStatus+`,a.version
 			FROM agent_tasks a JOIN agent_sessions s ON a.session_id=s.id
 			WHERE a.conversation_id=$1 AND a.status IN (`+activeAgentTasks+`) ORDER BY s.id DESC`,
 			scanAgentSession, conversationID)

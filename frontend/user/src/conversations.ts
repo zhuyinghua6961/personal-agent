@@ -342,7 +342,7 @@ export function useConversations(api: Api, request: Request, selected: string, t
           }
           if (!frame.id || BigInt(frame.id) <= BigInt(cursor)) continue;
           const eventId = frame.id;
-          if (frame.event === 'turn.agent' && (JSON.parse(frame.data) as TurnEvent).conversationId === selected) {
+          if ((frame.event === 'turn.agent' || frame.event === 'turn.agent.confirmation') && (JSON.parse(frame.data) as TurnEvent).conversationId === selected) {
             setAgentRevision((revision) => revision + 1);
           }
           if (frame.event === 'billing.updated') {

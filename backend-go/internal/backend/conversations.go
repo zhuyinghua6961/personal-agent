@@ -159,6 +159,8 @@ func (s *Service) conversationRoutes(handle func(string, string, endpoint)) {
 	handle("POST", "/v1/conversations/{id}/turns", s.enqueueTurn)
 	handle("POST", "/v1/conversations/{id}/turns/{turnID}/cancel", s.cancelTurn)
 	handle("POST", "/v1/conversations/{id}/turns/{turnID}/instructions", s.submitAgentInstruction)
+	handle("GET", "/v1/conversations/{id}/turns/{turnID}/agent-confirmations", s.listAgentMCPConfirmations)
+	handle("POST", "/v1/conversations/{id}/turns/{turnID}/agent-confirmations/{callID}", s.submitAgentMCPConfirmation)
 	handle("POST", "/v1/conversations/{id}/results/{messageID}/read", s.readConversationResult)
 	handle("GET", "/v1/events", s.events)
 }

@@ -81,7 +81,7 @@ func (e turnExecution) childAgentInput(ctx context.Context, attempt *agentAttemp
 	return input, budget, files, nil
 }
 
-func (e turnExecution) runChildAgent(ctx context.Context, attempt *agentAttempt, files []turnAttachment) error {
+func (e turnExecution) runChildAgent(ctx context.Context, attempt *agentAttempt, files []turnAttachment, park func() func(context.Context) error) error {
 	input, budget, sources, err := e.childAgentInput(ctx, attempt, files)
 	if err != nil {
 		return err
@@ -90,7 +90,7 @@ func (e turnExecution) runChildAgent(ctx context.Context, attempt *agentAttempt,
 	if err := store.dispatch(ctx, e.turn, attempt.ID); err != nil {
 		return err
 	}
-	run := agentDecisionRun{turnExecution: e, attempt: attempt}
+	run := agentDecisionRun{turnExecution: e, attempt: attempt, park: park}
 	result, err := run.runAgentDecisions(ctx, input, budget, sources)
 	if err != nil {
 		return err
@@ -144,14 +144,32 @@ func (e turnExecution) serveAgentAttempts(ctx context.Context, slots chan struct
 			continue
 		}
 		running.Go(func() {
-			defer func() { <-slots }()
+			hasSlot := true
+			defer func() {
+				if hasSlot {
+					<-slots
+				}
+			}()
+			park := func() func(context.Context) error {
+				<-slots
+				hasSlot = false
+				return func(ctx context.Context) error {
+					select {
+					case slots <- struct{}{}:
+						hasSlot = true
+						return nil
+					case <-ctx.Done():
+						return context.Cause(ctx)
+					}
+				}
+			}
 			attemptCtx, cancel := context.WithCancelCause(ctx)
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
 				e.watchAgentAttempt(attemptCtx, attempt, cancel)
 			}()
-			err := e.runChildAgent(attemptCtx, attempt, files)
+			err := e.runChildAgent(attemptCtx, attempt, files, park)
 			cancel(nil)
 			<-done
 			if err == nil || ctx.Err() != nil {

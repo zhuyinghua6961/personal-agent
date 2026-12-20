@@ -16,7 +16,7 @@ import { clearTaskRunLocation, readTaskRunLocation } from './taskRunLocation';
 import { ScheduledTasks } from './ScheduledTasks';
 import { SkillMarket } from './SkillMarket';
 import { Composer } from './Composer';
-import { MCPConnections, MCPConfirmation, type MCPReply, type MCPSelection, type MCPSettings } from './MCP';
+import { AgentMCPConfirmations, MCPConnections, MCPConfirmation, type MCPReply, type MCPSelection, type MCPSettings } from './MCP';
 import { ContextUsage, type ModelContext } from './ContextUsage';
 import { trackSessionActivity } from '../../session-activity';
 import { AccountForm, useAccountCapabilities } from './account';
@@ -801,6 +801,8 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
                 if (!error) composer.current?.focus({ preventScroll: true });
                 return error;
               }} />}
+          {instructionTurnId && <AgentMCPConfirmations key={instructionTurnId} api={api} conversationId={selected}
+            turnId={instructionTurnId} revision={agentRevision} returnFocus={composer} />}
           {scheduleNotice && <p role="status" className="schedule-notice">{scheduleNotice}</p>}
           {creatingTask && detail && !detail.conversation.archived && <ScheduledTasks key={`schedule-${selected}`} enabled={scheduledTasksEnabled} refreshCapability={resync} api={api} conversations={list} models={models}
             preferredModel={modelId} openConversation={openConversation} inConversation={{ id: selected, title: detail.conversation.title, description: prompt,

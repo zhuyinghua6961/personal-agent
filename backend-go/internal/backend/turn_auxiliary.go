@@ -12,9 +12,10 @@ import (
 )
 
 type turnExecution struct {
-	db     *pgxpool.Pool
-	client *runtimeClient
-	turn   *turn
+	db         *pgxpool.Pool
+	client     *runtimeClient
+	turn       *turn
+	connectMCP func(context.Context, string, string) (*mcpSession, error)
 }
 
 func orderedCandidates(models []modelSummary, priority func(modelSummary) int) []modelSummary {
