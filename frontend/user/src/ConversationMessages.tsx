@@ -193,6 +193,7 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
                   </li>;
                 })}
               </ul>}
+              {message.answerReplaced && status === 'generating' && <p className="message-status" role="status">正在重新生成回答，已替换上一版草稿。</p>}
               {content && (role === 'assistant' ? <AnswerMarkdown content={content} highlightCode={status !== 'queued' && status !== 'generating'} webSources={web?.sources} openSource={openSource}
                 citationUrls={message.skill?.citationUrls} /> : <p>{content}</p>)}
               {role === 'assistant' && message.skill?.draft && <SkillDraftCard api={api} turnId={message.turnId}

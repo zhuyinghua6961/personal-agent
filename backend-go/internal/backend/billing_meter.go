@@ -86,81 +86,7 @@ func reserveMeteredRequest(ctx context.Context, db *pgxpool.Pool, channel, sourc
 				return false, err
 			}
 		}
-		var state string
-		var rates []int64
-		var deadline *time.Time
-		var at time.Time
-		var closed bool
-		err := tx.QueryRow(ctx, "SELECT state,prices,delivery_deadline FROM billing_requests WHERE id=$1 FOR UPDATE", id).
-			Scan(&state, &rates, &deadline)
-		if err != nil {
-			return false, err
-		}
-		if err := tx.QueryRow(ctx, "SELECT clock_timestamp(),EXISTS(SELECT FROM billing_delivery_facts WHERE request_id=$1)", id).
-			Scan(&at, &closed); err != nil {
-			return false, err
-		}
-		if closed || deadline == nil || !at.Before(*deadline) || !at.Before(startBy) {
-			return false, billingUnavailable
-		}
-		if state == "reserved" {
-			return true, nil
-		}
-		if state != "pending" {
-			return false, billingUnavailable
-		}
-		if inputTokens < 0 || outputLimit <= 0 || inputTokens > maxBillingTokens || outputLimit > maxBillingTokens {
-			return false, billingUnavailable
-		}
-		bound := billingCost([]int64{max(rates[0], rates[1], rates[2]), 0, 0, rates[3]}, [4]int{inputTokens, 0, 0, outputLimit}, true)
-		if phase == "live" && bound > 0 {
-			if err := expireBillingGrants(ctx, tx, owner, at); err != nil {
-				return false, err
-			}
-			available, err := readWalletTotals(ctx, tx, owner, currency, at)
-			if err != nil {
-				return false, err
-			}
-			if int64(available.Available) < bound {
-				_, err = tx.Exec(ctx, "UPDATE billing_requests SET state='waived',reason='BILLING_INSUFFICIENT_FUNDS',next_check=NULL WHERE id=$1", id)
-				return false, err
-			}
-			grants, err := queryRows(ctx, tx, `SELECT id,remaining-reserved FROM billing_grants
-				WHERE account_id=$1 AND remaining>reserved AND (expires_at IS NULL OR expires_at>$2)
-				ORDER BY expires_at NULLS LAST,created_at,id`, func(row rowScanner) (billingAllocation, error) {
-				var grant billingAllocation
-				err := row.Scan(&grant.grantID, &grant.amount)
-				return grant, err
-			}, owner, at)
-			if err != nil {
-				return false, err
-			}
-			left := bound
-			for index, grant := range grants {
-				hold := min(left, int64(grant.amount))
-				if _, err := tx.Exec(ctx, "UPDATE billing_grants SET reserved=reserved+$2 WHERE id=$1", grant.grantID, hold); err != nil {
-					return false, err
-				}
-				if _, err := tx.Exec(ctx, "INSERT INTO billing_holds(account_id,request_id,grant_id,position,amount) VALUES($1,$2,$3,$4,$5)", owner, id, grant.grantID, index, hold); err != nil {
-					return false, err
-				}
-				left -= hold
-				if left == 0 {
-					break
-				}
-			}
-			if left != 0 {
-				return false, errors.New("billing hold does not match available balance")
-			}
-			if _, err := tx.Exec(ctx, "UPDATE billing_wallets SET revision=revision+1 WHERE account_id=$1", owner); err != nil {
-				return false, err
-			}
-		}
-		if deadline.Before(startBy) {
-			startBy = *deadline
-		}
-		_, err = tx.Exec(ctx, "UPDATE billing_requests SET state='reserved',reserve=$2,start_deadline=$3,next_check=$3 WHERE id=$1", id, bound, startBy)
-		return true, err
+		return reserveMeteredRequestLocked(ctx, tx, id, owner, currency, phase, inputTokens, outputLimit, startBy)
 	})
 	if err != nil {
 		return "", err
@@ -171,13 +97,94 @@ func reserveMeteredRequest(ctx context.Context, db *pgxpool.Pool, channel, sourc
 	return id, nil
 }
 
+func reserveMeteredRequestLocked(ctx context.Context, tx pgx.Tx, id, owner, currency, phase string,
+	inputTokens, outputLimit int, startBy time.Time) (bool, error) {
+	var state string
+	var rates []int64
+	var deadline *time.Time
+	var at time.Time
+	var closed bool
+	err := tx.QueryRow(ctx, "SELECT state,prices,delivery_deadline FROM billing_requests WHERE id=$1 FOR UPDATE", id).
+		Scan(&state, &rates, &deadline)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.QueryRow(ctx, "SELECT clock_timestamp(),EXISTS(SELECT FROM billing_delivery_facts WHERE request_id=$1)", id).
+		Scan(&at, &closed); err != nil {
+		return false, err
+	}
+	if closed || deadline == nil || !at.Before(*deadline) || !at.Before(startBy) {
+		return false, billingUnavailable
+	}
+	if state == "reserved" {
+		return true, nil
+	}
+	if state != "pending" {
+		return false, billingUnavailable
+	}
+	if inputTokens < 0 || outputLimit <= 0 || inputTokens > maxBillingTokens || outputLimit > maxBillingTokens {
+		return false, billingUnavailable
+	}
+	bound := billingCost([]int64{max(rates[0], rates[1], rates[2]), 0, 0, rates[3]}, [4]int{inputTokens, 0, 0, outputLimit}, true)
+	if phase == "live" && bound > 0 {
+		if err := expireBillingGrants(ctx, tx, owner, at); err != nil {
+			return false, err
+		}
+		available, err := readWalletTotals(ctx, tx, owner, currency, at)
+		if err != nil {
+			return false, err
+		}
+		if int64(available.Available) < bound {
+			_, err = tx.Exec(ctx, "UPDATE billing_requests SET state='waived',reason='BILLING_INSUFFICIENT_FUNDS',next_check=NULL WHERE id=$1", id)
+			return false, err
+		}
+		grants, err := queryRows(ctx, tx, `SELECT id,remaining-reserved FROM billing_grants
+			WHERE account_id=$1 AND remaining>reserved AND (expires_at IS NULL OR expires_at>$2)
+			ORDER BY expires_at NULLS LAST,created_at,id`, func(row rowScanner) (billingAllocation, error) {
+			var grant billingAllocation
+			err := row.Scan(&grant.grantID, &grant.amount)
+			return grant, err
+		}, owner, at)
+		if err != nil {
+			return false, err
+		}
+		left := bound
+		for index, grant := range grants {
+			hold := min(left, int64(grant.amount))
+			if _, err := tx.Exec(ctx, "UPDATE billing_grants SET reserved=reserved+$2 WHERE id=$1", grant.grantID, hold); err != nil {
+				return false, err
+			}
+			if _, err := tx.Exec(ctx, "INSERT INTO billing_holds(account_id,request_id,grant_id,position,amount) VALUES($1,$2,$3,$4,$5)", owner, id, grant.grantID, index, hold); err != nil {
+				return false, err
+			}
+			left -= hold
+			if left == 0 {
+				break
+			}
+		}
+		if left != 0 {
+			return false, errors.New("billing hold does not match available balance")
+		}
+		if _, err := tx.Exec(ctx, "UPDATE billing_wallets SET revision=revision+1 WHERE account_id=$1", owner); err != nil {
+			return false, err
+		}
+	}
+	if deadline.Before(startBy) {
+		startBy = *deadline
+	}
+	_, err = tx.Exec(ctx, "UPDATE billing_requests SET state='reserved',reserve=$2,start_deadline=$3,next_check=$3 WHERE id=$1", id, bound, startBy)
+	return true, err
+}
+
 func meteredInputBound(budget modelBudget, messages []message) int {
 	return min(budget.inputLimit(), (5*budget.inputTokens(messages)+3)/4)
 }
 
 func finishTurnMetering(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) error {
-	var exists bool
-	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM billing_requests WHERE turn_id=$1)", t.TurnID).Scan(&exists); err != nil || !exists {
+	var billingID *string
+	if err := tx.QueryRow(ctx, `SELECT CASE WHEN a.call_id IS NOT NULL THEN a.billing_request_id ELSE original.id END
+		FROM conversation_turns t LEFT JOIN agent_answer_calls a ON a.call_id=t.agent_answer_call_id
+		LEFT JOIN billing_requests original ON original.turn_id=t.id WHERE t.id=$1`, t.TurnID).Scan(&billingID); err != nil || billingID == nil {
 		return err
 	}
 	outcome, reason := "delivered", ""
@@ -199,12 +206,14 @@ func finishTurnMetering(ctx context.Context, tx pgx.Tx, t *turn, failure *apiErr
 			}
 		}
 	}
-	return markBillingDelivery(ctx, tx, "turn", t.TurnID, outcome, reason)
+	return markBillingDelivery(ctx, tx, "request", *billingID, outcome, reason)
 }
 
 func markBillingDelivery(ctx context.Context, tx pgx.Tx, keyKind, key string, outcome, reason string) error {
 	condition := "turn_id=$1"
 	switch keyKind {
+	case "request":
+		condition = "id=$1"
 	case "qq":
 		condition = "channel='qq' AND source_id=$1"
 	case "agent_report":
@@ -218,7 +227,7 @@ func markBillingDelivery(ctx context.Context, tx pgx.Tx, keyKind, key string, ou
 	if err != nil {
 		return err
 	}
-	if state == "pending" && outcome == "delivered" {
+	if oneOf(state, "pending", "reserved") && outcome == "delivered" {
 		outcome, reason = "failed", "PLATFORM_CALL"
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO billing_delivery_facts(request_id,outcome,recorded_at,reason)
@@ -337,7 +346,17 @@ func finishMeteredSettlement(ctx context.Context, tx pgx.Tx, id, owner, phase, t
 		return err
 	}
 	if phase == "live" {
-		return appendEvent(ctx, tx, owner, "billing.updated", object{"id": id, "turnId": turnID})
+		var answerCallID string
+		err := tx.QueryRow(ctx, `SELECT a.call_id,a.turn_id FROM agent_answer_calls a
+			WHERE a.billing_request_id=$1`, id).Scan(&answerCallID, &turnID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		payload := object{"id": id, "turnId": turnID}
+		if answerCallID != "" {
+			payload["answerCallId"] = answerCallID
+		}
+		return appendEvent(ctx, tx, owner, "billing.updated", payload)
 	}
 	return nil
 }

@@ -18,10 +18,10 @@ type agentSessionSummary struct {
 	Version int    `json:"version"`
 }
 
-const agentSessionStatus = `CASE WHEN a.status='running' AND EXISTS (
+const agentSessionStatus = `CASE WHEN a.status IN ('running','queued') AND EXISTS (
 	SELECT FROM agent_task_attempts x JOIN agent_decisions d ON d.attempt_id=x.id
 	JOIN agent_mcp_confirmations c ON c.call_id=d.model_call_id
-	WHERE x.task_id=a.id AND x.version=a.version AND x.finished_at IS NULL
+	WHERE x.task_id=a.id AND x.version=a.version AND x.finished_at IS NULL AND (a.status='running' OR x.resume_pending)
 	AND c.decision IS NULL AND c.expires_at>clock_timestamp()
 ) THEN 'waiting_confirmation' ELSE a.status END`
 

@@ -3,7 +3,6 @@ package backend
 import (
 	"context"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -13,22 +12,17 @@ func enterAgentTurn(ctx context.Context, db *pgxpool.Pool, client *runtimeClient
 	if len(slots) == 0 {
 		return input, agentCommandInvalid
 	}
-	if t.agentDeadline != nil {
-		var dispatched bool
-		if err := db.QueryRow(ctx, "SELECT agent_answer_dispatched_at IS NOT NULL FROM conversation_turns WHERE id=$1",
-			t.TurnID).Scan(&dispatched); err != nil {
-			return input, err
-		}
-		if dispatched {
-			return input, agentAnswerInterrupted
-		}
-	}
 	active, err := beginAgentExecution(ctx, db, t)
 	if err != nil {
 		return input, err
 	}
 	*t = *active
 	execution := turnExecution{db: db, client: client, storage: storage, turn: t}
+	prior, err := execution.recoverableAgentAnswer(ctx)
+	if err != nil {
+		return input, err
+	}
+	t.answerPriorCallID = prior.ID
 	result, err := execution.runAgentTurn(ctx, slots[0], input, input.agentBudget, input.agentFiles)
 	if err != nil {
 		return input, err
@@ -40,21 +34,21 @@ func enterAgentTurn(ctx context.Context, db *pgxpool.Pool, client *runtimeClient
 		answer.SkillInstructions = input.agentAnswerSkill
 	}
 	answer.billingInput = meteredInputBound(input.agentBudget, answer.Messages) + answer.imageTokens()
+	if prior.Completed {
+		t.answerCallID, t.answerReplayedCompleted = prior.ID, true
+		if t.exportPlan != nil && prior.Workbook != nil {
+			t.exportPlan.workbook = *prior.Workbook
+		}
+		if t.exportPlan != nil && prior.Document != nil {
+			document := &generatedDocument{body: *prior.Document}
+			if prior.Description != nil {
+				document.description = *prior.Description
+			}
+			t.exportPlan.document = document
+		}
+	}
+	if err := execution.decideAgentAnswerRecovery(ctx, prior, answer, input.agentBudget); err != nil {
+		return input, err
+	}
 	return answer, nil
-}
-
-func markAgentAnswerDispatch(ctx context.Context, db transactionalDatabase, t *turn) error {
-	_, err := transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
-		var empty struct{}
-		if err := lockAgentExecution(ctx, tx, t); err != nil {
-			return empty, err
-		}
-		tag, err := tx.Exec(ctx, `UPDATE conversation_turns SET agent_answer_dispatched_at=clock_timestamp()
-			WHERE id=$1 AND agent_answer_dispatched_at IS NULL AND agent_inputs_frozen_at IS NOT NULL`, t.TurnID)
-		if err == nil && tag.RowsAffected() != 1 {
-			err = agentAnswerInterrupted
-		}
-		return empty, err
-	})
-	return err
 }
