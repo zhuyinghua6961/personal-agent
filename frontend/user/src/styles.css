@@ -1477,3 +1477,18 @@ button.web-source-trigger:hover:enabled { background: transparent; opacity: 0.72
   .file-library-table tbody td[data-label="操作"]::before { display: none; }
   .file-library-conversation-link { max-width: 100%; padding-inline: 0; }
 }
+
+.agent-indicator, .agent-thread-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.agent-thread-header h3 { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+.agent-list { margin-bottom: 8px; }
+.agent-list button { display: flex; align-items: center; gap: 8px; }
+.agent-list button > span:nth-child(2) { flex: 1; min-width: 0; }
+.agent-state { font-size: 12px; flex-shrink: 0; }
+.agent-activity { padding-inline: 0; margin-block: 10px; }
+.agent-activity .turn-stage-content { min-width: 0; overflow-wrap: anywhere; }
+.agent-activity .turn-stage-content > pre { white-space: pre-wrap; }

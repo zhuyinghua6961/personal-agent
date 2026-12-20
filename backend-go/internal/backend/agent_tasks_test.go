@@ -302,12 +302,6 @@ func TestAgentSessionReadAfterArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cancelConversationTurn(ctx, db, agentTestAccount, conversation, parent.TurnID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(ctx, "UPDATE conversations SET archived=true WHERE id=$1", conversation); err != nil {
-		t.Fatal(err)
-	}
 	service := Service{db: db}
 	read := func(owner, path string, handler endpoint) (map[string]json.RawMessage, error) {
 		t.Helper()
@@ -324,10 +318,31 @@ func TestAgentSessionReadAfterArchive(t *testing.T) {
 		}
 		return result, nil
 	}
-	list, err := read(agentTestAccount, "/", service.listAgentSessions)
+	active, err := read(agentTestAccount, "/", service.listAgentSessions)
 	var sessions []agentSessionSummary
+	if err != nil || json.Unmarshal(active["active"], &sessions) != nil || len(sessions) != 1 ||
+		sessions[0].ID != agent.SessionID || sessions[0].Status != "queued" {
+		t.Fatalf("active agent list: %s %v", active["active"], err)
+	}
+	attempt, err := store.claim(ctx, parent)
+	if err != nil || attempt == nil {
+		t.Fatalf("claim: %+v %v", attempt, err)
+	}
+	if err := store.dispatch(ctx, parent, attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.finishAttempt(ctx, parent, attempt.ID, json.RawMessage(`"Agreement reviewed"`), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := cancelConversationTurn(ctx, db, agentTestAccount, conversation, parent.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE conversations SET archived=true WHERE id=$1", conversation); err != nil {
+		t.Fatal(err)
+	}
+	list, err := read(agentTestAccount, "/", service.listAgentSessions)
 	if err != nil || json.Unmarshal(list["items"], &sessions) != nil || len(sessions) != 1 ||
-		sessions[0].ID != agent.SessionID || sessions[0].Status != "interrupted" {
+		sessions[0].ID != agent.SessionID || sessions[0].Status != "completed" || string(list["active"]) != "[]" {
 		t.Fatalf("archived agent list: %s %v", list["items"], err)
 	}
 	first, err := read(agentTestAccount, "/?limit=1", service.getAgentSession)
@@ -335,9 +350,14 @@ func TestAgentSessionReadAfterArchive(t *testing.T) {
 	if err != nil || json.Unmarshal(first["nextCursor"], &before) != nil || before == "" {
 		t.Fatalf("first activity page: %s %v", first["nextCursor"], err)
 	}
-	older, err := read(agentTestAccount, "/?limit=1&before="+before, service.getAgentSession)
-	var events []struct{ Kind string }
-	if err != nil || json.Unmarshal(older["items"], &events) != nil || len(events) != 1 || events[0].Kind != "create" {
+	var events []struct{ Kind, Goal, Report string }
+	if json.Unmarshal(first["items"], &events) != nil || len(events) != 1 || events[0].Kind != "completed" ||
+		events[0].Report != "Agreement reviewed" {
+		t.Fatalf("accepted report: %s", first["items"])
+	}
+	older, err := read(agentTestAccount, "/?limit=2&before="+before, service.getAgentSession)
+	if err != nil || json.Unmarshal(older["items"], &events) != nil || len(events) != 2 ||
+		events[0].Kind != "started" || events[1].Kind != "create" || events[1].Goal != "Read the agreement" {
 		t.Fatalf("older activity page: %s %v", older["items"], err)
 	}
 	if _, err := read("other-account", "/", service.getAgentSession); !errors.Is(err, conversationMissing) {
