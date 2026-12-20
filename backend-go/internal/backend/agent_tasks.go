@@ -13,10 +13,9 @@ import (
 )
 
 const activeAgentTasks = "'queued','running','stopping'"
-const maxActiveAgentSessions = 5
 
 var (
-	agentCapacity        = problem(409, "AGENT_CAPACITY", "此对话已有 5 个未结束的子 Agent。")
+	agentCapacity        = problem(409, "AGENT_CAPACITY", "此对话的未结束子 Agent 已达到上限。")
 	agentConflict        = problem(409, "AGENT_TASK_CONFLICT", "子任务的版本或状态已变化。")
 	agentMissing         = problem(404, "AGENT_NOT_FOUND", "找不到对应的子 Agent 或任务。")
 	agentCommandConflict = problem(409, "AGENT_COMMAND_CONFLICT", "此操作标识已用于其他指令。")
@@ -24,16 +23,47 @@ var (
 )
 
 type agentTaskSpec struct {
-	Goal         string          `json:"goal"`
-	ModelID      string          `json:"modelId,omitempty"`
-	ReportFormat string          `json:"reportFormat"`
-	Input        json.RawMessage `json:"input,omitempty"`
+	Goal          string          `json:"goal"`
+	ModelID       string          `json:"modelId,omitempty"`
+	ReportFormat  string          `json:"reportFormat"`
+	ReportKind    string          `json:"reportKind,omitempty"`
+	AttachmentIDs []string        `json:"attachmentIds,omitempty"`
+	ReportFields  []string        `json:"reportFields,omitempty"`
+	Input         json.RawMessage `json:"input,omitempty"`
 }
 
 func (s *agentTaskSpec) valid() bool {
-	return s != nil && validText(s.Goal, 16384) && validText(s.ReportFormat, 8192) &&
-		(s.ModelID == "" || modelIDPattern.MatchString(s.ModelID)) &&
-		len(s.Input) <= 128<<10 && (len(s.Input) == 0 || json.Valid(s.Input))
+	if s == nil || !validText(s.Goal, 16384) || !validText(s.ReportFormat, 8192) ||
+		s.ModelID != "" && !modelIDPattern.MatchString(s.ModelID) ||
+		len(s.Input) > 128<<10 || len(s.Input) != 0 && !json.Valid(s.Input) {
+		return false
+	}
+	if len(s.AttachmentIDs) > 20 {
+		return false
+	}
+	for _, id := range s.AttachmentIDs {
+		if !uuidPattern.MatchString(id) {
+			return false
+		}
+	}
+	switch s.ReportKind {
+	case "", "text", "markdown":
+		return len(s.ReportFields) == 0
+	case "json":
+		if len(s.ReportFields) == 0 || len(s.ReportFields) > 32 {
+			return false
+		}
+		seen := make(map[string]bool, len(s.ReportFields))
+		for _, field := range s.ReportFields {
+			if !validText(field, 128) || seen[field] {
+				return false
+			}
+			seen[field] = true
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 type agentCommand struct {
@@ -112,6 +142,14 @@ func (s agentTaskStore) command(ctx context.Context, t *turn, c agentCommand) (a
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return result, err
 		}
+		var frozen bool
+		if err := tx.QueryRow(ctx, "SELECT agent_inputs_frozen_at IS NOT NULL FROM conversation_turns WHERE id=$1", t.TurnID).
+			Scan(&frozen); err != nil {
+			return result, err
+		}
+		if frozen {
+			return result, agentInputClosed
+		}
 		if oneOf(c.Kind, "create", "wake") {
 			result, err = dispatchAgentTask(ctx, tx, t, c)
 		} else {
@@ -126,16 +164,6 @@ func (s agentTaskStore) command(ctx context.Context, t *turn, c agentCommand) (a
 		}
 		return result, recordAgentEvent(ctx, tx, t, result, c.Kind, object{"commandId": c.ID})
 	})
-}
-
-func checkAgentCapacity(ctx context.Context, tx pgx.Tx, conversationID string) error {
-	var count int
-	err := tx.QueryRow(ctx, `SELECT count(*) FROM agent_tasks WHERE conversation_id=$1 AND status IN (`+activeAgentTasks+`)`,
-		conversationID).Scan(&count)
-	if err == nil && count >= maxActiveAgentSessions {
-		return agentCapacity
-	}
-	return err
 }
 
 func checkAgentSessionIdle(ctx context.Context, tx pgx.Tx, id string) error {
@@ -295,6 +323,18 @@ func (s agentTaskStore) claim(ctx context.Context, t *turn) (*agentAttempt, erro
 	})
 }
 
+// The caller holds the parent turn lock for changes involving the attempt.
+func lockAgentAttempt(ctx context.Context, tx pgx.Tx, t *turn, attemptID string) error {
+	var active bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM agent_task_attempts x JOIN agent_tasks a ON a.id=x.task_id
+		WHERE x.id=$1 AND a.turn_id=$2 AND a.version=x.version AND a.status='running' AND x.finished_at IS NULL)`,
+		attemptID, t.TurnID).Scan(&active)
+	if err == nil && !active {
+		return agentConflict
+	}
+	return err
+}
+
 // Commit before sending. Even if the client crashes before it receives this
 // commit, recovery must treat the marked attempt as possibly sent.
 func (s agentTaskStore) dispatch(ctx context.Context, t *turn, id string) error {
@@ -375,7 +415,14 @@ func (s agentTaskStore) finishAttempt(ctx context.Context, t *turn, id string, r
 func closeAgentAttempt(ctx context.Context, tx pgx.Tx, id, outcome string, report json.RawMessage, code string) error {
 	_, err := tx.Exec(ctx, `UPDATE agent_task_attempts SET finished_at=clock_timestamp(),outcome=$2,report=$3,
 		error_code=NULLIF($4,'') WHERE id=$1`, id, outcome, report, code)
-	return err
+	if err != nil {
+		return err
+	}
+	delivery := "failed"
+	if outcome == "completed" {
+		delivery = "delivered"
+	}
+	return markBillingDelivery(ctx, tx, "agent_report", id, delivery, code)
 }
 
 func recordAgentEvent(ctx context.Context, tx pgx.Tx, t *turn, task agentTask, kind string, details object) error {

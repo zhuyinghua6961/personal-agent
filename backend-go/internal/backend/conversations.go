@@ -369,7 +369,10 @@ func (s *Service) conversationDetail(r *request) error {
             CASE WHEN m.role='user' THEN t.clarification_reply->>'turnId' END,
             CASE WHEN m.role='assistant' THEN (SELECT id FROM billing_requests b
               WHERE b.turn_id=t.id AND b.account_id=$2 AND b.phase='live') END,
-            CASE WHEN m.role='assistant' AND m.source_conversation IS NULL THEN t.follow_up_questions END
+            CASE WHEN m.role='assistant' AND m.source_conversation IS NULL THEN t.follow_up_questions END,
+            CASE WHEN m.role='assistant' AND m.source_conversation IS NULL AND t.agent_deadline_at IS NOT NULL THEN
+              (SELECT jsonb_agg(jsonb_build_object('id',i.id::text,'content',i.content,'at',i.created_at) ORDER BY i.id)
+               FROM agent_turn_instructions i WHERE i.turn_id=t.id) END
 			FROM (
     SELECT m.id,m.turn_id,m.role,m.content,m.web,m.position,m.conversation_id,r.id AS scheduled_run_id,NULL::uuid AS source_conversation
      FROM conversation_messages m LEFT JOIN scheduled_task_runs r ON r.turn_id=m.turn_id
@@ -384,9 +387,9 @@ func (s *Service) conversationDetail(r *request) error {
 				var id, turnID, role, content, model, status string
 				var code, failure, retryOf, scheduledRun, sourceConversation *string
 				var queuedAt time.Time
-				var web, attachments, steps, budget, skill, artifacts, exportResult, clarification, followUps json.RawMessage
+				var web, attachments, steps, budget, skill, artifacts, exportResult, clarification, followUps, agentInstructions json.RawMessage
 				var clarificationReplyTo, billingID *string
-				err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure, &web, &retryOf, &queuedAt, &attachments, &steps, &budget, &skill, &scheduledRun, &sourceConversation, &exportResult, &artifacts, &clarification, &clarificationReplyTo, &billingID, &followUps)
+				err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure, &web, &retryOf, &queuedAt, &attachments, &steps, &budget, &skill, &scheduledRun, &sourceConversation, &exportResult, &artifacts, &clarification, &clarificationReplyTo, &billingID, &followUps, &agentInstructions)
 				out := object{"id": id, "turnId": turnID, "role": role, "content": content}
 				if billingID != nil {
 					out["billingId"] = *billingID
@@ -423,6 +426,9 @@ func (s *Service) conversationDetail(r *request) error {
 					if retryOf != nil {
 						out["retryOf"] = *retryOf
 					}
+					if len(agentInstructions) > 0 {
+						out["agentInstructions"] = agentInstructions
+					}
 					if len(followUps) > 0 {
 						out["followUpQuestions"] = followUps
 					}
@@ -439,8 +445,20 @@ func (s *Service) conversationDetail(r *request) error {
 		if err != nil {
 			return nil, err
 		}
+		var accepting *string
+		if !c.Archived {
+			err := tx.QueryRow(ctx, `SELECT (SELECT id FROM conversation_turns WHERE conversation_id=$1
+				AND status IN ('queued','generating') AND agent_deadline_at>clock_timestamp()
+				AND agent_inputs_frozen_at IS NULL AND NOT skill_evidence_invalid)`, id).Scan(&accepting)
+			if err != nil {
+				return nil, err
+			}
+		}
 		latest, _, err := eventCursor(ctx, tx, r.account.ID)
 		result := object{"conversation": c, "messages": messages, "lastEventId": strconv.FormatInt(latest, 10), "scheduledExecution": scheduledExecution}
+		if accepting != nil {
+			result["agentInputTurnId"] = *accepting
+		}
 		if windowed {
 			result["hasOlder"] = hasOlder
 			result["hasNewer"] = hasNewer

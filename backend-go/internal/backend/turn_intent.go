@@ -44,6 +44,7 @@ type intentLink struct {
 }
 
 type intentQuestion struct {
+	CanDelegate       bool                  `json:"canDelegate,omitempty"`
 	MCP               []mcpIntentTool       `json:"mcpTools,omitempty"`
 	MCPAuto           bool                  `json:"mcpAuto,omitempty"`
 	Clarification     *clarificationContext `json:"clarification,omitempty"`
@@ -68,6 +69,7 @@ type intentQuestion struct {
 }
 
 type turnIntent struct {
+	Delegate      bool                    `json:"delegate,omitempty"`
 	MCP           []toolRequest           `json:"mcp,omitempty"`
 	MCPNeeded     bool                    `json:"mcpNeeded,omitempty"`
 	Questions     []clarificationQuestion `json:"questions,omitempty"`
@@ -152,7 +154,7 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 		return i, invalidIntent
 	}
 	fields := map[string]any{"web": &i.Web, "attachment": &i.Attachment, "clarify": &i.Clarify, "links": &i.Links, "topic": &i.Topic}
-	optional := map[string]any{"attachmentIds": &i.AttachmentIDs, "messageIds": &i.MessageIDs, "imageSearch": &i.ImageSearch, "recallQuery": &i.RecallQuery, "evidenceQuery": &i.EvidenceQuery, "tools": &i.Tools, "vision": &i.Vision, "skill": &i.Skill, "export": &i.Export, "questions": &i.Questions, "mcp": &i.MCP, "mcpNeeded": &i.MCPNeeded}
+	optional := map[string]any{"delegate": &i.Delegate, "attachmentIds": &i.AttachmentIDs, "messageIds": &i.MessageIDs, "imageSearch": &i.ImageSearch, "recallQuery": &i.RecallQuery, "evidenceQuery": &i.EvidenceQuery, "tools": &i.Tools, "vision": &i.Vision, "skill": &i.Skill, "export": &i.Export, "questions": &i.Questions, "mcp": &i.MCP, "mcpNeeded": &i.MCPNeeded}
 	for decoder.More() {
 		key, err := decoder.Token()
 		if err != nil {
@@ -203,6 +205,7 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 		i.MCP = nil
 		i.MCPNeeded = false
 	}
+	i.Delegate = i.Delegate && question.CanDelegate && !i.Clarify
 	if len(i.MCP) > 4 {
 		i.MCP = nil
 	}
@@ -395,7 +398,8 @@ func (e turnExecution) classifyTurn(ctx context.Context, question string, eviden
 	}
 	mcpAuto := e.turn.mcpMode == "auto"
 	intent, err := e.recognizeIntent(intentCtx, intentQuestion{
-		MCP: mcpTools, MCPAuto: mcpAuto,
+		CanDelegate: e.turn.dispatchKind == "interactive",
+		MCP:         mcpTools, MCPAuto: mcpAuto,
 		ExportFormats: formats, HasExportSource: hasSource, PriorExportFormat: priorExportFormat, Clarification: clarification,
 		Question: question, HasAttachments: len(evidence.files) > 0, WebAllowed: !noWeb.MatchString(quotedText.ReplaceAllString(question, "")) && clarificationAllowsWeb(clarification),
 		Skills: skillCatalog, RequestedSkill: e.turn.requestedSkill, PriorSkill: prior,

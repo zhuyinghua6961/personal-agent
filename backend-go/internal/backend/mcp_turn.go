@@ -357,20 +357,14 @@ func (h *turnHarness) planMCP(ctx context.Context, intent turnIntent) (mcpPlan, 
 	seen := map[string]bool{}
 	confirmation := false
 	for _, request := range intent.MCP {
-		call, ok := h.turn.mcpCatalog[request.Name]
-		if !ok || len(request.Args) > 8<<10 || !uniqueToolFields(request.Args) {
-			continue
-		}
-		schema, err := mcpSchema(call.Tool.Input)
-		var args map[string]any
-		if err != nil || json.Unmarshal(request.Args, &args) != nil || args == nil || schema.Validate(args) != nil || containsMCPSecret(args) {
+		call, ok := prepareMCPInvocation(h.turn.mcpCatalog, request)
+		if !ok {
 			continue
 		}
 		seen[call.Revision.ID] = true
 		if len(seen) > 3 {
 			break
 		}
-		call.Args = request.Args
 		plan.Calls = append(plan.Calls, call)
 		if call.Revision.Template == 0 {
 			confirmation = true
@@ -384,6 +378,20 @@ func (h *turnHarness) planMCP(ctx context.Context, intent turnIntent) (mcpPlan, 
 		return mcpPlan{}, err
 	}
 	return plan, nil
+}
+
+func prepareMCPInvocation(catalog map[string]mcpInvocation, request toolRequest) (mcpInvocation, bool) {
+	call, ok := catalog[request.Name]
+	if !ok || len(request.Args) > 8<<10 || !uniqueToolFields(request.Args) {
+		return mcpInvocation{}, false
+	}
+	schema, err := mcpSchema(call.Tool.Input)
+	var args map[string]any
+	if err != nil || json.Unmarshal(request.Args, &args) != nil || args == nil || schema.Validate(args) != nil || containsMCPSecret(args) {
+		return mcpInvocation{}, false
+	}
+	call.Args = request.Args
+	return call, true
 }
 
 func containsMCPSecret(value any) bool {
@@ -468,9 +476,8 @@ func (h *turnHarness) callMCP(ctx, stage context.Context, budget modelBudget, in
 	activity := object{"mcp": meta}
 	code, status := "", "failed"
 	var result any
-	fail := func(err error) {
-		var retryAt *time.Time
-		code, _, retryAt = mcpFailure(stage, err)
+	fail := func(err error) string {
+		code, _, retryAt := mcpFailure(stage, err)
 		if retryAt != nil {
 			meta["retryAt"] = retryAt
 		}
@@ -478,6 +485,7 @@ func (h *turnHarness) callMCP(ctx, stage context.Context, budget modelBudget, in
 		if errors.As(err, &upstream) {
 			meta["httpStatus"] = upstream.status
 		}
+		return code
 	}
 	started, err := transaction(ctx, h.db, pgx.TxOptions{}, func(tx pgx.Tx) (mcpConnection, error) {
 		var empty mcpConnection
@@ -488,22 +496,10 @@ func (h *turnHarness) callMCP(ctx, stage context.Context, budget modelBudget, in
 		if !active {
 			return empty, generationInterrupted
 		}
-		c, err := scanMCPConnection(tx.QueryRow(ctx, mcpConnectionsSQL+" AND c.id=$2 FOR SHARE OF c", h.turn.accountID, call.Revision.ID))
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		c, connectionCode, err := h.prepareMCPConnection(ctx, tx, call.Revision)
+		code = connectionCode
+		if err != nil {
 			return empty, err
-		}
-		if !mcpCurrent(c, call.Revision) {
-			code = "MCP_CONNECTION_CHANGED"
-		}
-		if code == "" && c.Template != "" {
-			var valid bool
-			err = tx.QueryRow(ctx, `SELECT enabled AND revision=$2 FROM mcp_template_settings WHERE id=$1 FOR SHARE`, c.Template, call.Revision.Template).Scan(&valid)
-			if err != nil {
-				return empty, err
-			}
-			if !valid {
-				code = "MCP_CONNECTION_CHANGED"
-			}
 		}
 		err = writeStep(ctx, tx, h.turn, step, "running", "", "", activity)
 		return c, err
@@ -511,67 +507,20 @@ func (h *turnHarness) callMCP(ctx, stage context.Context, budget modelBudget, in
 	if err != nil {
 		return nil, err
 	}
-	if code == "" && stage.Err() != nil {
-		fail(stage.Err())
-	}
 	if code == "" {
-		var token string
-		if len(started.secret) > 0 {
-			plain, err := openMCPSecret(mcpSecretScope(h.turn.accountID, started.ID, started.Endpoint), started.secret)
+		result, code, err = h.invokeMCP(ctx, stage, started, call, meta, func() error {
+			active, err := transaction(ctx, h.db, pgx.TxOptions{}, func(tx pgx.Tx) (bool, error) { return lockGenerating(ctx, tx, h.turn) })
 			if err != nil {
-				code = "MCP_AUTH_FAILED"
-			} else {
-				token = string(plain)
-				clear(plain)
+				return err
 			}
-		}
-		if code == "" {
-			session, err := openMCP(stage, started.Endpoint, token)
-			if err != nil {
-				fail(err)
-			} else {
-				defer session.close()
-				meta["phase"] = "discover"
-				tools, err := session.tools(stage, started.Template)
-				if err != nil {
-					fail(err)
-				} else if !slices.ContainsFunc(tools, func(tool mcpTool) bool {
-					return tool.Name == call.Tool.Name && sameMCPSchema(tool.Input, call.Tool.Input) && sameMCPSchema(tool.Output, call.Tool.Output)
-				}) {
-					code = "MCP_TOOL_CHANGED"
-				} else {
-					c, err := readMCPConnection(ctx, h.db, h.turn.accountID, call.Revision.ID)
-					if err != nil && !errors.Is(err, mcpMissing) {
-						return nil, err
-					}
-					if !mcpCurrent(c, call.Revision) {
-						code = "MCP_CONNECTION_CHANGED"
-					} else {
-						active, err := transaction(ctx, h.db, pgx.TxOptions{}, func(tx pgx.Tx) (bool, error) { return lockGenerating(ctx, tx, h.turn) })
-						if err != nil {
-							return nil, err
-						}
-						if !active {
-							return nil, generationInterrupted
-						}
-						h.turn.mcpDispatched = true
-						meta["phase"] = "call"
-						session.transport.err.Store(nil)
-						reply, err := session.CallTool(stage, &mcp.CallToolParams{Name: call.Tool.Name, Arguments: call.Args})
-						switch {
-						case err != nil:
-							if failure := session.transport.err.Load(); failure != nil {
-								err = failure
-							}
-							fail(err)
-						case reply.IsError || len(reply.InputRequests) > 0:
-							code = "MCP_TOOL_FAILED"
-						default:
-							result, code = mcpResult(reply, call.Tool)
-						}
-					}
-				}
+			if !active {
+				return generationInterrupted
 			}
+			h.turn.mcpDispatched = true
+			return nil
+		}, fail)
+		if err != nil {
+			return nil, err
 		}
 	}
 	if ctx.Err() != nil {
@@ -595,6 +544,86 @@ func (h *turnHarness) callMCP(ctx, stage context.Context, budget modelBudget, in
 		return nil, err
 	}
 	return object{"source": call.Name, "tool": call.Tool.Title, "error": mcpPublicError(code)}, nil
+}
+
+func (e turnExecution) prepareMCPConnection(ctx context.Context, tx pgx.Tx, revision mcpRevision) (mcpConnection, string, error) {
+	connection, err := scanMCPConnection(tx.QueryRow(ctx, mcpConnectionsSQL+" AND c.id=$2 FOR SHARE OF c", e.turn.accountID, revision.ID))
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return mcpConnection{}, "", err
+	}
+	if !mcpCurrent(connection, revision) {
+		return connection, "MCP_CONNECTION_CHANGED", nil
+	}
+	if connection.Template != "" {
+		var valid bool
+		err = tx.QueryRow(ctx, `SELECT enabled AND revision=$2 FROM mcp_template_settings WHERE id=$1 FOR SHARE`,
+			connection.Template, revision.Template).Scan(&valid)
+		if err != nil {
+			return mcpConnection{}, "", err
+		}
+		if !valid {
+			return connection, "MCP_CONNECTION_CHANGED", nil
+		}
+	}
+	return connection, "", nil
+}
+
+// Run the same connection, live schema and credential checks for each
+// caller. beforeDispatch commits or verifies that caller's dispatch authority
+// immediately before the external tool invocation.
+func (e turnExecution) invokeMCP(ctx, stage context.Context, connection mcpConnection, call mcpInvocation,
+	meta object, beforeDispatch func() error, fail func(error) string) (any, string, error) {
+	if err := stage.Err(); err != nil {
+		return nil, fail(err), nil
+	}
+	var token string
+	if len(connection.secret) > 0 {
+		plain, err := openMCPSecret(mcpSecretScope(e.turn.accountID, connection.ID, connection.Endpoint), connection.secret)
+		if err != nil {
+			return nil, "MCP_AUTH_FAILED", nil
+		}
+		token = string(plain)
+		clear(plain)
+	}
+	session, err := openMCP(stage, connection.Endpoint, token)
+	if err != nil {
+		return nil, fail(err), nil
+	}
+	defer session.close()
+	meta["phase"] = "discover"
+	tools, err := session.tools(stage, connection.Template)
+	if err != nil {
+		return nil, fail(err), nil
+	}
+	if !slices.ContainsFunc(tools, func(tool mcpTool) bool {
+		return tool.Name == call.Tool.Name && sameMCPSchema(tool.Input, call.Tool.Input) && sameMCPSchema(tool.Output, call.Tool.Output)
+	}) {
+		return nil, "MCP_TOOL_CHANGED", nil
+	}
+	current, err := readMCPConnection(ctx, e.db, e.turn.accountID, call.Revision.ID)
+	if err != nil && !errors.Is(err, mcpMissing) {
+		return nil, "", err
+	}
+	if !mcpCurrent(current, call.Revision) {
+		return nil, "MCP_CONNECTION_CHANGED", nil
+	}
+	if err := beforeDispatch(); err != nil {
+		return nil, "", err
+	}
+	meta["phase"] = "call"
+	session.transport.err.Store(nil)
+	reply, err := session.CallTool(stage, &mcp.CallToolParams{Name: call.Tool.Name, Arguments: call.Args})
+	if err != nil {
+		if failure := session.transport.err.Load(); failure != nil {
+			err = failure
+		}
+		return nil, fail(err), nil
+	}
+	if reply.IsError || len(reply.InputRequests) > 0 {
+		return nil, "MCP_TOOL_FAILED", nil
+	}
+	result, code := mcpResult(reply, call.Tool)
+	return result, code, nil
 }
 
 func sameMCPSchema(a, b json.RawMessage) bool {

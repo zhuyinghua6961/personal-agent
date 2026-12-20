@@ -229,6 +229,7 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
   const inFlight = useRef(false);
   const [dismissedFollowUp, setDismissedFollowUp] = useState<{ conversationId: string; messageId: string }>();
   const pendingSubmission = useRef<{ body: string; key: string } | null>(null);
+  const pendingInstruction = useRef<{ turnId: string; content: string; operationId: string } | undefined>(undefined);
   const composer = useRef<HTMLTextAreaElement>(null);
   const [failure, setFailure] = useState('');
   const [linkedRun, setLinkedRun] = useState(readTaskRunLocation);
@@ -264,6 +265,8 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
   const following = useRef(true);
   const activeTurn = detail?.messages.find(({ status }) => status === 'queued' || status === 'generating');
   const generating = !!activeTurn || !!list.find(({ id }) => id === selected)?.activeStatus;
+  const instructionTurnId = !detail?.conversation.archived ? detail?.agentInputTurnId : undefined;
+  const canSendInstruction = !!(instructionTurnId && prompt.trim() && !sending && !drafts.files.length);
   const canSend = !!(prompt.trim() && currentModel && !generating && !sending && drafts.files.every(({ remote }) => remote));
 
   useEffect(() => {
@@ -360,6 +363,7 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
     }
     if (id !== selected || !id) {
       pendingSubmission.current = null;
+      pendingInstruction.current = undefined;
       setDismissedFollowUp(undefined);
       if (!id) setNewDraft((draft) => draft + 1);
       setPrompt('');
@@ -509,7 +513,12 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if ((selected && !detail) || !canSend || inFlight.current) return;
+    if ((selected && !detail) || inFlight.current) return;
+    if (instructionTurnId) {
+      if (canSendInstruction) await sendAgentInstruction(instructionTurnId);
+      return;
+    }
+    if (!canSend) return;
     if (mcpSelection.mode === 'manual' && !mcpSelection.ids.length && !replyToClarification) {
       setFailure('请为本轮选择一个 MCP 连接。');
       return;
@@ -527,6 +536,31 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
     }
     await enqueue(prompt.trim(), drafts.files.flatMap(({ remote }) => remote ? [remote] : []),
       undefined, undefined, command?.skill?.id);
+  }
+
+  async function sendAgentInstruction(turnId: string) {
+    const content = prompt.trim();
+    const previous = pendingInstruction.current;
+    const operationId = previous?.turnId === turnId && previous.content === content ? previous.operationId : crypto.randomUUID();
+    pendingInstruction.current = { turnId, content, operationId };
+    inFlight.current = true;
+    setSending(true);
+    setFailure('');
+    try {
+      await api(`/v1/conversations/${selected}/turns/${turnId}/instructions`, {
+        method: 'POST', body: JSON.stringify({ content, operationId }), signal: AbortSignal.timeout(15_000),
+      });
+      if (pendingInstruction.current?.operationId === operationId) {
+        pendingInstruction.current = undefined;
+        setPrompt((value) => value.trim() === content ? '' : value);
+      }
+    } catch (failure) {
+      setFailure(failure instanceof ApiError ? failure.message : '指令未获确认，请重试。');
+      if (failure instanceof ApiError && failure.code === 'AGENT_INPUT_CLOSED') resync();
+    } finally {
+      inFlight.current = false;
+      setSending(false);
+    }
   }
 
   async function retryTurn(turnId: string) {
@@ -777,7 +811,8 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
               } }} />}
           {!detail?.scheduledExecution && <Composer key={selected || `new-${newDraft}`} composer={composer} prompt={prompt} onPromptChange={setPrompt}
             api={api} onTranscript={(text) => setPrompt((draft) => draft + (draft && !/\s$/u.test(draft) ? '\n' : '') + text)}
-            sending={sending} canSend={canSend && (mcpSelection.mode !== 'manual' || mcpSelection.ids.length > 0)} skills={skills}
+            sending={sending} instructionMode={!!instructionTurnId} canSend={instructionTurnId ? canSendInstruction :
+              canSend && (mcpSelection.mode !== 'manual' || mcpSelection.ids.length > 0)} skills={skills}
             mcp={mcpSettings?.available ? { selection: mcpSelection, items: mcpSettings.items, change: setMCPSelection, manage: () => openMCPSettings() } : undefined}
             onStop={activeTurn && !activeTurn.scheduledRunId ? () => void stopTurn(activeTurn.turnId) : undefined} stopping={!!activeTurn && stoppingTurn === activeTurn.turnId}
             usage={<ContextUsage key={modelId} model={currentModel} messages={detail?.messages} prompt={prompt} hasAttachments={drafts.files.length > 0} />}

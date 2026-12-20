@@ -367,7 +367,14 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 		}
 	}
 	if terminal == "answer" {
-		if len(intent.MCP) > 0 {
+		// Tool results are obtained in the execution loop for delegated turns.
+		// Existing skill/export and web preparation retain their own entry paths.
+		delegated := e.turn.agentDeadline != nil || intent.Delegate && input.SkillInstructions == "" &&
+			!search && !read && !intent.usesSnapshot() && e.turn.exportPlan == nil
+		if delegated {
+			input.agentFiles = append([]turnAttachment{}, evidence.files...)
+		}
+		if !delegated && len(intent.MCP) > 0 {
 			mcpPlan, err := h.planMCP(ctx, intent)
 			if err != nil || h.turn.mcpPlan != nil {
 				return err
@@ -375,13 +382,15 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 			if err := h.runMCP(ctx, budget, input, background, mcpPlan, ""); err != nil {
 				return err
 			}
-		} else if intent.MCPNeeded {
+		} else if !delegated && intent.MCPNeeded {
 			if err := h.noteMCPUnavailable(ctx, budget, input, background); err != nil {
 				return err
 			}
 		}
-		if err := h.runTools(ctx, budget, input, background, evidence.files, intent.Tools, questionToolZone(question.Content, h.turn.timeZone)); err != nil {
-			return err
+		if !delegated {
+			if err := h.runTools(ctx, budget, input, background, evidence.files, intent.Tools, questionToolZone(question.Content, h.turn.timeZone)); err != nil {
+				return err
+			}
 		}
 		if err := h.runVision(ctx, storage, budget, input, background, question.Content, evidence.files, visionRequests); err != nil {
 			return err

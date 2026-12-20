@@ -42,7 +42,9 @@ func beginAgentExecution(ctx context.Context, db transactionalDatabase, t *turn)
 			WHERE turn_id=$1 AND state='pending'`, t.TurnID, execution.agentDeadline.Add(2*timeouts.Current().Control)); err != nil {
 			return nil, err
 		}
-		return &execution, nil
+		payload := execution.event()
+		payload["accepting"] = true
+		return &execution, appendEvent(ctx, tx, execution.accountID, "turn.agent.inputs", payload)
 	})
 }
 
@@ -52,9 +54,9 @@ func lockAgentExecution(ctx context.Context, tx pgx.Tx, t *turn) error {
 	}
 	var valid bool
 	err := tx.QueryRow(ctx, `WITH locked AS MATERIALIZED (
-		SELECT agent_deadline_at,lease_expires_at FROM conversation_turns
+		SELECT agent_deadline_at,lease_expires_at,skill_evidence_invalid FROM conversation_turns
 		WHERE id=$1 AND conversation_id=$2 AND status='generating' AND agent_lease_generation=$3 FOR UPDATE
-	) SELECT clock_timestamp()<LEAST(agent_deadline_at,lease_expires_at) FROM locked`,
+	) SELECT NOT skill_evidence_invalid AND clock_timestamp()<LEAST(agent_deadline_at,lease_expires_at) FROM locked`,
 		t.TurnID, t.conversationID, t.agentLeaseGeneration).Scan(&valid)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !valid {
 		return generationInterrupted
@@ -98,6 +100,24 @@ func recoverExpiredTurn(ctx context.Context, tx pgx.Tx, t *turn) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// Shutdown has already cancelled and joined the turn executor. Use the same
+// recovery rules as lease expiry while ensuring only the current owner yields.
+func yieldAgentExecution(ctx context.Context, db transactionalDatabase, t *turn, rabbit bool) error {
+	_, err := transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
+		var result struct{}
+		ok, err := lockGenerating(ctx, tx, t)
+		if err != nil || !ok {
+			return result, err
+		}
+		requeued, err := recoverExpiredTurn(ctx, tx, t)
+		if err != nil || !requeued || !rabbit {
+			return result, err
+		}
+		return result, redispatchInteractiveTurn(ctx, tx, t.TurnID)
+	})
+	return err
 }
 
 func closeAgentWork(ctx context.Context, tx pgx.Tx, t *turn, resuming bool, code string) error {

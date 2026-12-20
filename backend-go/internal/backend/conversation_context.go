@@ -505,6 +505,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	baseTokens := budget.inputTokens(nil)
 	defer func() {
 		imageTokens := input.imageTokens()
+		input.agentBudget = budget
 		input.billingInput, input.billingOutput = meteredInputBound(budget, input.Messages)+imageTokens, budget.OutputReserve
 		trace := object{"contextWindow": budget.ContextWindow, "inputLimit": budget.inputLimit(),
 			"outputReserve": budget.OutputReserve, "inputTokensEstimate": budget.inputTokens(input.Messages) + imageTokens,
