@@ -13,3 +13,5 @@ CREATE TABLE agent_decisions (
     CONSTRAINT agent_decision_outcome CHECK (action IS NULL OR error_code IS NULL),
     UNIQUE NULLS NOT DISTINCT (turn_id, attempt_id, position)
 );
+
+ALTER TABLE conversation_turns ADD COLUMN agent_answer_dispatched_at timestamptz;

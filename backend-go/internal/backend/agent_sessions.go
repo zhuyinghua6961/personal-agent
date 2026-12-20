@@ -20,7 +20,7 @@ type agentSessionSummary struct {
 
 const agentSessionSummarySQL = `SELECT s.id,s.name,a.id,a.turn_id,a.status,a.version FROM agent_sessions s
 	JOIN LATERAL (
-		SELECT id,turn_id,status,version FROM agent_tasks WHERE session_id=s.id
+		SELECT id,turn_id,status,version,queued_at FROM agent_tasks WHERE session_id=s.id
 		ORDER BY queued_at DESC,id DESC LIMIT 1
 	) a ON true WHERE s.conversation_id=$1`
 

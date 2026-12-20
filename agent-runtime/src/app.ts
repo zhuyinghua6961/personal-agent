@@ -328,6 +328,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
     hasAttachments: z.boolean(),
     webAllowed: z.boolean(),
     mcpAuto: z.boolean().optional(),
+    canDelegate: z.boolean().optional(),
     mcpTools: z.array(z.strictObject({ id: z.string().max(16), source: z.string().max(128), name: z.string().max(256), description: z.string().max(560).optional(), schema: z.record(z.string(), z.unknown()) })).max(12).optional(),
     skills: z.array(z.strictObject({ id: z.string().max(64), description: z.string().max(512) })).max(10).optional(),
     priorSkill: z.string().max(64).optional(),

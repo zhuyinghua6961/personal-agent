@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"personal-agent/backend-go/internal/prompts"
 )
 
 func TestAgentHarnessToolResultAndRecovery(t *testing.T) {
@@ -224,4 +226,125 @@ func TestMainAndChildAgentShareToolResults(t *testing.T) {
 	if err != nil || len(current.Tasks) != 1 || current.Tasks[0].Status != "completed" {
 		t.Fatalf("accepted result wasn't committed: %+v %v", current, err)
 	}
+}
+
+func TestConversationWorkerRunsDelegatedTurn(t *testing.T) {
+	db := integrationDB(t)
+	ctx, stop := context.WithTimeout(t.Context(), 12*time.Second)
+	defer stop()
+	conversation := insertAgentTestConversation(t, db)
+	version, err := prompts.DefaultVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (turnIDs, error) {
+		return queueTurn(ctx, tx, agentTestAccount, conversation, "agent-worker-fixture",
+			turnSubmission{key: uuid.NewString(), content: "Delegate the check of 6*7.", model: "mock/chat",
+				thinkingMode: "default", timeZone: "UTC"}, turnConfig{promptVersion: version})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decisions atomic.Int32
+	var finalCalls atomic.Int32
+	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/internal/v1/models":
+			_, _ = fmt.Fprint(w, `{"models":[{"id":"mock/chat","name":"Chat","providerId":"mock","providerName":"Mock","intentPriority":1}]}`)
+			return
+		case "/internal/v1/llm/context":
+			_, _ = fmt.Fprint(w, `{"contextWindow":16384,"outputReserve":512,"tokenizer":"utf8","upstreamModel":"chat","systemPrompt":"system","summaryPrompt":"summary"}`)
+			return
+		case "/internal/v1/llm/intent":
+			var request struct{ CanDelegate bool }
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || !request.CanDelegate {
+				t.Errorf("unexpected Intent request: %+v %v", request, err)
+			}
+			_ = json.NewEncoder(w).Encode(object{"text": `{"web":"none","attachment":false,"clarify":false,"links":[],"topic":"","delegate":true}`})
+			return
+		case "/internal/v1/llm/stream":
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var input chatInput
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var value string
+		switch {
+		case input.AgentStep == nil:
+			finalCalls.Add(1)
+			payload, _ := marshalJSON(input.Messages)
+			if !strings.Contains(string(payload), "Accepted child agent report") ||
+				!strings.Contains(string(payload), "The product is 42.") {
+				t.Errorf("final answer is missing accepted report: %s", payload)
+			}
+			value = "The delegated check returned 42."
+		case input.AgentStep.Kind == "report":
+			value = "The product is 42."
+		case strings.Contains(input.AgentStep.Instructions, "assigned task"):
+			payload, _ := marshalJSON(input.Messages)
+			if strings.Contains(string(payload), `\"value\":\"42\"`) {
+				value = `{"kind":"report"}`
+			} else {
+				value = `{"kind":"tool","tool":{"name":"calculator","args":{"expression":"6*7"}}}`
+			}
+		default:
+			switch decisions.Add(1) {
+			case 1:
+				value = `{"kind":"command","command":{"kind":"create","spec":{"goal":"Calculate 6*7","reportFormat":"A short conclusion"}}}`
+			case 2, 3:
+				var task string
+				if err := db.QueryRow(r.Context(), "SELECT id FROM agent_tasks WHERE turn_id=$1", ids.TurnID).Scan(&task); err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				kind := "wait_all"
+				if decisions.Load() == 3 {
+					kind = "finalize"
+				}
+				value = fmt.Sprintf(`{"kind":%q,"tasks":[{"taskId":%q,"version":1}]}`, kind, task)
+			default:
+				t.Error("unexpected main decision")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+		}
+		frame, _ := marshalJSON(object{"text": value})
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "event: delta\ndata: %s\n\nevent: done\ndata: {}\n\n", frame)
+	}))
+	defer runtime.Close()
+	client := &runtimeClient{base: runtime.URL, token: "fixture", timeout: 4 * time.Second}
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		runPostgresConversations(ctx, db, client, nil, 1)
+	}()
+	defer func() {
+		stop()
+		<-workerDone
+	}()
+	for ctx.Err() == nil {
+		var state, answer, code string
+		if err := db.QueryRow(ctx, `SELECT t.status,m.content,COALESCE(t.failure_code,'') FROM conversation_turns t
+			JOIN conversation_messages m ON m.id=t.assistant_message_id WHERE t.id=$1`, ids.TurnID).Scan(&state, &answer, &code); err != nil {
+			t.Fatal(err)
+		}
+		if state == "failed" {
+			t.Fatalf("delegated turn failed: %s", code)
+		}
+		if state == "completed" {
+			if answer != "The delegated check returned 42." || finalCalls.Load() != 1 || decisions.Load() != 3 {
+				t.Fatalf("unexpected published answer %q final=%d decisions=%d", answer, finalCalls.Load(), decisions.Load())
+			}
+			return
+		}
+		pause(ctx, 50*time.Millisecond)
+	}
+	t.Fatal("worker did not complete delegated turn")
 }

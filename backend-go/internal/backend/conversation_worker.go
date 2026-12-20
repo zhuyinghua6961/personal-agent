@@ -413,20 +413,24 @@ func watchTurn(ctx context.Context, db *pgxpool.Pool, t *turn, interrupt context
 			return
 		case <-ticker.C:
 			var status, code string
-			var invalidEvidence, ownsLease bool
-			err := db.QueryRow(ctx, `SELECT status,COALESCE(failure_code,''),skill_evidence_invalid,
-				agent_lease_generation=$2 AND ($2=0 OR COALESCE(lease_expires_at>clock_timestamp(),false))
-				FROM conversation_turns WHERE id=$1`, t.TurnID, t.agentLeaseGeneration).Scan(&status, &code, &invalidEvidence, &ownsLease)
+			var invalidEvidence, live bool
+			var generation int64
+			err := db.QueryRow(ctx, `SELECT status,COALESCE(failure_code,''),skill_evidence_invalid,agent_lease_generation,
+				COALESCE(lease_expires_at>clock_timestamp(),false) FROM conversation_turns WHERE id=$1`,
+				t.TurnID).Scan(&status, &code, &invalidEvidence, &generation, &live)
+			ownsLease := generation == t.agentLeaseGeneration || t.agentLeaseGeneration == 0 && generation == 1
 			switch {
 			case err == nil && code == turnCancelled.Code:
 				interrupt(turnCancelled)
 			case err == nil && invalidEvidence:
 				interrupt(skillEvidenceChanged)
-			case (err == nil && (status != "generating" || !ownsLease)) || errors.Is(err, pgx.ErrNoRows):
+			case (err == nil && (status != "generating" || !ownsLease || generation != 0 && !live)) || errors.Is(err, pgx.ErrNoRows):
 				interrupt(generationInterrupted)
-			case err == nil && t.agentDeadline != nil:
+			case err == nil && generation != 0:
 				renewCtx, cancel := context.WithTimeout(ctx, timeouts.Current().Control)
-				err := renewAgentLease(renewCtx, db, t)
+				owner := *t
+				owner.agentLeaseGeneration = generation
+				err := renewAgentLease(renewCtx, db, &owner)
 				cancel()
 				if err != nil && ctx.Err() == nil {
 					log.Printf("Agent turn lease renewal failed (%T)", err)
@@ -436,7 +440,7 @@ func watchTurn(ctx context.Context, db *pgxpool.Pool, t *turn, interrupt context
 	}
 }
 
-func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeClient, storage *objectStorage, t *turn) error {
+func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeClient, storage *objectStorage, t *turn, childSlots ...chan struct{}) error {
 	work, interrupt := context.WithCancelCause(shutdown)
 	defer interrupt(nil)
 	deadline := time.Now().Add(timeouts.Current().Turn)
@@ -446,9 +450,10 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 	ctx, cancel := context.WithDeadlineCause(context.WithValue(context.WithValue(work, turnRequestKey{}, t.requestID), modelTurnKey{}, t.TurnID), deadline, turnTimeout)
 	watchCtx, stopWatching := context.WithCancel(ctx)
 	watcherDone := make(chan struct{})
+	watched := *t
 	go func() {
 		defer close(watcherDone)
-		watchTurn(watchCtx, db, t, interrupt)
+		watchTurn(watchCtx, db, &watched, interrupt)
 	}()
 	defer func() {
 		stopWatching()
@@ -481,6 +486,12 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 		input, err := buildTurnContext(ctx, db, client, t, storage)
 		if errors.Is(err, contextEvidenceChanged) && ctx.Err() == nil && !t.mcpDispatched {
 			input, err = buildTurnContext(ctx, db, client, t, storage)
+		}
+		if err == nil && t.agentDeadline != nil && len(input.Messages) == 0 {
+			err = generationInterrupted
+		}
+		if err == nil && (t.agentDeadline != nil || input.agentFiles != nil) {
+			input, err = enterAgentTurn(ctx, db, client, t, input, childSlots)
 		}
 		if err == nil && (t.clarification != nil || t.directReply != "" || t.exportPlan != nil && t.exportPlan.SourceMessageID != "") {
 			return
@@ -533,6 +544,9 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 				} else {
 					deadline, _ := modelCtx.Deadline()
 					input.BillingAttempt, err = reserveMeteredRequest(modelCtx, db, "turn", t.TurnID, input.billingInput, input.billingOutput, deadline)
+				}
+				if err == nil && t.agentDeadline != nil {
+					err = markAgentAnswerDispatch(modelCtx, db, t)
 				}
 				if err == nil {
 					body, err = client.stream(modelCtx, t.requestID, input)
@@ -897,6 +911,7 @@ func RunConversationWorker(ctx context.Context, db *pgxpool.Pool) error {
 
 func runPostgresConversations(ctx context.Context, db *pgxpool.Pool, client *runtimeClient, storage *objectStorage, concurrency int) {
 	slots := make(chan struct{}, concurrency)
+	childSlots := make(chan struct{}, concurrency)
 	var workers sync.WaitGroup
 	defer workers.Wait()
 
@@ -918,7 +933,7 @@ func runPostgresConversations(ctx context.Context, db *pgxpool.Pool, client *run
 			go func(t *turn) {
 				defer workers.Done()
 				defer func() { <-slots }()
-				if err := generateTurn(ctx, db, client, storage, t); err != nil {
+				if err := generateTurn(ctx, db, client, storage, t, childSlots); err != nil {
 					log.Printf("conversation generation failed (%T)", err)
 				}
 			}(claimed.turn)
@@ -967,6 +982,7 @@ func runRabbitConversations(ctx context.Context, db *pgxpool.Pool, client *runti
 		}()
 	}
 	slots := make(chan struct{}, concurrency)
+	childSlots := make(chan struct{}, concurrency)
 	var workers sync.WaitGroup
 	consumeWork(ctx, db, url, interactiveTopic, func(ctx context.Context, work messaging.Work, ack func() error) error {
 		if !uuidPattern.MatchString(work.Target) {
@@ -990,7 +1006,7 @@ func runRabbitConversations(ctx context.Context, db *pgxpool.Pool, client *runti
 		go func() {
 			defer workers.Done()
 			defer func() { <-slots }()
-			if err := generateTurn(ctx, db, client, storage, turn); err != nil {
+			if err := generateTurn(ctx, db, client, storage, turn, childSlots); err != nil {
 				log.Printf("conversation generation failed (%T)", err)
 			}
 		}()
