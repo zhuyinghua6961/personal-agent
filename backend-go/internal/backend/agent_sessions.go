@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"time"
@@ -20,7 +21,7 @@ type agentSessionSummary struct {
 const agentSessionSummarySQL = `SELECT s.id,s.name,a.id,a.turn_id,a.status,a.version FROM agent_sessions s
 	JOIN LATERAL (
 		SELECT id,turn_id,status,version FROM agent_tasks WHERE session_id=s.id
-		ORDER BY created_at DESC,id DESC LIMIT 1
+		ORDER BY queued_at DESC,id DESC LIMIT 1
 	) a ON true WHERE s.conversation_id=$1`
 
 func scanAgentSession(row rowScanner) (agentSessionSummary, error) {
@@ -58,6 +59,14 @@ func (s *Service) listAgentSessions(r *request) error {
 		cursor, _, err := eventCursor(ctx, tx, r.account.ID)
 		out := page(items, limit, func(item agentSessionSummary) string { return item.ID })
 		out["lastEventId"] = strconv.FormatInt(cursor, 10)
+		if err != nil {
+			return nil, err
+		}
+		// Active sessions remain visible even when their IDs fall beyond this page.
+		out["active"], err = queryRows(ctx, tx, `SELECT s.id,s.name,a.id,a.turn_id,a.status,a.version
+			FROM agent_tasks a JOIN agent_sessions s ON a.session_id=s.id
+			WHERE a.conversation_id=$1 AND a.status IN (`+activeAgentTasks+`) ORDER BY s.id DESC`,
+			scanAgentSession, conversationID)
 		return out, err
 	})
 	if err != nil {
@@ -98,16 +107,22 @@ func (s *Service) getAgentSession(r *request) error {
 			return nil, err
 		}
 		events, err := queryRows(ctx, tx, `SELECT e.id,e.kind,e.at,a.turn_id,a.id,e.version,
-			e.data->>'status',e.data->>'attemptId',e.data->>'errorCode'
+			e.data->>'status',e.data->>'attemptId',e.data->>'errorCode',
+			CASE WHEN e.kind IN ('create','wake','update') THEN v.spec->>'goal' END,
+			CASE WHEN e.kind='completed' THEN x.report END
 			FROM agent_task_events e JOIN agent_tasks a ON a.id=e.task_id
+			JOIN agent_task_versions v ON v.task_id=e.task_id AND v.version=e.version
+			LEFT JOIN agent_task_attempts x ON x.task_id=e.task_id AND x.version=e.version
+				AND x.id=NULLIF(e.data->>'attemptId','')::uuid
 			WHERE a.session_id=$1 AND ($2::bigint IS NULL OR e.id<$2) ORDER BY e.id DESC LIMIT $3`,
 			func(row rowScanner) (object, error) {
 				var id int64
 				var at time.Time
 				var kind, turnID, taskID, status string
 				var version int
-				var attemptID, code *string
-				err := row.Scan(&id, &kind, &at, &turnID, &taskID, &version, &status, &attemptID, &code)
+				var attemptID, code, goal *string
+				var report json.RawMessage
+				err := row.Scan(&id, &kind, &at, &turnID, &taskID, &version, &status, &attemptID, &code, &goal, &report)
 				out := object{"id": strconv.FormatInt(id, 10), "kind": kind, "at": isoTime(at),
 					"turnId": turnID, "taskId": taskID, "version": version, "status": status}
 				if attemptID != nil {
@@ -115,6 +130,12 @@ func (s *Service) getAgentSession(r *request) error {
 				}
 				if code != nil && *code != "" {
 					out["errorCode"] = *code
+				}
+				if goal != nil {
+					out["goal"] = *goal
+				}
+				if len(report) != 0 {
+					out["report"] = report
 				}
 				return out, err
 			}, sessionID, before, limit+1)

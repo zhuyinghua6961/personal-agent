@@ -257,6 +257,7 @@ export function useConversations(api: Api, request: Request, selected: string, t
   const windowRequest = useRef<{ controller: AbortController; events: { id: string; event: Event }[] } | null>(null);
   const windowInFlight = useRef<'' | 'older' | 'newer'>('');
   const [syncRevision, setSyncRevision] = useState(0);
+  const [agentRevision, setAgentRevision] = useState(0);
   const resync = () => setSyncRevision((revision) => revision + 1);
   useEffect(() => {
     const refresh = () => setSyncRevision((revision) => revision + 1);
@@ -310,6 +311,7 @@ export function useConversations(api: Api, request: Request, selected: string, t
           setDetail(current);
           setDetailError('');
           cursor = snapshot.lastEventId;
+          if (selected) setAgentRevision((revision) => revision + 1);
         }
         const response = await requireOk(await request(`/v1/events?after=${cursor}`, options));
         signal.throwIfAborted();
@@ -324,6 +326,9 @@ export function useConversations(api: Api, request: Request, selected: string, t
           }
           if (!frame.id || BigInt(frame.id) <= BigInt(cursor)) continue;
           const eventId = frame.id;
+          if (frame.event === 'turn.agent' && (JSON.parse(frame.data) as TurnEvent).conversationId === selected) {
+            setAgentRevision((revision) => revision + 1);
+          }
           if (frame.event === 'billing.updated') {
             const update = JSON.parse(frame.data) as { id: string; turnId?: string };
             window.dispatchEvent(new CustomEvent('billing.updated', { detail: update }));
@@ -435,7 +440,7 @@ export function useConversations(api: Api, request: Request, selected: string, t
 
   return {
     list, scheduledTasksEnabled, hasScheduledTasks, exportFormats, detail: detail?.conversation.id === selected ? detail : null,
-    detailError, detailNotice, connection, error, resync,
+    detailError, detailNotice, connection, error, resync, agentRevision,
     windowLoading, windowError, loadOlder: () => loadMessageWindow('older'), loadNewer: () => loadMessageWindow('newer'), retryWindow,
   };
 }
