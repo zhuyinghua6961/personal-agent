@@ -19,10 +19,12 @@ function fileSize(size: number) {
   return size < 1024 ** 2 ? `${(size / 1024).toFixed(1)} KiB` : `${(size / 1024 ** 2).toFixed(1)} MiB`;
 }
 
+type PendingFileLoad = { controller: AbortController; manual: boolean; refreshQueued: boolean };
+
 type QuotaProps = { quota?: AttachmentQuota; quotaError?: string; refreshQuota: () => void };
 
-function ConversationFiles({ conversationId, api, active, target, messageRevision, locate, locateAgent, openFileReader, activeFileId, quota, quotaError, refreshQuota }: {
-  conversationId: string; api: Api; active: boolean; target?: DocumentLocation; messageRevision?: string; locate: (id: string) => void; locateAgent: (source: AgentFileSource, trigger: HTMLButtonElement) => void;
+function ConversationFiles({ conversationId, api, active, target, messageRevision, fileRevision, locate, locateAgent, openFileReader, activeFileId, quota, quotaError, refreshQuota }: {
+  conversationId: string; api: Api; active: boolean; target?: DocumentLocation; messageRevision?: string; fileRevision: number; locate: (id: string) => void; locateAgent: (source: AgentFileSource, trigger: HTMLButtonElement) => void;
   openFileReader: OpenFileReader; activeFileId?: string;
 } & QuotaProps) {
   const [files, setFiles] = useState<ConversationFile[]>([]);
@@ -36,15 +38,19 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
   const [preview, setPreview] = useState(target?.attachment ?? '');
   const [source, setSource] = useState(target?.source);
   const [previewFailed, setPreviewFailed] = useState(false);
-  const pending = useRef<{ controller: AbortController; manual: boolean } | null>(null);
-  const previousCount = useRef(messageRevision);
+  const pending = useRef<PendingFileLoad | null>(null);
+  const previousRevision = useRef({ messageRevision, fileRevision });
   const root = '/v1/conversations/' + conversationId + '/files';
 
   async function load(manual = true) {
-    if (!manual && pending.current?.manual) return;
+    if (!manual && pending.current?.manual) {
+      pending.current.refreshQueued = true;
+      return;
+    }
     pending.current?.controller.abort();
     const controller = new AbortController();
-    pending.current = { controller, manual };
+    const request: PendingFileLoad = { controller, manual, refreshQueued: false };
+    pending.current = request;
     if (manual) {
       setLoading(true);
       setError('');
@@ -55,8 +61,13 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
     } catch {
       if (manual && !controller.signal.aborted) setError('无法加载文件列表，请重试。');
     } finally {
-      if (pending.current?.controller === controller) pending.current = null;
-      if (manual && !controller.signal.aborted) setLoading(false);
+      if (pending.current === request) {
+        pending.current = null;
+        if (!controller.signal.aborted) {
+          if (manual) setLoading(false);
+          if (request.refreshQueued) void load(false);
+        }
+      }
     }
   }
 
@@ -66,11 +77,12 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
   }, [api, root, active]);
 
   useEffect(() => {
-    if (previousCount.current !== undefined && messageRevision !== undefined && previousCount.current !== messageRevision) {
-      void load(false);
-    }
-    previousCount.current = messageRevision;
-  }, [messageRevision]);
+    const previous = previousRevision.current;
+    const messagesChanged = previous.messageRevision !== undefined && messageRevision !== undefined &&
+      previous.messageRevision !== messageRevision;
+    if (messagesChanged || previous.fileRevision !== fileRevision) void load(false);
+    previousRevision.current = { messageRevision, fileRevision };
+  }, [messageRevision, fileRevision]);
 
   const waiting = files.some(({ document }) => document?.status === 'queued' || document?.status === 'parsing');
   useEffect(() => {
@@ -259,12 +271,12 @@ export function ConversationSidebar({ selected, api, messages, error, close, loc
     </div>
     <div id="sidebar-files" className="sidebar-content" role="tabpanel" aria-labelledby="sidebar-tab-files" hidden={tab !== 'files'}>
       {selected ? <ConversationFiles key={selected} conversationId={selected} api={api} active={!hidden && tab === 'files'} openFileReader={openFileReader} activeFileId={activeFileId}
-        quota={quota} quotaError={quotaError} refreshQuota={refreshQuota} messageRevision={[fileRevision, ...(messages?.flatMap(({ attachments, artifacts, steps }) => [
+        quota={quota} quotaError={quotaError} refreshQuota={refreshQuota} fileRevision={fileRevision} messageRevision={messages?.flatMap(({ attachments, artifacts, steps }) => [
           ...(attachments?.map(({ id }) => id) ?? []),
           ...(artifacts?.map(({ id }) => id) ?? []),
           ...(steps?.filter(({ kind, status, errorCode }) => kind === 'ocr' &&
             (status === 'completed' || errorCode === 'OCR_OUTPUT_TRUNCATED')).map(({ id }) => id) ?? []),
-        ]) ?? [])].join(',')} locate={locate} locateAgent={locateAgent}
+        ]).join(',')} locate={locate} locateAgent={locateAgent}
         target={documentTarget?.conversation === selected ? documentTarget : undefined} /> :
         <p className="muted">开始对话后，可在这里查看相关内容。</p>}
     </div>

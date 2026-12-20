@@ -286,6 +286,7 @@ export function useConversations(api: Api, request: Request, selected: string, t
     const { signal } = controller;
     const options = { signal };
     let cursor: string | undefined;
+    let fileSnapshotExpired = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
     windowRequest.current?.controller.abort();
     windowRequest.current = null;
@@ -328,8 +329,9 @@ export function useConversations(api: Api, request: Request, selected: string, t
           setDetail(current);
           setDetailError('');
           cursor = snapshot.lastEventId;
-          if (selected) {
-            setAgentRevision((revision) => revision + 1);
+          if (selected) setAgentRevision((revision) => revision + 1);
+          if (selected && fileSnapshotExpired) {
+            fileSnapshotExpired = false;
             setFileRevision((revision) => revision + 1);
           }
         }
@@ -388,8 +390,10 @@ export function useConversations(api: Api, request: Request, selected: string, t
       } catch (failure) {
         if (signal.aborted) return;
         if (selected && cursor === undefined) setDetailError('无法加载对话，请重试。');
-        if (failure instanceof ApiError && failure.status === 410) cursor = undefined;
-        else if (failure instanceof ApiError && [401, 403, 404].includes(failure.status)) {
+        if (failure instanceof ApiError && failure.status === 410) {
+          cursor = undefined;
+          fileSnapshotExpired = true;
+        } else if (failure instanceof ApiError && [401, 403, 404].includes(failure.status)) {
           setError(failure.message);
           setConnection('同步已停止');
           return;
