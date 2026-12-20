@@ -149,7 +149,7 @@ func (s *Service) reverseBillingCharge(r *request) error {
 			if err := expireBillingGrants(ctx, tx, owner, at); err != nil {
 				return nil, err
 			}
-			if err := appendEvent(ctx, tx, owner, "billing.updated", object{"id": requestID}); err != nil {
+			if err := notifyBillingUpdated(ctx, tx, owner, requestID); err != nil {
 				return nil, err
 			}
 			err = audit(ctx, tx, r.account.ID, r.id, "billing.charge.reverse", id, "success", object{"entryId": entry}, &reason)

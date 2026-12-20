@@ -166,7 +166,9 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
             const showExportSelect = canExport && !showRetryExport && content !== '文件已生成。' && !message.skill?.draft && !message.skill?.transformDraft && message.skill?.status !== 'needs_input' && exportFormats.some((format) => format !== 'xlsx');
             const showRetryTurn = status === 'failed' && !message.scheduledRunId && !messages.some((item) => item.turnId === message.turnId && item.clarificationReplyTo);
             const showCopy = role === 'assistant' && status === 'completed' && !!content.trim();
-            const hasActions = showCopy || showRetryExport || showExportSelect || (role === 'assistant' && !!message.billingId) || showRetryTurn;
+            const turnBilling = role === 'assistant' && message.agentTurnBilling && !message.sourceConversationId;
+            const showBill = role === 'assistant' && (turnBilling || !!message.billingId);
+            const hasActions = showCopy || showRetryExport || showExportSelect || showBill || showRetryTurn;
 
             return <article aria-label={role === 'assistant' ? '助手回答' : '用户提问'} key={id} id={'message-' + id} tabIndex={-1} className={role} data-highlighted={highlighted === id}>
               {!!message.agentInstructions?.length && <ol className="turn-instructions" aria-label="本轮补充指令">
@@ -242,7 +244,8 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
                     <ChevronDown size={12} className="select-pill-chevron" aria-hidden="true" />
                   </span>
                 </div>}
-                {role === 'assistant' && message.billingId && <AnswerBill api={api} id={message.billingId} />}
+                {showBill && <AnswerBill api={api} id={message.billingId}
+                  turn={turnBilling ? { conversationId: selected, turnId: message.turnId } : undefined} />}
                 {showRetryTurn && <button type="button" className="retry-turn" disabled={!canRetry}
                   title="使用输入框当前选定的模型和设置" onClick={() => void retryTurn(message.turnId)}>
                   <RotateCw size={14} aria-hidden="true" /> 重试本轮

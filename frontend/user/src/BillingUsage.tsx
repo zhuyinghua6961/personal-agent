@@ -1,6 +1,6 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ChevronDown, ExternalLink, ReceiptText, RotateCw, Search, X } from 'lucide-react';
-import type { Api } from './conversations';
+import { ApiError, type Api } from './conversations';
 
 type Bill = { id: string; modelId: string; channel: string; state: string; phase: string; currency: string; createdAt: string;
   settledAt: string | null; charged: string; calculated: string | null; reversed: string };
@@ -17,7 +17,7 @@ const labels = ['普通输入', '缓存读取', '缓存写入', '输出'];
 const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 function time(value: string) { return new Date(value).toLocaleString(); }
 function dateFloor(value: string) { return new Date(value + 'T00:00:00'); }
-const statusLabel = (bill: Bill) => bill.phase === 'shadow' && bill.state === 'charged' ? '已试算' : states[bill.state] ?? bill.state;
+const statusLabel = (bill: Pick<Bill, 'state'> & { phase?: string }) => bill.phase === 'shadow' && bill.state === 'charged' ? '已试算' : states[bill.state] ?? bill.state;
 
 export function BillingUsage({ api }: { api: Api }) {
   const [usage, setUsage] = useState<Usage>();
@@ -135,15 +135,78 @@ function BillingDetail({ api, id }: { api: Api; id: string }) {
   </div>;
 }
 
-export function AnswerBill({ api, id }: { api: Api; id: string }) {
+type TurnScope = { conversationId: string; turnId: string };
+type TurnBill = {
+  items: (Pick<Bill, 'id' | 'modelId' | 'state' | 'currency' | 'charged' | 'reversed'> & { agent?: string })[];
+  totals: { currency: string; charged: string; reversed: string; pending: number }[];
+};
+
+function TurnBillingDetail({ api, conversationId, turnId }: { api: Api } & TurnScope) {
+  const [bill, setBill] = useState<TurnBill>();
+  const [error, setError] = useState('');
+  const [empty, setEmpty] = useState(false);
+  const [selected, setSelected] = useState('');
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    const sync = () => setRefresh((value) => value + 1);
+    const update = (event: Event) => {
+      if ((event as CustomEvent<{ turnId?: string }>).detail.turnId === turnId) sync();
+    };
+    window.addEventListener('billing.updated', update);
+    window.addEventListener('billing.resync', sync);
+    return () => {
+      window.removeEventListener('billing.updated', update);
+      window.removeEventListener('billing.resync', sync);
+    };
+  }, [turnId]);
+  useEffect(() => {
+    const controller = new AbortController();
+    setError('');
+    void api<TurnBill>(`/v1/conversations/${conversationId}/turns/${turnId}/billing`, { signal: controller.signal }).then((value) => {
+      if (controller.signal.aborted) return;
+      setBill(value);
+      setEmpty(false);
+    }).catch((failure) => {
+      if (controller.signal.aborted) return;
+      if (failure instanceof ApiError && failure.status === 404) {
+        setBill(undefined);
+        setEmpty(true);
+      } else {
+        setError(failure instanceof Error ? failure.message : '账单读取失败。');
+      }
+    });
+    return () => controller.abort();
+  }, [api, conversationId, turnId, refresh]);
+  return <>
+    {error && <p role="alert" className="error">{error} <button type="button" onClick={() => setRefresh((value) => value + 1)}>重试</button></p>}
+    {empty && <p className="muted">本轮暂无账单。</p>}
+    {!bill && !error && !empty && <p role="status" className="muted">正在读取账单…</p>}
+    {bill?.totals.map(({ currency, charged, reversed, pending }) => <p key={currency} className="usage-summary">
+      实扣 {currency} {charged} · 冲正 {currency} {reversed}{pending > 0 && ` · ${pending} 笔待结算`}
+    </p>)}
+    {bill && <ul className="wallet-ledger">{bill.items.map((item) => <li key={item.id} className="usage-row">
+      <button type="button" aria-expanded={selected === item.id} onClick={() => setSelected(selected === item.id ? '' : item.id)}>
+        <span>{item.agent ? `子报告 · ${item.agent}` : '主回答'}<small>{item.modelId} · {statusLabel(item)}</small></span>
+        <strong>{item.currency} {item.charged}</strong>
+      </button>
+      {selected === item.id && <BillingDetail api={api} id={item.id} />}
+    </li>)}</ul>}
+  </>;
+}
+
+export function AnswerBill({ api, id, turn }: { api: Api; id?: string; turn?: TurnScope }) {
   const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
   const dialog = (element: HTMLDialogElement | null) => { if (element && !element.open) element.showModal(); };
-  return <div className="answer-export"><button type="button" className="bill-trigger" onClick={() => setOpen(true)}><ReceiptText size={14} aria-hidden="true" /> 查看账单</button>
-    {open && <dialog ref={dialog} className="profile-dialog wallet-dialog" aria-label="本轮账单" onClose={() => setOpen(false)}>
+  return <div className="answer-export"><button ref={trigger} type="button" className="bill-trigger" onClick={() => setOpen(true)}><ReceiptText size={14} aria-hidden="true" /> 查看账单</button>
+    {open && <dialog ref={dialog} className="profile-dialog wallet-dialog" aria-label="本轮账单" onClose={() => {
+      setOpen(false);
+      trigger.current?.focus();
+    }}>
       <div className="profile-heading"><h2 className="dialog-title-with-icon"><ReceiptText size={17} aria-hidden="true" /><span>本轮账单</span></h2><form method="dialog">
         <button autoFocus type="submit" className="icon-button" aria-label="关闭账单"><X size={18} /></button>
       </form></div>
-      <BillingDetail api={api} id={id} />
+      {turn ? <TurnBillingDetail api={api} {...turn} /> : id && <BillingDetail api={api} id={id} />}
     </dialog>}
   </div>;
 }
