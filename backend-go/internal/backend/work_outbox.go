@@ -125,8 +125,17 @@ func recoverInteractiveWork(ctx context.Context, db *pgxpool.Pool) error {
 			return err
 		}
 		if turn != nil {
-			if err := finishLocked(ctx, tx, turn, generationInterrupted); err != nil {
+			requeued, err := recoverExpiredTurn(ctx, tx, turn)
+			if err != nil {
 				return err
+			}
+			if requeued {
+				if _, err := tx.Exec(ctx, `INSERT INTO message_outbox(id,topic,aggregate_id)
+					VALUES(gen_random_uuid(),$1,$2) ON CONFLICT (topic,aggregate_id) DO UPDATE SET
+					published_at=NULL,claimed_until=NULL,available_at=clock_timestamp(),
+					generation=message_outbox.generation+1`, interactiveTopic, turn.TurnID); err != nil {
+					return err
+				}
 			}
 		}
 		_, err = tx.Exec(ctx, `WITH due AS (

@@ -49,9 +49,9 @@ func selectTurn(ctx context.Context, tx pgx.Tx, filter string, args ...any) (*tu
 	var t turn
 	var promptVersion *string
 	err := tx.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.conversation_id,c.account_id,
-		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.queued_at,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences,(cardinality(t.attachment_ids)>0 OR t.clarification_reply IS NOT NULL),t.time_zone,t.dispatch_kind,COALESCE(NULLIF(t.requested_skill_id,''),t.named_skill_id,''),t.requested_export,t.export_plan,t.clarification_reply,t.transform_confirm,t.mcp_selection,t.mcp_snapshot FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
+		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.queued_at,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences,(cardinality(t.attachment_ids)>0 OR t.clarification_reply IS NOT NULL),t.time_zone,t.dispatch_kind,COALESCE(NULLIF(t.requested_skill_id,''),t.named_skill_id,''),t.requested_export,t.export_plan,t.clarification_reply,t.transform_confirm,t.mcp_selection,t.mcp_snapshot,t.agent_deadline_at,t.agent_lease_generation FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
 		`+filter, args...).
-		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.queuedAt, &t.thinkingMode, &t.thinkingEffort, &t.retryOf, &t.preferences, &t.hasAttachments, &t.timeZone, &t.dispatchKind, &t.requestedSkill, &t.requestedExport, &t.exportPlan, &t.clarificationReply, &t.transformConfirm, &t.mcpSelection, &t.mcpSnapshot)
+		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.queuedAt, &t.thinkingMode, &t.thinkingEffort, &t.retryOf, &t.preferences, &t.hasAttachments, &t.timeZone, &t.dispatchKind, &t.requestedSkill, &t.requestedExport, &t.exportPlan, &t.clarificationReply, &t.transformConfirm, &t.mcpSelection, &t.mcpSnapshot, &t.agentDeadline, &t.agentLeaseGeneration)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -75,7 +75,8 @@ func claimTurn(ctx context.Context, db *pgxpool.Pool, lease time.Duration) (clai
 		}
 		if t != nil {
 			claimed.recovered = true
-			return claimed, finishLocked(ctx, tx, t, generationInterrupted)
+			_, err := recoverExpiredTurn(ctx, tx, t)
+			return claimed, err
 		}
 		t, err = nextTurn(ctx, tx, false)
 		if err != nil || t == nil {
@@ -103,14 +104,22 @@ func startTurn(ctx context.Context, tx pgx.Tx, t *turn, lease time.Duration) err
 		}
 		t.promptVersion = version
 	}
-	_, err := tx.Exec(ctx, `UPDATE conversation_turns SET status='generating',
-		lease_expires_at=clock_timestamp()+($2::double precision*interval '1 millisecond'),prompt_version=$3 WHERE id=$1`,
-		t.TurnID, float64(lease.Milliseconds()), t.promptVersion)
+	if t.agentDeadline != nil {
+		lease = agentLeaseWindow()
+	}
+	err := tx.QueryRow(ctx, `UPDATE conversation_turns SET status='generating',
+		lease_expires_at=clock_timestamp()+($2::double precision*interval '1 millisecond'),prompt_version=$3,
+		agent_lease_generation=CASE WHEN agent_deadline_at IS NULL THEN 0 ELSE agent_lease_generation+1 END
+		WHERE id=$1 RETURNING agent_lease_generation`,
+		t.TurnID, float64(lease.Milliseconds()), t.promptVersion).Scan(&t.agentLeaseGeneration)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE billing_requests b SET delivery_deadline=t.lease_expires_at,next_check=t.lease_expires_at
-		FROM conversation_turns t WHERE b.turn_id=t.id AND t.id=$1 AND b.delivery_deadline IS NULL`, t.TurnID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE billing_requests b SET
+		delivery_deadline=COALESCE(t.agent_deadline_at+($2::double precision*interval '1 millisecond'),t.lease_expires_at),
+		next_check=COALESCE(t.agent_deadline_at+($2::double precision*interval '1 millisecond'),t.lease_expires_at)
+		FROM conversation_turns t WHERE b.turn_id=t.id AND t.id=$1 AND b.delivery_deadline IS NULL`,
+		t.TurnID, float64((2 * timeouts.Current().Control).Milliseconds())); err != nil {
 		return err
 	}
 	if err := writeStep(ctx, tx, t, executionStep{key: "queue", kind: "queue"}, "completed", "", ""); err != nil {
@@ -126,7 +135,11 @@ func startTurn(ctx context.Context, tx pgx.Tx, t *turn, lease time.Duration) err
 
 func lockGenerating(ctx context.Context, tx pgx.Tx, t *turn) (bool, error) {
 	var one int
-	err := tx.QueryRow(ctx, "SELECT 1 FROM conversation_turns WHERE id=$1 AND status='generating' FOR UPDATE", t.TurnID).Scan(&one)
+	err := tx.QueryRow(ctx, `WITH locked AS MATERIALIZED (
+		SELECT lease_expires_at FROM conversation_turns WHERE id=$1 AND status='generating'
+			AND agent_lease_generation=$2 FOR UPDATE
+	) SELECT 1 FROM locked WHERE $2=0 OR lease_expires_at>clock_timestamp()`,
+		t.TurnID, t.agentLeaseGeneration).Scan(&one)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -178,7 +191,26 @@ func appendDelta(ctx context.Context, db *pgxpool.Pool, t *turn, delta string, f
 	})
 }
 
+func claimInteractiveWork(ctx context.Context, db *pgxpool.Pool, id string) (*turn, error) {
+	return transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (*turn, error) {
+		t, err := selectTurn(ctx, tx, `WHERE t.id=$1 AND t.dispatch_kind='interactive' AND t.status='queued' FOR UPDATE OF t`, id)
+		if err != nil || t == nil {
+			return nil, err
+		}
+		return t, startTurn(ctx, tx, t, turnLease())
+	})
+}
+
 func finishLocked(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) error {
+	if t.agentDeadline != nil {
+		code := "AGENT_PARENT_FINISHED"
+		if failure != nil {
+			code = failure.Code
+		}
+		if err := closeAgentWork(ctx, tx, t, false, code); err != nil {
+			return err
+		}
+	}
 	if err := persistMCPPlan(ctx, tx, t, failure); err != nil {
 		return err
 	}
@@ -381,16 +413,24 @@ func watchTurn(ctx context.Context, db *pgxpool.Pool, t *turn, interrupt context
 			return
 		case <-ticker.C:
 			var status, code string
-			var invalidEvidence bool
-			err := db.QueryRow(ctx, `SELECT status,COALESCE(failure_code,''),skill_evidence_invalid
-				FROM conversation_turns WHERE id=$1`, t.TurnID).Scan(&status, &code, &invalidEvidence)
+			var invalidEvidence, ownsLease bool
+			err := db.QueryRow(ctx, `SELECT status,COALESCE(failure_code,''),skill_evidence_invalid,
+				agent_lease_generation=$2 AND ($2=0 OR COALESCE(lease_expires_at>clock_timestamp(),false))
+				FROM conversation_turns WHERE id=$1`, t.TurnID, t.agentLeaseGeneration).Scan(&status, &code, &invalidEvidence, &ownsLease)
 			switch {
 			case err == nil && code == turnCancelled.Code:
 				interrupt(turnCancelled)
 			case err == nil && invalidEvidence:
 				interrupt(skillEvidenceChanged)
-			case (err == nil && status != "generating") || errors.Is(err, pgx.ErrNoRows):
+			case (err == nil && (status != "generating" || !ownsLease)) || errors.Is(err, pgx.ErrNoRows):
 				interrupt(generationInterrupted)
+			case err == nil && t.agentDeadline != nil:
+				renewCtx, cancel := context.WithTimeout(ctx, timeouts.Current().Control)
+				err := renewAgentLease(renewCtx, db, t)
+				cancel()
+				if err != nil && ctx.Err() == nil {
+					log.Printf("Agent turn lease renewal failed (%T)", err)
+				}
 			}
 		}
 	}
@@ -399,7 +439,11 @@ func watchTurn(ctx context.Context, db *pgxpool.Pool, t *turn, interrupt context
 func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeClient, storage *objectStorage, t *turn) error {
 	work, interrupt := context.WithCancelCause(shutdown)
 	defer interrupt(nil)
-	ctx, cancel := context.WithTimeoutCause(context.WithValue(context.WithValue(work, turnRequestKey{}, t.requestID), modelTurnKey{}, t.TurnID), timeouts.Current().Turn, turnTimeout)
+	deadline := time.Now().Add(timeouts.Current().Turn)
+	if t.agentDeadline != nil {
+		deadline = *t.agentDeadline
+	}
+	ctx, cancel := context.WithDeadlineCause(context.WithValue(context.WithValue(work, turnRequestKey{}, t.requestID), modelTurnKey{}, t.TurnID), deadline, turnTimeout)
 	watchCtx, stopWatching := context.WithCancel(ctx)
 	watcherDone := make(chan struct{})
 	go func() {
@@ -930,13 +974,7 @@ func runRabbitConversations(ctx context.Context, db *pgxpool.Pool, client *runti
 			return ctx.Err()
 		}
 		claimCtx, cancel := context.WithTimeout(ctx, timeouts.Current().Control)
-		turn, err := transaction(claimCtx, db, pgx.TxOptions{}, func(tx pgx.Tx) (*turn, error) {
-			t, err := selectTurn(claimCtx, tx, `WHERE t.id=$1 AND t.dispatch_kind='interactive' AND t.status='queued' FOR UPDATE OF t`, work.Target)
-			if err != nil || t == nil {
-				return nil, err
-			}
-			return t, startTurn(claimCtx, tx, t, turnLease())
-		})
+		turn, err := claimInteractiveWork(claimCtx, db, work.Target)
 		cancel()
 		if err != nil || turn == nil {
 			<-slots
