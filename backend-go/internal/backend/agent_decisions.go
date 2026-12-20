@@ -51,7 +51,7 @@ func parseAgentAction(value string) (agentAction, error) {
 		if action.Command != nil || action.Tool != nil || len(action.Tasks) != 0 {
 			return agentAction{}, agentModelOutputInvalid
 		}
-	case "tool":
+	case "tool", "mcp":
 		if action.Tool == nil || action.Command != nil || len(action.Tasks) != 0 ||
 			!validText(action.Tool.Name, 64) || decodeToolArgs(action.Tool.Args, &object{}) != nil {
 			return agentAction{}, agentModelOutputInvalid
@@ -136,7 +136,7 @@ func (e agentDecisionRun) nextDecision(ctx context.Context, position int, cursor
 	if err == nil {
 		action, parseErr := parseAgentAction(result.Text)
 		if parseErr == nil && (e.attempt == nil && action.Kind == "report" ||
-			e.attempt != nil && !oneOf(action.Kind, "tool", "report")) {
+			e.attempt != nil && !oneOf(action.Kind, "tool", "mcp", "report")) {
 			parseErr = agentModelOutputInvalid
 		}
 		if parseErr == nil {
@@ -173,6 +173,7 @@ type agentDecisionResult struct {
 	input   chatInput
 	Command *agentTask        `json:"command,omitempty"`
 	State   *agentObservation `json:"state,omitempty"`
+	MCP     object            `json:"mcp,omitempty"`
 	Tool    *toolResult       `json:"tool,omitempty"`
 	Source  object            `json:"source,omitempty"`
 	Final   bool              `json:"final,omitempty"`
@@ -199,11 +200,14 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 		if errors.Is(err, pgx.ErrNoRows) {
 			return empty, agentConflict
 		}
-		if err != nil || saved != nil || decision.Action == nil || decision.Action.Kind != "tool" {
+		if err != nil || saved != nil || decision.Action == nil {
 			return empty, err
 		}
-		if started {
+		if started && oneOf(decision.Action.Kind, "tool", "mcp") {
 			unknown = true
+			return empty, nil
+		}
+		if decision.Action.Kind != "tool" {
 			return empty, nil
 		}
 		_, err = tx.Exec(ctx, `UPDATE agent_decisions SET action_started_at=clock_timestamp()
@@ -269,6 +273,11 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 			return result, err
 		}
 		result.Source, result.Tool, result.Error = source, &tool, code
+	case "mcp":
+		result.MCP, result.Error, err = e.executeAgentMCP(ctx, decision.CallID, *action.Tool)
+		if err != nil {
+			return result, err
+		}
 	case "report":
 		result.Final = true
 	case "finalize":

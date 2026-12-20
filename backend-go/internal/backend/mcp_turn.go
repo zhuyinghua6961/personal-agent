@@ -357,20 +357,14 @@ func (h *turnHarness) planMCP(ctx context.Context, intent turnIntent) (mcpPlan, 
 	seen := map[string]bool{}
 	confirmation := false
 	for _, request := range intent.MCP {
-		call, ok := h.turn.mcpCatalog[request.Name]
-		if !ok || len(request.Args) > 8<<10 || !uniqueToolFields(request.Args) {
-			continue
-		}
-		schema, err := mcpSchema(call.Tool.Input)
-		var args map[string]any
-		if err != nil || json.Unmarshal(request.Args, &args) != nil || args == nil || schema.Validate(args) != nil || containsMCPSecret(args) {
+		call, ok := prepareMCPInvocation(h.turn.mcpCatalog, request)
+		if !ok {
 			continue
 		}
 		seen[call.Revision.ID] = true
 		if len(seen) > 3 {
 			break
 		}
-		call.Args = request.Args
 		plan.Calls = append(plan.Calls, call)
 		if call.Revision.Template == 0 {
 			confirmation = true
@@ -384,6 +378,20 @@ func (h *turnHarness) planMCP(ctx context.Context, intent turnIntent) (mcpPlan, 
 		return mcpPlan{}, err
 	}
 	return plan, nil
+}
+
+func prepareMCPInvocation(catalog map[string]mcpInvocation, request toolRequest) (mcpInvocation, bool) {
+	call, ok := catalog[request.Name]
+	if !ok || len(request.Args) > 8<<10 || !uniqueToolFields(request.Args) {
+		return mcpInvocation{}, false
+	}
+	schema, err := mcpSchema(call.Tool.Input)
+	var args map[string]any
+	if err != nil || json.Unmarshal(request.Args, &args) != nil || args == nil || schema.Validate(args) != nil || containsMCPSecret(args) {
+		return mcpInvocation{}, false
+	}
+	call.Args = request.Args
+	return call, true
 }
 
 func containsMCPSecret(value any) bool {
@@ -488,22 +496,10 @@ func (h *turnHarness) callMCP(ctx, stage context.Context, budget modelBudget, in
 		if !active {
 			return empty, generationInterrupted
 		}
-		c, err := scanMCPConnection(tx.QueryRow(ctx, mcpConnectionsSQL+" AND c.id=$2 FOR SHARE OF c", h.turn.accountID, call.Revision.ID))
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		c, connectionCode, err := h.prepareMCPConnection(ctx, tx, call.Revision)
+		code = connectionCode
+		if err != nil {
 			return empty, err
-		}
-		if !mcpCurrent(c, call.Revision) {
-			code = "MCP_CONNECTION_CHANGED"
-		}
-		if code == "" && c.Template != "" {
-			var valid bool
-			err = tx.QueryRow(ctx, `SELECT enabled AND revision=$2 FROM mcp_template_settings WHERE id=$1 FOR SHARE`, c.Template, call.Revision.Template).Scan(&valid)
-			if err != nil {
-				return empty, err
-			}
-			if !valid {
-				code = "MCP_CONNECTION_CHANGED"
-			}
 		}
 		err = writeStep(ctx, tx, h.turn, step, "running", "", "", activity)
 		return c, err
@@ -548,6 +544,28 @@ func (h *turnHarness) callMCP(ctx, stage context.Context, budget modelBudget, in
 		return nil, err
 	}
 	return object{"source": call.Name, "tool": call.Tool.Title, "error": mcpPublicError(code)}, nil
+}
+
+func (e turnExecution) prepareMCPConnection(ctx context.Context, tx pgx.Tx, revision mcpRevision) (mcpConnection, string, error) {
+	connection, err := scanMCPConnection(tx.QueryRow(ctx, mcpConnectionsSQL+" AND c.id=$2 FOR SHARE OF c", e.turn.accountID, revision.ID))
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return mcpConnection{}, "", err
+	}
+	if !mcpCurrent(connection, revision) {
+		return connection, "MCP_CONNECTION_CHANGED", nil
+	}
+	if connection.Template != "" {
+		var valid bool
+		err = tx.QueryRow(ctx, `SELECT enabled AND revision=$2 FROM mcp_template_settings WHERE id=$1 FOR SHARE`,
+			connection.Template, revision.Template).Scan(&valid)
+		if err != nil {
+			return mcpConnection{}, "", err
+		}
+		if !valid {
+			return connection, "MCP_CONNECTION_CHANGED", nil
+		}
+	}
+	return connection, "", nil
 }
 
 // Run the same connection, live schema and credential checks for each
