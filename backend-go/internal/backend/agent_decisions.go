@@ -322,14 +322,22 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 			WHERE model_call_id=$1 AND action_result IS NULL RETURNING action_result`, decision.CallID, result).Scan(&committed)
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = tx.QueryRow(ctx, "SELECT action_result FROM agent_decisions WHERE model_call_id=$1", decision.CallID).Scan(&committed)
-		} else if err == nil && e.attempt != nil && committed.Tool != nil {
-			summary := result.Tool.Error
-			if summary == "" {
-				summary = summarizeToolResult(result.Tool.Name, result.Tool.Result)
+		} else if err == nil && e.attempt != nil && oneOf(action.Kind, "tool", "mcp") {
+			tool, summary := action.Tool.Name, ""
+			if result.Tool != nil {
+				summary = result.Tool.Error
+				if summary == "" {
+					summary = summarizeToolResult(result.Tool.Name, result.Tool.Result)
+				}
+			} else if call, ok := e.turn.mcpCatalog[tool]; ok {
+				tool = call.Tool.Title
+				if result.Error != "" {
+					summary = mcpPublicError(result.Error)
+				}
 			}
 			err = recordAgentEvent(ctx, tx, e.turn, e.attempt.Task, "tool.completed",
 				object{"attemptId": e.attempt.ID, "callId": decision.CallID,
-					"tool": result.Tool.Name, "summary": summary, "errorCode": result.Error})
+					"tool": tool, "summary": summary, "errorCode": result.Error})
 		}
 		return committed, err
 	})
