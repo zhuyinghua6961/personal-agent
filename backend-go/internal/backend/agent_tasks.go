@@ -13,10 +13,9 @@ import (
 )
 
 const activeAgentTasks = "'queued','running','stopping'"
-const maxActiveAgentSessions = 5
 
 var (
-	agentCapacity        = problem(409, "AGENT_CAPACITY", "此对话已有 5 个未结束的子 Agent。")
+	agentCapacity        = problem(409, "AGENT_CAPACITY", "此对话的未结束子 Agent 已达到上限。")
 	agentConflict        = problem(409, "AGENT_TASK_CONFLICT", "子任务的版本或状态已变化。")
 	agentMissing         = problem(404, "AGENT_NOT_FOUND", "找不到对应的子 Agent 或任务。")
 	agentCommandConflict = problem(409, "AGENT_COMMAND_CONFLICT", "此操作标识已用于其他指令。")
@@ -126,16 +125,6 @@ func (s agentTaskStore) command(ctx context.Context, t *turn, c agentCommand) (a
 		}
 		return result, recordAgentEvent(ctx, tx, t, result, c.Kind, object{"commandId": c.ID})
 	})
-}
-
-func checkAgentCapacity(ctx context.Context, tx pgx.Tx, conversationID string) error {
-	var count int
-	err := tx.QueryRow(ctx, `SELECT count(*) FROM agent_tasks WHERE conversation_id=$1 AND status IN (`+activeAgentTasks+`)`,
-		conversationID).Scan(&count)
-	if err == nil && count >= maxActiveAgentSessions {
-		return agentCapacity
-	}
-	return err
 }
 
 func checkAgentSessionIdle(ctx context.Context, tx pgx.Tx, id string) error {

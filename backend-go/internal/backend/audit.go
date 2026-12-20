@@ -7,6 +7,7 @@ import (
 )
 
 var auditFields = map[string][]string{
+	"agent.capacity.settings":        {"previousLimit", "limit", "revision"},
 	"account.update":                 {"role", "status"},
 	"account.invite":                 {},
 	"account.smtp.update":            {"hasPassword"},
