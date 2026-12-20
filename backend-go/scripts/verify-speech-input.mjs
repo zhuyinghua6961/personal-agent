@@ -50,7 +50,9 @@ try {
   });
   const anonymous = await browser.newContext({ ignoreHTTPSErrors: true });
   const sample = await readFile(fixturePath);
-  assert.equal((await submitAudio(anonymous, sample)).status(), 401);
+  // Check the session guard without a concurrent upload. Vite's local proxy
+  // can surface a socket reset while forwarding a body rejected before parsing.
+  assert.equal((await anonymous.request.post(origin + path, { headers: { Origin: origin } })).status(), 401);
   const mislabeled = await submitAudio(user, sample, 'application/octet-stream');
   assert.equal(mislabeled.status(), 200);
   assert.deepEqual(await mislabeled.json(), { requestId: 'asr-fixture', text: transcript, durationMs: 800 });
