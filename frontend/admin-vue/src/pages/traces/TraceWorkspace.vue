@@ -6,6 +6,7 @@ import { errorMessage, type Page } from '../../api';
 import { api } from '../../session';
 import Feedback from '../../components/Feedback.vue';
 import TraceEventDetail from './TraceEventDetail.vue';
+import AgentTrace from './AgentTrace.vue';
 import TraceTimeline from './TraceTimeline.vue';
 import { dateTime, durationLabel, eventSearchText, lanes, missing, statusLabel, statusTone, timeValue,
   tracePath, turnEvents, type Lane, type TraceEvent, type Turn, type TurnDetail } from './trace';
@@ -297,6 +298,7 @@ function summary(event: TraceEvent) {
                 {{ group.loading ? '正在加载…' : '重试加载完整详情' }}
               </button>
             </div>
+            <AgentTrace v-if="group.id === activeRound && group.turn.channel === 'web'" :key="group.id" :turn-id="group.id" />
             <ol class="event-rows">
               <li v-for="event in group.events" :key="event.id" :class="{ 'event-highlighted': event.id === highlighted }">
                 <button :id="event.id" class="event-row" type="button" :aria-expanded="event.id === expanded"
