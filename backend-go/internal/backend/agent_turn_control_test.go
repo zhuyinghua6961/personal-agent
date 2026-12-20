@@ -58,6 +58,30 @@ func TestAgentWaitReceivesInstructionAndReport(t *testing.T) {
 		}
 		return reply.ID, nil
 	}
+	read := func() (agentInputTurnID, instruction string) {
+		t.Helper()
+		req := withTestID(httptest.NewRequestWithContext(ctx, "GET", "/?limit=10", nil), conversation)
+		out := httptest.NewRecorder()
+		if err := service.conversationDetail(&request{Request: req, ResponseWriter: out, account: account{ID: agentTestAccount}}); err != nil {
+			t.Fatal(err)
+		}
+		var response struct {
+			AgentInputTurnID string
+			Messages         []struct{ AgentInstructions []struct{ Content string } }
+		}
+		if err := json.Unmarshal(out.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		for _, message := range response.Messages {
+			for _, note := range message.AgentInstructions {
+				instruction += note.Content
+			}
+		}
+		return response.AgentInputTurnID, instruction
+	}
+	if turnID, text := read(); turnID != parent.TurnID || text != "" {
+		t.Fatalf("live input snapshot: %q %q", turnID, text)
+	}
 	op := uuid.NewString()
 	if _, err := post("other-account", op, "Compare the payment dates"); !errors.Is(err, conversationMissing) {
 		t.Fatalf("cross-account instruction: %v", err)
@@ -104,6 +128,17 @@ func TestAgentWaitReceivesInstructionAndReport(t *testing.T) {
 	}
 	if replay, err := post(agentTestAccount, op, "Compare the payment dates"); err != nil || replay != id {
 		t.Fatalf("replay lost the accepted response after turn finished: %d %v", replay, err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE conversations SET archived=true WHERE id=$1", conversation); err != nil {
+		t.Fatal(err)
+	}
+	if turnID, text := read(); turnID != "" || text != "Compare the payment dates" {
+		t.Fatalf("archived snapshot: %q %q", turnID, text)
+	}
+	var sent int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM conversation_account_events WHERE account_id=$1
+		AND event_type='turn.agent.instruction' AND payload->>'turnId'=$2`, agentTestAccount, parent.TurnID).Scan(&sent); err != nil || sent != 1 {
+		t.Fatalf("accepted instruction events: %d %v", sent, err)
 	}
 	if _, err := store.observe(ctx, parent, refs, id); !errors.Is(err, generationInterrupted) {
 		t.Fatalf("finished parent should stop observing: %v", err)

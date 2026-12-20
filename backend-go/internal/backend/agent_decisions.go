@@ -296,7 +296,7 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 			return agentDecisionResult{}, err
 		}
 		if result.Final && e.attempt == nil {
-			if err := freezeAgentInputs(ctx, tx, e.turn.TurnID, decision.InstructionCursor); err != nil {
+			if err := freezeAgentInputs(ctx, tx, e.turn, decision.InstructionCursor); err != nil {
 				if !errors.Is(err, agentInputPending) {
 					return agentDecisionResult{}, err
 				}

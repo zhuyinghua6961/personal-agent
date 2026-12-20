@@ -106,11 +106,32 @@ func TestAgentReportSettlesIndependentlyFromMainAnswer(t *testing.T) {
 	if err := execution.runAgentReport(ctx, attempt, input, budget); err != nil {
 		t.Fatal(err)
 	}
+	rejected := newAgentTestCommand("create")
+	rejected.Spec.ReportKind, rejected.Spec.ReportFields = "json", []string{"amount"}
+	if _, err := store.command(ctx, parent, rejected); err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.claim(ctx, parent)
+	if err != nil || second == nil {
+		t.Fatalf("claim second report: %+v %v", second, err)
+	}
+	if err := execution.runAgentReport(ctx, second, input, budget); err != nil {
+		t.Fatal(err)
+	}
 	if err := finishGeneratedTurn(ctx, context.Background(), db, parent, upstreamError); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.settleMeteringDue(ctx); err != nil {
 		t.Fatal(err)
+	}
+
+	var rejectedCharge int64
+	var rejectedOutcome, rejectedReason string
+	err = db.QueryRow(ctx, `SELECT b.charged,d.outcome,d.reason FROM billing_requests b
+		JOIN billing_delivery_facts d ON d.request_id=b.id WHERE b.source_id=$1 AND b.turn_id IS NULL`, second.ID).
+		Scan(&rejectedCharge, &rejectedOutcome, &rejectedReason)
+	if err != nil || rejectedCharge != 0 || rejectedOutcome != "failed" || rejectedReason != agentReportInvalid.Code {
+		t.Fatalf("rejected report charge=%d outcome=%q reason=%q error=%v", rejectedCharge, rejectedOutcome, rejectedReason, err)
 	}
 
 	var charged, mainCharge int64

@@ -42,7 +42,9 @@ func beginAgentExecution(ctx context.Context, db transactionalDatabase, t *turn)
 			WHERE turn_id=$1 AND state='pending'`, t.TurnID, execution.agentDeadline.Add(2*timeouts.Current().Control)); err != nil {
 			return nil, err
 		}
-		return &execution, nil
+		payload := execution.event()
+		payload["accepting"] = true
+		return &execution, appendEvent(ctx, tx, execution.accountID, "turn.agent.inputs", payload)
 	})
 }
 

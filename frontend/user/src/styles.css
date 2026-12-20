@@ -1492,3 +1492,6 @@ button.web-source-trigger:hover:enabled { background: transparent; opacity: 0.72
 .agent-activity { padding-inline: 0; margin-block: 10px; }
 .agent-activity .turn-stage-content { min-width: 0; overflow-wrap: anywhere; }
 .agent-activity .turn-stage-content > pre { white-space: pre-wrap; }
+
+.turn-instructions { margin: 0 0 10px; padding-inline-start: 22px; }
+.turn-instructions li { white-space: pre-wrap; overflow-wrap: anywhere; }

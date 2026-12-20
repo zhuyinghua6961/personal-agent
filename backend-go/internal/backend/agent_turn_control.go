@@ -55,13 +55,14 @@ func (s *Service) submitAgentInstruction(r *request) error {
 func (s agentTaskStore) submitInstruction(ctx context.Context, accountID, conversationID, turnID, op, content string) (agentInstruction, error) {
 	return transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (agentInstruction, error) {
 		var accepting bool
+		var assistantID string
 		err := tx.QueryRow(ctx, `WITH locked AS MATERIALIZED (
-			SELECT t.status,t.agent_deadline_at,t.agent_inputs_frozen_at,t.skill_evidence_invalid
+			SELECT t.status,t.agent_deadline_at,t.agent_inputs_frozen_at,t.skill_evidence_invalid,t.assistant_message_id,c.archived
 			FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
 			WHERE c.account_id=$1 AND c.id=$2 AND t.id=$3 AND t.dispatch_kind='interactive' FOR UPDATE OF t
 		) SELECT status IN ('queued','generating') AND COALESCE(clock_timestamp()<agent_deadline_at,false)
-			AND agent_inputs_frozen_at IS NULL AND NOT skill_evidence_invalid FROM locked`,
-			accountID, conversationID, turnID).Scan(&accepting)
+			AND agent_inputs_frozen_at IS NULL AND NOT skill_evidence_invalid AND NOT archived,assistant_message_id FROM locked`,
+			accountID, conversationID, turnID).Scan(&accepting, &assistantID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return agentInstruction{}, conversationMissing
 		}
@@ -78,8 +79,15 @@ func (s agentTaskStore) submitInstruction(ctx context.Context, accountID, conver
 		case !accepting:
 			return agentInstruction{}, agentInputClosed
 		}
-		return scanAgentInstruction(tx.QueryRow(ctx, `INSERT INTO agent_turn_instructions(turn_id,operation_id,content)
+		item, err = scanAgentInstruction(tx.QueryRow(ctx, `INSERT INTO agent_turn_instructions(turn_id,operation_id,content)
 			VALUES ($1,$2,$3) RETURNING id,content,created_at`, turnID, op, content))
+		if err != nil {
+			return item, err
+		}
+		return item, appendEvent(ctx, tx, accountID, "turn.agent.instruction", object{
+			"conversationId": conversationID, "turnId": turnID, "assistantMessageId": assistantID,
+			"instruction": object{"id": strconv.FormatInt(item.ID, 10), "content": item.Content, "at": isoTime(item.CreatedAt)},
+		})
 	})
 }
 
@@ -91,23 +99,28 @@ func (s agentTaskStore) freezeInstructions(ctx context.Context, t *turn, after i
 		if err := lockAgentExecution(ctx, tx, t); err != nil {
 			return result, err
 		}
-		return result, freezeAgentInputs(ctx, tx, t.TurnID, after)
+		return result, freezeAgentInputs(ctx, tx, t, after)
 	})
 	return err
 }
 
-func freezeAgentInputs(ctx context.Context, tx pgx.Tx, turnID string, after int64) error {
+func freezeAgentInputs(ctx context.Context, tx pgx.Tx, t *turn, after int64) error {
 	var pending bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM agent_turn_instructions WHERE turn_id=$1 AND id>$2)`, turnID, after).Scan(&pending)
+	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM agent_turn_instructions WHERE turn_id=$1 AND id>$2)`, t.TurnID, after).Scan(&pending)
 	if err != nil {
 		return err
 	}
 	if pending {
 		return agentInputPending
 	}
-	_, err = tx.Exec(ctx, `UPDATE conversation_turns SET agent_inputs_frozen_at=COALESCE(agent_inputs_frozen_at,clock_timestamp())
-		WHERE id=$1`, turnID)
-	return err
+	tag, err := tx.Exec(ctx, `UPDATE conversation_turns SET agent_inputs_frozen_at=clock_timestamp()
+		WHERE id=$1 AND agent_inputs_frozen_at IS NULL`, t.TurnID)
+	if err != nil || tag.RowsAffected() != 1 {
+		return err
+	}
+	payload := t.event()
+	payload["accepting"] = false
+	return appendEvent(ctx, tx, t.accountID, "turn.agent.inputs", payload)
 }
 
 type agentTaskRef struct {
