@@ -22,7 +22,8 @@ import { trackSessionActivity } from '../../session-activity';
 import { AccountForm, useAccountCapabilities } from './account';
 import { AccountMenu } from './Profile';
 import { QQSessions } from './QQSessions';
-import { ConversationSidebar } from './ConversationSidebar';
+import { ConversationSidebar, type SidebarTab } from './ConversationSidebar';
+import { useConversationAgents } from './ConversationAgents';
 import { readDocumentLocation } from './DocumentPreview';
 import { ConversationHistory } from './ConversationHistory';
 import { ConversationShareControls } from './ConversationShare';
@@ -199,7 +200,11 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
   const [defaultModel, setDefaultModel] = useState('');
   const [conversationModels, setConversationModels] = useState<Record<string, string>>({});
   const { list, scheduledTasksEnabled, hasScheduledTasks, exportFormats, detail, detailError, detailNotice, connection, error, resync,
-    windowLoading, windowError, loadOlder, loadNewer, retryWindow } = useConversations(api, request, selected, targetMessage);
+    windowLoading, windowError, loadOlder, loadNewer, retryWindow, agentRevision } = useConversations(api, request, selected, targetMessage);
+  const agents = useConversationAgents(api, selected, agentRevision);
+  const activeAgents = agents.data?.active?.length ?? 0;
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('files');
+  const sidebarOpener = useRef<HTMLButtonElement | null>(null);
   const previousModel = detail?.hasNewer ? detail.latestModelId
     : [...(detail?.messages ?? [])].reverse().find(({ role, modelId, scheduledRunId }) => role === 'assistant' && !!modelId && !scheduledRunId)?.modelId;
   const modelId = (selected && (conversationModels[selected] || previousModel)) || defaultModel;
@@ -381,7 +386,15 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
   function closeDetails() {
     setDetailsOpen(false);
     if (!narrow) { try { localStorage.setItem(detailsKey, 'false'); } catch { /* ignore */ } }
-    requestAnimationFrame(() => detailsToggle.current?.focus());
+    const trigger = sidebarOpener.current;
+    sidebarOpener.current = null;
+    requestAnimationFrame(() => (trigger?.isConnected ? trigger : detailsToggle.current)?.focus());
+  }
+  function showAgentSidebar(trigger: HTMLButtonElement) {
+    sidebarOpener.current = trigger;
+    setSidebarTab('agents');
+    if (!detailsOpen) toggleDetails();
+    requestAnimationFrame(() => document.getElementById('sidebar-tab-agents')?.focus());
   }
   function toggleDetails() {
     const next = !detailsOpen;
@@ -622,6 +635,10 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
         {showChat && detail?.conversation.archived && <span className="archived-status" role="status">
           <Archive size={14} /> 已归档
         </span>}
+        {showChat && activeAgents > 0 && <button className="agent-indicator" type="button"
+          aria-controls="conversation-sidebar" aria-expanded={sidebarVisible && sidebarTab === 'agents'}
+          aria-label={'查看 ' + activeAgents + ' 个运行中的子 Agent'}
+          onClick={(event) => showAgentSidebar(event.currentTarget)}><Bot size={16} aria-hidden="true" /> {activeAgents}</button>}
         {showChat && <span className="sync-status connection-dot" role="status" data-connected={connection === '实时同步'}>{connection}</span>}
         <button className="icon-button announcement-toggle" aria-label="公告" title="公告" aria-pressed={workspacePage === 'announcements'}
           onClick={() => { if (narrow) setHistoryOpen(false); setWorkspacePage((value) => value === 'announcements' ? 'chat' : 'announcements'); }}>
@@ -631,6 +648,7 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
         {showChat && <button ref={detailsToggle} className="icon-button" type="button" aria-label="对话侧栏" title="对话侧栏"
           aria-controls="conversation-sidebar" aria-expanded={sidebarVisible}
           onClick={() => {
+            sidebarOpener.current = detailsToggle.current;
             if (activeReader) {
               closeFileReader();
               if (!sidebarVisible) toggleDetails();
@@ -818,6 +836,7 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
     {modalDrawer && <button className="drawer-backdrop" type="button" tabIndex={-1} aria-hidden="true"
       onClick={() => historyOpen ? closeHistory() : closeDetails()} />}
     <ConversationSidebar selected={selected} api={api} messages={detail?.messages} error={detailError}
+      agents={agents} agentRevision={agentRevision} tab={sidebarTab} setTab={setSidebarTab}
       quota={quota} quotaError={quotaError} refreshQuota={refreshQuota} hidden={!sidebarVisible} drawer={narrow} close={closeDetails} locate={locateSourceMessage} documentTarget={documentTarget}
       openFileReader={openFileReader} activeFileId={activeReader?.file.id} />
     {activeReader && <FileReader key={activeReader.conversation + ':' + activeReader.file.id} file={activeReader.file}

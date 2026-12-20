@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, FileImage, FileText, Files, FolderOpen, List, LocateFixed, MessageSquare, PanelRightClose, RefreshCw, RotateCw, Trash2, Upload } from 'lucide-react';
+import { Bot, Download, FileImage, FileText, Files, FolderOpen, List, LocateFixed, MessageSquare, PanelRightClose, RefreshCw, RotateCw, Trash2, Upload } from 'lucide-react';
+import { ConversationAgents } from './ConversationAgents';
 import { FileTypeIcon, filePresentation } from './FileTypeIcon';
 import { keepDrawerFocus } from './drawerFocus';
 import { readerFormat, type OpenFileReader } from './fileReaderTypes';
@@ -209,12 +210,20 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
   </>;
 }
 
-export function ConversationSidebar({ selected, api, messages, error, close, locate, hidden, drawer, documentTarget, openFileReader, activeFileId, quota, quotaError, refreshQuota }: {
+const sidebarTabs = [
+  { id: 'files', label: '文件', Icon: Files },
+  { id: 'questions', label: '问题', Icon: List },
+  { id: 'agents', label: '子 Agent', Icon: Bot },
+] as const;
+export type SidebarTab = typeof sidebarTabs[number]['id'];
+
+export function ConversationSidebar({ selected, api, messages, error, close, locate, hidden, drawer, documentTarget, openFileReader, activeFileId, quota, quotaError, refreshQuota, tab, setTab, agents, agentRevision }: {
   selected: string; api: Api; messages?: Message[]; error: string;
   close: () => void; locate: (id: string) => void; hidden: boolean; drawer: boolean;
   documentTarget?: DocumentLocation; openFileReader: OpenFileReader; activeFileId?: string;
+  tab: SidebarTab; setTab: (tab: SidebarTab) => void;
+  agents: React.ComponentProps<typeof ConversationAgents>['live']; agentRevision: number;
 } & QuotaProps) {
-  const [tab, setTab] = useState<'files' | 'questions'>('files');
   const questions = messages?.filter(({ role }) => role === 'user');
   return <aside className="conversation-sidebar" id="conversation-sidebar" aria-label="对话侧栏" hidden={hidden}
     role={drawer ? 'dialog' : undefined} aria-modal={drawer && !hidden || undefined}
@@ -230,14 +239,16 @@ export function ConversationSidebar({ selected, api, messages, error, close, loc
       <div className="sidebar-tabs" role="tablist" aria-label="对话信息" onKeyDown={(event) => {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
         event.preventDefault();
-        const next = event.key === 'Home' ? 'files' : event.key === 'End' ? 'questions' : tab === 'files' ? 'questions' : 'files';
+        const index = sidebarTabs.findIndex(({ id }) => id === tab);
+        const last = sidebarTabs.length - 1;
+        const offset = event.key === 'ArrowLeft' ? last : 1;
+        const next = sidebarTabs[event.key === 'Home' ? 0 : event.key === 'End' ? last : (index + offset) % sidebarTabs.length].id;
         setTab(next);
         document.getElementById('sidebar-tab-' + next)?.focus();
       }}>
-        <button id="sidebar-tab-files" role="tab" aria-controls="sidebar-files" aria-selected={tab === 'files'}
-          tabIndex={tab === 'files' ? 0 : -1} onClick={() => setTab('files')}><Files size={16} /> 文件</button>
-        <button id="sidebar-tab-questions" role="tab" aria-controls="sidebar-questions" aria-selected={tab === 'questions'}
-          tabIndex={tab === 'questions' ? 0 : -1} onClick={() => setTab('questions')}><List size={16} /> 问题</button>
+        {sidebarTabs.map(({ id, label, Icon }) => <button key={id} id={'sidebar-tab-' + id}
+          role="tab" aria-controls={'sidebar-' + id} aria-selected={tab === id}
+          tabIndex={tab === id ? 0 : -1} onClick={() => setTab(id)}><Icon size={16} aria-hidden="true" /> {label}</button>)}
       </div>
     </div>
     <div id="sidebar-files" className="sidebar-content" role="tabpanel" aria-labelledby="sidebar-tab-files" hidden={tab !== 'files'}>
@@ -259,6 +270,11 @@ export function ConversationSidebar({ selected, api, messages, error, close, loc
           <button type="button" title={content} onClick={() => locate(id)}>{content}</button>
         </li>)}
       </ol> : <p className="sidebar-empty muted"><MessageSquare size={15} aria-hidden="true" /> 此对话暂无问题。</p>}
+    </div>
+    <div id="sidebar-agents" className="sidebar-content" role="tabpanel" aria-labelledby="sidebar-tab-agents" hidden={tab !== 'agents'}>
+      {selected ? <ConversationAgents key={selected} conversationId={selected} api={api} live={agents}
+        revision={agentRevision} visible={!hidden && tab === 'agents'} /> :
+        <p className="muted">开始对话后，可在这里查看子 Agent。</p>}
     </div>
   </aside>;
 }
