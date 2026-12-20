@@ -19,5 +19,7 @@ for workspace in backend agent-runtime frontend/admin frontend/admin-vue fronten
   npm ci --prefix "$staged"
 done
 if [ -d "$go_dir/.local/deps/frontend" ]; then
-  cp "$root_dir/frontend/workspace.css" "$root_dir/frontend/session-activity.ts" "$go_dir/.local/deps/frontend/"
+  for shared in agent-activity.ts dialog.ts session-activity.ts theme.ts toast.css toast.ts workspace.css; do
+    cp "$root_dir/frontend/$shared" "$go_dir/.local/deps/frontend/"
+  done
 fi
