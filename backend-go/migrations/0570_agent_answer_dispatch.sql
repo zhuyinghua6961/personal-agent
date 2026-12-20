@@ -1,0 +1,1 @@
+ALTER TABLE conversation_turns ADD COLUMN agent_answer_dispatched_at timestamptz;
