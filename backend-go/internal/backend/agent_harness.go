@@ -32,6 +32,7 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 	defer stop()
 	deadline, _ := work.Deadline()
 	answerInput, answerBudget := input, budget
+	input.SkillInstructions = ""
 	instructions := agentDecisionInstructions
 	if e.attempt == nil {
 		var err error
@@ -52,6 +53,22 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 		if !addTurnEvidence(budget, &input, nil, "Available MCP tools (schema data):\n"+string(catalog)) {
 			return agentDecisionResult{}, agentModelOutputInvalid
 		}
+	}
+	_, fileFormats, err := e.agentFileSkill(work)
+	if err != nil {
+		return agentDecisionResult{}, err
+	}
+	if len(fileFormats) > 0 {
+		encoded, err := marshalJSON(fileFormats)
+		if err != nil {
+			return agentDecisionResult{}, err
+		}
+		instructions += "\n" + `To deliver a requested file using committed evidence, choose {"kind":"skill","skill":{"id":"generate-file","format":"..."}}. Available file formats: ` + string(encoded)
+	}
+	if e.attempt == nil && e.turn.exportPlan != nil && e.turn.exportPlan.Table == nil && e.turn.exportPlan.SourceMessageID == "" {
+		instructions += "\nThe user requested a " + e.turn.exportPlan.Format +
+			" file. If a published file fulfills the request, set artifactId in finalize to adopt its object ID. " +
+			"Include the completed child task in tasks when adopting its file. If no file fulfills the request, finalize without an artifactId so the final answer can generate the file."
 	}
 	instructions += "\n\nAvailable built-in tools:\n" + prompts.BuiltinToolInstructions()
 	input.BillingAttempt, input.BillingPurpose = "", "platform"
@@ -103,7 +120,7 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 		if deadline.Before(waitUntil) {
 			waitUntil = deadline
 		}
-		result, err := e.executeAgentDecision(work, position, files, waitUntil)
+		result, err := e.executeAgentDecision(work, position, files, waitUntil, decisionInput, budget)
 		if err != nil {
 			return result, err
 		}
@@ -137,6 +154,10 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 						return agentDecisionResult{}, agentModelOutputInvalid
 					}
 				}
+				if result.AdoptedArtifact != nil && !addTurnEvidence(answerBudget, &answerInput, nil,
+					"Published file adopted for this answer: "+result.AdoptedArtifact.Name+". It is attached to this answer by the application. Do not invent a download URL.") {
+					return agentDecisionResult{}, agentModelOutputInvalid
+				}
 				result.input = answerInput
 			} else {
 				input.AgentStep = nil
@@ -144,10 +165,13 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 			}
 			return result, nil
 		}
-		if e.attempt == nil && (result.Tool != nil || result.MCP != nil) {
+		if e.attempt == nil && (result.Tool != nil || result.MCP != nil || result.Artifact != nil) {
 			var evidenceValue any = []object{result.MCP}
 			if result.Tool != nil {
 				evidenceValue = []toolResult{*result.Tool}
+			}
+			if result.Artifact != nil {
+				evidenceValue = []agentArtifact{*result.Artifact}
 			}
 			evidence, err := marshalJSON(evidenceValue)
 			if err != nil {

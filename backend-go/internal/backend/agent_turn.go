@@ -9,7 +9,7 @@ import (
 
 var agentAnswerInterrupted = problem(502, "AGENT_ANSWER_OUTCOME_UNKNOWN", "最终回答生成中断，已保留子 Agent 的结果和可见正文。")
 
-func enterAgentTurn(ctx context.Context, db *pgxpool.Pool, client *runtimeClient, t *turn, input chatInput, slots []chan struct{}) (chatInput, error) {
+func enterAgentTurn(ctx context.Context, db *pgxpool.Pool, client *runtimeClient, storage *objectStorage, t *turn, input chatInput, slots []chan struct{}) (chatInput, error) {
 	if len(slots) == 0 {
 		return input, agentCommandInvalid
 	}
@@ -28,12 +28,17 @@ func enterAgentTurn(ctx context.Context, db *pgxpool.Pool, client *runtimeClient
 		return input, err
 	}
 	*t = *active
-	execution := turnExecution{db: db, client: client, turn: t}
+	execution := turnExecution{db: db, client: client, storage: storage, turn: t}
 	result, err := execution.runAgentTurn(ctx, slots[0], input, input.agentBudget, input.agentFiles)
 	if err != nil {
 		return input, err
 	}
 	answer := result.input
+	if result.AdoptedArtifact != nil {
+		t.exportPlan = nil
+		answer.exportWorkbook, answer.exportDocument = false, false
+		answer.SkillInstructions = input.agentAnswerSkill
+	}
 	answer.billingInput = meteredInputBound(input.agentBudget, answer.Messages) + answer.imageTokens()
 	return answer, nil
 }

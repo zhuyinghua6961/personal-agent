@@ -285,6 +285,17 @@ func finishLocked(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) er
 	if err := finishExport(ctx, tx, t, failure, payload); err != nil {
 		return err
 	}
+	if failure == nil && t.agentDeadline != nil {
+		var artifacts json.RawMessage
+		if err := tx.QueryRow(ctx, `SELECT `+publicArtifactsSQL+`
+			FROM conversation_turns t JOIN conversation_messages m ON m.id=t.assistant_message_id
+			WHERE t.id=$1 AND t.agent_adopted_artifact_id IS NOT NULL`, t.TurnID).Scan(&artifacts); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if len(artifacts) > 0 {
+			payload["artifacts"] = artifacts
+		}
+	}
 	if err := finishSkill(ctx, tx, t, failure, payload); err != nil {
 		return err
 	}
@@ -491,7 +502,7 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 			err = generationInterrupted
 		}
 		if err == nil && (t.agentDeadline != nil || input.agentFiles != nil) {
-			input, err = enterAgentTurn(ctx, db, client, t, input, childSlots)
+			input, err = enterAgentTurn(ctx, db, client, storage, t, input, childSlots)
 		}
 		if err == nil && (t.clarification != nil || t.directReply != "" || t.exportPlan != nil && t.exportPlan.SourceMessageID != "") {
 			return

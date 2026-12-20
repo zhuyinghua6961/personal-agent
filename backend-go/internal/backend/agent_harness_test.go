@@ -121,7 +121,7 @@ func TestAgentDecisionPossibleDispatch(t *testing.T) {
 		t.Fatalf("unknown model dispatch: %+v %v", decision, err)
 	}
 	for _, position := range []int{1, 2} {
-		result, err := execution.executeAgentDecision(ctx, position, nil, time.Now())
+		result, err := execution.executeAgentDecision(ctx, position, nil, time.Now(), chatInput{}, modelBudget{})
 		if err != nil || result.Error != "AGENT_CALL_OUTCOME_UNKNOWN" || result.Tool != nil {
 			t.Fatalf("unknown action %d: %+v %v", position, result, err)
 		}

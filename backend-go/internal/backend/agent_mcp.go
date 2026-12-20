@@ -77,18 +77,11 @@ func (e agentDecisionRun) executeAgentMCP(ctx context.Context, callID string, re
 				}
 				return empty, err
 			}
-			tag, err := tx.Exec(ctx, `UPDATE agent_decisions SET action_started_at=clock_timestamp()
-				WHERE model_call_id=$1 AND action_started_at IS NULL AND action_result IS NULL
-				AND ($2 OR EXISTS (SELECT FROM agent_mcp_confirmations WHERE call_id=$1 AND decision='allow'
-					AND invocation=$3::jsonb))`, callID, call.Revision.Template != 0, call)
-			if err == nil && tag.RowsAffected() != 1 {
-				err = agentConflict
+			var approval *mcpInvocation
+			if call.Revision.Template == 0 {
+				approval = &call
 			}
-			if err == nil && e.attempt != nil {
-				err = recordAgentEvent(ctx, tx, e.turn, e.attempt.Task, "tool.started",
-					object{"attemptId": e.attempt.ID, "callId": callID, "tool": call.Tool.Title})
-			}
-			return empty, err
+			return empty, e.markAgentActionDispatch(ctx, tx, callID, "tool.started", call.Tool.Title, approval)
 		})
 		return err
 	}, func(err error) string {

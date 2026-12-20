@@ -15,6 +15,7 @@ type turnExecution struct {
 	db         *pgxpool.Pool
 	client     *runtimeClient
 	turn       *turn
+	storage    *objectStorage
 	connectMCP func(context.Context, string, string) (*mcpSession, error)
 }
 

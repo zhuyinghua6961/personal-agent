@@ -92,9 +92,10 @@ var exportTypes = map[string]struct{ extension, mime string }{
 	"xlsx":     {"xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
 }
 
-const publicArtifactsSQL = `(SELECT jsonb_agg(jsonb_build_object('id',o.id,'name',o.filename,'format',t.export_result->>'format',
-	'contentType',o.content_type,'size',o.size_bytes)) FROM conversation_files f JOIN stored_objects o ON o.id=f.object_id
-	WHERE f.conversation_id=m.conversation_id AND f.message_id=m.id AND f.generated)`
+const publicArtifactsSQL = `(SELECT jsonb_agg(jsonb_build_object('id',o.id,'name',o.filename,
+	'format',COALESCE(p.format,t.export_result->>'format'),'contentType',o.content_type,'size',o.size_bytes))
+	FROM conversation_files f JOIN stored_objects o ON o.id=f.object_id LEFT JOIN agent_artifacts p ON p.object_id=o.id
+	WHERE f.conversation_id=m.conversation_id AND f.generated AND (f.message_id=m.id OR f.object_id=t.agent_adopted_artifact_id))`
 
 func exportFormatConfigured(format string) bool {
 	_, known := exportTypes[format]
@@ -377,9 +378,8 @@ func prepareExport(ctx context.Context, db *pgxpool.Pool, storage *objectStorage
 		return failExport(t, err)
 	}
 	fileType := exportTypes[t.exportPlan.Format]
-	id := uuid.NewString()
-	file := storedFile{ID: id, Name: filename, ContentType: fileType.mime, Size: int64(len(data)), key: "files/" + id}
-	if err := stageExport(ctx, db, storage, file, data); err != nil {
+	file, err := stageRenderedExport(ctx, db, storage, filename, fileType.mime, data)
+	if err != nil {
 		return failExport(t, err)
 	}
 	t.stagedExport = &exportArtifact{file, sha256.Sum256([]byte(body)), revision}
@@ -492,6 +492,22 @@ func exportNameFromRequest(request string) string {
 	return ""
 }
 
+func stageRenderedExport(ctx context.Context, db *pgxpool.Pool, storage *objectStorage,
+	filename, mime string, data []byte) (storedFile, error) {
+	id := uuid.NewString()
+	file := storedFile{ID: id, Name: filename, ContentType: mime, Size: int64(len(data)), key: "files/" + id}
+	return file, stageExport(ctx, db, storage, file, data)
+}
+
+func retainStagedExport(ctx context.Context, tx pgx.Tx, id string) error {
+	tag, err := tx.Exec(ctx, `UPDATE stored_objects SET cleanup_after=NULL
+		WHERE id=$1 AND cleanup_after>clock_timestamp()`, id)
+	if err == nil && tag.RowsAffected() != 1 {
+		err = exportFailed
+	}
+	return err
+}
+
 func stageExport(ctx context.Context, db *pgxpool.Pool, storage *objectStorage, file storedFile, data []byte) error {
 	if storage == nil {
 		return storageUnavailable
@@ -554,14 +570,10 @@ func finishExport(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError, pa
 		t.exportResult = &exportResult{t.exportPlan.Format, "failed", failure}
 	} else if t.stagedExport != nil {
 		file := t.stagedExport.File
-		tag, err := tx.Exec(ctx, "UPDATE stored_objects SET cleanup_after=NULL WHERE id=$1 AND cleanup_after IS NOT NULL", file.ID)
-		if err != nil {
+		if err := retainStagedExport(ctx, tx, file.ID); err != nil {
 			return err
 		}
-		if tag.RowsAffected() != 1 {
-			return fmt.Errorf("staged export %s expired before publication", file.ID)
-		}
-		tag, err = tx.Exec(ctx, `INSERT INTO conversation_files(object_id,conversation_id,message_id,generated)
+		tag, err := tx.Exec(ctx, `INSERT INTO conversation_files(object_id,conversation_id,message_id,generated)
 			SELECT $1,m.conversation_id,m.id,true FROM conversation_messages m WHERE m.id=$2 AND m.conversation_id=$3 AND m.turn_id=$4 AND m.role='assistant'`,
 			file.ID, t.AssistantID, t.conversationID, t.TurnID)
 		if err != nil {

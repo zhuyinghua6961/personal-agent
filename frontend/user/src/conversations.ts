@@ -274,6 +274,7 @@ export function useConversations(api: Api, request: Request, selected: string, t
   const windowInFlight = useRef<'' | 'older' | 'newer'>('');
   const [syncRevision, setSyncRevision] = useState(0);
   const [agentRevision, setAgentRevision] = useState(0);
+  const [fileRevision, setFileRevision] = useState(0);
   const resync = () => setSyncRevision((revision) => revision + 1);
   useEffect(() => {
     const refresh = () => setSyncRevision((revision) => revision + 1);
@@ -285,6 +286,7 @@ export function useConversations(api: Api, request: Request, selected: string, t
     const { signal } = controller;
     const options = { signal };
     let cursor: string | undefined;
+    let fileSnapshotExpired = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
     windowRequest.current?.controller.abort();
     windowRequest.current = null;
@@ -328,6 +330,10 @@ export function useConversations(api: Api, request: Request, selected: string, t
           setDetailError('');
           cursor = snapshot.lastEventId;
           if (selected) setAgentRevision((revision) => revision + 1);
+          if (selected && fileSnapshotExpired) {
+            fileSnapshotExpired = false;
+            setFileRevision((revision) => revision + 1);
+          }
         }
         const response = await requireOk(await request(`/v1/events?after=${cursor}`, options));
         signal.throwIfAborted();
@@ -343,6 +349,10 @@ export function useConversations(api: Api, request: Request, selected: string, t
           if (!frame.id || BigInt(frame.id) <= BigInt(cursor)) continue;
           const eventId = frame.id;
           if ((frame.event === 'turn.agent' || frame.event === 'turn.agent.confirmation') && (JSON.parse(frame.data) as TurnEvent).conversationId === selected) {
+            setAgentRevision((revision) => revision + 1);
+          }
+          if (frame.event === 'conversation.files.changed' && (JSON.parse(frame.data) as TurnEvent).conversationId === selected) {
+            setFileRevision((revision) => revision + 1);
             setAgentRevision((revision) => revision + 1);
           }
           if (frame.event === 'billing.updated') {
@@ -380,8 +390,10 @@ export function useConversations(api: Api, request: Request, selected: string, t
       } catch (failure) {
         if (signal.aborted) return;
         if (selected && cursor === undefined) setDetailError('无法加载对话，请重试。');
-        if (failure instanceof ApiError && failure.status === 410) cursor = undefined;
-        else if (failure instanceof ApiError && [401, 403, 404].includes(failure.status)) {
+        if (failure instanceof ApiError && failure.status === 410) {
+          cursor = undefined;
+          fileSnapshotExpired = true;
+        } else if (failure instanceof ApiError && [401, 403, 404].includes(failure.status)) {
           setError(failure.message);
           setConnection('同步已停止');
           return;
@@ -456,7 +468,7 @@ export function useConversations(api: Api, request: Request, selected: string, t
 
   return {
     list, scheduledTasksEnabled, hasScheduledTasks, exportFormats, detail: detail?.conversation.id === selected ? detail : null,
-    detailError, detailNotice, connection, error, resync, agentRevision,
+    detailError, detailNotice, connection, error, resync, agentRevision, fileRevision,
     windowLoading, windowError, loadOlder: () => loadMessageWindow('older'), loadNewer: () => loadMessageWindow('newer'), retryWindow,
   };
 }

@@ -542,6 +542,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	if t.clarification != nil || t.mcpPlan != nil {
 		return input, nil
 	}
+	input.agentAnswerSkill = input.SkillInstructions
 	configureExportAnswer(t, &input)
 	if input.SkillInstructions != "" {
 		budget.SystemPrompt += "\n\n" + input.SkillInstructions

@@ -55,26 +55,29 @@ type agentActivity struct {
 	Tool      *string         `json:"tool,omitempty"`
 	CallID    *string         `json:"callId,omitempty"`
 	Summary   *string         `json:"summary,omitempty"`
+	Artifact  *agentArtifact  `json:"artifact,omitempty"`
 }
 
 const agentActivitySQL = `SELECT e.id,e.kind,e.at,a.turn_id,a.id,s.id,s.name,e.version,
 	e.data->>'status',e.data->>'attemptId',NULLIF(e.data->>'errorCode',''),
 	CASE WHEN e.kind IN ('create','wake','update') THEN v.spec->>'goal' END,
 	CASE WHEN e.kind='completed' THEN x.report END,
-	CASE WHEN e.kind IN ('tool.confirmation','tool.started','tool.completed') THEN NULLIF(e.data->>'tool','') END,
-	CASE WHEN e.kind IN ('tool.confirmation','tool.started','tool.completed') THEN NULLIF(e.data->>'callId','') END,
-	CASE WHEN e.kind IN ('reasoning','tool.completed') THEN NULLIF(e.data->>'summary','') END
+	CASE WHEN e.kind IN ('tool.confirmation','tool.started','tool.completed','skill.started','skill.published') THEN NULLIF(e.data->>'tool','') END,
+	CASE WHEN e.kind IN ('tool.confirmation','tool.started','tool.completed','skill.started','skill.published') THEN NULLIF(e.data->>'callId','') END,
+	CASE WHEN e.kind IN ('reasoning','tool.completed') THEN NULLIF(e.data->>'summary','') END,
+	CASE WHEN o.id IS NOT NULL THEN jsonb_build_object('id',o.id,'name',o.filename,'format',p.format) END
 	FROM agent_task_events e JOIN agent_tasks a ON a.id=e.task_id
 	JOIN agent_sessions s ON s.id=a.session_id
 	JOIN agent_task_versions v ON v.task_id=e.task_id AND v.version=e.version
 	LEFT JOIN agent_task_attempts x ON x.task_id=e.task_id AND x.version=e.version
-		AND x.id=NULLIF(e.data->>'attemptId','')::uuid`
+		AND x.id=NULLIF(e.data->>'attemptId','')::uuid
+	LEFT JOIN agent_artifacts p ON p.activity_id=e.id LEFT JOIN stored_objects o ON o.id=p.object_id`
 
 func scanAgentActivity(row rowScanner) (agentActivity, error) {
 	var item agentActivity
 	var at time.Time
 	err := row.Scan(&item.Cursor, &item.Kind, &at, &item.TurnID, &item.TaskID, &item.SessionID,
-		&item.Name, &item.Version, &item.Status, &item.AttemptID, &item.ErrorCode, &item.Goal, &item.Report, &item.Tool, &item.CallID, &item.Summary)
+		&item.Name, &item.Version, &item.Status, &item.AttemptID, &item.ErrorCode, &item.Goal, &item.Report, &item.Tool, &item.CallID, &item.Summary, &item.Artifact)
 	item.ID, item.At = strconv.FormatInt(item.Cursor, 10), isoTime(at)
 	return item, err
 }
@@ -144,6 +147,14 @@ func (s *Service) getAgentSession(r *request) error {
 		}
 		before = &id
 	}
+	var at *int64
+	if value := r.query("at"); value != nil {
+		id, ok := positiveID(*value)
+		if !ok || before != nil {
+			return invalid("子 Session 轨迹游标无效。")
+		}
+		at = &id
+	}
 	data, err := transaction(ctx, s.db, snapshot, func(tx pgx.Tx) (object, error) {
 		if _, err := ownedConversation(ctx, tx, r.account.ID, conversationID, false); err != nil {
 			return nil, err
@@ -156,8 +167,8 @@ func (s *Service) getAgentSession(r *request) error {
 			return nil, err
 		}
 		events, err := queryRows(ctx, tx, agentActivitySQL+
-			" WHERE a.session_id=$1 AND ($2::bigint IS NULL OR e.id<$2) ORDER BY e.id DESC LIMIT $3",
-			scanAgentActivity, sessionID, before, limit+1)
+			" WHERE a.session_id=$1 AND ($2::bigint IS NULL OR e.id<$2) AND ($3::bigint IS NULL OR e.id<=$3) ORDER BY e.id DESC LIMIT $4",
+			scanAgentActivity, sessionID, before, at, limit+1)
 		if err != nil {
 			return nil, err
 		}

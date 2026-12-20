@@ -426,17 +426,22 @@ func closeAgentAttempt(ctx context.Context, tx pgx.Tx, id, outcome string, repor
 }
 
 func recordAgentEvent(ctx context.Context, tx pgx.Tx, t *turn, task agentTask, kind string, details object) error {
+	_, err := recordAgentActivity(ctx, tx, t, task, kind, details)
+	return err
+}
+
+func recordAgentActivity(ctx context.Context, tx pgx.Tx, t *turn, task agentTask, kind string, details object) (int64, error) {
 	var id int64
 	var at time.Time
 	details["status"] = task.Status
 	if err := tx.QueryRow(ctx, `INSERT INTO agent_task_events(task_id,version,kind,data)
 		VALUES ($1,$2,$3,$4) RETURNING id,at`, task.ID, task.Version, kind, details).Scan(&id, &at); err != nil {
-		return err
+		return 0, err
 	}
 	payload := t.event()
 	payload["agent"] = task
 	payload["activityId"] = strconv.FormatInt(id, 10)
 	payload["activity"] = kind
 	payload["at"] = isoTime(at)
-	return appendEvent(ctx, tx, t.accountID, "turn.agent", payload)
+	return id, appendEvent(ctx, tx, t.accountID, "turn.agent", payload)
 }
