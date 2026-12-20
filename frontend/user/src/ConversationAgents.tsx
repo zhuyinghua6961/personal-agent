@@ -73,6 +73,7 @@ export function ConversationAgents({ conversationId, api, live, revision, visibl
             <span className="turn-stage-icon"><Bot size={15} aria-hidden="true" /></span>
             <div className="turn-stage-content">
               <div className="turn-stage-line"><strong>{agentActions[item.kind] ?? '任务进度'}</strong>
+                {item.tool && <span className="muted">{item.tool}</span>}
                 <time dateTime={item.at}>{new Date(item.at).toLocaleString('zh-CN')}</time>
               </div>
               {item.version > 1 && <span className="muted">任务版本 {item.version}</span>}

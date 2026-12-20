@@ -105,6 +105,7 @@ onBeforeUnmount(() => {
         <li v-for="item in [...items].reverse()" :key="item.id">
           <div class="agent-trace-entry">
             <strong>{{ agentActions[item.kind] ?? item.kind }}</strong>
+            <span v-if="item.tool" class="muted">{{ item.tool }}</span>
             <span class="muted">版本 {{ item.version }}</span>
             <time :datetime="item.at">{{ dateTime(item.at, true) }}</time>
           </div>

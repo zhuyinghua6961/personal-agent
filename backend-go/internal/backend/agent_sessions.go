@@ -45,6 +45,8 @@ type agentActivity struct {
 	ErrorCode *string         `json:"errorCode,omitempty"`
 	Goal      *string         `json:"goal,omitempty"`
 	Report    json.RawMessage `json:"report,omitempty"`
+	Tool      *string         `json:"tool,omitempty"`
+	CallID    *string         `json:"callId,omitempty"`
 	Summary   *string         `json:"summary,omitempty"`
 }
 
@@ -52,7 +54,9 @@ const agentActivitySQL = `SELECT e.id,e.kind,e.at,a.turn_id,a.id,s.id,s.name,e.v
 	e.data->>'status',e.data->>'attemptId',NULLIF(e.data->>'errorCode',''),
 	CASE WHEN e.kind IN ('create','wake','update') THEN v.spec->>'goal' END,
 	CASE WHEN e.kind='completed' THEN x.report END,
-	CASE WHEN e.kind='reasoning' THEN NULLIF(e.data->>'summary','') END
+	CASE WHEN e.kind IN ('tool.started','tool.completed') THEN NULLIF(e.data->>'tool','') END,
+	CASE WHEN e.kind IN ('tool.started','tool.completed') THEN NULLIF(e.data->>'callId','') END,
+	CASE WHEN e.kind IN ('reasoning','tool.completed') THEN NULLIF(e.data->>'summary','') END
 	FROM agent_task_events e JOIN agent_tasks a ON a.id=e.task_id
 	JOIN agent_sessions s ON s.id=a.session_id
 	JOIN agent_task_versions v ON v.task_id=e.task_id AND v.version=e.version
@@ -63,7 +67,7 @@ func scanAgentActivity(row rowScanner) (agentActivity, error) {
 	var item agentActivity
 	var at time.Time
 	err := row.Scan(&item.Cursor, &item.Kind, &at, &item.TurnID, &item.TaskID, &item.SessionID,
-		&item.Name, &item.Version, &item.Status, &item.AttemptID, &item.ErrorCode, &item.Goal, &item.Report, &item.Summary)
+		&item.Name, &item.Version, &item.Status, &item.AttemptID, &item.ErrorCode, &item.Goal, &item.Report, &item.Tool, &item.CallID, &item.Summary)
 	item.ID, item.At = strconv.FormatInt(item.Cursor, 10), isoTime(at)
 	return item, err
 }
