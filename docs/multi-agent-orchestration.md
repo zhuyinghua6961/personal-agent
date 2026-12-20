@@ -1,6 +1,6 @@
 # 多 Agent 编排设计
 
-本文随分项评审更新。已确认的产品行为记录在对应章节，代码落点记录为实施建议。当前已确认调度、编排器、Harness、委派触发、工具调用和 Session 规则。代码参考 `dev` 的 `7ae3de8`。
+本文随分项评审更新。已确认的产品行为记录在对应章节，代码落点记录为实施建议。当前已确认调度、编排器、Harness、委派触发、工具调用、Session 和记忆规则。代码参考 `dev` 的 `7ae3de8`。
 
 ## 1. 调度
 
@@ -280,10 +280,46 @@ flowchart LR
 | Go API 与权限 | 通过主 Session 归属校验子 Session 的列表、快照和历史读取。查找、唤醒和定位都核对主子关联。生成文件继续走现有会话文件权限及对象 ID。 [会话 API](../backend-go/internal/backend/conversations.go) · [会话文件 API](../backend-go/internal/backend/workspace_storage.go) |
 | 侧栏与事件 | 侧栏读取当前主 Session 下的子 Agent，按稳定 ID 打开实时线程。轨迹事件关联子 Session、发起轮次和尝试。刷新和重连后从同一个入口恢复。 [对话侧栏](../frontend/user/src/ConversationSidebar.tsx) · [现有会话事件订阅](../frontend/user/src/conversations.ts) |
 
-子 Session 持有自己的历史和记忆归属。唤醒时加载哪些内容、何时压缩，以及主 Session 怎样使用子报告，在上下文与记忆部分评审。
+子 Session 持有自己的历史和记忆归属。唤醒输入、历史压缩和主 Session 对子报告的采纳见第 7 节。
 
 ### 验收场景
 
 - 点开运行中的 `mark`，能实时看到当前动作和阶段输出。用户在主对话说「让 mark 先查续约条款」，主 Agent 可以给 `mark` 发提示或改派，操作进入同一子线程。
 - 下一轮唤醒 `mark`，侧栏仍能从原子 Session 查看两轮的任务和报告，每项任务都能回到发起轮次。
 - 同一主 Session 有多个短名相近的子 Agent 时，查看、唤醒和定位均通过稳定 ID 关联到正确线程。另一个主 Session 无法访问或唤醒该子 Session。
+
+## 7. 上下文与记忆
+
+### 已确认的行为
+
+- **主 Agent 选择本次派发所需的主会话上下文。** 创建、唤醒或改派时，由主 Agent 提供任务所需的历史片段、已确认约束和资料引用。执行中需要更多主会话背景时，由主 Agent 继续补充。子 Agent 自身的可用历史仍归该子 Session。
+- **唤醒沿用子 Session 的记忆。** 子 Agent 可以用过往任务中与本次有关且仍有效的结论、证据引用和未解决项，再结合这次派发的目标和资料继续工作。
+- **主会话记录主 Agent 实际采纳的子结论及证据。** 报告验收通过后先供当前主 Agent 选择。已采纳的内容进入主回答上下文与后续会话历史，其他子报告、草稿和失败尝试留在各自的子 Session。完整运行轨迹继续用于实时观测和历史回放。
+
+例如上一轮 `mark` 核验过合同的续约条款。本轮主 Agent 唤醒 `mark`，交给它新版合同及用户新指定的对比范围。`mark` 可以使用自己保存的旧条款位置，核对原文后回报差异。主 Agent 采纳的条款变化和页码随主回答保存，下次用户追问时可以沿用这些引用。
+
+### 上下文流向
+
+```mermaid
+flowchart LR
+    M["主 Agent 选择本次所需的历史和资料"] --> T["当前子任务"]
+    H["同一子 Session 的相关记忆"] --> T
+    T --> R["子报告与证据引用"]
+    T --> L["子 Session 的完整执行轨迹"]
+    R --> S["主 Agent 选择采纳内容"]
+    S --> A["主回答上下文与后续会话历史"]
+```
+
+### 代码落点
+
+| 模块 | 实施建议 |
+| --- | --- |
+| Harness 与编排器 | 把主 Agent 选择的上下文作为任务版本的输入记录，引用资料或历史片段时校验主 Session 归属。恢复已提交的派发时沿用该版本的输入身份，重新核对来源访问状态。 [Harness](../backend-go/internal/backend/turn_harness.go) |
+| 子 Session 上下文 | 复用现有近期窗口、摘要预算和证据裁剪的规则，为子 Session 保留独立历史窗口和摘要归属。现有摘要表使用主会话 ID 和消息位置，子 Session 的存储形态须适配自己的工作记录。 [上下文构建](../backend-go/internal/backend/conversation_context.go) · [现有摘要表](../backend-go/migrations/0090_prompt_context.sql) |
+| 主 Session 上下文 | 将主 Agent 采纳的结论、报告版本和证据引用接入现有模型输入提交记录，供后续历史回放和摘要使用。沿用资料归属校验及来源失效机制，资料被删除时重新判断关联结论是否仍可用。 [实际提交记录](../backend-go/internal/backend/turn_usage.go) · [来源失效](../backend-go/internal/backend/workspace_storage.go) |
+
+### 验收场景
+
+- 新建子 Agent 时，只在其模型输入里看到主 Agent 为这次任务提供的主会话背景和资料。需要补充时，从主 Agent 的补充记录可以定位到随后使用的线索。
+- 唤醒 `mark` 后，能根据自身旧任务结论找到有效来源。旧附件已失效时，轨迹仍能显示当时的工作，新的任务按当前资料权限重新核验。
+- 两个子 Agent 都提交有效报告，主 Agent 只采纳其中部分结论。核对下一轮输入和摘要，看到实际采纳的结论与证据。其余报告仍可以在各自子 Session 回看。
