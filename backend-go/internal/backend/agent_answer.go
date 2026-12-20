@@ -21,6 +21,7 @@ type agentAnswer struct {
 	Workbook    *string
 	Document    *string
 	Description *string
+	SkillDraft  *skillDraft
 }
 
 func (e turnExecution) recoverableAgentAnswer(ctx context.Context) (agentAnswer, error) {
@@ -36,11 +37,11 @@ func (e turnExecution) recoverableAgentAnswer(ctx context.Context) (agentAnswer,
 		var dispatched *time.Time
 		err := tx.QueryRow(ctx, `SELECT t.agent_answer_dispatched_at,COALESCE(a.call_id::text,''),
 			m.content,COALESCE(a.recovery_decision,''),a.completed_at IS NOT NULL,
-			a.workbook,a.document_body,a.document_description
+			a.workbook,a.document_body,a.document_description,a.skill_draft
 			FROM conversation_turns t JOIN conversation_messages m ON m.id=t.assistant_message_id
 			LEFT JOIN agent_answer_calls a ON a.call_id=t.agent_answer_call_id WHERE t.id=$1`,
 			t.TurnID).Scan(&dispatched, &answer.ID, &answer.Text, &answer.Recovery, &answer.Completed,
-			&answer.Workbook, &answer.Document, &answer.Description)
+			&answer.Workbook, &answer.Document, &answer.Description, &answer.SkillDraft)
 		if err != nil || dispatched == nil || answer.ID != "" {
 			return answer, err
 		}
@@ -170,6 +171,21 @@ func (e turnExecution) startAgentAnswer(ctx context.Context, input chatInput, pr
 	return id, billing, nil
 }
 
+// A table preview assembles a final answer through the existing Skill flow.
+// Save the report dependencies with the preview without recording a provider request.
+func recordAgentTableAnswer(ctx context.Context, tx pgx.Tx, t *turn) error {
+	id := uuid.NewString()
+	if _, err := tx.Exec(ctx, `INSERT INTO agent_answer_calls(call_id,turn_id,completed_at)
+		VALUES($1,$2,clock_timestamp())`, id, t.TurnID); err != nil {
+		return err
+	}
+	if err := recordAgentReportUses(ctx, tx, t, id); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, "UPDATE conversation_turns SET agent_answer_call_id=$2 WHERE id=$1", t.TurnID, id)
+	return err
+}
+
 func (e turnExecution) reserveReplacementAnswer(ctx context.Context, tx pgx.Tx, prior, callID string, input chatInput) (string, error) {
 	var old *string
 	err := tx.QueryRow(ctx, `SELECT billing_request_id FROM agent_answer_calls
@@ -236,9 +252,9 @@ func (e turnExecution) completeAgentAnswer(ctx context.Context) error {
 			return empty, err
 		}
 		tag, err := tx.Exec(ctx, `UPDATE agent_answer_calls a SET completed_at=clock_timestamp(),workbook=$3,
-			document_body=$4,document_description=$5 FROM conversation_turns t
+			document_body=$4,document_description=$5,skill_draft=$6 FROM conversation_turns t
 			WHERE t.id=$1 AND t.agent_answer_call_id=a.call_id AND a.call_id=$2 AND a.completed_at IS NULL`,
-			t.TurnID, t.answerCallID, workbook, document, description)
+			t.TurnID, t.answerCallID, workbook, document, description, t.skillDraft)
 		if err == nil && tag.RowsAffected() != 1 {
 			err = agentConflict
 		}

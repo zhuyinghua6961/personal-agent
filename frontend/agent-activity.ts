@@ -16,7 +16,7 @@ export const agentStatuses: Record<string, string> = {
 export const agentActions: Record<string, string> = {
   create: '收到任务', wake: '唤醒后收到任务', update: '收到新版本', started: '开始执行',
   'tool.confirmation': '等待工具调用确认', 'tool.started': '正在调用工具', 'tool.completed': '工具返回结果',
-  'skill.started': '正在生成文件', 'skill.published': '文件已发布',
+  'skill.started': '正在运行技能', 'skill.completed': '技能已返回结果', 'skill.review_requested': '请求在主对话确认', 'skill.published': '文件已发布',
   'model.started': '正在决定下一步', 'model.completed': '模型已返回决策',
   'report.adopted': '主回答已采纳', 'report.started': '正在撰写报告', reasoning: '思考', completed: '提交报告', hint: '收到补充提示', retry: '排队重试', interrupt: '收到中断指令',
   failed: '执行失败', interrupted: '已中断', queued: '重新排队', superseded: '任务已替换',

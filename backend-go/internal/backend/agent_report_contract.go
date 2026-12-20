@@ -123,7 +123,8 @@ func verifyAgentReportSources(ctx context.Context, tx pgx.Tx, t *turn, attemptID
 			SELECT CASE d.action->>'kind'
 				WHEN 'tool' THEN d.action_result->'tool'->>'name'
 				WHEN 'mcp' THEN d.action_result->'mcp'->>'tool'
-				WHEN 'skill' THEN (SELECT o.filename FROM agent_artifacts p JOIN stored_objects o ON o.id=p.object_id WHERE p.call_id=d.model_call_id)
+				WHEN 'skill' THEN COALESCE(d.action_result->'skill'->>'name',
+					(SELECT o.filename FROM agent_artifacts p JOIN stored_objects o ON o.id=p.object_id WHERE p.call_id=d.model_call_id))
 			END FROM agent_decisions d WHERE d.attempt_id=$1 AND d.model_call_id=$2
 			AND d.action_result IS NOT NULL AND NOT d.action_result ? 'error' AND (`+agentSourceConnectionCurrent+`)
 		) FROM (SELECT $3::text AS account_id) scope`, attemptID, id, t.accountID).Scan(&title)

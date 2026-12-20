@@ -77,7 +77,8 @@ func validateTransformConfirm(ctx context.Context, tx pgx.Tx, conversationID, ac
 	var sourceIDs []string
 	err := tx.QueryRow(ctx, `SELECT d.status, d.output_filename, d.source_object_ids::text[], d.template_object_id::text
 		FROM table_transform_drafts d JOIN conversation_turns t ON t.id=d.turn_id
-		WHERE d.id=$1 AND d.conversation_id=$2 AND d.account_id=$3 AND t.status='completed'`,
+		WHERE d.id=$1 AND d.conversation_id=$2 AND d.account_id=$3 AND t.status='completed'
+		AND NOT t.skill_evidence_invalid AND NOT (`+agentAdoptedEvidenceRevoked+`)`,
 		draftID, conversationID, accountID).Scan(&status, &outputFilename, &sourceIDs, &templateID)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && status != "pending") {
 		return staleTransformDraft
@@ -477,6 +478,9 @@ func (h *turnHarness) runTableTransformPlan(
 	if answers != nil {
 		mappingInput["clarifications"] = answers
 	}
+	if h.agentSkillContext != nil {
+		mappingInput["agentEvidence"] = h.agentSkillContext
+	}
 	if len(prevSpec) > 0 {
 		mappingInput["previousMappingSpec"] = json.RawMessage(prevSpec)
 	}
@@ -556,6 +560,12 @@ func (h *turnHarness) runTableTransformPlan(
 			"dryRunError":    fmt.Sprint(lastErr),
 			"schemaErrors":   dryRun.SchemaErrors,
 			"preflight":      dryRun.PreflightChecks,
+		}
+		if answers != nil {
+			repairPayload["clarifications"] = answers
+		}
+		if h.agentSkillContext != nil {
+			repairPayload["agentEvidence"] = h.agentSkillContext
 		}
 		repaired, repairErr := h.callTableAnalysisLLM(ctx, input.contextInput, budget, "table_repair", repairPayload)
 		if repairErr == nil && repaired.Clarify && validClarificationQuestions(repaired.Questions) {
@@ -668,7 +678,8 @@ func runTableTransformExecute(ctx context.Context, db *pgxpool.Pool, storage *ob
 	err := db.QueryRow(ctx, `SELECT d.status, d.output_filename, d.source_object_ids::text[], d.template_object_id::text,
 		d.mapping_spec, COALESCE(t.skill->>'version','')
 		FROM table_transform_drafts d JOIN conversation_turns t ON t.id=d.turn_id
-		WHERE d.id=$1 AND d.conversation_id=$2 AND d.account_id=$3 AND t.status='completed'`,
+		WHERE d.id=$1 AND d.conversation_id=$2 AND d.account_id=$3 AND t.status='completed'
+		AND NOT t.skill_evidence_invalid AND NOT (`+agentAdoptedEvidenceRevoked+`)`,
 		draftID, t.conversationID, t.accountID).Scan(&status, &outputFilename, &sourceIDs, &templateID, &rawSpec, &skillVersion)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && status != "pending") {
 		return staleTransformDraft
@@ -821,6 +832,11 @@ func finishTableTransform(ctx context.Context, tx pgx.Tx, t *turn, failure *apiE
 		return nil
 	}
 	if draft := t.stagedTransformDraft; draft != nil {
+		if t.agentDeadline != nil {
+			if err := recordAgentTableAnswer(ctx, tx, t); err != nil {
+				return err
+			}
+		}
 		var superseded string
 		err := tx.QueryRow(ctx, `WITH changed AS (
 			UPDATE table_transform_drafts SET status='superseded'

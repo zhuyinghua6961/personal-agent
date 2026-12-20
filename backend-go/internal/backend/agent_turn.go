@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"personal-agent/backend-go/internal/skills"
 )
 
 var agentAnswerInterrupted = problem(502, "AGENT_ANSWER_OUTCOME_UNKNOWN", "最终回答生成中断，已保留子 Agent 的结果和可见正文。")
@@ -28,14 +29,37 @@ func enterAgentTurn(ctx context.Context, db *pgxpool.Pool, client *runtimeClient
 		return input, err
 	}
 	answer := result.input
+	if result.SkillReview != nil && !prior.Completed {
+		if err := execution.prepareAgentSkillReview(ctx, &answer, input.agentBudget, result.SkillReview, input.agentFiles, result.skillEvidence, result.skillInstructions); err != nil {
+			return input, err
+		}
+	}
 	if result.AdoptedArtifact != nil {
 		t.exportPlan = nil
 		answer.exportWorkbook, answer.exportDocument = false, false
 		answer.SkillInstructions = input.agentAnswerSkill
 	}
-	answer.billingInput = meteredInputBound(input.agentBudget, answer.Messages) + answer.imageTokens()
+	budget := input.agentBudget
+	if result.SkillReview != nil && result.SkillReview.ID == skills.CreatorID && input.SkillInstructions != answer.SkillInstructions {
+		budget.SystemPrompt += "\n\n" + answer.SkillInstructions
+	}
+	if !prior.Completed && result.SkillReview == nil && uuidPattern.MatchString(input.agentPreferredSkill) {
+		harness := turnHarness{turnExecution: execution}
+		definition, _, _, err := harness.selectedSkill(ctx, nil)
+		if err != nil {
+			return input, err
+		}
+		if err := applyCustomSkill(&answer, definition); err != nil {
+			return input, err
+		}
+	}
+	if !budget.fits(answer) {
+		return input, contextTooLarge
+	}
+	answer.billingInput = meteredInputBound(budget, answer.Messages) + answer.imageTokens()
 	if prior.Completed {
 		t.answerCallID, t.answerReplayedCompleted = prior.ID, true
+		t.skillDraft = prior.SkillDraft
 		if t.exportPlan != nil && prior.Workbook != nil {
 			t.exportPlan.workbook = *prior.Workbook
 		}
@@ -47,7 +71,7 @@ func enterAgentTurn(ctx context.Context, db *pgxpool.Pool, client *runtimeClient
 			t.exportPlan.document = document
 		}
 	}
-	if err := execution.decideAgentAnswerRecovery(ctx, prior, answer, input.agentBudget); err != nil {
+	if err := execution.decideAgentAnswerRecovery(ctx, prior, answer, budget); err != nil {
 		return input, err
 	}
 	return answer, nil
