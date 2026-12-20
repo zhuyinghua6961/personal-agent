@@ -9,7 +9,7 @@ import { FileTypeIcon, filePresentation, fileSizeLabel } from './FileTypeIcon';
 import type { AttachmentQuota } from './useAttachmentQuota';
 import './skills.css';
 
-export function Composer({ composer, prompt, onPromptChange, sending, canSend, onSubmit, drafts, quota, quotaError, refreshQuota, api, onTranscript, usage, skills, onStop, stopping, mcp, children }: {
+export function Composer({ composer, prompt, onPromptChange, sending, canSend, onSubmit, drafts, quota, quotaError, refreshQuota, api, onTranscript, usage, skills, onStop, stopping, instructionMode, mcp, children }: {
   composer: RefObject<HTMLTextAreaElement | null>;
   prompt: string;
   onPromptChange: (prompt: string) => void;
@@ -26,6 +26,7 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
   skills: Skill[];
   onStop?: () => void;
   stopping: boolean;
+  instructionMode?: boolean;
   mcp?: { selection: MCPSelection; items: MCPConnection[]; change: (selection: MCPSelection) => void; manage: () => void };
   children: ReactNode;
 }) {
@@ -52,7 +53,7 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
   const mcpPicker = useRef<HTMLDivElement>(null);
   const addChoices = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
-  const command = readSkillCommand(prompt, skills);
+  const command = instructionMode ? undefined : readSkillCommand(prompt, skills);
   const activeSkill = command?.skill;
   const picker = useRef<HTMLInputElement>(null);
   const mic = useRef<HTMLButtonElement>(null);
@@ -257,13 +258,14 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
         </ul>}
         <div className="input-label">
           <label className="visually-hidden" htmlFor="conversation-message">消息</label>
-          <textarea ref={composer} id="conversation-message" name="message" autoComplete="off" rows={2} placeholder="向 Personal Agent 提问，输入 / 调用技能，或拖入文件…" value={prompt} readOnly={sending}
+          <textarea ref={composer} id="conversation-message" name="message" autoComplete="off" rows={2} placeholder={instructionMode ? "向主 Agent 补充本轮指令…" : "向 Personal Agent 提问，输入 / 调用技能，或拖入文件…"} value={prompt} readOnly={sending}
             aria-controls={popup === 'slash' ? 'composer-skill-options' : undefined}
             aria-activedescendant={popup === 'slash' ? activeOption : undefined}
-            onFocus={() => { if (prompt === skillCommand + ' ') openPopup('slash'); }}
+            onFocus={() => { if (!instructionMode && prompt === skillCommand + ' ') openPopup('slash'); }}
             onChange={(event) => {
               const { value } = event.target;
               onPromptChange(value);
+              if (instructionMode) return;
               const next = readSkillCommand(value, skills);
               if (next && (!next.skill || !next.request)) {
                 openPopup('slash', next.request);
@@ -272,6 +274,7 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
               } else if (popup === 'slash') setPopup(undefined);
             }}
             onPaste={(event) => {
+              if (instructionMode) return;
               const images = [...event.clipboardData.files].filter(({ type }) => /^image\/(png|jpeg|webp|gif)$/.test(type));
               if (!sending && images.length) {
                 if (!event.clipboardData.getData('text/plain')) event.preventDefault();
@@ -279,7 +282,7 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
               }
             }}
             onKeyDown={(event) => {
-              if (popup === 'slash' && navigateSkills(event)) return;
+              if (!instructionMode && popup === 'slash' && navigateSkills(event)) return;
               if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
               event.preventDefault();
               event.currentTarget.form?.requestSubmit();
@@ -307,7 +310,7 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
             if (event.target.files?.length) addFiles(event.target.files);
             event.target.value = '';
           }} />
-          <button ref={add} type="button" className="icon-button add-attachment" disabled={sending}
+          <button ref={add} type="button" className="icon-button add-attachment" disabled={sending || instructionMode}
             aria-label="添加内容" title="添加内容" aria-expanded={popup === 'add' || popup === 'skills'}
             aria-controls={popup === 'add' ? 'composer-add-options' : popup === 'skills' ? 'composer-skill-options' : undefined}
             onClick={() => openPopup(popup === 'add' || popup === 'skills' ? undefined : 'add')}><Plus size={18} aria-hidden="true" /></button>
@@ -322,9 +325,12 @@ export function Composer({ composer, prompt, onPromptChange, sending, canSend, o
               title="语音输入" aria-disabled={busy || sending} data-active={busy}
               onClick={() => { if (!busy && !sending) void voice.start(); }}><Mic size={17} aria-hidden="true" /></button>
             {usage}
-            {onStop ? <button type="button" className="primary send" disabled={stopping} aria-label="停止生成" onClick={onStop}>
-              <Square size={14} aria-hidden="true" /><span>{stopping ? '正在停止…' : '停止'}</span>
-            </button> : <button className="primary send" disabled={!canSend || busy} aria-label="发送"><ArrowUp size={16} aria-hidden="true" /><span>{sending ? '正在发送…' : '发送'}</span></button>}
+            {onStop && <button type="button" className={instructionMode ? 'icon-button' : 'primary send'} disabled={stopping} aria-label="停止生成" onClick={onStop}>
+              <Square size={14} aria-hidden="true" />{!instructionMode && <span>{stopping ? '正在停止…' : '停止'}</span>}
+            </button>}
+            {(!onStop || instructionMode) && <button className="primary send" disabled={!canSend || busy} aria-label={instructionMode ? '发送本轮指令' : '发送'}>
+              <ArrowUp size={16} aria-hidden="true" /><span>{sending ? '正在发送…' : instructionMode ? '补充指令' : '发送'}</span>
+            </button>}
           </div>
         </div>
       </form>

@@ -3,7 +3,7 @@ WORKDIR /app/admin-vue
 COPY frontend/admin-vue/package.json frontend/admin-vue/package-lock.json ./
 RUN npm ci
 COPY frontend/admin-vue/ ./
-COPY frontend/workspace.css frontend/session-activity.ts frontend/theme.ts frontend/dialog.ts ../
+COPY frontend/agent-activity.ts frontend/workspace.css frontend/session-activity.ts frontend/theme.ts frontend/dialog.ts ../
 RUN npm run build
 
 FROM node:24-bookworm-slim AS user-ui
@@ -11,7 +11,7 @@ WORKDIR /app/user
 COPY frontend/user/package.json frontend/user/package-lock.json ./
 RUN npm ci
 COPY frontend/user/ ./
-COPY frontend/workspace.css frontend/session-activity.ts frontend/theme.ts frontend/dialog.ts frontend/toast.ts frontend/toast.css ../
+COPY frontend/agent-activity.ts frontend/workspace.css frontend/session-activity.ts frontend/theme.ts frontend/dialog.ts frontend/toast.ts frontend/toast.css ../
 RUN npm run build
 
 FROM nginx:1.28-alpine

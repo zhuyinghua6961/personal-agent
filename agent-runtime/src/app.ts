@@ -328,6 +328,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
     hasAttachments: z.boolean(),
     webAllowed: z.boolean(),
     mcpAuto: z.boolean().optional(),
+    canDelegate: z.boolean().optional(),
     mcpTools: z.array(z.strictObject({ id: z.string().max(16), source: z.string().max(128), name: z.string().max(256), description: z.string().max(560).optional(), schema: z.record(z.string(), z.unknown()) })).max(12).optional(),
     skills: z.array(z.strictObject({ id: z.string().max(64), description: z.string().max(512) })).max(10).optional(),
     priorSkill: z.string().max(64).optional(),
@@ -475,7 +476,8 @@ export function createRuntimeApp(options: RuntimeOptions) {
     const request = streamRequest.safeParse(await c.req.json().catch(() => undefined));
     if (!request.success) return errorResponse('INVALID_REQUEST', requestId);
 
-    const { modelId, messages, images, configVersionId: version, promptVersion, webEnabled, thinkingMode, thinkingEffort, intent, preferences, conversationId, skillInstructions, billingAttempt, billingPurpose } = request.data;
+    const { modelId, messages, images, configVersionId: version, promptVersion, webEnabled, thinkingMode, thinkingEffort, intent,
+      preferences, conversationId, skillInstructions, billingAttempt, billingPurpose, agentStep } = request.data;
     const started = Date.now();
     const callerSignal = c.req.raw.signal;
     const deadline = deadlineFor(c, mainLimit);
@@ -511,10 +513,20 @@ export function createRuntimeApp(options: RuntimeOptions) {
       if (images?.length && (!(model.summary.vision || model.summary.visionPriority) || (webEnabled && model.provider.protocol === 'openai-compatible'))) {
         return errorResponse('INVALID_REQUEST', requestId);
       }
+      if (agentStep && (agentStep.maxOutputTokens > model.budget.outputReserve ||
+          (model.provider.protocol === 'openai-responses' && agentStep.maxOutputTokens < responsesMinimumOutput))) {
+        return errorResponse('INVALID_REQUEST', requestId);
+      }
       minimum = model.budget.minimumInputTokens;
       let system = promptVersion ? await mainSystemPrompt(await promptsFor(promptVersion, signal),
         preferences, (version) => promptsFor(version, signal)) : undefined;
       if (skillInstructions) system = [system, skillInstructions].filter(Boolean).join('\n\n');
+      if (agentStep) {
+        const outputRule = agentStep.kind === 'decision'
+          ? 'Return exactly one JSON object in the required decision format, without Markdown fences.'
+          : 'Return the report in the format required by the task.';
+        system = [system, agentStep.instructions, outputRule].filter(Boolean).join('\n\n');
+      }
       if ((options.billing && !billingPurpose) || (billingPurpose === 'metered') !== !!billingAttempt) {
         return errorResponse('INVALID_REQUEST', requestId);
       }
@@ -525,8 +537,10 @@ export function createRuntimeApp(options: RuntimeOptions) {
         }, Math.min(Date.now() + mainLimit, c.get('deadlineMs') ?? Infinity), signal);
       }
       measurement = measure(c, modelRoute(model), 'answer', billingAttempt);
+      const streamModel = agentStep ? { ...model, budget: { ...model.budget, outputReserve: agentStep.maxOutputTokens } } : model;
       const body = await openModelStream({
-        model, policy: options.outbound, messages, images, system, webEnabled, thinkingMode, thinkingEffort, intent, requestId, callerSignal, deadline, onEnd, measurement, conversationId,
+        model: streamModel, policy: options.outbound, messages, images, system, webEnabled, thinkingMode, thinkingEffort, intent,
+        requestId, callerSignal, deadline, onEnd, measurement, conversationId,
       });
       return new Response(body, {
         headers: {

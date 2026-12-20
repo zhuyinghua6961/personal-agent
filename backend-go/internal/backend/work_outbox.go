@@ -130,10 +130,7 @@ func recoverInteractiveWork(ctx context.Context, db *pgxpool.Pool) error {
 				return err
 			}
 			if requeued {
-				if _, err := tx.Exec(ctx, `INSERT INTO message_outbox(id,topic,aggregate_id)
-					VALUES(gen_random_uuid(),$1,$2) ON CONFLICT (topic,aggregate_id) DO UPDATE SET
-					published_at=NULL,claimed_until=NULL,available_at=clock_timestamp(),
-					generation=message_outbox.generation+1`, interactiveTopic, turn.TurnID); err != nil {
+				if err := redispatchInteractiveTurn(ctx, tx, turn.TurnID); err != nil {
 					return err
 				}
 			}
@@ -151,4 +148,12 @@ func recoverInteractiveWork(ctx context.Context, db *pgxpool.Pool) error {
 			WHERE message_outbox.published_at<=clock_timestamp()-interval '60 seconds'`)
 		return err
 	})
+}
+
+func redispatchInteractiveTurn(ctx context.Context, tx pgx.Tx, turnID string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO message_outbox(id,topic,aggregate_id)
+		VALUES(gen_random_uuid(),$1,$2) ON CONFLICT (topic,aggregate_id) DO UPDATE SET
+		published_at=NULL,claimed_until=NULL,available_at=clock_timestamp(),
+		generation=message_outbox.generation+1`, interactiveTopic, turnID)
+	return err
 }

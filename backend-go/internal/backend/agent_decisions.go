@@ -1,0 +1,343 @@
+package backend
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+type agentAction struct {
+	Kind    string         `json:"kind"`
+	Command *agentCommand  `json:"command,omitempty"`
+	Tasks   []agentTaskRef `json:"tasks,omitempty"`
+	Tool    *toolRequest   `json:"tool,omitempty"`
+}
+
+func parseAgentAction(value string) (agentAction, error) {
+	var action agentAction
+	decoder := json.NewDecoder(strings.NewReader(value))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&action) != nil || decoder.Decode(new(any)) != io.EOF {
+		return agentAction{}, agentModelOutputInvalid
+	}
+	switch action.Kind {
+	case "command":
+		if action.Command == nil || action.Tool != nil || len(action.Tasks) != 0 {
+			return agentAction{}, agentModelOutputInvalid
+		}
+		// The persisted decision ID becomes the idempotency key at execution.
+		command := *action.Command
+		command.ID = uuid.Nil.String()
+		if !command.valid() {
+			return agentAction{}, agentModelOutputInvalid
+		}
+	case "status", "wait_any", "wait_all", "finalize":
+		if action.Command != nil || action.Tool != nil || len(action.Tasks) == 0 && action.Kind != "finalize" {
+			return agentAction{}, agentModelOutputInvalid
+		}
+		for _, ref := range action.Tasks {
+			if !ref.valid() {
+				return agentAction{}, agentModelOutputInvalid
+			}
+		}
+	case "report":
+		if action.Command != nil || action.Tool != nil || len(action.Tasks) != 0 {
+			return agentAction{}, agentModelOutputInvalid
+		}
+	case "tool", "mcp":
+		if action.Tool == nil || action.Command != nil || len(action.Tasks) != 0 ||
+			!validText(action.Tool.Name, 64) || decodeToolArgs(action.Tool.Args, &object{}) != nil {
+			return agentAction{}, agentModelOutputInvalid
+		}
+	default:
+		return agentAction{}, agentModelOutputInvalid
+	}
+	return action, nil
+}
+
+type agentDecision struct {
+	CallID            string
+	InstructionCursor int64
+	Action            *agentAction
+	ErrorCode         string
+}
+
+func scanAgentDecision(row rowScanner) (agentDecision, error) {
+	var decision agentDecision
+	err := row.Scan(&decision.CallID, &decision.InstructionCursor, &decision.Action, &decision.ErrorCode)
+	return decision, err
+}
+
+type agentDecisionRun struct {
+	turnExecution
+	attempt *agentAttempt
+}
+
+func (e agentDecisionRun) attemptID() *string {
+	if e.attempt == nil {
+		return nil
+	}
+	return &e.attempt.ID
+}
+
+func (e agentDecisionRun) lock(ctx context.Context, tx pgx.Tx) error {
+	if err := lockAgentExecution(ctx, tx, e.turn); err != nil || e.attempt == nil {
+		return err
+	}
+	return lockAgentAttempt(ctx, tx, e.turn, e.attempt.ID)
+}
+
+// nextDecision writes the possible-dispatch marker before the model stream.
+// A model response can authorize commands only after action and cursor have
+// committed together. An interrupted earlier stream is reported to the
+// caller as unknown and never replayed under the old call ID.
+func (e agentDecisionRun) nextDecision(ctx context.Context, position int, cursor int64, input chatInput) (agentDecision, error) {
+	if position < 1 || cursor < 0 || input.AgentStep == nil || input.AgentStep.Kind != "decision" {
+		return agentDecision{}, agentCommandInvalid
+	}
+	var send bool
+	decision, err := transaction(ctx, e.db, pgx.TxOptions{}, func(tx pgx.Tx) (agentDecision, error) {
+		if err := e.lock(ctx, tx); err != nil {
+			return agentDecision{}, err
+		}
+		prior, err := scanAgentDecision(tx.QueryRow(ctx, `SELECT model_call_id,instruction_cursor,action,COALESCE(error_code,'')
+			FROM agent_decisions WHERE turn_id=$1 AND position=$2 AND attempt_id IS NOT DISTINCT FROM $3::uuid`,
+			e.turn.TurnID, position, e.attemptID()))
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return prior, err
+		}
+		id := uuid.NewString()
+		_, err = tx.Exec(ctx, `INSERT INTO agent_decisions(turn_id,position,model_call_id,instruction_cursor,attempt_id) VALUES ($1,$2,$3,$4,$5)`,
+			e.turn.TurnID, position, id, cursor, e.attemptID())
+		send = err == nil
+		return agentDecision{CallID: id, InstructionCursor: cursor}, err
+	})
+	if err != nil {
+		return agentDecision{}, err
+	}
+	if !send {
+		if decision.Action == nil && decision.ErrorCode == "" {
+			decision.ErrorCode = "AGENT_CALL_OUTCOME_UNKNOWN"
+		}
+		return decision, nil
+	}
+
+	result, err := e.client.runAgentModelStep(ctx, decision.CallID, input, nil)
+	if ctx.Err() != nil {
+		return agentDecision{}, context.Cause(ctx)
+	}
+	if err == nil {
+		action, parseErr := parseAgentAction(result.Text)
+		if parseErr == nil && (e.attempt == nil && action.Kind == "report" ||
+			e.attempt != nil && !oneOf(action.Kind, "tool", "mcp", "report")) {
+			parseErr = agentModelOutputInvalid
+		}
+		if parseErr == nil {
+			decision.Action = &action
+		}
+		err = parseErr
+	}
+	if err != nil {
+		decision.ErrorCode = upstreamError.Code
+		var issue *apiError
+		if errors.As(err, &issue) {
+			decision.ErrorCode = issue.Code
+		}
+	}
+	return transaction(ctx, e.db, pgx.TxOptions{}, func(tx pgx.Tx) (agentDecision, error) {
+		if err := e.lock(ctx, tx); err != nil {
+			return agentDecision{}, err
+		}
+		var action json.RawMessage
+		if decision.Action != nil {
+			var err error
+			action, err = json.Marshal(decision.Action)
+			if err != nil {
+				return agentDecision{}, err
+			}
+		}
+		_, err := tx.Exec(ctx, `UPDATE agent_decisions SET action=$3,error_code=NULLIF($4,'')
+			WHERE turn_id=$1 AND model_call_id=$2`, e.turn.TurnID, decision.CallID, action, decision.ErrorCode)
+		return decision, err
+	})
+}
+
+type agentDecisionResult struct {
+	input   chatInput
+	Command *agentTask        `json:"command,omitempty"`
+	State   *agentObservation `json:"state,omitempty"`
+	MCP     object            `json:"mcp,omitempty"`
+	Tool    *toolResult       `json:"tool,omitempty"`
+	Source  object            `json:"source,omitempty"`
+	Final   bool              `json:"final,omitempty"`
+	Error   string            `json:"error,omitempty"`
+}
+
+// Commands have transaction-level idempotency, and reads can safely be
+// repeated when they haven't produced a committed result. A tool cannot be
+// repeated implicitly once its dispatch marker has been committed.
+func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int, files []turnAttachment, until time.Time) (agentDecisionResult, error) {
+	var decision agentDecision
+	var saved *agentDecisionResult
+	var unknown bool
+	_, err := transaction(ctx, e.db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
+		var empty struct{}
+		if err := e.lock(ctx, tx); err != nil {
+			return empty, err
+		}
+		var started bool
+		err := tx.QueryRow(ctx, `SELECT model_call_id,instruction_cursor,action,COALESCE(error_code,''),
+			action_started_at IS NOT NULL,action_result FROM agent_decisions
+			WHERE turn_id=$1 AND position=$2 AND attempt_id IS NOT DISTINCT FROM $3::uuid`,
+			e.turn.TurnID, position, e.attemptID()).Scan(&decision.CallID, &decision.InstructionCursor, &decision.Action, &decision.ErrorCode, &started, &saved)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return empty, agentConflict
+		}
+		if err != nil || saved != nil || decision.Action == nil {
+			return empty, err
+		}
+		if started && oneOf(decision.Action.Kind, "tool", "mcp") {
+			unknown = true
+			return empty, nil
+		}
+		if decision.Action.Kind != "tool" {
+			return empty, nil
+		}
+		_, err = tx.Exec(ctx, `UPDATE agent_decisions SET action_started_at=clock_timestamp()
+			WHERE model_call_id=$1`, decision.CallID)
+		if err == nil && e.attempt != nil {
+			err = recordAgentEvent(ctx, tx, e.turn, e.attempt.Task, "tool.started",
+				object{"attemptId": e.attempt.ID, "callId": decision.CallID, "tool": decision.Action.Tool.Name})
+		}
+		return empty, err
+	})
+	if err != nil {
+		return agentDecisionResult{}, err
+	}
+	if saved != nil {
+		return *saved, nil
+	}
+	if unknown {
+		return agentDecisionResult{Error: "AGENT_CALL_OUTCOME_UNKNOWN"}, nil
+	}
+	if decision.Action == nil {
+		code := decision.ErrorCode
+		if code == "" {
+			code = "AGENT_CALL_OUTCOME_UNKNOWN"
+		}
+		return agentDecisionResult{Error: code}, nil
+	}
+
+	var result agentDecisionResult
+	store := agentTaskStore{e.db}
+	action := decision.Action
+	switch action.Kind {
+	case "command":
+		command := *action.Command
+		command.ID = decision.CallID
+		task, err := store.command(ctx, e.turn, command)
+		if err == nil {
+			result.Command = &task
+		} else {
+			var issue *apiError
+			if !errors.As(err, &issue) || issue.Status >= 500 {
+				return result, err
+			}
+			result.Error = issue.Code
+		}
+	case "status", "wait_any", "wait_all":
+		var observation agentObservation
+		if action.Kind == "status" {
+			observation, err = store.observe(ctx, e.turn, action.Tasks, decision.InstructionCursor)
+		} else {
+			observation, err = store.wait(ctx, e.turn, action.Tasks, action.Kind == "wait_all", decision.InstructionCursor, until)
+		}
+		if err != nil {
+			if !errors.Is(err, agentMissing) {
+				return result, err
+			}
+			result.Error = agentMissing.Code
+		} else {
+			result.State = &observation
+		}
+	case "tool":
+		source, tool, code, err := e.executeTurnTool(ctx, files, *action.Tool, e.turn.timeZone)
+		if err != nil {
+			return result, err
+		}
+		result.Source, result.Tool, result.Error = source, &tool, code
+	case "mcp":
+		result.MCP, result.Error, err = e.executeAgentMCP(ctx, decision.CallID, *action.Tool)
+		if err != nil {
+			return result, err
+		}
+	case "report":
+		result.Final = true
+	case "finalize":
+		observation, err := store.observe(ctx, e.turn, action.Tasks, decision.InstructionCursor)
+		if err != nil {
+			if !errors.Is(err, agentMissing) {
+				return result, err
+			}
+			result.Error = agentMissing.Code
+			break
+		}
+		for _, task := range observation.Tasks {
+			if task.Status != "completed" || len(task.Report) == 0 {
+				result.Error = agentConflict.Code
+				break
+			}
+		}
+		if result.Error != "" {
+			break
+		}
+		result.Final, result.State = true, &observation
+	}
+	return transaction(ctx, e.db, pgx.TxOptions{}, func(tx pgx.Tx) (agentDecisionResult, error) {
+		if err := e.lock(ctx, tx); err != nil {
+			return agentDecisionResult{}, err
+		}
+		if result.Final && e.attempt == nil {
+			if err := freezeAgentInputs(ctx, tx, e.turn, decision.InstructionCursor); err != nil {
+				if !errors.Is(err, agentInputPending) {
+					return agentDecisionResult{}, err
+				}
+				result = agentDecisionResult{Error: agentInputPending.Code}
+			}
+			if result.Final {
+				if err := closeAgentWork(ctx, tx, e.turn, false, "AGENT_SUMMARIZING"); err != nil {
+					return agentDecisionResult{}, err
+				}
+			}
+		}
+		var committed agentDecisionResult
+		err := tx.QueryRow(ctx, `UPDATE agent_decisions SET action_result=$2
+			WHERE model_call_id=$1 AND action_result IS NULL RETURNING action_result`, decision.CallID, result).Scan(&committed)
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = tx.QueryRow(ctx, "SELECT action_result FROM agent_decisions WHERE model_call_id=$1", decision.CallID).Scan(&committed)
+		} else if err == nil && e.attempt != nil && oneOf(action.Kind, "tool", "mcp") {
+			tool, summary := action.Tool.Name, ""
+			if result.Tool != nil {
+				summary = result.Tool.Error
+				if summary == "" {
+					summary = summarizeToolResult(result.Tool.Name, result.Tool.Result)
+				}
+			} else if call, ok := e.turn.mcpCatalog[tool]; ok {
+				tool = call.Tool.Title
+				if result.Error != "" {
+					summary = mcpPublicError(result.Error)
+				}
+			}
+			err = recordAgentEvent(ctx, tx, e.turn, e.attempt.Task, "tool.completed",
+				object{"attemptId": e.attempt.ID, "callId": decision.CallID,
+					"tool": tool, "summary": summary, "errorCode": result.Error})
+		}
+		return committed, err
+	})
+}
