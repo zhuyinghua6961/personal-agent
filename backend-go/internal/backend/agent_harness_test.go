@@ -126,6 +126,17 @@ func TestAgentDecisionPossibleDispatch(t *testing.T) {
 			t.Fatalf("unknown action %d: %+v %v", position, result, err)
 		}
 	}
+	largeWait := agentAction{Kind: "wait_all", Tasks: make([]agentTaskRef, 6)}
+	for index := range largeWait.Tasks {
+		largeWait.Tasks[index] = agentTaskRef{TaskID: uuid.NewString(), Version: 1}
+	}
+	encoded, err := json.Marshal(largeWait)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed, err := parseAgentAction(string(encoded)); err != nil || len(parsed.Tasks) != len(largeWait.Tasks) {
+		t.Fatalf("wait should accept configured capacity above the default: %+v %v", parsed, err)
+	}
 	if _, err := parseAgentAction(action + ` {"kind":"finalize"}`); !errors.Is(err, agentModelOutputInvalid) {
 		t.Fatalf("trailing model output accepted: %v", err)
 	}

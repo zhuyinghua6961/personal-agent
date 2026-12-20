@@ -38,8 +38,7 @@ func parseAgentAction(value string) (agentAction, error) {
 			return agentAction{}, agentModelOutputInvalid
 		}
 	case "status", "wait_any", "wait_all", "finalize":
-		if action.Command != nil || action.Tool != nil || len(action.Tasks) == 0 && action.Kind != "finalize" ||
-			len(action.Tasks) > maxActiveAgentSessions {
+		if action.Command != nil || action.Tool != nil || len(action.Tasks) == 0 && action.Kind != "finalize" {
 			return agentAction{}, agentModelOutputInvalid
 		}
 		for _, ref := range action.Tasks {
