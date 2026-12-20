@@ -112,7 +112,7 @@ export type Clarification = { rootTurnId: string; round: number; questions: Clar
 export type ClarificationAnswer = { questionId: string; optionId?: string; text?: string; skipped?: boolean };
 export type ClarificationReply = { turnId: string; answers?: ClarificationAnswer[] };
 type AgentInstruction = { id: string; content: string; at: string };
-export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; billingId?: string; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; artifacts?: Artifact[]; export?: ExportResult; steps?: readonly TurnStep[]; contextBudget?: ContextBudget; queuedAt?: string; skill?: SkillRun; scheduledRunId?: string; sourceConversationId?: string; clarification?: Clarification; clarificationReplyTo?: string; followUpQuestions?: string[]; agentInstructions?: AgentInstruction[] };
+export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; billingId?: string; answerCallId?: string; answerReplaced?: boolean; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; artifacts?: Artifact[]; export?: ExportResult; steps?: readonly TurnStep[]; contextBudget?: ContextBudget; queuedAt?: string; skill?: SkillRun; scheduledRunId?: string; sourceConversationId?: string; clarification?: Clarification; clarificationReplyTo?: string; followUpQuestions?: string[]; agentInstructions?: AgentInstruction[] };
 type WindowMessage = Message & { snapshotEventId?: string };
 type Detail = { conversation: Summary; messages: WindowMessage[]; lastEventId: string; scheduledExecution?: boolean;
   agentInputTurnId?: string; hasOlder?: boolean; hasNewer?: boolean; oldestPosition?: number; newestPosition?: number; latestModelId?: string;
@@ -132,11 +132,12 @@ type Event =
   | { type: 'turn.skill'; data: TurnEvent & { skill: SkillRun } }
   | { type: 'turn.context'; data: TurnEvent & { contextBudget: ContextBudget } }
   | { type: 'turn.step'; data: TurnEvent & { step: TurnStep } }
-  | { type: 'message.delta'; data: TurnEvent & { text: string } }
+  | { type: 'message.delta'; data: TurnEvent & { text: string; answerCallId?: string } }
+  | { type: 'message.answer_replaced'; data: TurnEvent & { content: string; answerCallId: string; replacedCallId: string } }
   | { type: 'message.follow_up_questions'; data: TurnEvent & { followUpQuestions: string[] } }
   | { type: 'message.web'; data: TurnEvent & { web: WebActivity } }
-  | { type: 'turn.completed'; data: TurnEvent & { clarification?: Clarification; updatedAt: string; content?: string; skill?: SkillRun; artifacts?: Artifact[]; export?: ExportResult; steps?: TurnStep[]; executedDraftId?: string; supersededDraftId?: string } }
-  | { type: 'turn.failed'; data: TurnEvent & { updatedAt: string; content?: string; skill?: SkillRun; export?: ExportResult; steps?: TurnStep[]; error?: TurnError; resultUnread?: boolean; failedDraftId?: string } };
+  | { type: 'turn.completed'; data: TurnEvent & { answerCallId?: string; clarification?: Clarification; updatedAt: string; content?: string; skill?: SkillRun; artifacts?: Artifact[]; export?: ExportResult; steps?: TurnStep[]; executedDraftId?: string; supersededDraftId?: string } }
+  | { type: 'turn.failed'; data: TurnEvent & { answerCallId?: string; updatedAt: string; content?: string; skill?: SkillRun; export?: ExportResult; steps?: TurnStep[]; error?: TurnError; resultUnread?: boolean; failedDraftId?: string } };
 
 function sortHistory(list: Summary[]) {
   return list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
@@ -236,7 +237,14 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
       }
       return message;
     }
-    if (event.type === 'message.delta') return { ...message, content: message.content + event.data.text };
+    if (event.type === 'message.answer_replaced') return {
+      ...message, content: event.data.content, answerCallId: event.data.answerCallId, answerReplaced: true, billingId: undefined,
+    };
+    if (event.type === 'message.delta') {
+      const { answerCallId, text } = event.data;
+      if (message.answerCallId && answerCallId !== message.answerCallId) return message;
+      return { ...message, answerCallId, content: message.content + text };
+    }
     if (event.type === 'turn.skill') return { ...message, skill: event.data.skill };
     if (event.type === 'turn.context') return { ...message, contextBudget: event.data.contextBudget };
     if (event.type === 'turn.step') {
@@ -247,7 +255,7 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
     }
     if (event.type === 'message.web') return { ...message, web: event.data.web };
     const status = { 'turn.started': 'generating', 'turn.completed': 'completed', 'turn.failed': 'failed' } as const;
-    return { ...message, status: status[event.type], content: 'content' in event.data ? event.data.content ?? message.content : message.content,
+    return { ...message, status: status[event.type], answerCallId: 'answerCallId' in event.data ? event.data.answerCallId : message.answerCallId, content: 'content' in event.data ? event.data.content ?? message.content : message.content,
       clarification: 'clarification' in event.data ? event.data.clarification : message.clarification,
       artifacts: 'artifacts' in event.data ? event.data.artifacts : message.artifacts,
       export: 'export' in event.data ? event.data.export : message.export,
@@ -255,7 +263,7 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
   }) };
 }
 
-const knownEvents = new Set(['conversation.created', 'conversation.updated', 'conversation.task_result_added', 'conversation.result_read', 'turn.queued', 'turn.started', 'turn.step', 'turn.skill', 'turn.context', 'turn.agent.inputs', 'turn.agent.instruction', 'message.delta', 'message.web', 'message.follow_up_questions', 'message.attachment_removed', 'turn.completed', 'turn.failed']);
+const knownEvents = new Set(['conversation.created', 'conversation.updated', 'conversation.task_result_added', 'conversation.result_read', 'turn.queued', 'turn.started', 'turn.step', 'turn.skill', 'turn.context', 'turn.agent.inputs', 'turn.agent.instruction', 'message.delta', 'message.answer_replaced', 'message.web', 'message.follow_up_questions', 'message.attachment_removed', 'turn.completed', 'turn.failed']);
 
 export function useConversations(api: Api, request: Request, selected: string, targetMessage = '') {
   const [exportFormats, setExportFormats] = useState<ExportFormat[]>([]);
@@ -356,10 +364,11 @@ export function useConversations(api: Api, request: Request, selected: string, t
             setAgentRevision((revision) => revision + 1);
           }
           if (frame.event === 'billing.updated') {
-            const update = JSON.parse(frame.data) as { id: string; turnId?: string };
+            const update = JSON.parse(frame.data) as { id: string; turnId?: string; answerCallId?: string };
             window.dispatchEvent(new CustomEvent('billing.updated', { detail: update }));
             if (update.turnId) setDetail((current) => current && ({ ...current, messages: current.messages.map((message) =>
-              message.role === 'assistant' && message.turnId === update.turnId ? { ...message, billingId: update.id } : message) }));
+              message.role === 'assistant' && message.turnId === update.turnId &&
+              (!message.answerCallId || update.answerCallId === message.answerCallId) ? { ...message, billingId: update.id } : message) }));
           }
           if (knownEvents.has(frame.event)) {
             const event = { type: frame.event, data: JSON.parse(frame.data) } as Event;

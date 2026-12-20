@@ -126,14 +126,22 @@ func closeAgentWork(ctx context.Context, tx pgx.Tx, t *turn, resuming bool, code
 		attempt    *string
 		version    *int
 		dispatched bool
+		resumable  bool
+		unknown    bool
 	}
-	tasks, err := queryRows(ctx, tx, "SELECT "+agentTaskColumns+",x.id,x.version,x.dispatched_at IS NOT NULL"+agentTaskFrom+
+	tasks, err := queryRows(ctx, tx, "SELECT "+agentTaskColumns+`,x.id,x.version,x.dispatched_at IS NOT NULL,
+		x.report_dispatched_at IS NULL AND EXISTS (SELECT FROM agent_decisions d WHERE d.attempt_id=x.id),
+		x.report_dispatched_at IS NOT NULL OR EXISTS (
+			SELECT FROM agent_decisions d WHERE d.attempt_id=x.id AND (
+				(d.action IS NULL AND d.error_code IS NULL) OR (d.action_started_at IS NOT NULL AND d.action_result IS NULL)
+			)
+		)`+agentTaskFrom+
 		` LEFT JOIN agent_task_attempts x ON x.task_id=a.id AND x.finished_at IS NULL
 		WHERE a.turn_id=$1 AND a.status IN (`+activeAgentTasks+`) ORDER BY a.queued_at,a.id`, func(row rowScanner) (pendingTask, error) {
 		var item pendingTask
 		task := &item.task
 		err := row.Scan(&task.ID, &task.SessionID, &task.Name, &task.Version, &task.Status,
-			&item.attempt, &item.version, &item.dispatched)
+			&item.attempt, &item.version, &item.dispatched, &item.resumable, &item.unknown)
 		return item, err
 	}, t.TurnID)
 	if err != nil {
@@ -141,6 +149,26 @@ func closeAgentWork(ctx context.Context, tx pgx.Tx, t *turn, resuming bool, code
 	}
 	for _, item := range tasks {
 		task := item.task
+		if resuming && item.attempt != nil && task.Version == *item.version && oneOf(task.Status, "queued", "running") &&
+			item.resumable && !item.unknown {
+			if _, err := tx.Exec(ctx, "UPDATE agent_task_attempts SET resume_pending=true WHERE id=$1", *item.attempt); err != nil {
+				return err
+			}
+			if task.Status != "queued" {
+				task.Status = "queued"
+				if _, err := tx.Exec(ctx, "UPDATE agent_tasks SET status='queued' WHERE id=$1", task.ID); err != nil {
+					return err
+				}
+				if err := recordAgentEvent(ctx, tx, t, task, "attempt.resume_pending", object{"attemptId": *item.attempt}); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		taskCode := code
+		if resuming && item.unknown {
+			taskCode = "AGENT_CALL_OUTCOME_UNKNOWN"
+		}
 		if item.attempt != nil {
 			attemptTask := task
 			attemptTask.Version = *item.version
@@ -148,11 +176,11 @@ func closeAgentWork(ctx context.Context, tx pgx.Tx, t *turn, resuming bool, code
 			if task.Version != *item.version {
 				outcome = "superseded"
 			}
-			if err := closeAgentAttempt(ctx, tx, *item.attempt, outcome, nil, code); err != nil {
+			if err := closeAgentAttempt(ctx, tx, *item.attempt, outcome, nil, taskCode); err != nil {
 				return err
 			}
 			if err := recordAgentEvent(ctx, tx, t, attemptTask, "attempt."+outcome,
-				object{"attemptId": *item.attempt, "errorCode": code}); err != nil {
+				object{"attemptId": *item.attempt, "errorCode": taskCode}); err != nil {
 				return err
 			}
 		}
@@ -167,7 +195,7 @@ func closeAgentWork(ctx context.Context, tx pgx.Tx, t *turn, resuming bool, code
 		if _, err := tx.Exec(ctx, "UPDATE agent_tasks SET status=$2 WHERE id=$1", task.ID, task.Status); err != nil {
 			return err
 		}
-		if err := recordAgentEvent(ctx, tx, t, task, next, object{"errorCode": code}); err != nil {
+		if err := recordAgentEvent(ctx, tx, t, task, next, object{"errorCode": taskCode}); err != nil {
 			return err
 		}
 	}

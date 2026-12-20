@@ -137,9 +137,9 @@ func lockGenerating(ctx context.Context, tx pgx.Tx, t *turn) (bool, error) {
 	var one int
 	err := tx.QueryRow(ctx, `WITH locked AS MATERIALIZED (
 		SELECT lease_expires_at FROM conversation_turns WHERE id=$1 AND status='generating'
-			AND agent_lease_generation=$2 FOR UPDATE
+			AND agent_lease_generation=$2 AND (NULLIF($3,'') IS NULL OR agent_answer_call_id::text=$3) FOR UPDATE
 	) SELECT 1 FROM locked WHERE $2=0 OR lease_expires_at>clock_timestamp()`,
-		t.TurnID, t.agentLeaseGeneration).Scan(&one)
+		t.TurnID, t.agentLeaseGeneration, t.answerCallID).Scan(&one)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -187,6 +187,9 @@ func appendDelta(ctx context.Context, db *pgxpool.Pool, t *turn, delta string, f
 		}
 		payload := t.event()
 		payload["text"] = delta
+		if t.answerCallID != "" {
+			payload["answerCallId"] = t.answerCallID
+		}
 		return true, appendEvent(ctx, tx, t.accountID, "message.delta", payload)
 	})
 }
@@ -284,6 +287,16 @@ func finishLocked(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) er
 	}
 	if err := finishExport(ctx, tx, t, failure, payload); err != nil {
 		return err
+	}
+	if t.agentDeadline != nil {
+		var content string
+		if err := tx.QueryRow(ctx, "SELECT content FROM conversation_messages WHERE id=$1", t.AssistantID).Scan(&content); err != nil {
+			return err
+		}
+		payload["content"] = content
+		if t.answerCallID != "" {
+			payload["answerCallId"] = t.answerCallID
+		}
 	}
 	if failure == nil && t.agentDeadline != nil {
 		var artifacts json.RawMessage
@@ -504,7 +517,8 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 		if err == nil && (t.agentDeadline != nil || input.agentFiles != nil) {
 			input, err = enterAgentTurn(ctx, db, client, storage, t, input, childSlots)
 		}
-		if err == nil && (t.clarification != nil || t.directReply != "" || t.exportPlan != nil && t.exportPlan.SourceMessageID != "") {
+		if err == nil && (t.answerReplayedCompleted || t.clarification != nil || t.directReply != "" ||
+			t.exportPlan != nil && t.exportPlan.SourceMessageID != "") {
 			return
 		}
 		if err == nil && ctx.Err() == nil {
@@ -550,17 +564,23 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 					modelCtx, release = timeouts.Reserve(ctx, settings.Standard, settings.FileIO)
 					defer release()
 				}
-				if input.exportWorkbook || input.createSkill {
-					input.BillingPurpose = "platform"
-				} else {
+				requestID := t.requestID
+				platform := input.exportWorkbook || input.createSkill
+				if t.answerPriorCallID == "" && !platform {
 					deadline, _ := modelCtx.Deadline()
 					input.BillingAttempt, err = reserveMeteredRequest(modelCtx, db, "turn", t.TurnID, input.billingInput, input.billingOutput, deadline)
 				}
 				if err == nil && t.agentDeadline != nil {
-					err = markAgentAnswerDispatch(modelCtx, db, t)
+					requestID, input.BillingAttempt, err = (turnExecution{db: db, turn: t}).startAgentAnswer(modelCtx, input, t.answerPriorCallID)
+					if err == nil {
+						t.answerCallID = requestID
+					}
+				}
+				if platform {
+					input.BillingAttempt, input.BillingPurpose = "", "platform"
 				}
 				if err == nil {
-					body, err = client.stream(modelCtx, t.requestID, input)
+					body, err = client.stream(modelCtx, requestID, input)
 				}
 			}
 			if body != nil {
@@ -733,6 +753,13 @@ generating:
 	}
 	if interrupted := turnInterruption(ctx, shutdown); interrupted != nil {
 		failure = interrupted
+	}
+	if failure == nil && t.answerCallID != "" && !t.answerReplayedCompleted {
+		if err := (turnExecution{db: db, turn: t}).completeAgentAnswer(ctx); err != nil {
+			if !errors.As(err, &failure) {
+				return err
+			}
+		}
 	}
 	if failure == nil && t.clarification == nil && t.exportPlan != nil {
 		failure = prepareExport(ctx, db, storage, t)

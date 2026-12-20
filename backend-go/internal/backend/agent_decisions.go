@@ -125,6 +125,12 @@ func (e agentDecisionRun) nextDecision(ctx context.Context, position int, cursor
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return prior, err
 		}
+		if e.attempt != nil {
+			if _, err := tx.Exec(ctx, `UPDATE agent_task_attempts SET dispatched_at=COALESCE(dispatched_at,clock_timestamp())
+				WHERE id=$1`, e.attempt.ID); err != nil {
+				return agentDecision{}, err
+			}
+		}
 		id := uuid.NewString()
 		_, err = tx.Exec(ctx, `INSERT INTO agent_decisions(turn_id,position,model_call_id,instruction_cursor,attempt_id) VALUES ($1,$2,$3,$4,$5)`,
 			e.turn.TurnID, position, id, cursor, e.attemptID())
@@ -168,15 +174,24 @@ func (e agentDecisionRun) nextDecision(ctx context.Context, position int, cursor
 			return agentDecision{}, err
 		}
 		var action json.RawMessage
+		var invocation *mcpInvocation
+		var invalidMCP *agentDecisionResult
 		if decision.Action != nil {
 			var err error
 			action, err = json.Marshal(decision.Action)
+			if decision.Action.Kind == "mcp" {
+				if call, valid := prepareMCPInvocation(e.turn.mcpCatalog, *decision.Action.Tool); valid {
+					invocation = &call
+				} else {
+					invalidMCP = &agentDecisionResult{Error: "MCP_INVALID_ARGUMENTS"}
+				}
+			}
 			if err != nil {
 				return agentDecision{}, err
 			}
 		}
-		_, err := tx.Exec(ctx, `UPDATE agent_decisions SET action=$3,error_code=NULLIF($4,'')
-			WHERE turn_id=$1 AND model_call_id=$2`, e.turn.TurnID, decision.CallID, action, decision.ErrorCode)
+		_, err := tx.Exec(ctx, `UPDATE agent_decisions SET action=$3,error_code=NULLIF($4,''),mcp_invocation=$5,action_result=$6
+			WHERE turn_id=$1 AND model_call_id=$2`, e.turn.TurnID, decision.CallID, action, decision.ErrorCode, invocation, invalidMCP)
 		return decision, err
 	})
 }
@@ -187,6 +202,7 @@ type agentDecisionResult struct {
 	State           *agentObservation `json:"state,omitempty"`
 	MCP             object            `json:"mcp,omitempty"`
 	Tool            *toolResult       `json:"tool,omitempty"`
+	UnknownCallID   string            `json:"unknownCallId,omitempty"`
 	AdoptedArtifact *agentArtifact    `json:"adoptedArtifact,omitempty"`
 	Artifact        *agentArtifact    `json:"artifact,omitempty"`
 	Source          object            `json:"source,omitempty"`
@@ -233,12 +249,12 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 		return *saved, nil
 	}
 	if unknown {
-		return agentDecisionResult{Error: "AGENT_CALL_OUTCOME_UNKNOWN"}, nil
+		return agentDecisionResult{Error: "AGENT_CALL_OUTCOME_UNKNOWN", UnknownCallID: decision.CallID}, nil
 	}
 	if decision.Action == nil {
 		code := decision.ErrorCode
 		if code == "" {
-			code = "AGENT_CALL_OUTCOME_UNKNOWN"
+			return agentDecisionResult{Error: "AGENT_CALL_OUTCOME_UNKNOWN", UnknownCallID: decision.CallID}, nil
 		}
 		return agentDecisionResult{Error: code}, nil
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -110,9 +111,10 @@ type agentTask struct {
 }
 
 type agentAttempt struct {
-	ID   string
-	Task agentTask
-	Spec agentTaskSpec
+	Resuming bool
+	ID       string
+	Task     agentTask
+	Spec     agentTaskSpec
 }
 
 type agentTaskStore struct {
@@ -254,6 +256,25 @@ func changeAgentTask(ctx context.Context, tx pgx.Tx, t *turn, c agentCommand) (a
 	} else if !oneOf(task.Status, "queued", "running") {
 		return task, agentConflict
 	}
+	if oneOf(c.Kind, "update", "interrupt") {
+		var pending string
+		err := tx.QueryRow(ctx, `SELECT id FROM agent_task_attempts WHERE task_id=$1 AND version=$2
+			AND finished_at IS NULL AND resume_pending`, task.ID, task.Version).Scan(&pending)
+		if err == nil {
+			outcome := "interrupted"
+			if c.Kind == "update" {
+				outcome = "superseded"
+			}
+			if err := closeAgentAttempt(ctx, tx, pending, outcome, nil, "AGENT_"+strings.ToUpper(outcome)); err != nil {
+				return task, err
+			}
+			if err := recordAgentEvent(ctx, tx, t, task, "attempt."+outcome, object{"attemptId": pending}); err != nil {
+				return task, err
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return task, err
+		}
+	}
 	switch c.Kind {
 	case "hint":
 		return task, nil
@@ -298,7 +319,7 @@ func (s agentTaskStore) claim(ctx context.Context, t *turn) (*agentAttempt, erro
 		}
 		task, err := scanAgentTask(tx.QueryRow(ctx, "SELECT "+agentTaskColumns+agentTaskFrom+`
 			WHERE a.turn_id=$1 AND a.status='queued' AND NOT EXISTS (
-				SELECT FROM agent_task_attempts x WHERE x.task_id=a.id AND x.finished_at IS NULL)
+				SELECT FROM agent_task_attempts x WHERE x.task_id=a.id AND x.finished_at IS NULL AND NOT x.resume_pending)
 			ORDER BY a.queued_at,a.id LIMIT 1`, t.TurnID))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
@@ -307,19 +328,35 @@ func (s agentTaskStore) claim(ctx context.Context, t *turn) (*agentAttempt, erro
 			return nil, err
 		}
 		task.Status = "running"
-		attempt := &agentAttempt{ID: uuid.NewString(), Task: task}
+		attempt := &agentAttempt{Task: task}
+		err = tx.QueryRow(ctx, `UPDATE agent_task_attempts SET resume_pending=false
+			WHERE task_id=$1 AND version=$2 AND finished_at IS NULL AND resume_pending RETURNING id`,
+			task.ID, task.Version).Scan(&attempt.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			attempt.ID = uuid.NewString()
+		} else if err != nil {
+			return nil, err
+		} else {
+			attempt.Resuming = true
+		}
 		if err := tx.QueryRow(ctx, "SELECT spec FROM agent_task_versions WHERE task_id=$1 AND version=$2",
 			task.ID, task.Version).Scan(&attempt.Spec); err != nil {
 			return nil, err
 		}
-		if _, err := tx.Exec(ctx, "INSERT INTO agent_task_attempts(id,task_id,version) VALUES ($1,$2,$3)",
-			attempt.ID, task.ID, task.Version); err != nil {
-			return nil, err
+		if !attempt.Resuming {
+			if _, err := tx.Exec(ctx, "INSERT INTO agent_task_attempts(id,task_id,version) VALUES ($1,$2,$3)",
+				attempt.ID, task.ID, task.Version); err != nil {
+				return nil, err
+			}
 		}
 		if _, err := tx.Exec(ctx, "UPDATE agent_tasks SET status='running' WHERE id=$1", task.ID); err != nil {
 			return nil, err
 		}
-		return attempt, recordAgentEvent(ctx, tx, t, task, "started", object{"attemptId": attempt.ID})
+		kind := "started"
+		if attempt.Resuming {
+			kind = "attempt.resumed"
+		}
+		return attempt, recordAgentEvent(ctx, tx, t, task, kind, object{"attemptId": attempt.ID})
 	})
 }
 
@@ -413,7 +450,7 @@ func (s agentTaskStore) finishAttempt(ctx context.Context, t *turn, id string, r
 }
 
 func closeAgentAttempt(ctx context.Context, tx pgx.Tx, id, outcome string, report json.RawMessage, code string) error {
-	_, err := tx.Exec(ctx, `UPDATE agent_task_attempts SET finished_at=clock_timestamp(),outcome=$2,report=$3,
+	_, err := tx.Exec(ctx, `UPDATE agent_task_attempts SET finished_at=clock_timestamp(),resume_pending=false,outcome=$2,report=$3,
 		error_code=NULLIF($4,'') WHERE id=$1`, id, outcome, report, code)
 	if err != nil {
 		return err

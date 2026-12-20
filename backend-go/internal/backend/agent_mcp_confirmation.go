@@ -16,7 +16,7 @@ var agentMCPStale = problem(409, "MCP_CONFIRMATION_STALE", "此调用的确认�
 
 const activeAgentMCPConfirmation = `t.status IN ('queued','generating')
 	AND t.agent_inputs_frozen_at IS NULL AND NOT t.skill_evidence_invalid
-	AND (d.attempt_id IS NULL OR (x.finished_at IS NULL AND a.version=x.version AND a.status='running'))`
+	AND (d.attempt_id IS NULL OR (x.finished_at IS NULL AND a.version=x.version AND (a.status='running' OR a.status='queued' AND x.resume_pending)))`
 
 type agentMCPConfirmation struct {
 	ID        string          `json:"id"`

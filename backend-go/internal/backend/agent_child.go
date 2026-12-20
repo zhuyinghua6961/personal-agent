@@ -86,10 +86,6 @@ func (e turnExecution) runChildAgent(ctx context.Context, attempt *agentAttempt,
 	if err != nil {
 		return err
 	}
-	store := agentTaskStore{e.db}
-	if err := store.dispatch(ctx, e.turn, attempt.ID); err != nil {
-		return err
-	}
 	run := agentDecisionRun{turnExecution: e, attempt: attempt, park: park}
 	result, err := run.runAgentDecisions(ctx, input, budget, sources)
 	if err != nil {
@@ -107,8 +103,10 @@ func (e turnExecution) watchAgentAttempt(ctx context.Context, attempt *agentAtte
 			return
 		case <-tick.C:
 			var active bool
-			err := e.db.QueryRow(ctx, `SELECT EXISTS(SELECT FROM agent_tasks WHERE id=$1 AND version=$2 AND status='running')`,
-				attempt.Task.ID, attempt.Task.Version).Scan(&active)
+			err := e.db.QueryRow(ctx, `SELECT EXISTS(SELECT FROM agent_tasks a JOIN conversation_turns t ON t.id=a.turn_id
+				WHERE a.id=$1 AND a.version=$2 AND a.status='running'
+				AND t.status='generating' AND t.agent_lease_generation=$3 AND t.lease_expires_at>clock_timestamp())`,
+				attempt.Task.ID, attempt.Task.Version, e.turn.agentLeaseGeneration).Scan(&active)
 			if err == nil && !active {
 				cancel(agentConflict)
 				return
@@ -197,9 +195,13 @@ func (e turnExecution) runAgentTurn(ctx context.Context, slots chan struct{}, in
 	if cap(slots) == 0 || e.turn.agentDeadline == nil {
 		return agentDecisionResult{}, agentCommandInvalid
 	}
-	billing, err := e.reserveAgentAnswer(ctx, input, budget)
-	if err != nil {
-		return agentDecisionResult{}, err
+	var billing string
+	if e.turn.answerPriorCallID == "" {
+		var err error
+		billing, err = e.reserveAgentAnswer(ctx, input, budget)
+		if err != nil {
+			return agentDecisionResult{}, err
+		}
 	}
 	work, stop := context.WithCancelCause(ctx)
 	defer stop(nil)

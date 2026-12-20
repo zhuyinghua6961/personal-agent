@@ -21,10 +21,20 @@ func (e agentDecisionRun) agentMCPTools() []mcpIntentTool {
 }
 
 func (e agentDecisionRun) executeAgentMCP(ctx context.Context, callID string, request toolRequest, until time.Time) (object, string, error) {
-	call, valid := prepareMCPInvocation(e.turn.mcpCatalog, request)
-	if !valid {
-		return nil, "MCP_INVALID_ARGUMENTS", nil
+	var pinned *mcpInvocation
+	if err := e.db.QueryRow(ctx, `SELECT COALESCE(d.mcp_invocation,c.invocation) FROM agent_decisions d
+		LEFT JOIN agent_mcp_confirmations c ON c.call_id=d.model_call_id WHERE d.model_call_id=$1`, callID).Scan(&pinned); err != nil {
+		return nil, "", err
 	}
+	if pinned == nil {
+		// Earlier rows and test fixtures may predate the pinned invocation column.
+		call, valid := prepareMCPInvocation(e.turn.mcpCatalog, request)
+		if !valid {
+			return nil, "MCP_INVALID_ARGUMENTS", nil
+		}
+		pinned = &call
+	}
+	call := *pinned
 	var blocked string
 	readConnection := func() (mcpConnection, error) {
 		return transaction(ctx, e.db, pgx.TxOptions{}, func(tx pgx.Tx) (mcpConnection, error) {

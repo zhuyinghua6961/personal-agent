@@ -134,10 +134,18 @@ func (r agentTaskRef) valid() bool {
 
 type agentTaskSnapshot struct {
 	agentTask
-	AttemptID string          `json:"attemptId,omitempty"`
-	ErrorCode string          `json:"errorCode,omitempty"`
-	Report    json.RawMessage `json:"report,omitempty"`
-	Artifacts []agentArtifact `json:"artifacts,omitempty"`
+	AttemptID string              `json:"attemptId,omitempty"`
+	ErrorCode string              `json:"errorCode,omitempty"`
+	Report    json.RawMessage     `json:"report,omitempty"`
+	Artifacts []agentArtifact     `json:"artifacts,omitempty"`
+	Recovery  []agentCallRecovery `json:"recovery,omitempty"`
+}
+
+type agentCallRecovery struct {
+	CallID           string  `json:"callId"`
+	Stage            string  `json:"stage"`
+	Action           *string `json:"action,omitempty"`
+	CommittedExcerpt *string `json:"committedExcerpt,omitempty"`
 }
 
 type agentObservation struct {
@@ -172,26 +180,32 @@ func (s agentTaskStore) observe(ctx context.Context, t *turn, refs []agentTaskRe
 			return result, err
 		}
 		result.Tasks, err = queryRows(ctx, tx, `SELECT a.id,a.session_id,s.name,v.version,
-			CASE WHEN v.version<>a.version THEN 'superseded' WHEN a.status='running' AND EXISTS (
+			CASE WHEN v.version<>a.version THEN 'superseded' WHEN a.status IN ('running','queued') AND EXISTS (
 				SELECT FROM agent_decisions d JOIN agent_mcp_confirmations c ON c.call_id=d.model_call_id
 				WHERE d.attempt_id=x.id AND c.decision IS NULL AND c.expires_at>clock_timestamp()
 			) THEN 'waiting_confirmation' ELSE a.status END,
 			COALESCE(x.id::text,''),COALESCE(x.error_code,''),x.report,
 			(SELECT jsonb_agg(jsonb_build_object('id',o.id,'name',o.filename,'format',p.format) ORDER BY o.id)
 				FROM agent_decisions d JOIN agent_artifacts p ON p.call_id=d.model_call_id
-				JOIN stored_objects o ON o.id=p.object_id WHERE d.attempt_id=x.id)
+				JOIN stored_objects o ON o.id=p.object_id WHERE d.attempt_id=x.id),
+			CASE WHEN x.error_code='AGENT_CALL_OUTCOME_UNKNOWN' THEN (
+				SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('callId',d.model_call_id,
+					'stage',CASE WHEN d.action_result IS NULL THEN 'outcome_unknown' ELSE 'committed' END,
+					'action',d.action->>'kind','committedExcerpt',left(d.action_result::text,2048))) ORDER BY d.position)
+				FROM (SELECT * FROM agent_decisions d WHERE d.attempt_id=x.id ORDER BY position DESC LIMIT 6) d
+			) END
 			FROM unnest($2::uuid[],$3::int[]) WITH ORDINALITY AS ref(task_id,version,position)
 			JOIN agent_tasks a ON a.id=ref.task_id AND a.turn_id=$1
 			JOIN agent_sessions s ON s.id=a.session_id
 			JOIN agent_task_versions v ON v.task_id=a.id AND v.version=ref.version
 			LEFT JOIN LATERAL (
 				SELECT id,error_code,report FROM agent_task_attempts WHERE task_id=a.id AND version=v.version
-				AND (a.version<>v.version OR a.status<>'queued')
+				AND (a.version<>v.version OR a.status<>'queued' OR resume_pending)
 				ORDER BY started_at DESC,id DESC LIMIT 1
 			) x ON true ORDER BY ref.position`, func(row rowScanner) (agentTaskSnapshot, error) {
 			var item agentTaskSnapshot
 			err := row.Scan(&item.ID, &item.SessionID, &item.Name, &item.Version, &item.Status,
-				&item.AttemptID, &item.ErrorCode, &item.Report, &item.Artifacts)
+				&item.AttemptID, &item.ErrorCode, &item.Report, &item.Artifacts, &item.Recovery)
 			return item, err
 		}, t.TurnID, ids, versions)
 		if err == nil && len(result.Tasks) != len(refs) {
