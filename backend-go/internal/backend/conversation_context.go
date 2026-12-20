@@ -86,15 +86,16 @@ func readHistoryTurns(ctx context.Context, db database, conversationID string, a
 		FROM recent
 	)
 	SELECT r.position,CASE WHEN r.report THEN r.position ELSE a.position END,a.id,COALESCE(u.content,''),
-		CASE WHEN t.skill_evidence_invalid THEN '' ELSE COALESCE(t.export_body,a.content) END,
-		CASE WHEN r.report THEN '[]'::jsonb ELSE t.submitted_messages END,
-		CASE WHEN r.report OR t.submitted_messages IS NOT NULL THEN '[]'::jsonb ELSE COALESCE((
+		CASE WHEN t.skill_evidence_invalid OR invalid.adopted THEN '' ELSE COALESCE(t.export_body,a.content) END,
+		CASE WHEN r.report THEN '[]'::jsonb WHEN NOT invalid.adopted THEN t.submitted_messages END,
+		CASE WHEN r.report OR t.submitted_messages IS NOT NULL AND NOT invalid.adopted THEN '[]'::jsonb ELSE COALESCE((
 			SELECT jsonb_agg(jsonb_build_object('id',s.id,'ranges',w.passages,'source',jsonb_build_object(
 				'url',s.url,'title',s.title,'text',s.content,'kind',s.kind,'clipped',s.clipped,'fetchedAt',s.fetched_at))
 				ORDER BY s.kind,s.fetched_at,s.id)
 			FROM conversation_web_submissions w JOIN conversation_web_snapshots s ON s.id=w.snapshot_id
 			WHERE w.turn_id=t.id), '[]'::jsonb) END,r.available
 		FROM ranked r JOIN conversation_turns t ON t.id=r.turn_id
+		CROSS JOIN LATERAL (SELECT `+agentAdoptedEvidenceRevoked+` AS adopted) invalid
 		LEFT JOIN conversation_messages u ON u.id=r.user_id JOIN conversation_messages a ON a.id=r.assistant_id
 		WHERE r.running_bytes<=$5::bigint OR r.row_number=1
 		ORDER BY r.position `+order, func(row rowScanner) (historyTurn, error) {

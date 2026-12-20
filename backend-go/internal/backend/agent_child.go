@@ -53,19 +53,7 @@ func (e turnExecution) childAgentInput(ctx context.Context, attempt *agentAttemp
 			return chatInput{}, modelBudget{}, nil, agentReportInvalid
 		}
 	}
-	type priorReport struct {
-		Goal   string `json:"goal"`
-		Report any    `json:"report"`
-	}
-	memory, err := queryRows(ctx, e.db, `SELECT v.spec->>'goal',x.report FROM agent_tasks a
-		JOIN agent_task_attempts x ON a.id=x.task_id
-		JOIN agent_task_versions v ON v.task_id=x.task_id AND v.version=x.version
-		WHERE a.session_id=$1 AND a.id<>$2 AND x.outcome='completed'
-		ORDER BY x.finished_at DESC,x.id DESC LIMIT 40`, func(row rowScanner) (priorReport, error) {
-		var item priorReport
-		err := row.Scan(&item.Goal, &item.Report)
-		return item, err
-	}, attempt.Task.SessionID, attempt.Task.ID)
+	memory, err := e.agentMemory(ctx, attempt)
 	if err != nil {
 		return chatInput{}, modelBudget{}, nil, err
 	}
@@ -74,7 +62,7 @@ func (e turnExecution) childAgentInput(ctx context.Context, attempt *agentAttemp
 		if err != nil {
 			return chatInput{}, modelBudget{}, nil, err
 		}
-		if !addTurnEvidence(budget, &input, nil, "Previous work in this sub-session (historical data):\n"+string(encoded)) {
+		if !addTurnEvidence(budget, &input, nil, "Relevant prior work in this sub-session (dated evidence; verify facts that can change):\n"+string(encoded)) {
 			break
 		}
 	}

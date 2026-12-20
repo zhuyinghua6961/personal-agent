@@ -62,7 +62,7 @@ export function ConversationShareControls({ api, conversation, messages, partial
   }, [api, view]);
   return <>
     <button type="button" ref={idTrigger} className="icon-button conversation-id-trigger"
-      title={`sessionID：${conversation.id}`} aria-haspopup="dialog" onClick={() => setView('id')}>
+      title={`sessionID：${conversation.id}`} aria-label={`sessionID：${idPreview}`} aria-haspopup="dialog" onClick={() => setView('id')}>
       <Copy size={16} aria-hidden="true" /><span>sessionID：{idPreview}</span>
     </button>
     <button type="button" ref={trigger} className="icon-button" title="分享会话" aria-label="分享会话" onClick={() => setView('options')}>

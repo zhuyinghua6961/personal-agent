@@ -114,6 +114,9 @@ func (e turnExecution) startAgentAnswer(ctx context.Context, input chatInput, pr
 	t := e.turn
 	id := uuid.NewString()
 	billing, err := transaction(ctx, e.db, pgx.TxOptions{}, func(tx pgx.Tx) (string, error) {
+		if err := lockContextEvidence(ctx, tx, t.conversationID); err != nil {
+			return "", err
+		}
 		if err := lockAgentExecution(ctx, tx, t); err != nil {
 			return "", err
 		}
@@ -152,6 +155,9 @@ func (e turnExecution) startAgentAnswer(ctx context.Context, input chatInput, pr
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO agent_answer_calls(call_id,turn_id,billing_request_id,provider_request_id)
 			VALUES($1,$2,$3,$1::uuid::text)`, id, t.TurnID, request); err != nil {
+			return "", err
+		}
+		if err := recordAgentReportUses(ctx, tx, t, id); err != nil {
 			return "", err
 		}
 		_, err = tx.Exec(ctx, `UPDATE conversation_turns SET agent_answer_call_id=$2,agent_answer_dispatched_at=clock_timestamp()

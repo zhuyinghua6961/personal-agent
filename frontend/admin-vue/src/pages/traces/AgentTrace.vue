@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { agentActions, agentStatuses, type AgentActivity } from '../../../../agent-activity';
+import { activeAgentStep, agentActions, agentStatuses, latestAgentProgress, type AgentActivity } from '../../../../agent-activity';
 import { errorMessage, type Page } from '../../api';
 import { api } from '../../session';
 import Feedback from '../../components/Feedback.vue';
-import { dateTime, tracePath } from './trace';
+import { dateTime, durationLabel, tracePath } from './trace';
 
 const props = defineProps<{ turnId: string }>();
 type AgentTracePage = Page<AgentActivity> & { lastActivityId: string; running: boolean };
@@ -27,18 +27,25 @@ const groups = computed(() => {
   return [...sessions.entries()];
 });
 
+const now = ref(Date.now());
+let tick: ReturnType<typeof setInterval> | undefined;
 let stream: EventSource | undefined;
 
 function subscribe(after: string) {
   const params = new URLSearchParams({ turnId: props.turnId, after });
   const source = new EventSource('/v1/admin/conversation-trace-events?' + params);
   stream = source;
-  source.onopen = () => { connection.value = '实时同步'; };
+  source.onopen = () => {
+    connection.value = '实时同步';
+    if (tick === undefined) tick = setInterval(() => { now.value = Date.now(); }, 1000);
+  };
   source.onerror = () => {
     connection.value = source.readyState === EventSource.CLOSED ? '同步已停止' : '正在重连…';
   };
   source.addEventListener('turn.closed', () => {
     connection.value = '';
+    clearInterval(tick);
+    tick = undefined;
     source.close();
   });
   source.addEventListener('agent.activity', (frame: MessageEvent<string>) => {
@@ -86,6 +93,7 @@ async function older() {
 onMounted(() => void load());
 onBeforeUnmount(() => {
   controller.abort();
+  clearInterval(tick);
   stream?.close();
 });
 </script>
@@ -102,15 +110,28 @@ onBeforeUnmount(() => {
     <details v-for="[session, items] in groups" :key="session" open>
       <summary><strong>{{ items[0].name }}</strong> <span class="muted">{{ agentStatuses[items[0].status] ?? items[0].status }}</span></summary>
       <ol>
-        <li v-for="item in [...items].reverse()" :key="item.id">
+        <li v-for="item in latestAgentProgress(items).reverse()" :key="item.id">
           <div class="agent-trace-entry">
             <strong>{{ agentActions[item.kind] ?? item.kind }}</strong>
             <span v-if="item.tool" class="muted">{{ item.tool }}</span>
+            <span v-if="item.modelId" class="muted">{{ item.modelId }}</span>
             <span class="muted">版本 {{ item.version }}</span>
+            <span v-if="item.attemptId" class="muted">尝试 {{ item.attemptId.slice(0, 8) }}</span>
+            <span v-if="item.durationMs != null" class="muted">{{ durationLabel(item.durationMs) }}</span>
+            <span v-else-if="connection && activeAgentStep(items)?.id === item.id" class="muted">{{ durationLabel(Math.max(0, now - Date.parse(item.at))) }}</span>
             <time :datetime="item.at">{{ dateTime(item.at, true) }}</time>
           </div>
           <p v-if="item.goal">{{ item.goal }}</p>
           <p v-if="item.summary">{{ item.summary }}</p>
+          <p v-if="item.source">{{ item.source }}</p>
+          <p v-if="item.reportDetails?.sources?.length">来源 {{ item.reportDetails.sources.map(({ title }) => title).join('、') }}</p>
+          <ul v-if="item.reportDetails?.issues?.length" aria-label="验收问题">
+            <li v-for="(issue, index) in item.reportDetails.issues" :key="index">{{ issue }}</li>
+          </ul>
+          <ul v-if="item.reportDetails?.unresolved?.length" aria-label="未解决项">
+            <li v-for="(issue, index) in item.reportDetails.unresolved" :key="index">{{ issue }}</li>
+          </ul>
+          <p v-if="item.artifact">{{ item.artifact.name }}</p>
           <code v-if="item.errorCode">{{ item.errorCode }}</code>
           <pre v-if="item.report != null">{{ typeof item.report === 'string' ? item.report : JSON.stringify(item.report, null, 2) }}</pre>
         </li>

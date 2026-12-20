@@ -134,11 +134,12 @@ func (r agentTaskRef) valid() bool {
 
 type agentTaskSnapshot struct {
 	agentTask
-	AttemptID string              `json:"attemptId,omitempty"`
-	ErrorCode string              `json:"errorCode,omitempty"`
-	Report    json.RawMessage     `json:"report,omitempty"`
-	Artifacts []agentArtifact     `json:"artifacts,omitempty"`
-	Recovery  []agentCallRecovery `json:"recovery,omitempty"`
+	AttemptID     string              `json:"attemptId,omitempty"`
+	ErrorCode     string              `json:"errorCode,omitempty"`
+	Report        json.RawMessage     `json:"report,omitempty"`
+	Artifacts     []agentArtifact     `json:"artifacts,omitempty"`
+	Recovery      []agentCallRecovery `json:"recovery,omitempty"`
+	ReportDetails *agentReportDetails `json:"reportDetails,omitempty"`
 }
 
 type agentCallRecovery struct {
@@ -193,19 +194,19 @@ func (s agentTaskStore) observe(ctx context.Context, t *turn, refs []agentTaskRe
 					'stage',CASE WHEN d.action_result IS NULL THEN 'outcome_unknown' ELSE 'committed' END,
 					'action',d.action->>'kind','committedExcerpt',left(d.action_result::text,2048))) ORDER BY d.position)
 				FROM (SELECT * FROM agent_decisions d WHERE d.attempt_id=x.id ORDER BY position DESC LIMIT 6) d
-			) END
+			) END,x.report_details
 			FROM unnest($2::uuid[],$3::int[]) WITH ORDINALITY AS ref(task_id,version,position)
 			JOIN agent_tasks a ON a.id=ref.task_id AND a.turn_id=$1
 			JOIN agent_sessions s ON s.id=a.session_id
 			JOIN agent_task_versions v ON v.task_id=a.id AND v.version=ref.version
 			LEFT JOIN LATERAL (
-				SELECT id,error_code,report FROM agent_task_attempts WHERE task_id=a.id AND version=v.version
+				SELECT id,error_code,report,report_details FROM agent_task_attempts WHERE task_id=a.id AND version=v.version
 				AND (a.version<>v.version OR a.status<>'queued' OR resume_pending)
 				ORDER BY started_at DESC,id DESC LIMIT 1
 			) x ON true ORDER BY ref.position`, func(row rowScanner) (agentTaskSnapshot, error) {
 			var item agentTaskSnapshot
 			err := row.Scan(&item.ID, &item.SessionID, &item.Name, &item.Version, &item.Status,
-				&item.AttemptID, &item.ErrorCode, &item.Report, &item.Artifacts, &item.Recovery)
+				&item.AttemptID, &item.ErrorCode, &item.Report, &item.Artifacts, &item.Recovery, &item.ReportDetails)
 			return item, err
 		}, t.TurnID, ids, versions)
 		if err == nil && len(result.Tasks) != len(refs) {

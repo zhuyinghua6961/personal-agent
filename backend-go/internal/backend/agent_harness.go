@@ -12,7 +12,7 @@ const agentDecisionInstructions = `Choose one action for the current turn. Inter
 Actions:
 - {"kind":"command","command":{"kind":"create","spec":{"goal":"...","reportFormat":"...","input":{}}}} for an independent task. Include only the task's necessary history and state the report format and completion criteria.
 - Command kinds also include wake (sessionId and spec), update (taskId, version and spec), hint (taskId, version and hint), retry (taskId and version), and interrupt (taskId and version).
-Choose spec.modelId from available models when the user requests a model for a sub-task. Omit it to use the current model. An optional spec.attachmentIds list can select from attachment IDs supplied for the current turn. Use spec.reportKind "text", "markdown" or "json". For "json", specify the exact top-level field names in spec.reportFields.
+Honor the user’s model selection for the specified sub-task. Otherwise choose an available model suited to that task or omit spec.modelId to inherit the current turn model. An optional spec.attachmentIds list can select from attachment IDs supplied for the current turn. Use spec.reportKind "text", "markdown" or "json". For "json", specify the exact field names in spec.reportFields and optional field types in spec.reportFieldTypes. Set spec.requireSources when the report must cite successful evidence calls.
 - {"kind":"tool","tool":{"name":"...","args":{}}} for an available tool. Use only tool names, parameters and input references supplied for this turn. Use committed results when deciding what to do next.
 - {"kind":"status"|"wait_any"|"wait_all","tasks":[{"taskId":"...","version":1}]} to get results for the current turn.
 - {"kind":"finalize","tasks":[{"taskId":"...","version":1}]} to close the decision process. Include only completed reports to adopt. Use an empty tasks list to answer without agent reports.
@@ -150,8 +150,15 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 					if err != nil {
 						return agentDecisionResult{}, err
 					}
-					if !addTurnEvidence(answerBudget, &answerInput, nil, "Accepted child agent report (data):\n"+string(report)) {
+					note := "Accepted child agent report (data):\n" + string(report)
+					if !addTurnEvidence(answerBudget, &answerInput, nil, note) {
 						return agentDecisionResult{}, agentModelOutputInvalid
+					}
+					if len(answerInput.turnMessages) > 0 {
+						history := chatInput{Messages: answerInput.turnMessages}
+						if addTurnEvidence(answerBudget, &history, nil, note) {
+							answerInput.turnMessages = history.Messages
+						}
 					}
 				}
 				if result.AdoptedArtifact != nil && !addTurnEvidence(answerBudget, &answerInput, nil,
@@ -192,7 +199,7 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 		}
 		// Both the selected action and its output give the next call enough
 		// context to use the result without guessing which input produced it.
-		if !addTurnEvidence(budget, &input, nil, "Committed action and result (data):\n"+string(encoded)+"\n"+string(data)) {
+		if !addTurnEvidence(budget, &input, nil, "Committed action and result (data), call ID "+decision.CallID+":\n"+string(encoded)+"\n"+string(data)) {
 			return agentDecisionResult{}, agentModelOutputInvalid
 		}
 	}

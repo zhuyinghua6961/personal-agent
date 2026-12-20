@@ -91,7 +91,7 @@ func (e agentDecisionRun) executeAgentMCP(ctx context.Context, callID string, re
 			if call.Revision.Template == 0 {
 				approval = &call
 			}
-			return empty, e.markAgentActionDispatch(ctx, tx, callID, "tool.started", call.Tool.Title, approval)
+			return empty, e.markAgentActionDispatch(ctx, tx, callID, "tool.started", call.Tool.Title, call.Name, approval)
 		})
 		return err
 	}, func(err error) string {

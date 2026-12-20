@@ -214,6 +214,10 @@ body:has(.public-share) {
     font-size: 11px;
   }
 }
+@media (max-width: 480px) {
+  .tools:has(.archived-status, .agent-indicator) .conversation-id-trigger { width: 30px; height: 30px; }
+  .tools:has(.archived-status, .agent-indicator) .conversation-id-trigger > span { display: none; }
+}
 @media (max-width: 560px) {
   .share-dialog-heading,
   .share-dialog-footer,
