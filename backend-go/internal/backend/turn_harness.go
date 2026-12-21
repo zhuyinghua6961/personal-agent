@@ -292,7 +292,9 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	if agentSkillChain || agentTableChain || agentCreatorChain {
 		input.agentPreferredSkill = selectedSkillID
 	}
-	agentCapabilityChain := agentFileChain || agentSkillChain || agentCreatorChain || agentTableChain
+	input.exportRangeReview = e.turn.dispatchKind == "interactive" && !input.createSkill &&
+		e.turn.exportPlan != nil && e.turn.exportPlan.Table != nil && (len(intent.MCP) > 0 || intent.MCPNeeded || e.turn.agentDeadline != nil)
+	agentCapabilityChain := agentFileChain || agentSkillChain || agentCreatorChain || agentTableChain || input.exportRangeReview
 	if !agentCapabilityChain && (definition.ID != "" || intent.Skill != nil || e.turn.exportPlan != nil) && len(intent.MCP) > 0 {
 		if err := h.noteMCPFailure(ctx, budget, input, background, "MCP_SKILL_UNSUPPORTED"); err != nil {
 			return err
@@ -383,6 +385,9 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 		delegated := agentCapabilityChain || intent.Delegate && input.SkillInstructions == "" &&
 			!search && !read && !intent.usesSnapshot() && e.turn.exportPlan == nil
 		if delegated {
+			if input.exportRangeReview {
+				e.turn.exportFromAnswer, e.turn.exportCanKeepAnswer = false, false
+			}
 			input.agentFiles = append([]turnAttachment{}, evidence.files...)
 			input.agentClarification, input.agentClarificationAnswers = prior, answers
 			input.agentEvidenceRevision, _ = ctx.Value(skillRevisionKey{}).(int64)

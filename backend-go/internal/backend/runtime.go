@@ -108,6 +108,7 @@ type chatInput struct {
 	BillingAttempt              string `json:"billingAttempt,omitempty"`
 	billingInput, billingOutput int
 	exportWorkbook              bool
+	exportRangeReview           bool
 	exportDocument              bool
 	webSubmissions              []webSubmission
 	reusedAttachmentIDs         []string

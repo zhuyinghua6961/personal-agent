@@ -539,10 +539,10 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 					}
 					return
 				}
-				if file != nil {
+				if file != nil && !input.exportRangeReview {
 					return
 				}
-				if t.hasAttachments {
+				if file == nil && t.hasAttachments {
 					select {
 					case stream <- result{err: exportSourceUnavailable}:
 					case <-ctx.Done():

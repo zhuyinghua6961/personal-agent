@@ -94,7 +94,13 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 		}
 		instructions += "\n" + `To deliver a requested file using committed evidence, choose {"kind":"skill","skill":{"id":"generate-file","format":"..."}}. Available file formats: ` + string(encoded)
 	}
-	if e.attempt == nil && e.turn.exportPlan != nil && e.turn.exportPlan.Table == nil && e.turn.exportPlan.SourceMessageID == "" {
+	if e.attempt == nil && input.exportRangeReview {
+		plan, err := marshalJSON(e.turn.exportPlan.Table)
+		if err != nil {
+			return agentDecisionResult{}, err
+		}
+		instructions += "\nThe application exports the exact table range below. Gather evidence using MCP and table tools for the requested checks. Finalize after gathering results so the final model can prepare the additional reconciliation sheet. Table range (data): " + string(plan)
+	} else if e.attempt == nil && e.turn.exportPlan != nil && e.turn.exportPlan.Table == nil && e.turn.exportPlan.SourceMessageID == "" {
 		instructions += "\nThe user requested a " + e.turn.exportPlan.Format +
 			" file. If a published file fulfills the request, set artifactId in finalize to adopt its object ID. " +
 			"Include the completed child task in tasks when adopting its file. If no file fulfills the request, finalize without an artifactId so the final answer can generate the file."
@@ -205,10 +211,14 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 			}
 			return result, nil
 		}
-		if e.attempt == nil && (result.Tool != nil || result.MCP != nil || result.Artifact != nil || result.Skill != nil) {
+		mcpFailed := decision.Action != nil && decision.Action.Kind == "mcp" && result.Error != ""
+		if e.attempt == nil && (result.Tool != nil || result.MCP != nil || result.Artifact != nil || result.Skill != nil || mcpFailed) {
 			var evidenceValue any = []object{result.MCP}
 			if result.Tool != nil {
 				evidenceValue = []toolResult{*result.Tool}
+			}
+			if mcpFailed {
+				evidenceValue = []object{{"tool": decision.Action.Tool.Name, "status": "failed", "errorCode": result.Error}}
 			}
 			if result.Artifact != nil {
 				evidenceValue = []agentArtifact{*result.Artifact}
