@@ -26,6 +26,8 @@ var historicalPageVersion = regexp.MustCompile(`(?i)快照|旧版|历史版本|�
 var invalidIntent = problem(502, "INTENT_INVALID", "Invalid structured intent")
 var urlPattern = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s<>"“”‘’）。，；！、？！\x{3000}]+`)
 var quotedText = regexp.MustCompile(`「[^」]*」|“[^”]*”|"[^"]*"|«[^»]*»|『[^』]*』|‘[^’]*’`)
+var explicitAgentDelegation = regexp.MustCompile(`(?i)(?:^|[，。！？；：,.;:!\n]|\s)(?:(?:请|帮我|麻烦|明确|现在)\s*)*(?:开|开启|启用|启动|创建|派|安排|让|委派|唤醒)\s*[^，。！？；：,.;:!\n]{0,28}(?:子\s*agents?\b|子智能体|子代理)|(?:^|[;.!?\n])\s*(?:please\s+)?(?:spawn|launch|start|create|assign|wake|delegate to|have)\s+[^;.!?\n]{0,35}\b(?:sub[- ]?agents?|child agents?)\b`)
+var noAgentDelegation = regexp.MustCompile(`(?i)(?:不要|不需要|无需|不必|不能|请勿|别|禁止|不用)(?:[^，。！？；,.;!?\n]{0,16})(?:委派|子\s*agents?\b|子智能体|子代理)|\b(?:do not|don't|no need to|never|without)\s+[^;.!?\n]{0,35}(?:delegat|sub[- ]?agent|child agent)`)
 var noWeb = regexp.MustCompile(`(?i)(?:请勿|请不要|别|不用|不要|禁止|无需|不必|不能|不允许|避免)(?:再|使用|进行任何|进行|调用|主动)?\s*(?:联网|搜索|上网|查网|在线查|查阅网页|访问网页|使用网页|网页搜索|浏览网页|网络检索|网上查找)|仅(?:使用|根据)(?:附件|我提供的|下文|以下)|\b(?:do not|don't|never|without|no need to|please refrain from|no)\s+(?:use (?:the )?(?:internet|web)|brows(?:e|ing)|go online|search(?: the web)?|web (?:search|access)|browsing|internet access|access (?:the )?(?:web|internet))\b`)
 var broadWebQuestion = regexp.MustCompile(`(?i)最新进展|最新动态|近期进展|行业动态|综合对比|综合比较|多个(?:来源|信源)|多方(?:来源|信源|对比)|\b(?:latest developments|recent developments|recent advances|industry trends|compare across|multiple sources)\b`)
 var privateSearchText = regexp.MustCompile(`(?i)https?://|www\.|[^\s@]+@[^\s@]+|\b[0-9]{3}[-‐‑–][0-9]{4}\b|\b[0-9]{3}[-‐‑– ][0-9]{3}[-‐‑– ][0-9]{4}\b|\b[0-9]{7,}\b|(?:密码|令牌|api\s*key|password|secret|bearer)\s*[:：=]|\bsk-[a-z0-9_-]{8,}`)
@@ -205,7 +207,9 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 		i.MCP = nil
 		i.MCPNeeded = false
 	}
-	i.Delegate = i.Delegate && question.CanDelegate && !i.Clarify
+	directive := quotedText.ReplaceAllString(question.Question, "")
+	i.Delegate = question.CanDelegate && !i.Clarify && !noAgentDelegation.MatchString(directive) &&
+		(i.Delegate || explicitAgentDelegation.MatchString(directive))
 	if len(i.MCP) > 4 {
 		i.MCP = nil
 	}
@@ -284,7 +288,7 @@ func (e turnExecution) recognizeIntent(ctx context.Context, question intentQuest
 		intent = next
 		// The outbound topic may contain sensitive user data. Trace its length only.
 		summary := object{"web": intent.Web, "attachment": intent.Attachment,
-			"clarify": intent.Clarify, "links": intent.Links, "topicLength": utf8.RuneCountInString(intent.Topic), "toolCount": len(intent.Tools), "visionCount": len(intent.Vision)}
+			"clarify": intent.Clarify, "delegate": intent.Delegate, "links": intent.Links, "topicLength": utf8.RuneCountInString(intent.Topic), "toolCount": len(intent.Tools), "visionCount": len(intent.Vision)}
 		if modelIDPattern.MatchString(result.ModelID) && result.ModelID != input.ModelID {
 			summary["actualModelId"] = result.ModelID
 		}

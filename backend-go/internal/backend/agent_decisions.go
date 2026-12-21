@@ -24,10 +24,30 @@ type agentAction struct {
 }
 
 func parseAgentAction(value string) (agentAction, error) {
-	var action agentAction
+	var output struct {
+		agentAction
+		SessionID string         `json:"sessionId,omitempty"`
+		TaskID    string         `json:"taskId,omitempty"`
+		Version   *int           `json:"version,omitempty"`
+		Spec      *agentTaskSpec `json:"spec,omitempty"`
+		Hint      string         `json:"hint,omitempty"`
+	}
 	decoder := json.NewDecoder(strings.NewReader(value))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&action) != nil || decoder.Decode(new(any)) != io.EOF {
+	if decoder.Decode(&output) != nil || decoder.Decode(new(any)) != io.EOF {
+		return agentAction{}, agentModelOutputInvalid
+	}
+	action := output.agentAction
+	if oneOf(action.Kind, "create", "wake", "update", "hint", "retry", "interrupt") {
+		if action.Command != nil {
+			return agentAction{}, agentModelOutputInvalid
+		}
+		command := &agentCommand{Kind: action.Kind, SessionID: output.SessionID, TaskID: output.TaskID, Spec: output.Spec, Hint: output.Hint}
+		if output.Version != nil {
+			command.Version = *output.Version
+		}
+		action.Kind, action.Command = "command", command
+	} else if output.SessionID != "" || output.TaskID != "" || output.Version != nil || output.Spec != nil || output.Hint != "" {
 		return agentAction{}, agentModelOutputInvalid
 	}
 	if action.Kind != "skill" && action.Skill != nil || action.ArtifactID != "" &&

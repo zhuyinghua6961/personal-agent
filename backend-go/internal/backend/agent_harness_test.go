@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,8 +40,13 @@ func TestAgentHarnessToolResultAndRecovery(t *testing.T) {
 		case 1:
 			action = `{"kind":"tool","tool":{"name":"calculator","args":{"expression":"2+3"}}}`
 		case 2:
-			action = `{"kind":"command","command":{"kind":"create","spec":{"goal":"Compare the actual sum with the invoice","reportFormat":"Markdown","input":{"total":"5"}}}}`
+			action = `{"kind":"command","command":{"spec":{"goal":"Compare the actual sum with the invoice","reportFormat":"Markdown"}}}`
 		case 3:
+			if !strings.Contains(input.AgentStep.Instructions, "previous decision was rejected") {
+				t.Error("retry did not include guidance about the malformed decision")
+			}
+			action = `{"kind":"create","spec":{"goal":"Compare the actual sum with the invoice","reportFormat":"Markdown","input":{"total":"5"}}}`
+		case 4:
 			action = `{"kind":"finalize"}`
 		default:
 			t.Error("recovery sent a committed decision again")
@@ -72,8 +78,8 @@ func TestAgentHarnessToolResultAndRecovery(t *testing.T) {
 	if err != nil || !first.Final {
 		t.Fatalf("first run: %+v %v", first, err)
 	}
-	if calls.Load() != 3 {
-		t.Fatalf("expected three decisions, got %d", calls.Load())
+	if calls.Load() != 4 {
+		t.Fatalf("expected four decisions, got %d", calls.Load())
 	}
 	<-requests
 	secondInput := <-requests
@@ -81,9 +87,14 @@ func TestAgentHarnessToolResultAndRecovery(t *testing.T) {
 	if err != nil || !strings.Contains(string(data), `\"value\":\"5\"`) {
 		t.Fatalf("next model step did not receive the actual calculator result: %s %v", data, err)
 	}
-	thirdInput := <-requests
-	if data, _ := marshalJSON(thirdInput.Messages); !strings.Contains(string(data), `\"status\":\"queued\"`) {
-		t.Fatalf("third step did not receive the committed create result: %s", data)
+	<-requests // The corrective request after the malformed action.
+	finalInput := <-requests
+	if data, _ := marshalJSON(finalInput.Messages); !strings.Contains(string(data), `\"status\":\"queued\"`) {
+		t.Fatalf("final step did not receive the committed create result: %s", data)
+	}
+	if last := finalInput.Messages[len(finalInput.Messages)-1].Content; !strings.Contains(last, "Current child tasks") ||
+		!strings.Contains(last, "Compare the actual sum with the invoice") {
+		t.Fatalf("next request did not include the already delegated task: %s", last)
 	}
 
 	if err := yieldAgentExecution(ctx, db, parent, false); err != nil {
@@ -95,7 +106,7 @@ func TestAgentHarnessToolResultAndRecovery(t *testing.T) {
 	}
 	execution.turn = next.turn
 	replayed, err := execution.runAgentDecisions(ctx, input, budget, nil)
-	if err != nil || !replayed.Final || calls.Load() != 3 {
+	if err != nil || !replayed.Final || calls.Load() != 4 {
 		t.Fatalf("replayed decision loop: %+v, calls=%d, error=%v", replayed, calls.Load(), err)
 	}
 	var tasks int
@@ -450,4 +461,55 @@ func runDelegatedTurnFixture(t *testing.T, mode string) {
 		pause(ctx, 50*time.Millisecond)
 	}
 	t.Fatal("worker did not complete delegated turn")
+}
+
+func TestAgentDecisionAcceptsSingleCommandDiscriminator(t *testing.T) {
+	const create = `{"kind":"create","spec":{"goal":"Calculate 17 × 13","reportFormat":"Return the result","input":{}}}`
+	decision, err := parseAgentAction(create)
+	if err != nil || decision.Kind != "command" || decision.Command == nil || decision.Command.Kind != "create" || decision.Command.Spec.Goal != "Calculate 17 × 13" {
+		t.Fatalf("create decision: %+v %v", decision, err)
+	}
+	for _, output := range []string{
+		`{"kind":"command","command":{"spec":{"goal":"Calculate","reportFormat":"text"}}}`,
+		`{"kind":"finalize","tasks":[],"spec":{"goal":"Calculate","reportFormat":"text"}}`,
+		create + "</｜DSML｜ calls>",
+	} {
+		if _, err := parseAgentAction(output); !errors.Is(err, agentModelOutputInvalid) {
+			t.Errorf("accepted malformed action %s: %v", output, err)
+		}
+	}
+}
+
+func TestAgentHarnessCanAnswerAfterTwoRejectedInitialDecisions(t *testing.T) {
+	db := integrationDB(t)
+	parent := startAgentTestTurn(t, db, insertAgentTestConversation(t, db))
+	ctx, cancel := context.WithDeadline(t.Context(), *parent.agentDeadline)
+	defer cancel()
+	var calls atomic.Int32
+	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		writeAgentSkillFixtureReply(w, `{"kind":"command","command":{"spec":{"goal":"Check the count","reportFormat":"text"}}}`)
+	}))
+	defer runtime.Close()
+
+	run := agentDecisionRun{turnExecution: turnExecution{
+		db: db, turn: parent, client: &runtimeClient{base: runtime.URL, token: "fixture", timeout: time.Second},
+	}}
+	answer, err := run.runAgentDecisions(ctx, chatInput{
+		contextInput: contextInput{ModelID: "mock/chat"},
+		Messages:     []message{{Role: "user", Content: "Ask a child agent to check the count."}},
+	}, modelBudget{ContextWindow: 16000, OutputReserve: 1024}, nil)
+	if err != nil || calls.Load() != 2 || answer.input.AgentStep != nil ||
+		!slices.ContainsFunc(answer.input.Messages, func(m message) bool {
+			return strings.Contains(m.Content, "No child agent reports were produced")
+		}) {
+		t.Fatalf("expected a direct answer with an explicit delegation failure: %+v, calls=%d, err=%v", answer, calls.Load(), err)
+	}
+	var tasks int
+	if err := db.QueryRow(ctx, "SELECT count(*) FROM agent_tasks WHERE turn_id=$1", parent.TurnID).Scan(&tasks); err != nil || tasks != 0 {
+		t.Fatalf("invalid decisions created tasks: %d, %v", tasks, err)
+	}
+	if _, err := (agentTaskStore{db}).submitInstruction(ctx, parent.accountID, parent.conversationID, parent.TurnID, uuid.NewString(), "Continue"); !errors.Is(err, agentInputClosed) {
+		t.Fatalf("fallback did not freeze further inputs: %v", err)
+	}
 }

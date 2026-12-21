@@ -541,6 +541,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
       const body = await openModelStream({
         model: streamModel, policy: options.outbound, messages, images, system, webEnabled, thinkingMode, thinkingEffort, intent,
         requestId, callerSignal, deadline, onEnd, measurement, conversationId,
+        jsonObject: agentStep?.kind === 'decision',
       });
       return new Response(body, {
         headers: {
