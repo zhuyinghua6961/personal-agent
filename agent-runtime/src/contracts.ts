@@ -26,7 +26,8 @@ const agentStep = z.strictObject({
   kind: z.enum(['decision', 'report']),
   instructions: z.string().trim().min(1).max(8192),
   maxOutputTokens: z.number().int().positive(),
-});
+  reportEnvelope: z.literal(true).optional(),
+}).refine(({ kind, reportEnvelope }) => !reportEnvelope || kind === 'report');
 
 export const streamRequest = z.strictObject({
   billingAttempt: z.uuid().optional(),

@@ -63,7 +63,7 @@ func (e turnExecution) runAgentReport(ctx context.Context, attempt *agentAttempt
 	if !addTurnEvidence(budget, &input, nil, "Task and report requirements:\n"+string(reportSpec)) {
 		return store.finishAttempt(ctx, e.turn, attempt.ID, nil, agentReportInvalid.Code)
 	}
-	input.AgentStep = &agentModelStep{Kind: "report", Instructions: instructions, MaxOutputTokens: budget.OutputReserve}
+	input.AgentStep = &agentModelStep{Kind: "report", Instructions: instructions, MaxOutputTokens: budget.OutputReserve, ReportEnvelope: true}
 	input.BillingAttempt, input.BillingPurpose = "", "platform"
 	budget.SystemPrompt += "\n\n" + instructions
 	if !budget.fits(input) {

@@ -535,7 +535,9 @@ export function createRuntimeApp(options: RuntimeOptions) {
       if (agentStep) {
         const outputRule = agentStep.kind === 'decision'
           ? 'Return exactly one JSON object in the required decision format, without Markdown fences.'
-          : 'Return exactly one JSON report envelope. Write the requested report inside the envelope.';
+          : agentStep.reportEnvelope
+            ? 'Return exactly one JSON report envelope. Write the requested report inside the envelope.'
+            : 'Return the content in the format required by the task.';
         system = [system, agentStep.instructions, outputRule].filter(Boolean).join('\n\n');
       }
       if ((options.billing && !billingPurpose) || (billingPurpose === 'metered') !== !!billingAttempt) {
@@ -552,7 +554,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
       const body = await openModelStream({
         model: streamModel, policy: options.outbound, messages, images, system, webEnabled, thinkingMode, thinkingEffort, intent,
         requestId, callerSignal, deadline, onEnd, measurement, conversationId,
-        jsonObject: agentStep !== undefined,
+        jsonObject: agentStep?.kind === 'decision' || agentStep?.reportEnvelope === true,
       });
       return new Response(body, {
         headers: {
