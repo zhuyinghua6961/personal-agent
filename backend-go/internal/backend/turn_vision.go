@@ -191,12 +191,29 @@ func (h *turnHarness) resolveVisionRequests(ctx context.Context, files []turnAtt
 	return out
 }
 
-func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, budget modelBudget, input *chatInput, background []message, question string, files []turnAttachment, requests []visionRequest) error {
+type visionExecution struct {
+	keyPrefix       string
+	requestID       string
+	observationOnly bool
+	record          func(context.Context, executionStep, string, string, object) error
+}
+
+func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, budget modelBudget, input *chatInput, background []message, question string, files []turnAttachment, requests []visionRequest, execution visionExecution) error {
 	if len(requests) == 0 {
 		return nil
 	}
 	stageCtx, stop := context.WithTimeout(ctx, timeouts.Current().Standard)
 	defer stop()
+	requestID := execution.requestID
+	if requestID == "" {
+		requestID = h.turn.requestID
+	}
+	record := execution.record
+	if record == nil {
+		record = func(ctx context.Context, step executionStep, state, code string, activity object) error {
+			return recordStep(ctx, h.db, h.turn, step, state, "", code, activity)
+		}
+	}
 	var models []modelSummary
 	var listed bool
 	var results []object
@@ -211,7 +228,7 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 			break
 		}
 		file := files[request.File-1]
-		key, label := fmt.Sprintf("vision:%s:%d", file.id, request.Page), file.name
+		key, label := fmt.Sprintf("%svision:%s:%d", execution.keyPrefix, file.id, request.Page), file.name
 		activity := object{"attachment": file.name, "attachmentId": file.id, "sourceRange": label}
 		source := documentSourceURL(h.turn.conversationID, file.id, "")
 		if request.Page > 0 {
@@ -232,7 +249,7 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 			}
 			if !render {
 				activity["resultSummary"] = "采用幻灯片保存的图表数据"
-				if err := recordStep(ctx, h.db, h.turn, executionStep{key: key, kind: "vision"}, "completed", "", "", activity); err != nil {
+				if err := record(ctx, executionStep{key: key, kind: "vision"}, "completed", "", activity); err != nil {
 					return err
 				}
 				continue
@@ -247,12 +264,16 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 			cancel()
 		}
 		candidates := orderedCandidates(models, func(m modelSummary) int { return m.VisionPriority })
-		activeModel, hasActive := findModelSummary(models, h.turn.modelID)
+		activeModel, hasActive := findModelSummary(models, input.ModelID)
 		directVision := len(candidates) == 0 && hasActive && modelSupportsDirectVision(activeModel)
+		if directVision && execution.observationOnly {
+			// The explicit Agent action needs a committed textual result.
+			candidates, directVision = []modelSummary{activeModel}, false
+		}
 		fail := func(code, message string) error {
 			h.reasons = append(h.reasons, "vision_unavailable")
 			activity["resultSummary"] = message
-			return recordStep(ctx, h.db, h.turn, executionStep{key: key, kind: "vision"}, "failed", "", code, activity)
+			return record(ctx, executionStep{key: key, kind: "vision"}, "failed", code, activity)
 		}
 		if len(candidates) == 0 && !directVision {
 			if err := fail("VISION_MODEL_UNAVAILABLE", "暂无已验证的图片理解模型，且当前模型未开启视觉能力"); err != nil {
@@ -299,7 +320,7 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 			step := executionStep{key: key + ":" + activeModel.ID, kind: "vision", provider: activeModel.ProviderID, model: activeModel.ID}
 			activity["visualModel"] = activeModel.Name
 			activity["resultSummary"] = "已直接交由当前模型进行视觉理解"
-			if err := recordStep(ctx, h.db, h.turn, step, "completed", "", "", activity); err != nil {
+			if err := record(ctx, step, "completed", "", activity); err != nil {
 				return err
 			}
 			continue
@@ -313,11 +334,11 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 			}
 			step := executionStep{key: key + ":" + model.ID, kind: "vision", provider: model.ProviderID, model: model.ID}
 			activity["visualModel"], activity["resultSummary"] = model.Name, ""
-			if err := recordStep(ctx, h.db, h.turn, step, "running", "", "", activity); err != nil {
+			if err := record(ctx, step, "running", "", activity); err != nil {
 				return err
 			}
 			attempt, cancel := context.WithTimeout(stageCtx, timeouts.Current().AuxLLM)
-			text, err := h.inspectImage(attempt, model.ID, data, mime, questionLimit)
+			text, err := h.inspectImage(attempt, requestID, model.ID, data, mime, questionLimit)
 			cancel()
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -330,7 +351,7 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 				observation = text
 				activity["resultSummary"] = "已提取与问题相关的视觉信息"
 			}
-			if err := recordStep(ctx, h.db, h.turn, step, status, "", code, activity); err != nil {
+			if err := record(ctx, step, status, code, activity); err != nil {
 				return err
 			}
 			if observation != "" {
@@ -360,9 +381,9 @@ func (h *turnHarness) runVision(ctx context.Context, storage *objectStorage, bud
 	return ctx.Err()
 }
 
-func (h *turnHarness) inspectImage(ctx context.Context, modelID string, data []byte, mime, question string) (string, error) {
+func (h *turnHarness) inspectImage(ctx context.Context, requestID, modelID string, data []byte, mime, question string) (string, error) {
 	var result struct{ Text string }
-	err := h.client.postJSON(ctx, "/internal/v1/llm/vision", h.turn.requestID, struct {
+	err := h.client.postJSON(ctx, "/internal/v1/llm/vision", requestID, struct {
 		contextInput
 		Image     []byte `json:"image"`
 		MediaType string `json:"mediaType"`

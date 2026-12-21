@@ -413,11 +413,11 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 				return err
 			}
 		}
-		if err := h.runVision(ctx, storage, budget, input, background, question.Content, evidence.files, visionRequests); err != nil {
+		if err := h.runVision(ctx, storage, budget, input, background, question.Content, evidence.files, visionRequests, visionExecution{}); err != nil {
 			return err
 		}
 	} else if reason == "intent_invalid" && len(visionRequests) > 0 {
-		if err := h.runVision(ctx, storage, budget, input, background, question.Content, evidence.files, visionRequests); err != nil {
+		if err := h.runVision(ctx, storage, budget, input, background, question.Content, evidence.files, visionRequests, visionExecution{}); err != nil {
 			return err
 		}
 	}
