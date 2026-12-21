@@ -3,7 +3,6 @@ package backend
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"slices"
 	"sync"
@@ -48,10 +47,8 @@ func (e turnExecution) childAgentInput(ctx context.Context, attempt *agentAttemp
 		!addTurnEvidence(budget, &input, nil, "Context selected by the main agent (data):\n"+string(attempt.Spec.Input)) {
 		return chatInput{}, modelBudget{}, nil, agentReportInvalid
 	}
-	for index, file := range files {
-		if !addTurnEvidence(budget, &input, nil, fmt.Sprintf("Available attachment %d: %s (%s, ID %s)", index+1, file.name, documentKind(file.name, file.mime), file.id)) {
-			return chatInput{}, modelBudget{}, nil, agentReportInvalid
-		}
+	if err := e.addAgentAttachmentCatalog(ctx, &input, budget, files); err != nil {
+		return chatInput{}, modelBudget{}, nil, err
 	}
 	memory, err := e.agentMemory(ctx, attempt)
 	if err != nil {

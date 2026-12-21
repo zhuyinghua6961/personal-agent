@@ -105,6 +105,11 @@ func TestAgentMCPRangeExportAppendsReconciliationSheet(t *testing.T) {
 		case "/internal/v1/llm/context":
 			_, _ = fmt.Fprint(w, `{"contextWindow":32000,"outputReserve":1024,"tokenizer":"utf8","upstreamModel":"chat","systemPrompt":"system","summaryPrompt":"summary"}`)
 		case "/internal/v1/llm/intent":
+			var intent intentQuestion
+			if err := json.NewDecoder(r.Body).Decode(&intent); err != nil || intent.ExportRange == nil ||
+				*intent.ExportRange != *parent.exportPlan.Table {
+				t.Errorf("Intent did not receive the selected export range: %+v %v", intent.ExportRange, err)
+			}
 			_ = json.NewEncoder(w).Encode(object{"text": `{"web":"none","attachment":false,"clarify":false,"links":[],"topic":"","mcp":[{"name":"mcp_1","args":{"id":"0007"}}]}`})
 		case "/internal/v1/llm/stream":
 			var input chatInput

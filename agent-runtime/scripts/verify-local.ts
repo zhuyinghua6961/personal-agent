@@ -255,7 +255,7 @@ try {
     body: JSON.stringify({
       modelId: 'alpha/small',
       messages: [{ role: 'user', content: 'Report on the supplied evidence' }],
-      agentStep: { kind: 'report', instructions: 'Return a short Markdown report.', maxOutputTokens: 128 },
+      agentStep: { kind: 'report', instructions: 'Put a short Markdown report inside the JSON envelope.', maxOutputTokens: 128 },
     }),
   });
   assert.equal(agentReport.status, 200);
@@ -264,7 +264,7 @@ try {
   assert.equal(agentCall?.max_tokens, 128);
   assert.match(String(agentCall?.messages[0]?.content), /short Markdown report/);
 
-  assert.equal(agentCall?.response_format, undefined);
+  assert.deepEqual(agentCall?.response_format, { type: 'json_object' });
   const agentDecision = await fetch(runtimeUrl + '/internal/v1/llm/stream', {
     method: 'POST',
     headers: { ...runtimeHeaders, 'Content-Type': 'application/json' },

@@ -51,6 +51,7 @@ type intentQuestion struct {
 	MCPAuto           bool                  `json:"mcpAuto,omitempty"`
 	Clarification     *clarificationContext `json:"clarification,omitempty"`
 	ExportFormats     []string              `json:"exportFormats,omitempty"`
+	ExportRange       *exportTableRange     `json:"exportRange,omitempty"`
 	HasExportSource   bool                  `json:"hasExportSource,omitempty"`
 	PriorExportFormat string                `json:"priorExportFormat,omitempty"`
 	Question          string                `json:"question"`
@@ -401,10 +402,14 @@ func (e turnExecution) classifyTurn(ctx context.Context, question string, eviden
 		return turnIntent{}, nil, false, err
 	}
 	mcpAuto := e.turn.mcpMode == "auto"
+	var exportRange *exportTableRange
+	if e.turn.exportPlan != nil {
+		exportRange = e.turn.exportPlan.Table
+	}
 	intent, err := e.recognizeIntent(intentCtx, intentQuestion{
 		CanDelegate: e.turn.dispatchKind == "interactive",
 		MCP:         mcpTools, MCPAuto: mcpAuto,
-		ExportFormats: formats, HasExportSource: hasSource, PriorExportFormat: priorExportFormat, Clarification: clarification,
+		ExportFormats: formats, ExportRange: exportRange, HasExportSource: hasSource, PriorExportFormat: priorExportFormat, Clarification: clarification,
 		Question: question, HasAttachments: len(evidence.files) > 0, WebAllowed: !noWeb.MatchString(quotedText.ReplaceAllString(question, "")) && clarificationAllowsWeb(clarification),
 		Skills: skillCatalog, RequestedSkill: e.turn.requestedSkill, PriorSkill: prior,
 		Links: links, Date: now.Format(time.DateOnly), ReferenceTime: now.Format(time.RFC3339), TimeZone: loc.String(), Attachments: attachments,

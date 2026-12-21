@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"personal-agent/backend-go/internal/prompts"
@@ -18,7 +19,7 @@ Actions:
 Honor the user’s model selection for the specified sub-task. Otherwise choose an available model suited to that task or omit spec.modelId to inherit the current turn model. An optional spec.attachmentIds list can select from attachment IDs supplied for the current turn. Use spec.reportKind "text", "markdown" or "json". For "json", set spec.reportFields to the field names and, if needed, spec.reportFieldTypes to an object mapping field names to types, e.g. {"rows":"array"}. Set spec.requireSources when the report must cite successful evidence calls.
 - {"kind":"tool","tool":{"name":"...","args":{}}} for an available tool. Use only tool names, parameters and input references supplied for this turn. Use committed results when deciding what to do next.
 - {"kind":"wait_all","tasks":[{"taskId":"...","version":1}]} waits for results in the current turn. Use "status" to check immediately or "wait_any" for the first result.
-- {"kind":"finalize","tasks":[{"taskId":"...","version":1}]} to close the decision process. Include only completed reports to adopt. Use an empty tasks list to answer without agent reports.
+- {"kind":"finalize","tasks":[{"taskId":"...","version":1}]} to close the decision process. Include only completed reports to adopt. Omit tasks to use all available completed reports. Use an explicit empty list only if none of those reports is relevant.
 When a call's outcome is unknown, consider the available state and decide whether to retry. Report tool or agent failures as missing information if they cannot be resolved.
 User instructions that arrive during the turn have the same authority as the original request. Follow the reporting contract supplied for each task.`
 
@@ -131,6 +132,7 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 	var after int64
 	var lastModelFailure string
 	var tasks []agentTaskRef
+	var committedEvidence bool
 	goals := map[string]string{}
 	var skillEvidence, userInstructions, webCalls []string
 	userContext := "Additional user instruction:"
@@ -183,14 +185,28 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 				request = decisionInput
 			}
 		}
-		step, cancel := context.WithTimeout(work, settings.AuxLLM)
-		decision, err := e.nextDecision(step, position, cursor, request)
-		cancel()
+		decision, err := e.nextDecision(work, position, cursor, request, files, currentTasks)
 		if err != nil {
 			return agentDecisionResult{}, err
 		}
-		if decision.ErrorCode != "" && decision.ErrorCode != "AGENT_CALL_OUTCOME_UNKNOWN" {
+		if decision.Action == nil && oneOf(decision.ErrorCode, agentModelOutputInvalid.Code, upstreamError.Code, upstreamTimeout.Code) {
 			if decision.ErrorCode != agentModelOutputInvalid.Code || lastModelFailure == decision.ErrorCode {
+				switch {
+				case e.attempt != nil && committedEvidence:
+					err = e.recoverAgentDecision(work, &decision, agentAction{Kind: "report"})
+				case e.attempt == nil:
+					if action := recoveryFinalize(currentTasks, committedEvidence); action != nil {
+						err = e.recoverAgentDecision(work, &decision, *action)
+					}
+				}
+				if err != nil {
+					return agentDecisionResult{}, err
+				}
+			}
+		}
+		if decision.Action == nil && decision.ErrorCode != "" && decision.ErrorCode != "AGENT_CALL_OUTCOME_UNKNOWN" {
+			if !oneOf(decision.ErrorCode, agentModelOutputInvalid.Code, upstreamError.Code, upstreamTimeout.Code) ||
+				lastModelFailure != "" && lastModelFailure != "AGENT_CALL_OUTCOME_UNKNOWN" {
 				// Both initial decisions were rejected before any action. Preserve
 				// the prepared evidence and let the normal answer disclose the
 				// incomplete delegation. Exports and child tasks must still fail.
@@ -215,7 +231,10 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 				return agentDecisionResult{}, problem(502, decision.ErrorCode, agentModelOutputInvalid.Message)
 			}
 		}
-		lastModelFailure = decision.ErrorCode
+		lastModelFailure = ""
+		if decision.Action == nil {
+			lastModelFailure = decision.ErrorCode
+		}
 		waitUntil := time.Now().Add(settings.Standard)
 		if deadline.Before(waitUntil) {
 			waitUntil = deadline
@@ -224,6 +243,8 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 		if err != nil {
 			return result, err
 		}
+		committedEvidence = committedEvidence || result.Error == "" && (result.Tool != nil || result.Web != nil ||
+			result.MCP != nil || result.Artifact != nil || result.Skill != nil)
 		if task := result.Command; task != nil && decision.Action != nil && decision.Action.Command != nil {
 			index := slices.IndexFunc(tasks, func(ref agentTaskRef) bool { return ref.TaskID == task.ID })
 			ref := agentTaskRef{TaskID: task.ID, Version: task.Version}
@@ -285,6 +306,10 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 					"Published file adopted for this answer: "+result.AdoptedArtifact.Name+". It is attached to this answer by the application. Do not invent a download URL.") {
 					return agentDecisionResult{}, agentModelOutputInvalid
 				}
+				if decision.Action.RecoveryCode != "" && len(result.State.Tasks) < len(tasks) &&
+					!addTurnEvidence(answerBudget, &answerInput, nil, "Some requested child work did not produce a usable report. State the missing evidence and distinguish it from verified results.") {
+					return agentDecisionResult{}, agentModelOutputInvalid
+				}
 				if err := e.includeAgentWebEvidence(work, &answerInput, answerBudget, webCalls); err != nil {
 					return agentDecisionResult{}, err
 				}
@@ -340,27 +365,91 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 	return agentDecisionResult{}, context.Cause(work)
 }
 
-func (e agentDecisionRun) addAgentCatalog(ctx context.Context, input chatInput, budget modelBudget, files []turnAttachment) (chatInput, error) {
-	if len(files) > 0 {
-		type attachmentChoice struct {
-			ID    string `json:"id"`
-			Index int    `json:"index"`
-			Name  string `json:"name"`
-		}
-		choices := make([]attachmentChoice, 0, len(files))
-		for i, file := range files {
-			choices = append(choices, attachmentChoice{file.id, i + 1, file.name})
-		}
-		data, err := marshalJSON(choices)
-		if err != nil {
-			return input, err
-		}
-		if !addTurnEvidence(budget, &input, nil, "Available attachments for this turn (data):\n"+string(data)) {
-			return input, agentModelOutputInvalid
+func completedAgentReports(tasks []agentTaskSnapshot) []agentTaskRef {
+	var refs []agentTaskRef
+	for _, task := range tasks {
+		if task.Status == "completed" && len(task.Report) != 0 {
+			refs = append(refs, agentTaskRef{TaskID: task.ID, Version: task.Version})
 		}
 	}
-	sessions, err := queryRows(ctx, e.db, agentSessionSummarySQL+
-		" ORDER BY a.queued_at DESC,s.id DESC LIMIT 20", scanAgentSession, e.turn.conversationID)
+	return refs
+}
+
+func recoveryFinalize(tasks []agentTaskSnapshot, committedEvidence bool) *agentAction {
+	if slices.ContainsFunc(tasks, func(task agentTaskSnapshot) bool {
+		return oneOf(task.Status, "queued", "running", "waiting_confirmation", "stopping")
+	}) {
+		return nil
+	}
+	refs := completedAgentReports(tasks)
+	if len(refs) == 0 && !committedEvidence {
+		return nil
+	}
+	return &agentAction{Kind: "finalize", Tasks: refs}
+}
+
+func namedAgentAttachments(files []turnAttachment, goal string) []string {
+	goal = strings.ToLower(goal)
+	var ids []string
+	for _, file := range files {
+		name := strings.ToLower(file.name)
+		if strings.Contains(goal, strings.ToLower(file.id)) || name != "" && strings.Contains(goal, name) &&
+			!slices.ContainsFunc(files, func(other turnAttachment) bool {
+				return other.id != file.id && strings.EqualFold(other.name, file.name)
+			}) {
+			ids = append(ids, file.id)
+		}
+		if len(ids) == 20 {
+			break
+		}
+	}
+	return ids
+}
+
+func (e turnExecution) addAgentAttachmentCatalog(ctx context.Context, input *chatInput, budget modelBudget, files []turnAttachment) error {
+	if len(files) == 0 {
+		return nil
+	}
+	metadata, err := e.intentAttachments(ctx, files)
+	if err != nil {
+		return err
+	}
+	type attachmentChoice struct {
+		intentAttachment
+		FileID string `json:"fileId"`
+	}
+	choices := make([]attachmentChoice, 0, len(files))
+	for i, file := range files {
+		choices = append(choices, attachmentChoice{metadata[i], file.id})
+	}
+	data, err := marshalJSON(choices)
+	if err != nil {
+		return err
+	}
+	note := "Available attachments (data). For table ranges use the numeric id as range.file. " +
+		"For spec.attachmentIds and vision_inspect use fileId. In table headers, the text before '=' is the column identifier.\n"
+	if !addTurnEvidence(budget, input, nil, note+string(data)) {
+		return agentModelOutputInvalid
+	}
+	return nil
+}
+
+func (e agentDecisionRun) addAgentCatalog(ctx context.Context, input chatInput, budget modelBudget, files []turnAttachment) (chatInput, error) {
+	if err := e.addAgentAttachmentCatalog(ctx, &input, budget, files); err != nil {
+		return input, err
+	}
+	type sessionChoice struct {
+		agentSessionSummary
+		Goal string `json:"latestGoal"`
+	}
+	sessions, err := queryRows(ctx, e.db, `WITH recent(session_id,name,task_id,turn_id,status,version) AS (`+agentSessionSummarySQL+
+		` ORDER BY a.queued_at DESC,s.id DESC LIMIT 20)
+		SELECT r.*,left(v.spec->>'goal',480) FROM recent r
+		JOIN agent_task_versions v ON v.task_id=r.task_id AND v.version=r.version`, func(row rowScanner) (sessionChoice, error) {
+		var item sessionChoice
+		err := row.Scan(&item.ID, &item.Name, &item.TaskID, &item.TurnID, &item.Status, &item.Version, &item.Goal)
+		return item, err
+	}, e.turn.conversationID)
 	if err != nil {
 		return input, err
 	}

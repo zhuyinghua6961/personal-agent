@@ -320,6 +320,27 @@ func (e agentDecisionRun) publishAgentArtifact(ctx context.Context, tx pgx.Tx, c
 	return &agentArtifact{ID: staged.file.ID, Name: staged.file.Name, Format: staged.format}, nil
 }
 
+// Recover a published file only when a single accepted report offers a matching format.
+func (e agentDecisionRun) recoverableAgentArtifact(tasks []agentTaskSnapshot) string {
+	plan := e.turn.exportPlan
+	if plan == nil || plan.Table != nil || plan.SourceMessageID != "" {
+		return ""
+	}
+	var id string
+	for _, task := range tasks {
+		for _, artifact := range task.Artifacts {
+			if artifact.Format != plan.Format {
+				continue
+			}
+			if id != "" && id != artifact.ID {
+				return ""
+			}
+			id = artifact.ID
+		}
+	}
+	return id
+}
+
 // Adopt a file only from this turn and, for a child producer, from the
 // completed report attempt selected by the main Agent.
 func (e agentDecisionRun) adoptAgentArtifact(ctx context.Context, tx pgx.Tx, fileID string,

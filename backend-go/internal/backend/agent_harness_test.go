@@ -129,7 +129,7 @@ func TestAgentDecisionPossibleDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	execution := agentDecisionRun{turnExecution: turnExecution{db: db, turn: parent}}
-	decision, err := execution.nextDecision(ctx, 1, 0, chatInput{AgentStep: &agentModelStep{Kind: "decision"}})
+	decision, err := execution.nextDecision(ctx, 1, 0, chatInput{AgentStep: &agentModelStep{Kind: "decision"}}, nil, nil)
 	if err != nil || decision.ErrorCode != "AGENT_CALL_OUTCOME_UNKNOWN" || decision.CallID != callID {
 		t.Fatalf("unknown model dispatch: %+v %v", decision, err)
 	}
@@ -388,18 +388,16 @@ func runDelegatedTurnFixture(t *testing.T, mode string) {
 			switch decisions.Add(1) {
 			case 1:
 				value = `{"kind":"command","command":{"kind":"create","spec":{"goal":"Calculate 6*7","reportFormat":"A short conclusion","modelId":"mock/report"}}}`
-			case 2, 3:
+			case 2:
 				var task string
 				if err := db.QueryRow(r.Context(), "SELECT id FROM agent_tasks WHERE turn_id=$1", ids.TurnID).Scan(&task); err != nil {
 					t.Error(err)
 					w.WriteHeader(http.StatusInternalServerError)
 					return
 				}
-				kind := "wait_all"
-				if decisions.Load() == 3 {
-					kind = "finalize"
-				}
-				value = fmt.Sprintf(`{"kind":%q,"tasks":[{"taskId":%q,"version":1}]}`, kind, task)
+				value = fmt.Sprintf(`{"kind":"wait_all","tasks":[{"taskId":%q,"version":1}]}`, task)
+			case 3, 4:
+				value = `{"kind":"finalize","answer":"42"}`
 			default:
 				t.Error("unexpected main decision")
 				w.WriteHeader(http.StatusBadRequest)
@@ -437,7 +435,7 @@ func runDelegatedTurnFixture(t *testing.T, mode string) {
 			t.Fatalf("delegated turn failed: %s", code)
 		}
 		if state == "completed" {
-			if answer != "The delegated check returned 42." || finalCalls.Load() != 1 || decisions.Load() != 3 {
+			if answer != "The delegated check returned 42." || finalCalls.Load() != 1 || decisions.Load() != 4 {
 				t.Fatalf("unexpected published answer %q final=%d decisions=%d", answer, finalCalls.Load(), decisions.Load())
 			}
 			var adopted int

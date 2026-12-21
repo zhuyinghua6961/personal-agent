@@ -98,7 +98,7 @@ func TestAgentVisionCommitsAuthorizedObservation(t *testing.T) {
 					}
 					output = fmt.Sprintf(`{"kind":"tool","tool":{"name":"vision_inspect","args":{"fileId":%q,"mode":"inspect","focus":%q}}}`, image.id, focus)
 				default:
-					output = `{"kind":"report"}`
+					output = `{"kind":"report","answer":"The screenshot shows quantity 42."}`
 				}
 			}
 			writeAgentSkillFixtureReply(w, output)
