@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"personal-agent/backend-go/internal/skills"
 	"personal-agent/backend-go/internal/timeouts"
 )
 
@@ -51,6 +52,7 @@ type intentQuestion struct {
 	MCPAuto           bool                  `json:"mcpAuto,omitempty"`
 	Clarification     *clarificationContext `json:"clarification,omitempty"`
 	ExportFormats     []string              `json:"exportFormats,omitempty"`
+	ExportRange       *exportTableRange     `json:"exportRange,omitempty"`
 	HasExportSource   bool                  `json:"hasExportSource,omitempty"`
 	PriorExportFormat string                `json:"priorExportFormat,omitempty"`
 	Question          string                `json:"question"`
@@ -188,6 +190,13 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 	if len(i.Questions) > 0 && (!i.Clarify || !validClarificationQuestions(i.Questions) ||
 		slices.ContainsFunc(i.Questions, func(item clarificationQuestion) bool { return item.ID == "session_image" })) {
 		i.Questions = []clarificationQuestion{}
+	}
+	if question.ExportRange != nil {
+		// The submitted range takes precedence over classifier proposals.
+		i.Export = nil
+		if i.Skill != nil && i.Skill.ID == skills.TableTransformID && question.RequestedSkill != skills.TableTransformID {
+			i.Skill = nil
+		}
 	}
 	if i.Export != nil && (len(question.ExportFormats) == 0 || !i.Export.valid(question)) {
 		return i, invalidIntent
@@ -401,10 +410,14 @@ func (e turnExecution) classifyTurn(ctx context.Context, question string, eviden
 		return turnIntent{}, nil, false, err
 	}
 	mcpAuto := e.turn.mcpMode == "auto"
+	var exportRange *exportTableRange
+	if e.turn.exportPlan != nil {
+		exportRange = e.turn.exportPlan.Table
+	}
 	intent, err := e.recognizeIntent(intentCtx, intentQuestion{
 		CanDelegate: e.turn.dispatchKind == "interactive",
 		MCP:         mcpTools, MCPAuto: mcpAuto,
-		ExportFormats: formats, HasExportSource: hasSource, PriorExportFormat: priorExportFormat, Clarification: clarification,
+		ExportFormats: formats, ExportRange: exportRange, HasExportSource: hasSource, PriorExportFormat: priorExportFormat, Clarification: clarification,
 		Question: question, HasAttachments: len(evidence.files) > 0, WebAllowed: !noWeb.MatchString(quotedText.ReplaceAllString(question, "")) && clarificationAllowsWeb(clarification),
 		Skills: skillCatalog, RequestedSkill: e.turn.requestedSkill, PriorSkill: prior,
 		Links: links, Date: now.Format(time.DateOnly), ReferenceTime: now.Format(time.RFC3339), TimeZone: loc.String(), Attachments: attachments,

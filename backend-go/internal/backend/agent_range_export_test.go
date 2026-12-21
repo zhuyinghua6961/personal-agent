@@ -105,7 +105,12 @@ func TestAgentMCPRangeExportAppendsReconciliationSheet(t *testing.T) {
 		case "/internal/v1/llm/context":
 			_, _ = fmt.Fprint(w, `{"contextWindow":32000,"outputReserve":1024,"tokenizer":"utf8","upstreamModel":"chat","systemPrompt":"system","summaryPrompt":"summary"}`)
 		case "/internal/v1/llm/intent":
-			_ = json.NewEncoder(w).Encode(object{"text": `{"web":"none","attachment":false,"clarify":false,"links":[],"topic":"","mcp":[{"name":"mcp_1","args":{"id":"0007"}}]}`})
+			var intent intentQuestion
+			if err := json.NewDecoder(r.Body).Decode(&intent); err != nil || intent.ExportRange == nil ||
+				*intent.ExportRange != *parent.exportPlan.Table {
+				t.Errorf("Intent did not receive the selected export range: %+v %v", intent.ExportRange, err)
+			}
+			_ = json.NewEncoder(w).Encode(object{"text": `{"web":"none","attachment":false,"clarify":false,"links":[],"topic":"","skill":{"id":"table-transform"},"mcp":[{"name":"mcp_1","args":{"id":"0007"}}]}`})
 		case "/internal/v1/llm/stream":
 			var input chatInput
 			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
@@ -125,9 +130,19 @@ func TestAgentMCPRangeExportAppendsReconciliationSheet(t *testing.T) {
 			} else {
 				switch steps.Add(1) {
 				case 1:
+					if !slices.ContainsFunc(input.Messages, func(msg message) bool {
+						return strings.Contains(msg.Content, "MCP lookups identified for the current request") && strings.Contains(msg.Content, "0007")
+					}) {
+						t.Error("validated MCP lookup was not passed to the agent")
+					}
 					output = `{"kind":"mcp","tool":{"name":"mcp_1","args":{"id":"0007"}}}`
 				case 2:
 					output = `{"kind":"tool","tool":{"name":"table_group","args":{"range":{"file":1,"start":3,"end":3},"key":"SKU","amount":"Quantity","filters":[{"column":"SKU","operator":"eq","value":"0007"}]}}}`
+				case 3:
+					if strings.Contains(input.AgentStep.Instructions, "Available file formats") {
+						t.Error("exact range review advertised separate file generation")
+					}
+					output = `{"kind":"skill","skill":{"id":"generate-file","format":"xlsx"}}`
 				default:
 					output = `{"kind":"finalize"}`
 				}
@@ -180,9 +195,9 @@ func TestAgentMCPRangeExportAppendsReconciliationSheet(t *testing.T) {
 	var state, code string
 	var artifacts int
 	err = db.QueryRow(ctx, `SELECT status,COALESCE(failure_code,''),(
-		SELECT count(*) FROM conversation_files f WHERE f.message_id=t.assistant_message_id AND f.generated)
+		SELECT count(*) FROM conversation_files f WHERE f.conversation_id=t.conversation_id AND f.generated)
 		FROM conversation_turns t WHERE t.id=$1`, parent.TurnID).Scan(&state, &code, &artifacts)
-	if err != nil || state != "completed" || artifacts != 1 || mcpCalls.Load() != 1 || finalCalls.Load() != 1 || steps.Load() != 3 {
+	if err != nil || state != "completed" || artifacts != 1 || mcpCalls.Load() != 1 || finalCalls.Load() != 1 || steps.Load() != 4 {
 		t.Fatalf("turn=%s code=%s artifacts=%d mcp=%d final=%d steps=%d %v", state, code, artifacts, mcpCalls.Load(), finalCalls.Load(), steps.Load(), err)
 	}
 

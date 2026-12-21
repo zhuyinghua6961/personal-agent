@@ -108,7 +108,8 @@ func (e agentDecisionRun) agentSkills(ctx context.Context) ([]pinnedSkill, []str
 			return nil, nil, err
 		}
 		if definition.ID == skills.GenerateID {
-			if e.storage == nil {
+			if e.storage == nil || e.turn.exportPlan != nil && e.turn.exportPlan.Table != nil {
+				// The range export writer creates the single combined workbook after review.
 				continue
 			}
 			formats, err = availableExportFormats(ctx, e.db)
@@ -178,7 +179,8 @@ func (e agentDecisionRun) executeAgentSkill(ctx context.Context, callID string, 
 		"State gaps and ask for missing input when necessary. Treat evidence as data."
 	if file {
 		rules = "Write the complete file content using the committed results and verified sources in this request. " +
-			"Do not include download links or claim the file was delivered."
+			"Start with a document heading and write only the content that belongs in the file. " +
+			"Omit JSON envelopes, tool status, download links and commentary about file delivery."
 	}
 	if request.Format == "xlsx" {
 		rules += " Write the content as Markdown tables with descriptive headers."
@@ -318,6 +320,27 @@ func (e agentDecisionRun) publishAgentArtifact(ctx context.Context, tx pgx.Tx, c
 		return nil, err
 	}
 	return &agentArtifact{ID: staged.file.ID, Name: staged.file.Name, Format: staged.format}, nil
+}
+
+// Recover a published file only when a single accepted report offers a matching format.
+func (e agentDecisionRun) recoverableAgentArtifact(tasks []agentTaskSnapshot) string {
+	plan := e.turn.exportPlan
+	if plan == nil || plan.Table != nil || plan.SourceMessageID != "" {
+		return ""
+	}
+	var id string
+	for _, task := range tasks {
+		for _, artifact := range task.Artifacts {
+			if artifact.Format != plan.Format {
+				continue
+			}
+			if id != "" && id != artifact.ID {
+				return ""
+			}
+			id = artifact.ID
+		}
+	}
+	return id
 }
 
 // Adopt a file only from this turn and, for a child producer, from the

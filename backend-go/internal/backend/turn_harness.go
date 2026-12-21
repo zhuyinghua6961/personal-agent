@@ -389,6 +389,11 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 				e.turn.exportFromAnswer, e.turn.exportCanKeepAnswer = false, false
 			}
 			input.agentFiles = append([]turnAttachment{}, evidence.files...)
+			for _, call := range intent.MCP {
+				if _, valid := prepareMCPInvocation(e.turn.mcpCatalog, call); valid {
+					input.agentMCPPlan = append(input.agentMCPPlan, call)
+				}
+			}
 			if !prohibitsWeb(question.Content) && clarificationAllowsWeb(answers) {
 				e.turn.agentWeb = &agentWebScope{links: links}
 			}

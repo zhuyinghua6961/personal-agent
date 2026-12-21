@@ -98,6 +98,7 @@ type contextInput struct {
 
 type chatInput struct {
 	agentFiles                  []turnAttachment
+	agentMCPPlan                []toolRequest
 	agentBudget                 modelBudget
 	agentAnswerSkill            string
 	agentPreferredSkill         string

@@ -11,26 +11,31 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"personal-agent/backend-go/internal/timeouts"
 )
 
 type agentAction struct {
-	Kind        string             `json:"kind"`
-	Command     *agentCommand      `json:"command,omitempty"`
-	Tasks       []agentTaskRef     `json:"tasks,omitempty"`
-	ArtifactID  string             `json:"artifactId,omitempty"`
-	SkillCallID string             `json:"skillCallId,omitempty"`
-	Skill       *agentSkillRequest `json:"skill,omitempty"`
-	Tool        *toolRequest       `json:"tool,omitempty"`
+	Kind         string             `json:"kind"`
+	Command      *agentCommand      `json:"command,omitempty"`
+	Tasks        []agentTaskRef     `json:"tasks,omitempty"`
+	ArtifactID   string             `json:"artifactId,omitempty"`
+	SkillCallID  string             `json:"skillCallId,omitempty"`
+	Skill        *agentSkillRequest `json:"skill,omitempty"`
+	Tool         *toolRequest       `json:"tool,omitempty"`
+	RecoveryCode string             `json:"recoveryCode,omitempty"`
 }
 
 func parseAgentAction(value string) (agentAction, error) {
 	var output struct {
 		agentAction
+		Type      string         `json:"type,omitempty"`
 		SessionID string         `json:"sessionId,omitempty"`
 		TaskID    string         `json:"taskId,omitempty"`
 		Version   *int           `json:"version,omitempty"`
 		Spec      *agentTaskSpec `json:"spec,omitempty"`
 		Hint      string         `json:"hint,omitempty"`
+		Report    *string        `json:"report,omitempty"`
+		Content   *string        `json:"content,omitempty"`
 	}
 	decoder := json.NewDecoder(strings.NewReader(value))
 	decoder.DisallowUnknownFields()
@@ -38,6 +43,18 @@ func parseAgentAction(value string) (agentAction, error) {
 		return agentAction{}, agentModelOutputInvalid
 	}
 	action := output.agentAction
+	if output.Type != "" {
+		if action.Kind != "" {
+			return agentAction{}, agentModelOutputInvalid
+		}
+		action.Kind = output.Type
+	}
+	// Some models include a draft with the terminal report signal. The
+	// separately generated report still goes through the evidence contract.
+	if (output.Report != nil || output.Content != nil) &&
+		(action.Kind != "report" || output.Report != nil && output.Content != nil) {
+		return agentAction{}, agentModelOutputInvalid
+	}
 	if oneOf(action.Kind, "create", "wake", "update", "hint", "retry", "interrupt") {
 		if action.Command != nil {
 			return agentAction{}, agentModelOutputInvalid
@@ -50,7 +67,7 @@ func parseAgentAction(value string) (agentAction, error) {
 	} else if output.SessionID != "" || output.TaskID != "" || output.Version != nil || output.Spec != nil || output.Hint != "" {
 		return agentAction{}, agentModelOutputInvalid
 	}
-	if action.Kind != "skill" && action.Skill != nil || action.ArtifactID != "" &&
+	if action.RecoveryCode != "" || action.Kind != "skill" && action.Skill != nil || action.ArtifactID != "" &&
 		(action.Kind != "finalize" || !uuidPattern.MatchString(action.ArtifactID)) ||
 		action.SkillCallID != "" && (action.Kind != "finalize" || action.ArtifactID != "" || !uuidPattern.MatchString(action.SkillCallID)) {
 		return agentAction{}, agentModelOutputInvalid
@@ -132,7 +149,8 @@ func (e agentDecisionRun) lock(ctx context.Context, tx pgx.Tx) error {
 // A model response can authorize commands only after action and cursor have
 // committed together. An interrupted earlier stream is reported to the
 // caller as unknown and never replayed under the old call ID.
-func (e agentDecisionRun) nextDecision(ctx context.Context, position int, cursor int64, input chatInput) (agentDecision, error) {
+func (e agentDecisionRun) nextDecision(ctx context.Context, position int, cursor int64, input chatInput,
+	files []turnAttachment, tasks []agentTaskSnapshot) (agentDecision, error) {
 	if position < 1 || cursor < 0 || input.AgentStep == nil || input.AgentStep.Kind != "decision" {
 		return agentDecision{}, agentCommandInvalid
 	}
@@ -188,9 +206,15 @@ func (e agentDecisionRun) nextDecision(ctx context.Context, position int, cursor
 			})
 		}
 	}
-	result, err := e.client.runAgentModelStep(ctx, decision.CallID, input, progress)
+	call, cancel := context.WithTimeout(ctx, timeouts.Current().AuxLLM)
+	result, err := e.client.runAgentModelStep(call, decision.CallID, input, progress)
+	expired := call.Err() == context.DeadlineExceeded
+	cancel()
 	if ctx.Err() != nil {
 		return agentDecision{}, context.Cause(ctx)
+	}
+	if expired {
+		err = upstreamTimeout
 	}
 	if err == nil {
 		action, parseErr := parseAgentAction(result.Text)
@@ -199,6 +223,12 @@ func (e agentDecisionRun) nextDecision(ctx context.Context, position int, cursor
 			parseErr = agentModelOutputInvalid
 		}
 		if parseErr == nil {
+			if command := action.Command; command != nil && oneOf(command.Kind, "create", "wake") && command.Spec.AttachmentIDs == nil {
+				command.Spec.AttachmentIDs = namedAgentAttachments(files, command.Spec.Goal)
+			}
+			if action.Kind == "finalize" && action.Tasks == nil && action.ArtifactID == "" && action.SkillCallID == "" {
+				action.Tasks = completedAgentReports(tasks)
+			}
 			decision.Action = &action
 		}
 		err = parseErr
@@ -240,6 +270,29 @@ func (e agentDecisionRun) nextDecision(ctx context.Context, position int, cursor
 		}
 		return decision, err
 	})
+}
+
+// Preserve the model error and commit the local terminal action before the
+// normal executor freezes inputs or adopts evidence. Takeover replays that action.
+func (e agentDecisionRun) recoverAgentDecision(ctx context.Context, decision *agentDecision, action agentAction) error {
+	action.RecoveryCode = decision.ErrorCode
+	_, err := transaction(ctx, e.db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
+		var empty struct{}
+		if err := e.lock(ctx, tx); err != nil {
+			return empty, err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE agent_decisions SET action=$2,error_code=NULL WHERE model_call_id=$1
+			AND action IS NULL AND error_code=$3 AND action_started_at IS NULL AND action_result IS NULL`,
+			decision.CallID, action, decision.ErrorCode)
+		if err == nil && tag.RowsAffected() != 1 {
+			err = agentConflict
+		}
+		return empty, err
+	})
+	if err == nil {
+		decision.Action, decision.ErrorCode = &action, ""
+	}
+	return err
 }
 
 type agentDecisionResult struct {
@@ -464,14 +517,18 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 			}
 		}
 		if result.Final && e.attempt == nil {
+			artifactID := action.ArtifactID
+			if artifactID == "" && action.RecoveryCode != "" {
+				artifactID = e.recoverableAgentArtifact(result.State.Tasks)
+			}
 			if err := freezeAgentInputs(ctx, tx, e.turn, decision.InstructionCursor); err != nil {
 				if !errors.Is(err, agentInputPending) {
 					return agentDecisionResult{}, err
 				}
 				result = agentDecisionResult{Error: agentInputPending.Code}
 			}
-			if result.Final && action.ArtifactID != "" {
-				artifact, err := e.adoptAgentArtifact(ctx, tx, action.ArtifactID, result.State.Tasks)
+			if result.Final && artifactID != "" {
+				artifact, err := e.adoptAgentArtifact(ctx, tx, artifactID, result.State.Tasks)
 				if errors.Is(err, fileMissing) {
 					// The report still exists. The regular export can produce the requested file.
 					artifact, err = nil, nil

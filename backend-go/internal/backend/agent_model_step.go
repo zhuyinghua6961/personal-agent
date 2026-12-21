@@ -9,6 +9,7 @@ type agentModelStep struct {
 	Kind            string `json:"kind"`
 	Instructions    string `json:"instructions"`
 	MaxOutputTokens int    `json:"maxOutputTokens"`
+	ReportEnvelope  bool   `json:"reportEnvelope,omitempty"`
 }
 
 type agentModelResult struct {
