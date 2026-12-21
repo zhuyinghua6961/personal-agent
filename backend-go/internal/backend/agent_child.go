@@ -49,7 +49,7 @@ func (e turnExecution) childAgentInput(ctx context.Context, attempt *agentAttemp
 		return chatInput{}, modelBudget{}, nil, agentReportInvalid
 	}
 	for index, file := range files {
-		if !addTurnEvidence(budget, &input, nil, fmt.Sprintf("Available attachment %d: %s (%s)", index+1, file.name, documentKind(file.name, file.mime))) {
+		if !addTurnEvidence(budget, &input, nil, fmt.Sprintf("Available attachment %d: %s (%s, ID %s)", index+1, file.name, documentKind(file.name, file.mime), file.id)) {
 			return chatInput{}, modelBudget{}, nil, agentReportInvalid
 		}
 	}

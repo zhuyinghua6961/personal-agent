@@ -10,16 +10,16 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"personal-agent/backend-go/internal/skills"
 )
 
 type agentAction struct {
-	Kind       string             `json:"kind"`
-	Command    *agentCommand      `json:"command,omitempty"`
-	Tasks      []agentTaskRef     `json:"tasks,omitempty"`
-	ArtifactID string             `json:"artifactId,omitempty"`
-	Skill      *agentSkillRequest `json:"skill,omitempty"`
-	Tool       *toolRequest       `json:"tool,omitempty"`
+	Kind        string             `json:"kind"`
+	Command     *agentCommand      `json:"command,omitempty"`
+	Tasks       []agentTaskRef     `json:"tasks,omitempty"`
+	ArtifactID  string             `json:"artifactId,omitempty"`
+	SkillCallID string             `json:"skillCallId,omitempty"`
+	Skill       *agentSkillRequest `json:"skill,omitempty"`
+	Tool        *toolRequest       `json:"tool,omitempty"`
 }
 
 func parseAgentAction(value string) (agentAction, error) {
@@ -30,7 +30,8 @@ func parseAgentAction(value string) (agentAction, error) {
 		return agentAction{}, agentModelOutputInvalid
 	}
 	if action.Kind != "skill" && action.Skill != nil || action.ArtifactID != "" &&
-		(action.Kind != "finalize" || !uuidPattern.MatchString(action.ArtifactID)) {
+		(action.Kind != "finalize" || !uuidPattern.MatchString(action.ArtifactID)) ||
+		action.SkillCallID != "" && (action.Kind != "finalize" || action.ArtifactID != "" || !uuidPattern.MatchString(action.SkillCallID)) {
 		return agentAction{}, agentModelOutputInvalid
 	}
 	switch action.Kind {
@@ -58,7 +59,7 @@ func parseAgentAction(value string) (agentAction, error) {
 			return agentAction{}, agentModelOutputInvalid
 		}
 	case "skill":
-		if action.Skill == nil || action.Skill.ID != skills.GenerateID || !oneOf(action.Skill.Format, "markdown", "docx", "pdf", "xlsx") ||
+		if action.Skill == nil || !validAgentSkillRequest(*action.Skill) ||
 			action.Tool != nil || action.Command != nil || len(action.Tasks) != 0 {
 			return agentAction{}, agentModelOutputInvalid
 		}
@@ -221,17 +222,21 @@ func (e agentDecisionRun) nextDecision(ctx context.Context, position int, cursor
 }
 
 type agentDecisionResult struct {
-	input           chatInput
-	Command         *agentTask        `json:"command,omitempty"`
-	State           *agentObservation `json:"state,omitempty"`
-	MCP             object            `json:"mcp,omitempty"`
-	Tool            *toolResult       `json:"tool,omitempty"`
-	UnknownCallID   string            `json:"unknownCallId,omitempty"`
-	AdoptedArtifact *agentArtifact    `json:"adoptedArtifact,omitempty"`
-	Artifact        *agentArtifact    `json:"artifact,omitempty"`
-	Source          object            `json:"source,omitempty"`
-	Final           bool              `json:"final,omitempty"`
-	Error           string            `json:"error,omitempty"`
+	input             chatInput
+	skillEvidence     []string
+	skillInstructions []string
+	Command           *agentTask        `json:"command,omitempty"`
+	State             *agentObservation `json:"state,omitempty"`
+	MCP               object            `json:"mcp,omitempty"`
+	Tool              *toolResult       `json:"tool,omitempty"`
+	UnknownCallID     string            `json:"unknownCallId,omitempty"`
+	AdoptedArtifact   *agentArtifact    `json:"adoptedArtifact,omitempty"`
+	SkillReview       *agentSkillReview `json:"skillReview,omitempty"`
+	Skill             *agentSkillOutput `json:"skill,omitempty"`
+	Artifact          *agentArtifact    `json:"artifact,omitempty"`
+	Source            object            `json:"source,omitempty"`
+	Final             bool              `json:"final,omitempty"`
+	Error             string            `json:"error,omitempty"`
 }
 
 // Commands have transaction-level idempotency, and reads can safely be
@@ -332,7 +337,11 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 			return result, err
 		}
 	case "skill":
-		staged, err = e.executeAgentFileSkill(ctx, decision.CallID, *action.Skill, input, budget)
+		if agentReviewedSkill(action.Skill.ID) {
+			result.SkillReview, err = e.requestAgentSkillReview(ctx, decision.CallID, *action.Skill, files)
+		} else {
+			result.Skill, staged, err = e.executeAgentSkill(ctx, decision.CallID, *action.Skill, input, budget, files)
+		}
 		if err != nil {
 			var issue *apiError
 			if ctx.Err() != nil || !errors.As(err, &issue) || errors.Is(err, generationInterrupted) || errors.Is(err, agentConflict) {
@@ -363,13 +372,23 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 		result.Final, result.State = true, &observation
 	}
 	return transaction(ctx, e.db, pgx.TxOptions{}, func(tx pgx.Tx) (agentDecisionResult, error) {
-		if staged != nil || action.ArtifactID != "" {
+		if staged != nil || result.Skill != nil || action.ArtifactID != "" || action.SkillCallID != "" {
 			if err := lockContextEvidence(ctx, tx, e.turn.conversationID); err != nil {
 				return result, err
 			}
 		}
 		if err := e.lock(ctx, tx); err != nil {
 			return agentDecisionResult{}, err
+		}
+		if result.Final && e.attempt == nil && action.SkillCallID != "" {
+			review, err := e.adoptAgentSkillReview(ctx, tx, action.SkillCallID, result.State.Tasks)
+			if errors.Is(err, agentSkillReviewMissing) {
+				result = agentDecisionResult{Error: agentSkillReviewMissing.Code}
+			} else if err != nil {
+				return result, err
+			} else {
+				result.SkillReview = review
+			}
 		}
 		if result.Final && e.attempt == nil {
 			if err := freezeAgentInputs(ctx, tx, e.turn, decision.InstructionCursor); err != nil {
@@ -410,6 +429,21 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 			}
 			result.Artifact = artifact
 		}
+		if result.Skill != nil {
+			var revision int64
+			if err := tx.QueryRow(ctx, "SELECT context_revision FROM conversations WHERE id=$1", e.turn.conversationID).Scan(&revision); err != nil {
+				return result, err
+			}
+			if revision != result.Skill.revision {
+				result.Skill, result.Error = nil, skillEvidenceChanged.Code
+			} else if err := checkAvailableSkill(ctx, tx, e.turn.accountID, result.Skill.ID); err != nil {
+				var issue *apiError
+				if !errors.As(err, &issue) {
+					return result, err
+				}
+				result.Skill, result.Error = nil, issue.Code
+			}
+		}
 		var committed agentDecisionResult
 		err := tx.QueryRow(ctx, `UPDATE agent_decisions SET action_result=$2
 			WHERE model_call_id=$1 AND action_result IS NULL RETURNING action_result`, decision.CallID, result).Scan(&committed)
@@ -431,6 +465,16 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 			err = recordAgentEvent(ctx, tx, e.turn, e.attempt.Task, "tool.completed",
 				object{"attemptId": e.attempt.ID, "callId": decision.CallID,
 					"tool": tool, "summary": summary, "errorCode": result.Error})
+		} else if err == nil && e.attempt != nil && result.SkillReview != nil {
+			err = recordAgentEvent(ctx, tx, e.turn, e.attempt.Task, "skill.review_requested",
+				object{"attemptId": e.attempt.ID, "callId": decision.CallID, "tool": result.SkillReview.Name})
+		} else if err == nil && e.attempt != nil && action.Kind == "skill" && staged == nil {
+			var name string
+			if result.Skill != nil {
+				name = result.Skill.Name
+			}
+			err = recordAgentEvent(ctx, tx, e.turn, e.attempt.Task, "skill.completed",
+				object{"attemptId": e.attempt.ID, "callId": decision.CallID, "tool": name, "errorCode": result.Error})
 		}
 		return committed, err
 	})

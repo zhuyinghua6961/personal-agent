@@ -100,6 +100,10 @@ type chatInput struct {
 	agentFiles                  []turnAttachment
 	agentBudget                 modelBudget
 	agentAnswerSkill            string
+	agentPreferredSkill         string
+	agentClarification          turnClarification
+	agentClarificationAnswers   *clarificationContext
+	agentEvidenceRevision       int64
 	BillingPurpose              string `json:"billingPurpose,omitempty"`
 	BillingAttempt              string `json:"billingAttempt,omitempty"`
 	billingInput, billingOutput int

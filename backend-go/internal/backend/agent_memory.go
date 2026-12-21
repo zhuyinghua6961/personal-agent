@@ -22,7 +22,7 @@ const agentReportEvidenceCurrent = `NOT EXISTS (
 ) AND NOT EXISTS (
 	SELECT FROM jsonb_array_elements(COALESCE(x.report_details->'sources','[]')) AS ref(source)
 	JOIN agent_decisions d ON d.model_call_id::text=ref.source->>'callId'
-	WHERE d.action->>'kind'='skill' AND NOT EXISTS (SELECT FROM agent_artifacts p WHERE p.call_id=d.model_call_id)
+	WHERE d.action_result ? 'artifact' AND NOT EXISTS (SELECT FROM agent_artifacts p WHERE p.call_id=d.model_call_id)
 )`
 
 type agentMemoryItem struct {
@@ -77,7 +77,7 @@ func (e turnExecution) agentMemory(ctx context.Context, attempt *agentAttempt) (
 	return chosen, nil
 }
 
-// Record the exact accepted attempts included in the final model input. The
+// Record the exact accepted attempts included in the final answer input. The
 // caller holds the evidence lock and the current parent execution lease.
 func recordAgentReportUses(ctx context.Context, tx pgx.Tx, t *turn, callID string) error {
 	var decision agentDecisionResult

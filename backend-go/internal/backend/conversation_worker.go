@@ -832,6 +832,18 @@ func finishGeneratedTurn(ctx, shutdown context.Context, db *pgxpool.Pool, t *tur
 					failure = generationInterrupted
 				}
 			}
+			if failure == nil && t.stagedTransform != nil {
+				var current bool
+				err := tx.QueryRow(writeCtx, `SELECT NOT t.skill_evidence_invalid AND NOT (`+agentAdoptedEvidenceRevoked+`)
+					FROM table_transform_drafts d JOIN conversation_turns t ON t.id=d.turn_id
+					WHERE d.id=$1`, t.stagedTransform.DraftID).Scan(&current)
+				if err != nil {
+					return result, err
+				}
+				if !current {
+					failure = skillEvidenceChanged
+				}
+			}
 			if failure == nil && t.stagedExport != nil {
 				if checkErr := recheckExport(writeCtx, tx, t); checkErr != nil {
 					if !errors.As(checkErr, &failure) {
@@ -860,6 +872,9 @@ func finishGeneratedTurn(ctx, shutdown context.Context, db *pgxpool.Pool, t *tur
 			return nil
 		}
 		failure = turnInterruption(ctx, shutdown)
+		if failure == nil && errors.Is(err, skillEvidenceChanged) {
+			failure = skillEvidenceChanged
+		}
 		if failure == nil {
 			return err
 		}

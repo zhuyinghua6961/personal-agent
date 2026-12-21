@@ -54,9 +54,38 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 			return agentDecisionResult{}, agentModelOutputInvalid
 		}
 	}
-	_, fileFormats, err := e.agentFileSkill(work)
+	availableSkills, fileFormats, err := e.agentSkills(work)
 	if err != nil {
 		return agentDecisionResult{}, err
+	}
+	var textSkills, reviewSkills []skillCandidate
+	for _, definition := range availableSkills {
+		candidate := skillCandidate{definition.ID, definition.Description}
+		if agentInlineSkill(definition.ID) {
+			textSkills = append(textSkills, candidate)
+		} else if agentReviewedSkill(definition.ID) {
+			reviewSkills = append(reviewSkills, candidate)
+		}
+	}
+	if len(textSkills) > 0 {
+		encoded, err := marshalJSON(textSkills)
+		if err != nil {
+			return agentDecisionResult{}, err
+		}
+		instructions += "\n" + `To run an available skill, choose {"kind":"skill","skill":{"id":"catalog ID"}}. Call shared tools or MCP first if it needs external data. Available text skills: ` + string(encoded)
+	}
+	if len(reviewSkills) > 0 {
+		encoded, err := marshalJSON(reviewSkills)
+		if err != nil {
+			return agentDecisionResult{}, err
+		}
+		instructions += "\n" + `To request a draft that the user will review in the main chat, choose {"kind":"skill","skill":{"id":"catalog ID","focus":"relevant guidance","attachmentIds":[]}}. Select only authorized file IDs for table transformation. Available review skills: ` + string(encoded)
+		if e.attempt == nil {
+			instructions += " Select one review request by its skillCallId in finalize. Include the accepted child task in tasks if it proposed the request."
+		}
+	}
+	if e.attempt == nil && input.agentPreferredSkill != "" {
+		instructions += "\nUse the selected skill " + input.agentPreferredSkill + " for its relevant part of the task, directly or through a delegated agent."
 	}
 	if len(fileFormats) > 0 {
 		encoded, err := marshalJSON(fileFormats)
@@ -80,6 +109,7 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 	store := agentTaskStore{e.db}
 	var after int64
 	var lastModelFailure string
+	var skillEvidence, userInstructions []string
 	userContext := "Additional user instruction:"
 	if e.attempt != nil {
 		userContext = "Additional task guidance from the main agent:"
@@ -126,9 +156,11 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 		}
 		if e.attempt == nil {
 			for _, instruction := range additions {
-				if instruction.ID <= decision.InstructionCursor &&
-					!addTurnEvidence(answerBudget, &answerInput, nil, userContext+"\n"+instruction.Content) {
-					return agentDecisionResult{}, agentModelOutputInvalid
+				if instruction.ID <= decision.InstructionCursor {
+					if !addTurnEvidence(answerBudget, &answerInput, nil, userContext+"\n"+instruction.Content) {
+						return agentDecisionResult{}, agentModelOutputInvalid
+					}
+					userInstructions = append(userInstructions, instruction.Content)
 				}
 			}
 		}
@@ -154,6 +186,7 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 					if !addTurnEvidence(answerBudget, &answerInput, nil, note) {
 						return agentDecisionResult{}, agentModelOutputInvalid
 					}
+					skillEvidence = append(skillEvidence, string(report))
 					if len(answerInput.turnMessages) > 0 {
 						history := chatInput{Messages: answerInput.turnMessages}
 						if addTurnEvidence(answerBudget, &history, nil, note) {
@@ -165,14 +198,14 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 					"Published file adopted for this answer: "+result.AdoptedArtifact.Name+". It is attached to this answer by the application. Do not invent a download URL.") {
 					return agentDecisionResult{}, agentModelOutputInvalid
 				}
-				result.input = answerInput
+				result.input, result.skillEvidence, result.skillInstructions = answerInput, skillEvidence, userInstructions
 			} else {
 				input.AgentStep = nil
 				result.input = input
 			}
 			return result, nil
 		}
-		if e.attempt == nil && (result.Tool != nil || result.MCP != nil || result.Artifact != nil) {
+		if e.attempt == nil && (result.Tool != nil || result.MCP != nil || result.Artifact != nil || result.Skill != nil) {
 			var evidenceValue any = []object{result.MCP}
 			if result.Tool != nil {
 				evidenceValue = []toolResult{*result.Tool}
@@ -180,10 +213,14 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 			if result.Artifact != nil {
 				evidenceValue = []agentArtifact{*result.Artifact}
 			}
+			if result.Skill != nil {
+				evidenceValue = []agentSkillOutput{*result.Skill}
+			}
 			evidence, err := marshalJSON(evidenceValue)
 			if err != nil {
 				return agentDecisionResult{}, err
 			}
+			skillEvidence = append(skillEvidence, string(evidence))
 			if !addTurnEvidence(answerBudget, &answerInput, nil, toolContextPrefix+string(evidence)) {
 				return agentDecisionResult{}, agentModelOutputInvalid
 			}

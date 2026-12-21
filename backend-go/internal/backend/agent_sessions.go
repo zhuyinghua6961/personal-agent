@@ -66,14 +66,14 @@ const agentActivitySQL = `SELECT e.id,e.kind,e.at,a.turn_id,a.id,s.id,s.name,e.v
 	e.data->>'status',e.data->>'attemptId',NULLIF(e.data->>'errorCode',''),
 	CASE WHEN e.kind IN ('create','wake','update') THEN v.spec->>'goal' END,
 	CASE WHEN e.kind IN ('completed','report.adopted') THEN x.report END,
-	CASE WHEN e.kind IN ('tool.confirmation','tool.started','tool.completed','skill.started','skill.published') THEN NULLIF(e.data->>'tool','') END,
+	CASE WHEN e.kind IN ('tool.confirmation','tool.started','tool.completed','skill.started','skill.published','skill.completed','skill.review_requested') THEN NULLIF(e.data->>'tool','') END,
 	NULLIF(e.data->>'callId',''),
 	CASE WHEN e.kind IN ('reasoning','tool.completed') THEN NULLIF(e.data->>'summary','') END,
 	CASE WHEN o.id IS NOT NULL THEN jsonb_build_object('id',o.id,'name',o.filename,'format',p.format) END,
 	NULLIF(e.data->>'modelId',''),NULLIF(e.data->>'source',''),
-	CASE WHEN e.kind IN ('model.completed','tool.completed','skill.published','completed','failed') THEN
+	CASE WHEN e.kind IN ('model.completed','tool.completed','skill.published','skill.completed','completed','failed') THEN
 		(extract(epoch FROM (e.at - CASE WHEN e.kind='model.completed' THEN d.dispatched_at
-			WHEN e.kind IN ('tool.completed','skill.published') THEN d.action_started_at
+			WHEN e.kind IN ('tool.completed','skill.published','skill.completed') THEN d.action_started_at
 			ELSE COALESCE(x.report_dispatched_at,x.started_at) END))*1000)::bigint END,
 	CASE WHEN e.kind IN ('completed','failed','report.adopted') THEN x.report_details END
 	FROM agent_task_events e JOIN agent_tasks a ON a.id=e.task_id

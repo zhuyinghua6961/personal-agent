@@ -139,6 +139,7 @@ type agentTaskSnapshot struct {
 	Report        json.RawMessage     `json:"report,omitempty"`
 	Artifacts     []agentArtifact     `json:"artifacts,omitempty"`
 	Recovery      []agentCallRecovery `json:"recovery,omitempty"`
+	SkillReviews  []agentSkillReview  `json:"skillReviews,omitempty"`
 	ReportDetails *agentReportDetails `json:"reportDetails,omitempty"`
 }
 
@@ -194,7 +195,9 @@ func (s agentTaskStore) observe(ctx context.Context, t *turn, refs []agentTaskRe
 					'stage',CASE WHEN d.action_result IS NULL THEN 'outcome_unknown' ELSE 'committed' END,
 					'action',d.action->>'kind','committedExcerpt',left(d.action_result::text,2048))) ORDER BY d.position)
 				FROM (SELECT * FROM agent_decisions d WHERE d.attempt_id=x.id ORDER BY position DESC LIMIT 6) d
-			) END,x.report_details
+			) END,x.report_details,
+			(SELECT jsonb_agg(d.action_result->'skillReview' ORDER BY d.position) FROM agent_decisions d
+				WHERE d.attempt_id=x.id AND d.action_result ? 'skillReview')
 			FROM unnest($2::uuid[],$3::int[]) WITH ORDINALITY AS ref(task_id,version,position)
 			JOIN agent_tasks a ON a.id=ref.task_id AND a.turn_id=$1
 			JOIN agent_sessions s ON s.id=a.session_id
@@ -206,7 +209,7 @@ func (s agentTaskStore) observe(ctx context.Context, t *turn, refs []agentTaskRe
 			) x ON true ORDER BY ref.position`, func(row rowScanner) (agentTaskSnapshot, error) {
 			var item agentTaskSnapshot
 			err := row.Scan(&item.ID, &item.SessionID, &item.Name, &item.Version, &item.Status,
-				&item.AttemptID, &item.ErrorCode, &item.Report, &item.Artifacts, &item.Recovery, &item.ReportDetails)
+				&item.AttemptID, &item.ErrorCode, &item.Report, &item.Artifacts, &item.Recovery, &item.ReportDetails, &item.SkillReviews)
 			return item, err
 		}, t.TurnID, ids, versions)
 		if err == nil && len(result.Tasks) != len(refs) {
