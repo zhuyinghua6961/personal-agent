@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -228,6 +229,7 @@ type agentDecisionResult struct {
 	Command           *agentTask        `json:"command,omitempty"`
 	State             *agentObservation `json:"state,omitempty"`
 	MCP               object            `json:"mcp,omitempty"`
+	Web               *agentWebResult   `json:"web,omitempty"`
 	Tool              *toolResult       `json:"tool,omitempty"`
 	UnknownCallID     string            `json:"unknownCallId,omitempty"`
 	AdoptedArtifact   *agentArtifact    `json:"adoptedArtifact,omitempty"`
@@ -266,7 +268,7 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 			unknown = true
 			return empty, nil
 		}
-		if decision.Action.Kind != "tool" {
+		if decision.Action.Kind != "tool" || isAgentWebTool(decision.Action.Tool.Name) {
 			return empty, nil
 		}
 		source := ""
@@ -294,6 +296,7 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 
 	var result agentDecisionResult
 	var staged *stagedAgentArtifact
+	var web *stagedAgentWeb
 	store := agentTaskStore{e.db}
 	action := decision.Action
 	switch action.Kind {
@@ -326,6 +329,13 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 			result.State = &observation
 		}
 	case "tool":
+		if isAgentWebTool(action.Tool.Name) {
+			web, result.Error, err = e.executeAgentWeb(ctx, decision.CallID, *action.Tool)
+			if err != nil {
+				return result, err
+			}
+			break
+		}
 		source, tool, code, err := e.executeTurnTool(ctx, files, *action.Tool, e.turn.timeZone)
 		if err != nil {
 			return result, err
@@ -444,6 +454,12 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 				result.Skill, result.Error = nil, issue.Code
 			}
 		}
+		if web != nil {
+			result.Web, err = e.commitAgentWeb(ctx, tx, web, result.Error)
+			if err != nil {
+				return result, err
+			}
+		}
 		var committed agentDecisionResult
 		err := tx.QueryRow(ctx, `UPDATE agent_decisions SET action_result=$2
 			WHERE model_call_id=$1 AND action_result IS NULL RETURNING action_result`, decision.CallID, result).Scan(&committed)
@@ -456,15 +472,20 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 				if summary == "" {
 					summary = summarizeToolResult(result.Tool.Name, result.Tool.Result)
 				}
+			} else if result.Web != nil {
+				summary = fmt.Sprintf("返回 %d 个来源", len(result.Web.Links))
 			} else if call, ok := e.turn.mcpCatalog[tool]; ok {
 				tool = call.Tool.Title
 				if result.Error != "" {
 					summary = mcpPublicError(result.Error)
 				}
 			}
-			err = recordAgentEvent(ctx, tx, e.turn, e.attempt.Task, "tool.completed",
-				object{"attemptId": e.attempt.ID, "callId": decision.CallID,
-					"tool": tool, "summary": summary, "errorCode": result.Error})
+			activity := object{"attemptId": e.attempt.ID, "callId": decision.CallID,
+				"tool": tool, "summary": summary, "errorCode": result.Error}
+			if result.Web != nil && len(result.Web.Excerpts) > 0 {
+				activity["source"] = result.Web.Excerpts[0].Title
+			}
+			err = recordAgentEvent(ctx, tx, e.turn, e.attempt.Task, "tool.completed", activity)
 		} else if err == nil && e.attempt != nil && result.SkillReview != nil {
 			err = recordAgentEvent(ctx, tx, e.turn, e.attempt.Task, "skill.review_requested",
 				object{"attemptId": e.attempt.ID, "callId": decision.CallID, "tool": result.SkillReview.Name})

@@ -56,6 +56,7 @@ type turn struct {
 	queuedAt                                            time.Time
 	agentDeadline                                       *time.Time
 	agentLeaseGeneration                                int64
+	agentWeb                                            *agentWebScope
 	answerCallID, answerPriorCallID                     string
 	answerReplayedCompleted                             bool
 	timeZone                                            string

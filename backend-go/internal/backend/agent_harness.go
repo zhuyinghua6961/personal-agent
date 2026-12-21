@@ -99,6 +99,13 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 			" file. If a published file fulfills the request, set artifactId in finalize to adopt its object ID. " +
 			"Include the completed child task in tasks when adopting its file. If no file fulfills the request, finalize without an artifactId so the final answer can generate the file."
 	}
+	webTools, err := e.describeAgentWeb(work, &input, budget)
+	if err != nil {
+		return agentDecisionResult{}, err
+	}
+	if webTools != "" {
+		instructions += "\n" + webTools
+	}
 	instructions += "\n\nAvailable built-in tools:\n" + prompts.BuiltinToolInstructions()
 	input.BillingAttempt, input.BillingPurpose = "", "platform"
 	input.AgentStep = &agentModelStep{Kind: "decision", Instructions: instructions, MaxOutputTokens: budget.OutputReserve}
@@ -109,7 +116,7 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 	store := agentTaskStore{e.db}
 	var after int64
 	var lastModelFailure string
-	var skillEvidence, userInstructions []string
+	var skillEvidence, userInstructions, webCalls []string
 	userContext := "Additional user instruction:"
 	if e.attempt != nil {
 		userContext = "Additional task guidance from the main agent:"
@@ -187,6 +194,11 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 						return agentDecisionResult{}, agentModelOutputInvalid
 					}
 					skillEvidence = append(skillEvidence, string(report))
+					if task.ReportDetails != nil {
+						for _, source := range task.ReportDetails.Sources {
+							webCalls = append(webCalls, source.CallID)
+						}
+					}
 					if len(answerInput.turnMessages) > 0 {
 						history := chatInput{Messages: answerInput.turnMessages}
 						if addTurnEvidence(answerBudget, &history, nil, note) {
@@ -197,6 +209,9 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 				if result.AdoptedArtifact != nil && !addTurnEvidence(answerBudget, &answerInput, nil,
 					"Published file adopted for this answer: "+result.AdoptedArtifact.Name+". It is attached to this answer by the application. Do not invent a download URL.") {
 					return agentDecisionResult{}, agentModelOutputInvalid
+				}
+				if err := e.includeAgentWebEvidence(work, &answerInput, answerBudget, webCalls); err != nil {
+					return agentDecisionResult{}, err
 				}
 				result.input, result.skillEvidence, result.skillInstructions = answerInput, skillEvidence, userInstructions
 			} else {
@@ -226,6 +241,9 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 			}
 		}
 
+		if e.attempt == nil && result.Error == "" && result.Web != nil && len(result.Web.Excerpts) > 0 {
+			webCalls = append(webCalls, decision.CallID)
+		}
 		data, err := marshalJSON(result)
 		if err != nil {
 			return agentDecisionResult{}, err
