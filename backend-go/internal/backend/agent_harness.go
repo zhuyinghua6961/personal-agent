@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"personal-agent/backend-go/internal/prompts"
@@ -98,6 +99,11 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 		instructions += "\nThe user requested a " + e.turn.exportPlan.Format +
 			" file. If a published file fulfills the request, set artifactId in finalize to adopt its object ID. " +
 			"Include the completed child task in tasks when adopting its file. If no file fulfills the request, finalize without an artifactId so the final answer can generate the file."
+	}
+	if e.storage != nil && slices.ContainsFunc(files, func(file turnAttachment) bool {
+		return oneOf(visionAttachment(file).Kind, "image", "pptx")
+	}) {
+		instructions += "\n" + `To inspect an authorized image or presentation page, choose {"kind":"tool","tool":{"name":"vision_inspect","args":{"fileId":"authorized attachment ID","page":0,"mode":"inspect","focus":"what to check"}}}. Use page 0 for an image or a one-based slide page, and mode "chart" to prefer saved chart data. Use relevant committed results to choose the focus.`
 	}
 	instructions += "\n\nAvailable built-in tools:\n" + prompts.BuiltinToolInstructions()
 	input.BillingAttempt, input.BillingPurpose = "", "platform"

@@ -266,7 +266,7 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 			unknown = true
 			return empty, nil
 		}
-		if decision.Action.Kind != "tool" {
+		if decision.Action.Kind != "tool" || decision.Action.Tool.Name == agentVisionTool {
 			return empty, nil
 		}
 		source := ""
@@ -294,6 +294,7 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 
 	var result agentDecisionResult
 	var staged *stagedAgentArtifact
+	var visionRevision *int64
 	store := agentTaskStore{e.db}
 	action := decision.Action
 	switch action.Kind {
@@ -326,11 +327,16 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 			result.State = &observation
 		}
 	case "tool":
-		source, tool, code, err := e.executeTurnTool(ctx, files, *action.Tool, e.turn.timeZone)
+		var tool toolResult
+		if action.Tool.Name == agentVisionTool {
+			result.Source, tool, visionRevision, result.Error, err = e.executeAgentVision(ctx, decision.CallID, *action.Tool, input, budget, files)
+		} else {
+			result.Source, tool, result.Error, err = e.executeTurnTool(ctx, files, *action.Tool, e.turn.timeZone)
+		}
 		if err != nil {
 			return result, err
 		}
-		result.Source, result.Tool, result.Error = source, &tool, code
+		result.Tool = &tool
 	case "mcp":
 		result.MCP, result.Error, err = e.executeAgentMCP(ctx, decision.CallID, *action.Tool, until)
 		if err != nil {
@@ -372,7 +378,7 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 		result.Final, result.State = true, &observation
 	}
 	return transaction(ctx, e.db, pgx.TxOptions{}, func(tx pgx.Tx) (agentDecisionResult, error) {
-		if staged != nil || result.Skill != nil || action.ArtifactID != "" || action.SkillCallID != "" {
+		if staged != nil || visionRevision != nil || result.Skill != nil || action.ArtifactID != "" || action.SkillCallID != "" {
 			if err := lockContextEvidence(ctx, tx, e.turn.conversationID); err != nil {
 				return result, err
 			}
@@ -429,6 +435,15 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 			}
 			result.Artifact = artifact
 		}
+		if visionRevision != nil {
+			var revision int64
+			if err := tx.QueryRow(ctx, "SELECT context_revision FROM conversations WHERE id=$1", e.turn.conversationID).Scan(&revision); err != nil {
+				return result, err
+			}
+			if revision != *visionRevision {
+				result.Source, result.Tool, result.Error = nil, nil, skillEvidenceChanged.Code
+			}
+		}
 		if result.Skill != nil {
 			var revision int64
 			if err := tx.QueryRow(ctx, "SELECT context_revision FROM conversations WHERE id=$1", e.turn.conversationID).Scan(&revision); err != nil {
@@ -453,7 +468,9 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 			tool, summary := action.Tool.Name, ""
 			if result.Tool != nil {
 				summary = result.Tool.Error
-				if summary == "" {
+				if summary == "" && tool == agentVisionTool {
+					summary = "已提取与任务相关的视觉信息"
+				} else if summary == "" {
 					summary = summarizeToolResult(result.Tool.Name, result.Tool.Result)
 				}
 			} else if call, ok := e.turn.mcpCatalog[tool]; ok {
@@ -464,7 +481,7 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 			}
 			err = recordAgentEvent(ctx, tx, e.turn, e.attempt.Task, "tool.completed",
 				object{"attemptId": e.attempt.ID, "callId": decision.CallID,
-					"tool": tool, "summary": summary, "errorCode": result.Error})
+					"tool": tool, "summary": summary, "source": textValue(result.Source["file"]), "errorCode": result.Error})
 		} else if err == nil && e.attempt != nil && result.SkillReview != nil {
 			err = recordAgentEvent(ctx, tx, e.turn, e.attempt.Task, "skill.review_requested",
 				object{"attemptId": e.attempt.ID, "callId": decision.CallID, "tool": result.SkillReview.Name})
