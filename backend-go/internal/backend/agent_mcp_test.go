@@ -72,6 +72,36 @@ func TestAgentMCPUsesMainCatalogAndConsent(t *testing.T) {
 		parent.TurnID).Scan(&dispatched); err != nil || dispatched != 0 {
 		t.Fatalf("a blocked MCP call was marked for dispatch: count=%d err=%v", dispatched, err)
 	}
+	// Older calls may only have their connection snapshot on the approval.
+	// The saved payload remains readable while the exact connection is active.
+	position, callID := len(calls)+1, uuid.NewString()
+	pinned := mcpInvocation{Revision: parent.mcpSnapshot[0], Name: "Orders", Tool: tool, Args: json.RawMessage(`{"id":"42"}`)}
+	if _, err := db.Exec(ctx, `INSERT INTO agent_decisions(turn_id,position,model_call_id,instruction_cursor,action,action_result)
+		VALUES ($1,$2,$3,0,$4,'{"mcp":{"result":{"quantity":18}}}')`, parent.TurnID, position, callID, calls[0].action); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO agent_mcp_confirmations(call_id,invocation,target,expires_at,decision)
+		VALUES ($1,$2,'example.com',$3,'allow')`, callID, pinned, parent.agentDeadline); err != nil {
+		t.Fatal(err)
+	}
+	replay := func() agentDecisionResult {
+		t.Helper()
+		result, err := run.executeAgentDecision(ctx, position, nil, time.Now(), chatInput{}, modelBudget{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	if result := replay(); result.Error != "" || result.MCP == nil {
+		t.Fatalf("valid saved MCP result missing: %+v", result)
+	}
+	if _, err := db.Exec(ctx, "UPDATE mcp_connections SET enabled=false WHERE id=$1", connectionID); err != nil {
+		t.Fatal(err)
+	}
+	if result := replay(); result.Error != "MCP_CONNECTION_CHANGED" || result.MCP != nil {
+		t.Fatalf("revoked MCP source still in decision context: %+v", result)
+	}
+
 }
 
 func TestAgentMCPConfirmationResumesChildWithSharedWorkerSlot(t *testing.T) {
@@ -466,5 +496,53 @@ func TestAgentMCPConfirmationSkipExpiryAndTaskChanges(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+func TestAgentNetworkStopRevokesPendingMCP(t *testing.T) {
+	for _, prior := range []string{"pending", "allow"} {
+		t.Run(prior, func(t *testing.T) {
+			db := integrationDB(t)
+			conversation := insertAgentTestConversation(t, db)
+			parent := startAgentTestTurn(t, db, conversation)
+			ctx := t.Context()
+			store := agentTaskStore{db}
+			tool := mcpTool{Name: "lookup", Title: "Lookup", Input: json.RawMessage(`{"type":"object"}`)}
+			connection := uuid.NewString()
+			if _, err := db.Exec(ctx, `INSERT INTO mcp_connections(id,account_id,name,endpoint,automatic,enabled,tools)
+				VALUES($1,$2,'orders','https://example.com/mcp',true,true,$3)`, connection, parent.accountID, []mcpTool{tool}); err != nil {
+				t.Fatal(err)
+			}
+			callID := uuid.NewString()
+			invocation := mcpInvocation{Revision: mcpRevision{ID: connection, Version: 1}, Name: "orders", Tool: tool, Args: json.RawMessage(`{}`)}
+			if _, err := db.Exec(ctx, `INSERT INTO agent_decisions(turn_id,position,model_call_id,instruction_cursor,action,mcp_invocation)
+				VALUES($1,1,$2,0,'{"kind":"mcp","tool":{"name":"mcp_1","args":{}}}',$3)`, parent.TurnID, callID, invocation); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(ctx, `INSERT INTO agent_mcp_confirmations(call_id,invocation,target,expires_at)
+				VALUES($1,$2,'example.com',$3)`, callID, invocation, *parent.agentDeadline); err != nil {
+				t.Fatal(err)
+			}
+			if prior == "allow" {
+				if err := store.decideAgentMCP(ctx, parent.accountID, conversation, parent.TurnID, callID, "allow"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := store.submitInstruction(ctx, parent.accountID, conversation, parent.TurnID, uuid.NewString(), "不要联网"); err != nil {
+				t.Fatal(err)
+			}
+			err := store.decideAgentMCP(ctx, parent.accountID, conversation, parent.TurnID, callID, "allow")
+			if (prior == "pending" && !errors.Is(err, agentMCPStale)) || (prior == "allow" && err != nil) {
+				t.Fatalf("confirmation receipt after stop (%s): %v", prior, err)
+			}
+			execution := agentDecisionRun{turnExecution: turnExecution{db: db, turn: parent, connectMCP: func(context.Context, string, string) (*mcpSession, error) {
+				t.Error("MCP transport started after the user stopped networking")
+				return nil, upstreamError
+			}}}
+			result, err := execution.executeAgentDecision(ctx, 1, nil, *parent.agentDeadline, chatInput{}, modelBudget{})
+			if err != nil || result.Error != agentMCPNetworkDenied.Code || result.MCP != nil {
+				t.Fatalf("stopped MCP action: %+v %v", result, err)
+			}
+		})
 	}
 }

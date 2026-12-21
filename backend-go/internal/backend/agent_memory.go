@@ -77,6 +77,43 @@ func (e turnExecution) agentMemory(ctx context.Context, attempt *agentAttempt) (
 	return chosen, nil
 }
 
+// Preserve the stored report and its billing history while keeping unavailable
+// evidence out of live observations and replayed decision inputs.
+func recheckObservedAgentReports(ctx context.Context, db database, turnID string, tasks []agentTaskSnapshot) (bool, error) {
+	var attempts []string
+	for _, task := range tasks {
+		if len(task.Report) != 0 {
+			attempts = append(attempts, task.AttemptID)
+		}
+	}
+	if len(attempts) == 0 {
+		return true, nil
+	}
+	current, err := queryRows(ctx, db, `SELECT x.id FROM agent_task_attempts x JOIN agent_tasks a ON a.id=x.task_id
+		JOIN agent_task_versions v ON v.task_id=a.id AND v.version=x.version
+		JOIN conversations scope ON scope.id=a.conversation_id
+		WHERE a.turn_id=$1 AND x.id=ANY($2::text[]::uuid[]) AND x.outcome='completed'
+		AND (`+agentReportEvidenceCurrent+`)`, func(row rowScanner) (string, error) {
+		var id string
+		err := row.Scan(&id)
+		return id, err
+	}, turnID, attempts)
+	if err != nil {
+		return false, err
+	}
+	allCurrent := true
+	for i := range tasks {
+		task := &tasks[i]
+		if len(task.Report) != 0 && !slices.Contains(current, task.AttemptID) {
+			allCurrent = false
+			task.Report, task.Artifacts, task.SkillReviews, task.Recovery = nil, nil, nil, nil
+			task.ErrorCode = skillEvidenceChanged.Code
+			task.ReportDetails = &agentReportDetails{Issues: []string{"报告来源已失效，请使用当前可用资料重新核对。"}}
+		}
+	}
+	return allCurrent, nil
+}
+
 // Record the exact accepted attempts included in the final answer input. The
 // caller holds the evidence lock and the current parent execution lease.
 func recordAgentReportUses(ctx context.Context, tx pgx.Tx, t *turn, callID string) error {

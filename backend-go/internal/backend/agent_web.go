@@ -152,15 +152,11 @@ func (e agentDecisionRun) executeAgentWeb(ctx context.Context, callID string, ca
 		if err := e.lock(ctx, tx); err != nil {
 			return "", err
 		}
-		instructions, err := queryRows(ctx, tx, "SELECT content FROM agent_turn_instructions WHERE turn_id=$1", func(row rowScanner) (string, error) {
-			var content string
-			err := row.Scan(&content)
-			return content, err
-		}, e.turn.TurnID)
+		allowed, err := agentNetworkAllowed(ctx, tx, e.turn.TurnID)
 		if err != nil {
 			return "", err
 		}
-		if slices.ContainsFunc(instructions, prohibitsWeb) {
+		if !allowed {
 			return "BUILTIN_WEB_NOT_ALLOWED", nil
 		}
 		enabled, err := builtinCredentialStatus(ctx, tx)

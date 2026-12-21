@@ -261,8 +261,31 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 		if errors.Is(err, pgx.ErrNoRows) {
 			return empty, agentConflict
 		}
-		if err != nil || saved != nil || decision.Action == nil {
+		if err != nil || decision.Action == nil {
 			return empty, err
+		}
+		if saved != nil {
+			if saved.State != nil {
+				current, err := recheckObservedAgentReports(ctx, tx, e.turn.TurnID, saved.State.Tasks)
+				if err != nil {
+					return empty, err
+				}
+				if !current && saved.Final {
+					return empty, skillEvidenceChanged
+				}
+			}
+			if saved.MCP != nil {
+				var current bool
+				if err := tx.QueryRow(ctx, `SELECT (`+agentSourceConnectionCurrent+`)
+					FROM agent_decisions d CROSS JOIN (SELECT $2::text AS account_id) scope WHERE d.model_call_id=$1`,
+					decision.CallID, e.turn.accountID).Scan(&current); err != nil {
+					return empty, err
+				}
+				if !current {
+					saved = &agentDecisionResult{Error: "MCP_CONNECTION_CHANGED"}
+				}
+			}
+			return empty, nil
 		}
 		if started && oneOf(decision.Action.Kind, "tool", "mcp", "skill") {
 			unknown = true
@@ -377,6 +400,10 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 			break
 		}
 		for _, task := range observation.Tasks {
+			if task.ErrorCode == skillEvidenceChanged.Code {
+				result.Error = skillEvidenceChanged.Code
+				break
+			}
 			if task.Status != "completed" || len(task.Report) == 0 {
 				result.Error = agentConflict.Code
 				break
@@ -388,13 +415,23 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 		result.Final, result.State = true, &observation
 	}
 	return transaction(ctx, e.db, pgx.TxOptions{}, func(tx pgx.Tx) (agentDecisionResult, error) {
-		if staged != nil || visionRevision != nil || result.Skill != nil || action.ArtifactID != "" || action.SkillCallID != "" {
+		if staged != nil || visionRevision != nil || result.Skill != nil || action.ArtifactID != "" || action.SkillCallID != "" ||
+			result.Final && e.attempt == nil && len(result.State.Tasks) != 0 {
 			if err := lockContextEvidence(ctx, tx, e.turn.conversationID); err != nil {
 				return result, err
 			}
 		}
 		if err := e.lock(ctx, tx); err != nil {
 			return agentDecisionResult{}, err
+		}
+		if result.Final && e.attempt == nil {
+			current, err := recheckObservedAgentReports(ctx, tx, e.turn.TurnID, result.State.Tasks)
+			if err != nil {
+				return result, err
+			}
+			if !current {
+				result = agentDecisionResult{Error: skillEvidenceChanged.Code}
+			}
 		}
 		if result.Final && e.attempt == nil && action.SkillCallID != "" {
 			review, err := e.adoptAgentSkillReview(ctx, tx, action.SkillCallID, result.State.Tasks)

@@ -428,6 +428,8 @@ func mcpFailure(ctx context.Context, err error) (string, int, *time.Time) {
 
 func mcpPublicError(code string) string {
 	switch code {
+	case "MCP_NETWORK_NOT_ALLOWED":
+		return agentMCPNetworkDenied.Message
 	case "MCP_AUTH_FAILED":
 		return "授权已失效或凭证无效，请更新凭证。"
 	case "MCP_PERMISSION_DENIED":

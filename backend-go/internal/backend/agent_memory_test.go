@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -88,6 +89,44 @@ func TestAgentReportFeedbackAndRelevantWakeMemory(t *testing.T) {
 	if err := store.finishReportedAttempt(ctx, first, good.ID, report, "", details); err != nil {
 		t.Fatal(err)
 	}
+	observeCallID := uuid.NewString()
+	exec(`INSERT INTO agent_decisions(turn_id,position,model_call_id,instruction_cursor,action)
+		VALUES($1,1,$2,0,$3)`, first.TurnID, observeCallID, agentAction{Kind: "status", Tasks: refs})
+	main := agentDecisionRun{turnExecution: turnExecution{db: db, turn: first}}
+	runDecision := func(position int) agentDecisionResult {
+		t.Helper()
+		result, err := main.executeAgentDecision(ctx, position, nil, time.Now(), chatInput{}, modelBudget{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	if result := runDecision(1); result.State == nil || len(result.State.Tasks[0].Report) == 0 {
+		t.Fatalf("valid report missing from committed observation: %+v", result)
+	}
+	exec("DELETE FROM conversation_files WHERE object_id=$1", attachmentID)
+	live, err := store.observe(ctx, first, refs, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed := runDecision(1)
+	for _, state := range []*agentObservation{&live, replayed.State} {
+		if state == nil || len(state.Tasks) != 1 {
+			t.Fatalf("missing task snapshot: %+v", state)
+		}
+		item := state.Tasks[0]
+		if len(item.Report) != 0 || item.Status != "completed" || item.ErrorCode != skillEvidenceChanged.Code ||
+			item.ReportDetails == nil || len(item.ReportDetails.Issues) != 1 {
+			t.Fatalf("revoked report should be historical with actionable feedback: %+v", item)
+		}
+	}
+	exec(`INSERT INTO agent_decisions(turn_id,position,model_call_id,instruction_cursor,action)
+		VALUES($1,2,$2,0,$3)`, first.TurnID, uuid.NewString(), agentAction{Kind: "finalize", Tasks: refs})
+	if result := runDecision(2); result.Final || result.Error != skillEvidenceChanged.Code {
+		t.Fatalf("finalize accepted a report with a revoked source: %+v", result)
+	}
+	exec("INSERT INTO conversation_files(object_id,conversation_id) VALUES($1,$2)", attachmentID, conversation)
+
 	if err := finishGeneratedTurn(ctx, ctx, db, first, nil); err != nil {
 		t.Fatal(err)
 	}
