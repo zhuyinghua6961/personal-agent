@@ -138,6 +138,11 @@ func TestAgentMCPRangeExportAppendsReconciliationSheet(t *testing.T) {
 					output = `{"kind":"mcp","tool":{"name":"mcp_1","args":{"id":"0007"}}}`
 				case 2:
 					output = `{"kind":"tool","tool":{"name":"table_group","args":{"range":{"file":1,"start":3,"end":3},"key":"SKU","amount":"Quantity","filters":[{"column":"SKU","operator":"eq","value":"0007"}]}}}`
+				case 3:
+					if strings.Contains(input.AgentStep.Instructions, "Available file formats") {
+						t.Error("exact range review advertised separate file generation")
+					}
+					output = `{"kind":"skill","skill":{"id":"generate-file","format":"xlsx"}}`
 				default:
 					output = `{"kind":"finalize"}`
 				}
@@ -190,9 +195,9 @@ func TestAgentMCPRangeExportAppendsReconciliationSheet(t *testing.T) {
 	var state, code string
 	var artifacts int
 	err = db.QueryRow(ctx, `SELECT status,COALESCE(failure_code,''),(
-		SELECT count(*) FROM conversation_files f WHERE f.message_id=t.assistant_message_id AND f.generated)
+		SELECT count(*) FROM conversation_files f WHERE f.conversation_id=t.conversation_id AND f.generated)
 		FROM conversation_turns t WHERE t.id=$1`, parent.TurnID).Scan(&state, &code, &artifacts)
-	if err != nil || state != "completed" || artifacts != 1 || mcpCalls.Load() != 1 || finalCalls.Load() != 1 || steps.Load() != 3 {
+	if err != nil || state != "completed" || artifacts != 1 || mcpCalls.Load() != 1 || finalCalls.Load() != 1 || steps.Load() != 4 {
 		t.Fatalf("turn=%s code=%s artifacts=%d mcp=%d final=%d steps=%d %v", state, code, artifacts, mcpCalls.Load(), finalCalls.Load(), steps.Load(), err)
 	}
 

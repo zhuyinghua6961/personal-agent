@@ -108,7 +108,8 @@ func (e agentDecisionRun) agentSkills(ctx context.Context) ([]pinnedSkill, []str
 			return nil, nil, err
 		}
 		if definition.ID == skills.GenerateID {
-			if e.storage == nil {
+			if e.storage == nil || e.turn.exportPlan != nil && e.turn.exportPlan.Table != nil {
+				// The range export writer creates the single combined workbook after review.
 				continue
 			}
 			formats, err = availableExportFormats(ctx, e.db)

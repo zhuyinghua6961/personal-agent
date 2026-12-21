@@ -28,6 +28,7 @@ type agentAction struct {
 func parseAgentAction(value string) (agentAction, error) {
 	var output struct {
 		agentAction
+		Type      string         `json:"type,omitempty"`
 		SessionID string         `json:"sessionId,omitempty"`
 		TaskID    string         `json:"taskId,omitempty"`
 		Version   *int           `json:"version,omitempty"`
@@ -42,6 +43,12 @@ func parseAgentAction(value string) (agentAction, error) {
 		return agentAction{}, agentModelOutputInvalid
 	}
 	action := output.agentAction
+	if output.Type != "" {
+		if action.Kind != "" {
+			return agentAction{}, agentModelOutputInvalid
+		}
+		action.Kind = output.Type
+	}
 	// Some models include a draft with the terminal report signal. The
 	// separately generated report still goes through the evidence contract.
 	if (output.Report != nil || output.Content != nil) &&

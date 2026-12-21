@@ -15,7 +15,7 @@ const agentDecisionInstructions = `Choose one action for the current turn. Inter
 Actions:
 - Use the current child task list before creating work. A queued, running or completed task already covers its goal. Create only a missing task with a distinct goal. Once all requested tasks exist, wait for their reports or finalize with the completed reports.
 - {"kind":"create","spec":{"goal":"Calculate 17 * 13","reportFormat":"Return the exact result"}} creates one child task. To delegate several tasks, issue one create action per task on successive decisions. Include only the necessary history in spec.input.
-- {"kind":"wake","sessionId":"existing session UUID","spec":{"goal":"...","reportFormat":"..."}} wakes a previous child. For update supply taskId, version and spec. For hint supply taskId, version and hint. For retry or interrupt supply taskId and version.
+- {"kind":"wake","sessionId":"existing session UUID","spec":{"goal":"...","reportFormat":"..."}} starts a new task in that previous session. Copy only the sessionId from the previous session. For update, hint, retry, or interrupt use taskId and version from the current child task list. Update also needs spec, and hint needs hint text.
 Honor the user’s model selection for the specified sub-task. Otherwise choose an available model suited to that task or omit spec.modelId to inherit the current turn model. An optional spec.attachmentIds list can select from attachment IDs supplied for the current turn. Use spec.reportKind "text", "markdown" or "json". For "json", set spec.reportFields to the field names and, if needed, spec.reportFieldTypes to an object mapping field names to types, e.g. {"rows":"array"}. Set spec.requireSources when the report must cite successful evidence calls.
 - {"kind":"tool","tool":{"name":"...","args":{}}} for an available tool. Use only tool names, parameters and input references supplied for this turn. Use committed results when deciding what to do next.
 - {"kind":"wait_all","tasks":[{"taskId":"...","version":1}]} waits for results in the current turn. Use "status" to check immediately or "wait_any" for the first result.
@@ -114,7 +114,7 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 		if err != nil {
 			return agentDecisionResult{}, err
 		}
-		instructions += "\nThe application exports the exact table range below. Gather evidence using MCP and table tools for the requested checks. Finalize after gathering results so the final model can prepare the additional reconciliation sheet. Table range (data): " + string(plan)
+		instructions += "\nThe application builds a single workbook for the exact table range below. Gather evidence using MCP and table tools for the requested checks. Finalize after gathering results so the application can append the reconciliation sheet to this same workbook. Table range (data): " + string(plan)
 	} else if e.attempt == nil && e.turn.exportPlan != nil && e.turn.exportPlan.Table == nil && e.turn.exportPlan.SourceMessageID == "" {
 		instructions += "\nThe user requested a " + e.turn.exportPlan.Format +
 			" file. If a published file fulfills the request, set artifactId in finalize to adopt its object ID. " +
@@ -167,7 +167,7 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 		decisionInput := input
 		if lastModelFailure == agentModelOutputInvalid.Code {
 			step := *decisionInput.AgentStep
-			step.Instructions += "\nThe previous decision was rejected. Return one JSON object matching an action above. Use the top-level kind directly, put goal and reportFormat under spec for create or wake, and omit any extra text or tool markup."
+			step.Instructions += "\nThe previous decision was rejected. Return one JSON object matching an action above. For wake use only kind, sessionId and spec. For create use only kind and spec. Both require goal and reportFormat inside spec. Omit extra text and tool markup."
 			decisionInput.AgentStep = &step
 		}
 		for _, instruction := range additions {
@@ -454,15 +454,16 @@ func (e agentDecisionRun) addAgentCatalog(ctx context.Context, input chatInput, 
 		return input, err
 	}
 	type sessionChoice struct {
-		agentSessionSummary
-		Goal string `json:"latestGoal"`
+		SessionID string `json:"sessionId"`
+		Name      string `json:"name"`
+		Goal      string `json:"latestGoal"`
 	}
 	sessions, err := queryRows(ctx, e.db, `WITH recent(session_id,name,task_id,turn_id,status,version) AS (`+agentSessionSummarySQL+
 		` ORDER BY a.queued_at DESC,s.id DESC LIMIT 20)
-		SELECT r.*,left(v.spec->>'goal',480) FROM recent r
+		SELECT r.session_id,r.name,left(v.spec->>'goal',480) FROM recent r
 		JOIN agent_task_versions v ON v.task_id=r.task_id AND v.version=r.version`, func(row rowScanner) (sessionChoice, error) {
 		var item sessionChoice
-		err := row.Scan(&item.ID, &item.Name, &item.TaskID, &item.TurnID, &item.Status, &item.Version, &item.Goal)
+		err := row.Scan(&item.SessionID, &item.Name, &item.Goal)
 		return item, err
 	}, e.turn.conversationID)
 	if err != nil {

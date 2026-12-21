@@ -470,11 +470,16 @@ func TestAgentDecisionAcceptsSingleCommandDiscriminator(t *testing.T) {
 	for _, output := range []string{
 		`{"kind":"command","command":{"spec":{"goal":"Calculate","reportFormat":"text"}}}`,
 		`{"kind":"finalize","tasks":[],"spec":{"goal":"Calculate","reportFormat":"text"}}`,
+		`{"kind":"finalize","type":"report"}`,
 		create + "</｜DSML｜ calls>",
 	} {
 		if _, err := parseAgentAction(output); !errors.Is(err, agentModelOutputInvalid) {
 			t.Errorf("accepted malformed action %s: %v", output, err)
 		}
+	}
+	if action, err := parseAgentAction(`{"type":"wait_all","tasks":[{"taskId":"b6f8c422-3e20-4e14-a48b-86a6bf5defd2","version":1}]}`); err != nil ||
+		action.Kind != "wait_all" || len(action.Tasks) != 1 {
+		t.Fatalf("wait action with type discriminator: %+v %v", action, err)
 	}
 }
 
