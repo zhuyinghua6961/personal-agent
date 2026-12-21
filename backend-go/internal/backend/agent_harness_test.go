@@ -92,6 +92,10 @@ func TestAgentHarnessToolResultAndRecovery(t *testing.T) {
 	if data, _ := marshalJSON(finalInput.Messages); !strings.Contains(string(data), `\"status\":\"queued\"`) {
 		t.Fatalf("final step did not receive the committed create result: %s", data)
 	}
+	if last := finalInput.Messages[len(finalInput.Messages)-1].Content; !strings.Contains(last, "Current child tasks") ||
+		!strings.Contains(last, "Compare the actual sum with the invoice") {
+		t.Fatalf("next request did not include the already delegated task: %s", last)
+	}
 
 	if err := yieldAgentExecution(ctx, db, parent, false); err != nil {
 		t.Fatal(err)
