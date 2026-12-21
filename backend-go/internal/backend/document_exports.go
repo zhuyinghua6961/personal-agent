@@ -251,6 +251,8 @@ func exportBody(ctx context.Context, db database, t *turn) (body, skillStatus st
 	}
 	if t.exportPlan.document != nil {
 		body = t.exportPlan.document.body
+	} else if t.exportPlan.Table != nil && t.exportPlan.workbook != "" {
+		body = t.exportPlan.workbook
 	}
 	if skillID == skills.CreatorID {
 		if t.skillDraft == nil {
@@ -270,6 +272,11 @@ func exportBody(ctx context.Context, db database, t *turn) (body, skillStatus st
 
 func configureExportAnswer(t *turn, input *chatInput) {
 	if t.exportPlan == nil || input.createSkill || input.skillNeedsInput {
+		return
+	}
+	if input.exportRangeReview {
+		input.exportWorkbook = true
+		input.SkillInstructions += ` Output only JSON for exactly one reconciliation sheet: {"title":"Reconciliation","sheets":[{"name":"核对结果","headers":["Item","Source value","MCP value","Difference","Conclusion or missing evidence"],"rows":[[{"text":"item"},null,null,null,{"text":"reason"}]]}]}. Localize column headers and findings. Use real committed tool results to fill the table. Include at least one row. For unavailable data or unverified checks, state what is missing and leave unknown values empty. A cell is null or an object with exactly one key: text, number, boolean, or date (YYYY-MM-DD). Do not emit formulas or Markdown. The system copies the user's chosen rows and columns separately.`
 		return
 	}
 	input.SkillInstructions += "\nThe user requested a downloadable file. The application will render your response and attach the downloadable file in " +

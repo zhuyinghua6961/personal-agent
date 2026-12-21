@@ -155,7 +155,7 @@ func TestGeneratedWorkbookRetainsValuesAndTypes(t *testing.T) {
 	book := excelize.NewFile()
 	defer book.Close()
 	const fixture = `{"sheets":[{"name":"销售","headers":["订单号","金额","日期","已完成"],"rows":[[{"text":"0007"},{"number":42},{"date":"2026-12-08"},{"boolean":true}],[{"text":"=1+1"},{"number":42},null,null]]}]}`
-	if err := writeWorkbookSpec(book, fixture); err != nil {
+	if err := writeWorkbookSpec(book, fixture, false); err != nil {
 		t.Fatal(err)
 	}
 	buffer, err := book.WriteToBuffer()
