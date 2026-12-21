@@ -29,6 +29,17 @@ import (
 
 const maxReportBytes = 256 << 10
 
+// Workbook limits mirrored by the TypeScript output contract
+// (agent-runtime/src/output-deliverables.ts).
+const (
+	maxWorkbookSheets    = 8
+	maxWorkbookColumns   = 16384
+	maxWorkbookCells     = 50000
+	maxWorkbookCellRunes = 32767
+	minWorkbookDateYear  = 1900
+	maxWorkbookDateYear  = 9999
+)
+
 var reportMarkdown = goldmark.New(goldmark.WithExtensions(extension.GFM))
 var exportInvalidContent = problem(422, "EXPORT_INVALID_CONTENT", "报告含无法导出的内容，或表格数据格式不正确。")
 
@@ -164,7 +175,7 @@ func renderAnswerWorkbook(body string) ([]byte, error) {
 		if _, ok := node.(*tableast.Table); !ok {
 			continue
 		}
-		if count >= 7 {
+		if count >= maxWorkbookSheets-1 {
 			return nil, exportTooLarge
 		}
 		sheet := fmt.Sprintf("表格 %d", count+1)
@@ -176,7 +187,7 @@ func renderAnswerWorkbook(body string) ([]byte, error) {
 			col := 1
 			for cell := line.FirstChild(); cell != nil; cell = cell.NextSibling() {
 				cells++
-				if cells > 50000 || col > 16384 {
+				if cells > maxWorkbookCells || col > maxWorkbookColumns {
 					return nil, exportTooLarge
 				}
 				value := string(cell.Text(data))
@@ -200,7 +211,7 @@ func renderAnswerWorkbook(body string) ([]byte, error) {
 		return nil, err
 	}
 	for index, line := range strings.Split(body, "\n") {
-		if cells+index >= 50000 {
+		if cells+index >= maxWorkbookCells {
 			return nil, exportTooLarge
 		}
 		if err := writeSheetText(book, sourceSheet, 1, index+1, line); err != nil {
@@ -256,7 +267,7 @@ func writeWorkbookSpec(book *excelize.File, raw string, appendReconciliation boo
 	var spec workbookSpec
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&spec) != nil || decoder.Decode(new(any)) != io.EOF || len(spec.Sheets) < 1 || len(spec.Sheets) > 8 {
+	if decoder.Decode(&spec) != nil || decoder.Decode(new(any)) != io.EOF || len(spec.Sheets) < 1 || len(spec.Sheets) > maxWorkbookSheets {
 		return exportInvalidContent
 	}
 	format := "yyyy-mm-dd"
@@ -280,14 +291,14 @@ func writeWorkbookSpec(book *excelize.File, raw string, appendReconciliation boo
 	}
 	for index, sheet := range spec.Sheets {
 		name := strings.TrimSpace(sheet.Name)
-		if name == "" || slices.ContainsFunc(names, func(other string) bool { return strings.EqualFold(name, other) }) || len(sheet.Headers) == 0 || len(sheet.Headers) > 16384 {
+		if name == "" || slices.ContainsFunc(names, func(other string) bool { return strings.EqualFold(name, other) }) || len(sheet.Headers) == 0 || len(sheet.Headers) > maxWorkbookColumns {
 			return exportInvalidContent
 		}
 		names = append(names, name)
 		if err := initExportSheet(book, firstIndex+index, name); err != nil {
 			return exportInvalidContent
 		}
-		if count+len(sheet.Headers)*(len(sheet.Rows)+1) > 50000 {
+		if count+len(sheet.Headers)*(len(sheet.Rows)+1) > maxWorkbookCells {
 			return exportTooLarge
 		}
 		count += len(sheet.Headers) * (len(sheet.Rows) + 1)
@@ -328,7 +339,7 @@ func initExportSheet(book *excelize.File, index int, name string) error {
 }
 
 func writeSheetText(book *excelize.File, sheet string, col, row int, value string) error {
-	if !utf8.ValidString(value) || utf8.RuneCountInString(value) > 32767 || strings.ContainsRune(value, 0) {
+	if !utf8.ValidString(value) || utf8.RuneCountInString(value) > maxWorkbookCellRunes || strings.ContainsRune(value, 0) {
 		return exportInvalidContent
 	}
 	cell, err := excelize.CoordinatesToCellName(col, row)
@@ -379,7 +390,7 @@ func writeWorkbookCell(book *excelize.File, sheet, cell string, raw json.RawMess
 				return exportInvalidContent
 			}
 			parsed, err := time.Parse(time.DateOnly, date)
-			if err != nil || parsed.Year() < 1900 || parsed.Year() > 9999 {
+			if err != nil || parsed.Year() < minWorkbookDateYear || parsed.Year() > maxWorkbookDateYear {
 				return exportInvalidContent
 			}
 			if err := book.SetCellValue(sheet, cell, parsed); err != nil {
@@ -467,7 +478,7 @@ func copyExportTable(ctx context.Context, storage *objectStorage, book *excelize
 	if len(sheets) == 0 {
 		return exportInvalidContent
 	}
-	if len(sheets) > 8 {
+	if len(sheets) > maxWorkbookSheets {
 		return exportTooLarge
 	}
 	properties, err := source.GetWorkbookProps()
@@ -514,7 +525,7 @@ func copyExportCSV(ctx context.Context, book *excelize.File, source io.Reader, b
 		lastWidth = max(lastWidth, len(record))
 		first, last := bounds.columns(len(record))
 		count += max(0, last-first+1)
-		if count > 50000 || outRow > 50000 {
+		if count > maxWorkbookCells || outRow > maxWorkbookCells {
 			return exportTooLarge
 		}
 		for col := first; col <= min(last, len(record)); col++ {
@@ -563,7 +574,7 @@ func copyWorkbookRows(ctx context.Context, source, book *excelize.File, sheet st
 		lastWidth = max(lastWidth, len(values))
 		first, last := bounds.columns(len(values))
 		*count += max(0, last-first+1)
-		if *count > 50000 || outRow > 50000 {
+		if *count > maxWorkbookCells || outRow > maxWorkbookCells {
 			return exportTooLarge
 		}
 		for col := first; col <= min(last, len(values)); col++ {

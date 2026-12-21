@@ -14,6 +14,7 @@ const webTokenizationChunkBytes = 4096
 type modelBudget struct {
 	ContextWindow             int                    `json:"contextWindow"`
 	OutputReserve             int                    `json:"outputReserve"`
+	SkillDraftOutputReserve   int                    `json:"skillDraftOutputReserve,omitempty"`
 	Tokenizer                 string                 `json:"tokenizer"`
 	MinimumInput              int                    `json:"minimumInputTokens"`
 	MinimumInputScope         string                 `json:"minimumInputScope"`
@@ -35,6 +36,7 @@ func (c *runtimeClient) budget(ctx context.Context, id string, input chatInput) 
 		return budget, err
 	}
 	if budget.ContextWindow <= budget.OutputReserve || budget.OutputReserve <= 0 ||
+		budget.SkillDraftOutputReserve < 0 || budget.SkillDraftOutputReserve >= budget.ContextWindow ||
 		budget.UpstreamModel == "" || budget.SystemPrompt == "" || budget.SummaryPrompt == "" {
 		return budget, upstreamError
 	}
@@ -82,6 +84,13 @@ func (b modelBudget) countLongWebEvidence(text string) int {
 		text = text[end:]
 	}
 	return total + b.count(text)
+}
+
+func (b modelBudget) forAnswer(input chatInput) modelBudget {
+	if input.createSkill {
+		b.OutputReserve = max(b.OutputReserve, b.SkillDraftOutputReserve)
+	}
+	return b
 }
 
 func (b modelBudget) inputLimit() int { return b.ContextWindow - b.OutputReserve }

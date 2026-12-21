@@ -9,7 +9,7 @@
     "start": "node dist/index.js",
     "check": "tsc --noEmit",
     "verify:local": "tsx scripts/verify-local.ts",
-    "verify:responses": "tsx scripts/verify-responses.ts",
+    "verify:responses": "tsx scripts/verify-responses.ts && node --import tsx --test test/*.test.ts",
     "verify:builtin-tools": "tsx scripts/verify-builtin-tools.ts",
     "verify:billing": "tsx scripts/verify-billing.ts"
   },

@@ -389,14 +389,8 @@ func readTurnStream(body io.Reader, yield func(string) error, web, reasoning fun
 				}
 				return nil
 			}
-			if event == "error" && payload["code"] == "UPSTREAM_TIMEOUT" {
-				return upstreamTimeout
-			}
-			if event == "error" && payload["code"] == "CONTEXT_LIMIT" {
-				return contextTooLarge
-			}
-			if event == "error" && payload["code"] == "INPUT_TOO_SHORT" {
-				return inputTooShort
+			if event == "error" {
+				return runtimeErrorCode(textValue(payload["code"]))
 			}
 			var handler func(object) error
 			switch event {
@@ -579,6 +573,9 @@ func generateTurn(shutdown context.Context, db *pgxpool.Pool, client *runtimeCli
 				if platform {
 					input.BillingAttempt, input.BillingPurpose = "", "platform"
 				}
+				// Agent decisions and adopted artifacts may have adjusted the final
+				// flags; keep the answer contract aligned with what is streamed.
+				input.OutputContract = answerOutputContract(input)
 				if err == nil {
 					body, err = client.stream(modelCtx, requestID, input)
 				}

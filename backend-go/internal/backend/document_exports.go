@@ -270,15 +270,42 @@ func exportBody(ctx context.Context, db database, t *turn) (body, skillStatus st
 	return
 }
 
+const (
+	exportWorkbookOutputID    = "export_workbook"
+	exportRangeReviewOutputID = "export_range_review"
+	skillDraftOutputID        = "skill_draft"
+)
+
+// answerOutputContract selects the structured output contract for the final
+// answer stream. Documents and Markdown table exports stay plain Markdown.
+func answerOutputContract(input chatInput) *modelOutputContract {
+	switch {
+	case input.createSkill:
+		return &modelOutputContract{ID: skillDraftOutputID}
+	case input.exportWorkbook && input.exportRangeReview:
+		return &modelOutputContract{ID: exportRangeReviewOutputID}
+	case input.exportWorkbook:
+		return &modelOutputContract{ID: exportWorkbookOutputID}
+	default:
+		return nil
+	}
+}
+
 func configureExportAnswer(t *turn, input *chatInput) {
-	if t.exportPlan == nil || input.createSkill || input.skillNeedsInput {
+	input.OutputContract = nil
+	if input.createSkill {
+		input.OutputContract = answerOutputContract(*input)
+		return
+	}
+	if t.exportPlan == nil || input.skillNeedsInput {
 		return
 	}
 	if input.exportRangeReview {
 		input.exportWorkbook = true
-		input.SkillInstructions += ` Output only JSON for exactly one reconciliation sheet: {"title":"Reconciliation","sheets":[{"name":"核对结果","headers":["Item","Source value","MCP value","Difference","Conclusion or missing evidence"],"rows":[[{"text":"item"},null,null,null,{"text":"reason"}]]}]}. Localize column headers and findings. Use real committed tool results to fill the table. Include at least one row. For unavailable data or unverified checks, state what is missing and leave unknown values empty. A cell is null or an object with exactly one key: text, number, boolean, or date (YYYY-MM-DD). Do not emit formulas or Markdown. The system copies the user's chosen rows and columns separately.`
+		input.SkillInstructions += ` Output only JSON for exactly one reconciliation sheet: {"title":"Reconciliation","sheets":[{"name":"核对结果","headers":["Item","Source value","MCP value","Difference","Conclusion or missing evidence"],"rows":[[{"text":"item"},null,null,null,{"text":"reason"}]]}]}. Localize column headers and findings. Use real committed tool results to fill the table. Include at least one row. For unavailable data or unverified checks, state what is missing and leave unknown values empty. A cell is null or an object with exactly one key: text, number, boolean, or date (YYYY-MM-DD). Keep identifiers and leading-zero values such as order numbers as text. Do not emit formulas or Markdown. The system copies the user's chosen rows and columns separately.`
 		input.SkillInstructions += " Treat a successful committed MCP result as already obtained with any required approval. " +
 			"State missing evidence only for checks without a successful result. Keep approval and workbook delivery status out of worksheet cells."
+		input.OutputContract = answerOutputContract(*input)
 		return
 	}
 	input.SkillInstructions += "\nThe user requested a downloadable file. The application will render your response and attach the downloadable file in " +
@@ -287,7 +314,7 @@ func configureExportAnswer(t *turn, input *chatInput) {
 		"Omit comments about whether you can create files, manual export instructions, download links, and claims that the file is already available."
 	if t.exportPlan.Format == "xlsx" && !t.exportFromAnswer {
 		input.exportWorkbook = true
-		input.SkillInstructions += ` Emit only JSON: {"title":"Descriptive workbook title","sheets":[{"name":"Sheet1","headers":["Name"],"rows":[[{"text":"Example"}]]}]}. Each cell is null or an object with exactly one key: text (string), number (JSON number), boolean (boolean), or date (YYYY-MM-DD). No formulas. No Markdown fences.`
+		input.SkillInstructions += ` Emit only JSON: {"title":"Descriptive workbook title","sheets":[{"name":"Sheet1","headers":["Name"],"rows":[[{"text":"Example"}]]}]}. Each cell is null or an object with exactly one key: text (string), number (JSON number), boolean (boolean), or date (YYYY-MM-DD). Keep identifiers and leading-zero values as text. Use at most 8 sheets and 50000 cells in total. No formulas. No Markdown fences.`
 	} else {
 		input.exportDocument = true
 		if t.exportPlan.Format == "xlsx" {
@@ -300,6 +327,7 @@ func configureExportAnswer(t *turn, input *chatInput) {
 			"If the user is continuing, expanding, revising, or combining content from earlier turns in this conversation, keep prior names, plot, and facts consistent and output the complete updated or combined document rather than starting an unrelated piece. " +
 			"The first line is shown beside the download and excluded from the file."
 	}
+	input.OutputContract = answerOutputContract(*input)
 }
 
 var exportDescriptionMarkup = regexp.MustCompile("[[:punct:]]")

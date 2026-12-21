@@ -144,7 +144,8 @@ try {
     assert.ok(cache.summary.hitRate > 0);
     const intentCalls = (await json(owner, cachePath + '?purpose=intent')).items;
     assert.ok(intentCalls.some(({ provider, status, model }) => provider === 'mock-b' && status === 'completed' && model === 'execution-good'));
-    assert.ok(intentCalls.some(({ provider, status, model }) => provider === 'mock-a' && status === 'completed' && model === 'execution-bad'));
+    // A structurally invalid intent is now rejected inside Runtime, before Go tries the next candidate.
+    assert.ok(intentCalls.some(({ provider, status, model }) => provider === 'mock-a' && status === 'failed' && model === 'execution-bad'));
     const segment = await json(writer, conversations + '/' + turn.id + '/files/' + file + '/document/segments/p1-1');
     assert.equal(segment.segment.page, 1);
     assert.match(segment.segment.text, /Harbor OCR checkpoint/);

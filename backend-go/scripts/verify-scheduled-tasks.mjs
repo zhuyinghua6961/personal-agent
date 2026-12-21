@@ -27,6 +27,15 @@ try {
   await login(page, target, 'user');
   const json = async (path, options) => (await api(context, origin, path, options)).json();
   const key = () => ({ 'Idempotency-Key': randomUUID() });
+  const draft = await json(prefix + '/draft', { method: 'POST', data: {
+    description: '定时草稿验收：每天北京时间 09:00 检查订单。', timeZone: 'Asia/Shanghai',
+  } });
+  assert.equal(draft.instruction, '检查订单');
+  assert.deepEqual(draft.schedule, { type: 'calendar', timeZone: 'Asia/Shanghai', frequency: 'daily', times: [{ time: '09:00' }] });
+  const { times: draftTimes } = await json(prefix + '/preview', { method: 'POST', data: draft.schedule });
+  assert.equal(draftTimes.length, 3);
+  for (const timestamp of draftTimes) assert.equal(new Date(timestamp).toISOString().slice(11, 16), '01:00');
+
   const sidebar = page.getByRole('dialog', { name: '对话列表' });
   const showSidebar = () => page.getByRole('button', { name: '会话列表', exact: true }).click();
   const showTasks = async () => {

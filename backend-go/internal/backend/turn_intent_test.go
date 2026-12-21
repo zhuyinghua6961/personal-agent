@@ -180,3 +180,33 @@ func TestHarnessPreservesExplicitDelegationAndSlideVision(t *testing.T) {
 		t.Fatal("accepted an out-of-range slide")
 	}
 }
+
+func TestHarnessIntentRejectsUnknownNestedFields(t *testing.T) {
+	question := intentQuestion{
+		HasAttachments: true, WebAllowed: true,
+		Links:         []intentLink{{ID: 1, URL: "https://example.org/report"}},
+		Attachments:   []intentAttachment{{ID: 1, Kind: "image"}},
+		ExportFormats: []string{"pdf"},
+	}
+	for _, raw := range []string{
+		`{"web":"none","attachment":false,"clarify":false,"links":[],"topic":"","questions":[{"id":"q","prompt":"Why?","required":true,"extra":true}]}`,
+		`{"web":"none","attachment":false,"clarify":false,"links":[],"topic":"","export":{"format":"pdf","target":"current","extra":true}}`,
+		`{"web":"read","attachment":false,"clarify":false,"links":[1],"topic":"","vision":[{"file":1,"page":0,"mode":"inspect","ocr":false,"extra":true}]}`,
+		`{"web":"none","attachment":false,"clarify":false,"links":[],"topic":"","tools":[{"name":"calculator","args":{"expression":"1+1"},"extra":true}]}`,
+		`{"web":"none","attachment":false,"clarify":false,"links":[],"topic":"","mcp":[{"name":"mcp_1","args":{},"extra":true}]}`,
+	} {
+		if _, err := parseTurnIntent(raw, question); err == nil {
+			t.Errorf("accepted unknown nested field: %s", raw)
+		}
+	}
+	for _, raw := range []string{
+		`{"web":"none","attachment":false,"clarify":false,"links":[],"topic":"","questions":[{"id":"q","prompt":"Why?","required":true}]}`,
+		`{"web":"none","attachment":false,"clarify":false,"links":[],"topic":"","export":{"format":"pdf","target":"current"}}`,
+		`{"web":"read","attachment":false,"clarify":false,"links":[1],"topic":"","vision":[{"file":1,"page":0,"mode":"inspect","ocr":false}]}`,
+		`{"web":"none","attachment":false,"clarify":false,"links":[],"topic":"","tools":[{"name":"calculator","args":{"expression":"1+1"}}]}`,
+	} {
+		if _, err := parseTurnIntent(raw, question); err != nil {
+			t.Errorf("rejected valid nested shape %s: %v", raw, err)
+		}
+	}
+}

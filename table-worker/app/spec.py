@@ -1,8 +1,12 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema, model_validator
+
+# Pydantic versions differ on whether an unrestricted dict emits this flag.
+# Make the schema explicit so the Runtime snapshot is reproducible.
+OpenParameters = Annotated[dict[str, Any], WithJsonSchema({"type": "object", "additionalProperties": True})]
 
 MAX_SOURCES = 24
 MAX_OUTPUT_ROWS = 100_000
@@ -74,7 +78,7 @@ class PipelineOp(BaseModel):
     source: str | None = Field(default=None, pattern=r"^[a-zA-Z][a-zA-Z0-9_]{0,31}$")
     output: str | None = Field(default=None, pattern=r"^[a-zA-Z][a-zA-Z0-9_]{0,31}$")
     expected_output_rows: int | None = Field(default=None, ge=0, le=MAX_OUTPUT_ROWS)
-    params: dict[str, Any] = Field(default_factory=dict)
+    params: OpenParameters = Field(default_factory=dict)
 
 
 class ColumnMapping(BaseModel):
@@ -188,7 +192,7 @@ class ChecksSpec(BaseModel):
 
     row_count_conservation: Literal[True] = True
     zero_formula_errors: Literal[True] = True
-    unique_keys: list[dict[str, Any]] = Field(default_factory=list)
+    unique_keys: list[OpenParameters] = Field(default_factory=list)
     sum_reconciliations: list[SumReconciliationRule] = Field(default_factory=list)
 
 

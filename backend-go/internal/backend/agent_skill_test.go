@@ -255,7 +255,7 @@ func runAgentSkillReviewFixture(t *testing.T, mode, skillID string) {
 		case "/internal/v1/models":
 			_, _ = fmt.Fprint(w, `{"models":[{"id":"mock/chat","name":"Chat","providerId":"mock","providerName":"Mock","intentPriority":1}]}`)
 		case "/internal/v1/llm/context":
-			_, _ = fmt.Fprint(w, `{"contextWindow":32000,"outputReserve":1024,"tokenizer":"utf8","upstreamModel":"chat","systemPrompt":"system","summaryPrompt":"summary"}`)
+			_, _ = fmt.Fprint(w, `{"contextWindow":32000,"outputReserve":1024,"skillDraftOutputReserve":4096,"tokenizer":"utf8","upstreamModel":"chat","systemPrompt":"system","summaryPrompt":"summary"}`)
 		case "/internal/v1/llm/intent":
 			_ = json.NewEncoder(w).Encode(object{"text": `{"web":"none","attachment":false,"clarify":false,"links":[],"topic":"","delegate":true}`})
 		case "/internal/v1/llm/skill-analysis":
@@ -264,7 +264,7 @@ func runAgentSkillReviewFixture(t *testing.T, mode, skillID string) {
 				!strings.Contains(input.Content, "The checked quantity is 42.") || !strings.Contains(input.Content, "inventory by SKU") {
 				t.Errorf("Table Skill missing the accepted report or adopted guidance: %+v %v", input, err)
 			}
-			analysis := fmt.Sprintf(`{"summary":"SKU mapping checked","mappingSpec":{"sources":[{"file_id":%q}],"target":{"template_file_id":%q}}}`, source, template)
+			analysis := fmt.Sprintf(`{"clarify":false,"summary":"SKU mapping checked","outputFilename":"SKU mapping.xlsx","mappingSpec":{"spec_version":"1.0","sources":[{"alias":"orders","file_id":%q,"kind":"csv"}],"pipeline":[],"target":{"template_file_id":%q,"regions":[{"sheet":"Orders","write_mode":"expand_rows","source_table":"orders","start_row":2,"template_style_row":2,"column_mappings":[{"target_col":"A","from_col":"ID"}]}]},"checks":{}}}`, source, template)
 			_ = json.NewEncoder(w).Encode(object{"analysis": analysis})
 		case "/internal/v1/llm/stream":
 			var input chatInput
@@ -273,6 +273,9 @@ func runAgentSkillReviewFixture(t *testing.T, mode, skillID string) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
+			if input.AgentStep != nil && input.AgentStep.MaxOutputTokens != 1024 {
+				t.Errorf("skill draft budget leaked into an Agent step: %+v", input.AgentStep)
+			}
 			var output string
 			switch {
 			case input.AgentStep == nil:
@@ -280,9 +283,12 @@ func runAgentSkillReviewFixture(t *testing.T, mode, skillID string) {
 					!slices.ContainsFunc(input.Messages, func(m message) bool { return strings.Contains(m.Content, "inventory by SKU") }) {
 					t.Errorf("unexpected final model call: %+v", input)
 				}
+				if input.OutputContract == nil || input.OutputContract.ID != "skill_draft" {
+					t.Errorf("Creator final answer missing skill_draft contract: %+v", input.OutputContract)
+				}
 				output = `{"name":"Inventory audit","description":"Audit inventory by SKU","inputHint":"Provide the source list","instructions":"Check inventory totals by SKU."}`
 			case input.AgentStep.Kind == "report":
-				output = "The checked quantity is 42."
+				output = `{"reportVersion":1,"report":"The checked quantity is 42.","sourceCallIds":[],"unresolved":[]}`
 			case strings.Contains(input.AgentStep.Instructions, "assigned task"):
 				step := childSteps.Add(1)
 				if skillID == skills.TableTransformID {
@@ -452,10 +458,12 @@ func runAgentSkillReviewFixture(t *testing.T, mode, skillID string) {
 	} else {
 		var draft skillDraft
 		var installed bool
-		if err := db.QueryRow(ctx, `SELECT a.skill_draft,EXISTS(SELECT FROM marketplace_skills WHERE id=t.id)
+		var outputReserve int
+		if err := db.QueryRow(ctx, `SELECT a.skill_draft,EXISTS(SELECT FROM marketplace_skills WHERE id=t.id),
+			(t.context_budget->>'outputReserve')::integer
 			FROM conversation_turns t JOIN agent_answer_calls a ON a.call_id=t.agent_answer_call_id
-			WHERE t.id=$1 AND t.skill->'draft'=a.skill_draft`, ids.TurnID).Scan(&draft, &installed); err != nil || installed || !draft.valid() {
-			t.Fatalf("Creator did not checkpoint its unsaved draft: %+v installed=%v %v", draft, installed, err)
+			WHERE t.id=$1 AND t.skill->'draft'=a.skill_draft`, ids.TurnID).Scan(&draft, &installed, &outputReserve); err != nil || installed || !draft.valid() || outputReserve != 4096 {
+			t.Fatalf("Creator did not checkpoint its unsaved draft with the draft reserve: %+v installed=%v reserve=%d %v", draft, installed, outputReserve, err)
 		}
 		requestContext := chi.NewRouteContext()
 		requestContext.URLParams.Add("turnID", ids.TurnID)

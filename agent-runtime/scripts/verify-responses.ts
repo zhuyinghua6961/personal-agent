@@ -37,9 +37,11 @@ const mock = createServer(async (request, response) => {
       type: 'message', role: 'assistant', content: [{ type: 'output_text', text }],
     }],
   });
+  const summaryFixture = '{"goals":[],"constraints":[],"facts":[],"decisions":[],"todos":[]}';
   if (!body.stream) {
     const text = Array.isArray(input) ? '{"text":"OCR sample"}'
-      : body.instructions === 'Intent prompt' ? '{"web":"none","attachment":true,"clarify":false,"links":[],"topic":""}'
+      : body.instructions === 'Summary prompt' ? summaryFixture
+      : body.instructions?.startsWith('Intent prompt') ? '{"web":"none","attachment":true,"clarify":false,"links":[],"topic":""}'
       : body.instructions ? body.instructions + ' reply' : 'OK';
     response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result(text)));
     return;
@@ -171,7 +173,7 @@ try {
   assert.doesNotMatch(JSON.stringify(denied), /private upstream diagnostic/);
   for (const [path, input, output] of [
     ['title', { defaultPromptVersion: promptVersion, content: 'conversation' }, { title: 'Title prompt reply' }],
-    ['summary', { content: 'transcript', maxOutputTokens: 256 }, { summary: 'Summary prompt reply' }],
+    ['summary', { content: 'transcript', maxOutputTokens: 256 }, { summary: '{"goals":[],"constraints":[],"facts":[],"decisions":[],"todos":[]}' }],
     ['intent', { question: 'Read this', hasAttachments: true, webAllowed: true, linkCandidates: [], date: '2026-12-04' },
       { text: '{"web":"none","attachment":true,"clarify":false,"links":[],"topic":""}' }],
     ['ocr', { image: 'YWJj', mediaType: 'image/png' }, { text: 'OCR sample' }],
@@ -206,7 +208,7 @@ try {
   assert.equal((await post('/llm/summary', { ...session, content: 'transcript', maxOutputTokens: 15 })).status, 400);
   const emptySummary = await post('/llm/summary', { ...session, modelId: 'compatible/plain', content: 'transcript', maxOutputTokens: 256 });
   assert.equal(emptySummary.status, 502);
-  assert.equal((await emptySummary.json()).error.code, 'UPSTREAM_ERROR');
+  assert.equal((await emptySummary.json()).error.code, 'MODEL_OUTPUT_INVALID');
   assert(logs.some((entry) => entry.requestId === emptySummary.headers.get('X-Request-Id') &&
     entry.stage === 'summary' && entry.status === 'error'));
 
@@ -295,3 +297,5 @@ try {
     service.closeAllConnections();
   }
 }
+
+await import('./verify-output-contracts.js');

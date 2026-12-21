@@ -96,6 +96,7 @@ func (e turnExecution) prepareAgentSkillReview(ctx context.Context, input *chatI
 		answers: input.agentClarificationAnswers}
 	ctx = context.WithValue(ctx, skillRevisionKey{}, revision)
 	input.exportWorkbook, input.exportDocument = false, false
+	input.OutputContract = nil
 	if review.ID == skills.CreatorID {
 		if e.turn.requestedSkill != skills.CreatorID {
 			return skillUnavailable
@@ -105,6 +106,7 @@ func (e turnExecution) prepareAgentSkillReview(ctx context.Context, input *chatI
 			return contextTooLarge
 		}
 		input.createSkill, input.SkillInstructions = true, definition.Instructions
+		input.OutputContract = answerOutputContract(*input)
 		return h.saveSkill(ctx, object{"id": definition.ID, "version": definition.Version, "name": definition.Name,
 			"activation": "explicit", "status": "running"}, nil, revision)
 	}

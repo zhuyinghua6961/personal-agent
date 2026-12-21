@@ -5,6 +5,7 @@ import type { ChatMessage, StreamImage, Usage } from './contracts.js';
 import { completeUsage, mergeUsage, providerUsage, type ModelMeasurement } from './model-usage.js';
 import { safeSource } from './public-web.js';
 import type { OutboundPolicy } from './outbound.js';
+import { ModelOutputError, type ProviderOutputFormat } from './model-output.js';
 
 type Image = { image: string; mediaType: string; question?: string };
 type MultimodalText = { text: string; images: StreamImage[] };
@@ -42,27 +43,30 @@ export class ResponsesError extends Error {
   }
 }
 
-function completedResponse(value: unknown) {
+function completedResponse(value: unknown, structured = false) {
   const response = responseSchema.parse(value);
-  if (response.status === 'incomplete' || response.incomplete_details) throw new ResponsesError(undefined, undefined, true);
+  if (response.status === 'incomplete' || response.incomplete_details || (structured && !response.status && !response.error)) {
+    throw new ResponsesError(undefined, undefined, true);
+  }
   if ((response.status != null && response.status !== 'completed') || response.error) throw new ResponsesError();
   return response;
 }
 
-function responseText(response: z.infer<typeof responseSchema>) {
+function responseText(response: z.infer<typeof responseSchema>, structured = false) {
   return (response.output ?? []).flatMap((item) => {
     const message = outputMessage.safeParse(item);
     if (!message.success) return [];
     return message.data.content.flatMap((part) => {
       const text = outputText.safeParse(part);
       if (!text.success) return [];
+      if (structured && text.data.type === 'refusal') throw new ModelOutputError('MODEL_OUTPUT_INVALID');
       return text.data.type === 'output_text' ? text.data.text : text.data.refusal;
     });
   }).join('');
 }
 
 async function request(model: ConfiguredModel, policy: OutboundPolicy, input: ResponsesInput[], instructions: string | undefined,
-  maxOutputTokens: number, signal: AbortSignal, stream: boolean, reasoning?: Reasoning, webEnabled = false, cache = {}, jsonObject = false) {
+  maxOutputTokens: number, signal: AbortSignal, stream: boolean, reasoning?: Reasoning, webEnabled = false, cache = {}, format?: ProviderOutputFormat) {
   const { baseUrl, apiKey } = model.provider;
   const response = await policy.fetchFor(baseUrl)(baseUrl + '/responses', {
     method: 'POST',
@@ -94,13 +98,13 @@ async function request(model: ConfiguredModel, policy: OutboundPolicy, input: Re
       max_output_tokens: maxOutputTokens,
       reasoning,
       ...cache,
-      ...(jsonObject && { text: { format: { type: 'json_object' } } }),
+      ...(format && { text: { format } }),
       ...(webEnabled ? { tools: [{ type: 'web_search' }] } : {}),
     }),
   });
   if (response.ok) return response;
-  if (response.status === 400 && model.budget.minimumInputTokens > 0 && response.body) {
-    // Only inspect the bounded error prefix for the existing minimum-token classifier.
+  if ([400, 422].includes(response.status) && (format || model.budget.minimumInputTokens > 0) && response.body) {
+    // Only inspect a bounded error prefix for format and minimum-token classification.
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let bytes = 0;
@@ -115,19 +119,20 @@ async function request(model: ConfiguredModel, policy: OutboundPolicy, input: Re
     } finally {
       void reader.cancel().catch(() => {});
     }
-    throw new ResponsesError(400, detail + decoder.decode());
+    throw new ResponsesError(response.status, detail + decoder.decode());
   }
   void response.body?.cancel().catch(() => {});
   throw new ResponsesError(response.status);
 }
 
 export async function generateResponsesText(model: ConfiguredModel, policy: OutboundPolicy, system: string | undefined,
-  content: string | Image, maxOutputTokens: number, signal: AbortSignal, reasoning?: Reasoning, measurement?: ModelMeasurement) {
-  const response = await request(model, policy, [{ role: 'user', content }], system, maxOutputTokens, signal, false, reasoning);
+  content: string | Image, maxOutputTokens: number, signal: AbortSignal, reasoning?: Reasoning, measurement?: ModelMeasurement,
+  format?: ProviderOutputFormat, structured = false) {
+  const response = await request(model, policy, [{ role: 'user', content }], system, maxOutputTokens, signal, false, reasoning, false, {}, format);
   const data = await response.json();
   if (measurement) measurement.usage = providerUsage(responseSchema.parse(data).usage);
-  const text = responseText(completedResponse(data));
-  if (!text.trim()) throw new ResponsesError();
+  const text = responseText(completedResponse(data, structured), structured);
+  if (!structured && !text.trim()) throw new ResponsesError();
   return text;
 }
 
@@ -164,37 +169,42 @@ export type ResponsesStreamPart =
   | { type: 'text-delta'; delta: string }
   | { type: 'reasoning-summary'; summary: string }
   | { type: 'web'; activity: ReturnType<typeof webActivity> }
-  | { type: 'responses-completed'; usage: Usage | null; billingUsage?: Usage | null };
+  | { type: 'responses-completed'; usage: Usage | null; billingUsage?: Usage | null; refused?: boolean };
 
 export async function streamResponses(model: ConfiguredModel, policy: OutboundPolicy, messages: ChatMessage[],
   system: string | undefined, signal: AbortSignal, webEnabled: boolean, reasoning?: Reasoning, cache = {}, measurement?: ModelMeasurement,
-  images?: StreamImage[], jsonObject = false) {
+  images?: StreamImage[], format?: ProviderOutputFormat, structured = false) {
   const input: ResponsesInput[] = images?.length
     ? messages.map((message, index) => (index === messages.length - 1 && message.role === 'user'
       ? { role: 'user' as const, content: { text: message.content, images } }
       : message))
     : messages;
-  const response = await request(model, policy, input, system, model.budget.outputReserve, signal, true, reasoning, webEnabled, cache, jsonObject);
+  const response = await request(model, policy, input, system, model.budget.outputReserve, signal, true, reasoning, webEnabled, cache, format);
   if (!response.body || response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'text/event-stream') {
     void response.body?.cancel().catch(() => {});
     throw new ResponsesError();
   }
 
   let sentText = false;
+  let refusal = false;
   let usage: Usage | null = null;
   return response.body.pipeThrough(new TextDecoderStream()).pipeThrough(new EventSourceParserStream({
     maxBufferSize: 2 * 1024 * 1024,
   })).pipeThrough(new TransformStream<{ data: string }, ResponsesStreamPart>({
     transform({ data }, controller) {
-      if (data === '[DONE]') throw new ResponsesError();
+      if (data === '[DONE]') throw new ResponsesError(undefined, undefined, structured);
       const event = streamEvent.parse(JSON.parse(data));
       if (event.response) {
         usage = mergeUsage(usage, providerUsage(responseSchema.parse(event.response).usage, true));
         if (measurement) measurement.usage = usage;
       }
       switch (event.type) {
-        case 'response.output_text.delta':
         case 'response.refusal.delta':
+        case 'response.refusal.done':
+          if (structured) { refusal = true; break; }
+          if (event.type === 'response.refusal.done') break;
+          // fall through for unstructured requests, preserving visible refusal text
+        case 'response.output_text.delta':
           if (event.delta) {
             sentText = true;
             controller.enqueue({ type: 'text-delta', delta: event.delta });
@@ -213,16 +223,22 @@ export async function streamResponses(model: ConfiguredModel, policy: OutboundPo
           const result = completedResponse(event.response);
           const billingUsage = providerUsage(result.usage);
           if (measurement) measurement.finalBillingUsage = billingUsage;
-          if (!sentText) {
-            const text = responseText(result);
-            if (!text.trim()) throw new ResponsesError();
-            controller.enqueue({ type: 'text-delta', delta: text });
+          let text = '';
+          if (!sentText || structured) {
+            try {
+              text = responseText(result, structured);
+            } catch (error) {
+              if (!(error instanceof ModelOutputError)) throw error;
+              refusal = true;
+            }
           }
+          if (!sentText && text.trim()) controller.enqueue({ type: 'text-delta', delta: text });
+          else if (!sentText && !structured) throw new ResponsesError();
           if (webEnabled) {
             const activity = webActivity(result.output ?? []);
             if (activity.calls.length || activity.sources.length) controller.enqueue({ type: 'web', activity });
           }
-          controller.enqueue({ type: 'responses-completed', usage: completeUsage(usage), billingUsage });
+          controller.enqueue({ type: 'responses-completed', usage: completeUsage(usage), billingUsage, refused: refusal });
           controller.terminate();
           break;
         }

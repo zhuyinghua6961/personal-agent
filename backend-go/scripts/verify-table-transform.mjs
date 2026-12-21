@@ -95,6 +95,19 @@ workbook.save(sys.argv[1])
     const draft = planned.skill.transformDraft;
     assert.equal(draft.status, 'pending');
     assert.equal(draft.preview.totalOutputRows, totalRows);
+    assert.equal(draft.templateName, 'template.xlsx');
+    assert.deepEqual(draft.sources.map(({ fileName }) => fileName).sort(),
+      big ? ['orders-14000.csv', 'orders-20000.csv', 'orders-7000.csv'] : ['orders.csv']);
+    const sourceTable = big ? 'combined' : 'orders1';
+    assert.deepEqual(draft.mappings.map(({ targetSheet, targetCol, source }) => [targetSheet, targetCol, source]),
+      [['Orders', 'A', `${sourceTable}.ID`], ['Orders', 'B', `${sourceTable}.Amount`]]);
+    assert.deepEqual(draft.formulaColumns, ['Orders!C']);
+    const amountCheck = draft.preflightChecks.find(({ kind, name }) => kind === 'sum' && name === `${sourceTable}.Amount -> Orders!B`);
+    assert.ok(amountCheck, 'missing Amount reconciliation');
+    assert.equal(amountCheck.status, 'PASS');
+    assert.equal(Number(amountCheck.sourceSum), totalAmount);
+    assert.equal(Number(amountCheck.targetSum), totalAmount);
+    assert.equal(Number(amountCheck.delta), 0);
     assert.equal(planned.artifacts?.length ?? 0, 0);
     if (mode === 'repair') {
       assert.ok(planned.steps.some((step) => step.stepKey === 'skill:table-repair:1' && step.status === 'completed'));

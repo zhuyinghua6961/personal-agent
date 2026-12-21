@@ -131,7 +131,10 @@ app.post('/:provider/v1/chat/completions', async (c) => {
     try {
       const data = JSON.parse(latest);
       if (typeof data.question === 'string' && Array.isArray(data.linkCandidates)) return data;
-    } catch {}
+    } catch {
+      // A chat message may start with a brace without being an Intent payload.
+      return undefined;
+    }
   })();
   const intentResponse = () => {
     const { question, hasAttachments, webAllowed, linkCandidates } = intent;
@@ -247,6 +250,11 @@ app.post('/:provider/v1/chat/completions', async (c) => {
     }
   }
   if (intent) {
+    if (intent.scheduleDraft === true && intent.question.startsWith('定时草稿验收：')) {
+      const content = JSON.stringify({ name: '检查订单', instruction: '检查订单',
+        schedule: { type: 'calendar', timeZone: 'Asia/Shanghai', frequency: 'daily', times: [{ time: '09:00' }] } });
+      return c.json({ ...base, choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }] });
+    }
     return c.json({ ...base, choices: [{ index: 0, message: { role: 'assistant', content: intentResponse() }, finish_reason: 'stop' }] });
   }
   if (!request.stream && typeof system === 'string' && (system.includes('deterministic tabular data architect') || system.includes('Repair the provided MappingSpec'))) {

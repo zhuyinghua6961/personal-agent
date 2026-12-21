@@ -64,6 +64,7 @@ func (e turnExecution) runAgentReport(ctx context.Context, attempt *agentAttempt
 		return store.finishAttempt(ctx, e.turn, attempt.ID, nil, agentReportInvalid.Code)
 	}
 	input.AgentStep = &agentModelStep{Kind: "report", Instructions: instructions, MaxOutputTokens: budget.OutputReserve, ReportEnvelope: true}
+	input.OutputContract = agentReportOutputContract(attempt.Spec)
 	input.BillingAttempt, input.BillingPurpose = "", "platform"
 	budget.SystemPrompt += "\n\n" + instructions
 	if !budget.fits(input) {
@@ -103,7 +104,7 @@ func (e turnExecution) runAgentReport(ctx context.Context, attempt *agentAttempt
 		}
 		return store.finishAttempt(ctx, e.turn, attempt.ID, nil, code)
 	}
-	report, details := parseAgentReport(attempt.Spec, reply.Text)
+	report, details := parseFormalAgentReport(attempt.Spec, reply.Text)
 	code := ""
 	if len(details.Issues) != 0 {
 		code = agentReportInvalid.Code

@@ -49,20 +49,57 @@ func parseSkillDraft(raw string) (*skillDraft, string, error) {
 			}
 		}
 	}
-	var reply struct {
-		skillDraft
-		Question string `json:"question"`
-	}
-	decoder := json.NewDecoder(strings.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if !json.Valid([]byte(raw)) || decoder.Decode(&reply) != nil {
+	if !json.Valid([]byte(raw)) {
 		return nil, "", skillDraftInvalid
 	}
-	if reply.skillDraft == (skillDraft{}) && validText(reply.Question, 600) {
-		return nil, strings.TrimSpace(reply.Question), nil
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &fields) != nil || fields == nil {
+		return nil, "", skillDraftInvalid
 	}
-	draft := skillDraft{strings.TrimSpace(reply.Name), strings.TrimSpace(reply.Description), strings.TrimSpace(reply.InputHint), strings.TrimSpace(reply.Instructions)}
-	if reply.Question != "" || !draft.valid() {
+	for key := range fields {
+		if !oneOf(key, "name", "description", "inputHint", "instructions", "question") {
+			return nil, "", skillDraftInvalid
+		}
+	}
+	text := func(key string) (string, bool) {
+		token, present := fields[key]
+		if !present {
+			return "", false
+		}
+		var value *string
+		if json.Unmarshal(token, &value) != nil || value == nil {
+			return "", false
+		}
+		return *value, true
+	}
+	hasDraft := false
+	for _, key := range []string{"name", "description", "inputHint", "instructions"} {
+		if _, present := fields[key]; present {
+			hasDraft = true
+		}
+	}
+	_, hasQuestion := fields["question"]
+	// Clarification and a full draft are exclusive shapes. Presence of either
+	// field family (even with an empty value) rejects a mixed response.
+	if hasQuestion == hasDraft {
+		return nil, "", skillDraftInvalid
+	}
+	if hasQuestion {
+		question, ok := text("question")
+		if !ok || !validText(question, 600) {
+			return nil, "", skillDraftInvalid
+		}
+		return nil, strings.TrimSpace(question), nil
+	}
+	name, okName := text("name")
+	description, okDescription := text("description")
+	inputHint, okInputHint := text("inputHint")
+	instructions, okInstructions := text("instructions")
+	if !okName || !okDescription || !okInputHint || !okInstructions {
+		return nil, "", skillDraftInvalid
+	}
+	draft := skillDraft{strings.TrimSpace(name), strings.TrimSpace(description), strings.TrimSpace(inputHint), strings.TrimSpace(instructions)}
+	if !draft.valid() {
 		return nil, "", skillDraftInvalid
 	}
 	return &draft, "技能草稿已生成。确认内容后，保存到「已安装」。", nil

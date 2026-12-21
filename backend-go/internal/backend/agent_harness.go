@@ -134,7 +134,12 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 	}
 	instructions += "\n\nAvailable built-in tools:\n" + prompts.BuiltinToolInstructions()
 	input.BillingAttempt, input.BillingPurpose = "", "platform"
+	scope := agentDecisionScopeMain
+	if e.attempt != nil {
+		scope = agentDecisionScopeChild
+	}
 	input.AgentStep = &agentModelStep{Kind: "decision", Instructions: instructions, MaxOutputTokens: budget.OutputReserve}
+	input.OutputContract = agentDecisionOutputContract(scope, e.agentMCPToolNames())
 	budget.SystemPrompt += "\n\n" + instructions
 	if !budget.fits(input) {
 		return agentDecisionResult{}, agentModelOutputInvalid
@@ -327,7 +332,7 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 				}
 				result.input, result.skillEvidence, result.skillInstructions = answerInput, skillEvidence, userInstructions
 			} else {
-				input.AgentStep = nil
+				input.AgentStep, input.OutputContract = nil, nil
 				result.input = input
 			}
 			return result, nil
