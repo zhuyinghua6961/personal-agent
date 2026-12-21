@@ -264,6 +264,20 @@ try {
   assert.equal(agentCall?.max_tokens, 128);
   assert.match(String(agentCall?.messages[0]?.content), /short Markdown report/);
 
+  assert.equal(agentCall?.response_format, undefined);
+  const agentDecision = await fetch(runtimeUrl + '/internal/v1/llm/stream', {
+    method: 'POST',
+    headers: { ...runtimeHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      modelId: 'alpha/small',
+      messages: [{ role: 'user', content: 'Decide what to do next' }],
+      agentStep: { kind: 'decision', instructions: 'Choose the next action.', maxOutputTokens: 128 },
+    }),
+  });
+  assert.equal(agentDecision.status, 200);
+  assert.equal(sse(await agentDecision.text()).at(-1)?.[0], 'done');
+  assert.deepEqual(calls.at(-1)?.body.response_format, { type: 'json_object' });
+
   await expectError(await chat('alpha/unknown', 'unknown'), 404, 'MODEL_NOT_FOUND');
   await expectError(await chat('alpha/disabled', 'disabled'), 404, 'MODEL_NOT_FOUND');
   await expectError(await chat('alpha/small', '  '), 400, 'INVALID_REQUEST');

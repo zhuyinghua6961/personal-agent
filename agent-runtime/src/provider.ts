@@ -133,6 +133,7 @@ export interface ModelStreamOptions {
   images?: StreamImage[];
   system?: string;
   webEnabled?: boolean;
+  jsonObject?: boolean;
   thinkingMode?: ThinkingMode;
   thinkingEffort?: ThinkingEffort;
   intent?: 'chat' | 'attachment' | 'search' | 'read';
@@ -158,9 +159,10 @@ export async function openModelStream(options: ModelStreamOptions) {
   const cache = openAICacheParameters(model, conversationId);
   const stream = model.provider.protocol === 'openai-responses'
     ? await streamResponses(model, policy, messages, system, abortSignal, options.webEnabled === true,
-      parameters.responses, cache, measurement, images)
+      parameters.responses, cache, measurement, images, options.jsonObject)
     : (await chatCompletions(model, policy, true, { ...parameters.chat, ...cache }).doStream({
       includeRawChunks: true,
+      ...(options.jsonObject && { responseFormat: { type: 'json' as const } }),
       prompt: [
         ...(system ? [{ role: 'system' as const, content: system }] : []),
         ...messages.map(({ role, content }, index) => {

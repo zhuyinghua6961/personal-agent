@@ -260,6 +260,7 @@ try {
   assert.match(await decision.text(), /respond/);
   assert.match(String(calls.at(-1)?.body.instructions), /Choose the next action.*Return exactly one JSON object/s);
   assert.equal(calls.at(-1)?.body.max_output_tokens, 128);
+  assert.deepEqual(calls.at(-1)?.body.text, { format: { type: 'json_object' } });
   const upstreamCalls = calls.length;
   assert.equal((await post('/llm/stream', { ...decisionRequest, webEnabled: true })).status, 400);
   assert.equal((await post('/llm/stream', {

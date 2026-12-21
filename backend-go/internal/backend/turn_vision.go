@@ -83,9 +83,11 @@ func validateVisionRequests(requests []visionRequest, files []intentAttachment) 
 				return nil, false
 			}
 		case "pptx":
-			if v.Page < 1 || v.Page > file.Pages || v.OCR {
+			if v.Page < 1 || v.Page > file.Pages {
 				return nil, false
 			}
+			// Slides use the existing chart-data or rendering path.
+			v.OCR = false
 		case "pdf":
 			// PDF extraction and OCR run through the attachment path.
 			continue

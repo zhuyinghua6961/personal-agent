@@ -62,7 +62,7 @@ function responseText(response: z.infer<typeof responseSchema>) {
 }
 
 async function request(model: ConfiguredModel, policy: OutboundPolicy, input: ResponsesInput[], instructions: string | undefined,
-  maxOutputTokens: number, signal: AbortSignal, stream: boolean, reasoning?: Reasoning, webEnabled = false, cache = {}) {
+  maxOutputTokens: number, signal: AbortSignal, stream: boolean, reasoning?: Reasoning, webEnabled = false, cache = {}, jsonObject = false) {
   const { baseUrl, apiKey } = model.provider;
   const response = await policy.fetchFor(baseUrl)(baseUrl + '/responses', {
     method: 'POST',
@@ -94,6 +94,7 @@ async function request(model: ConfiguredModel, policy: OutboundPolicy, input: Re
       max_output_tokens: maxOutputTokens,
       reasoning,
       ...cache,
+      ...(jsonObject && { text: { format: { type: 'json_object' } } }),
       ...(webEnabled ? { tools: [{ type: 'web_search' }] } : {}),
     }),
   });
@@ -167,13 +168,13 @@ export type ResponsesStreamPart =
 
 export async function streamResponses(model: ConfiguredModel, policy: OutboundPolicy, messages: ChatMessage[],
   system: string | undefined, signal: AbortSignal, webEnabled: boolean, reasoning?: Reasoning, cache = {}, measurement?: ModelMeasurement,
-  images?: StreamImage[]) {
+  images?: StreamImage[], jsonObject = false) {
   const input: ResponsesInput[] = images?.length
     ? messages.map((message, index) => (index === messages.length - 1 && message.role === 'user'
       ? { role: 'user' as const, content: { text: message.content, images } }
       : message))
     : messages;
-  const response = await request(model, policy, input, system, model.budget.outputReserve, signal, true, reasoning, webEnabled, cache);
+  const response = await request(model, policy, input, system, model.budget.outputReserve, signal, true, reasoning, webEnabled, cache, jsonObject);
   if (!response.body || response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'text/event-stream') {
     void response.body?.cancel().catch(() => {});
     throw new ResponsesError();

@@ -153,3 +153,30 @@ func TestHarnessIntentCanSelectAllRetainedAttachments(t *testing.T) {
 		}
 	}
 }
+
+func TestHarnessPreservesExplicitDelegationAndSlideVision(t *testing.T) {
+	const raw = `{"web":"none","attachment":true,"clarify":false,"links":[],"topic":"","vision":[{"file":1,"page":2,"mode":"chart","ocr":true}]}`
+	question := intentQuestion{
+		Question:    "请让一个子 Agent 专门看这份 PPTX 第 2 页的图表。",
+		CanDelegate: true, HasAttachments: true,
+		Attachments: []intentAttachment{{ID: 1, Kind: "pptx", Pages: 2}},
+	}
+	got, err := parseTurnIntent(raw, question)
+	if err != nil || !got.Delegate || !slices.Equal(got.Vision, []visionRequest{{File: 1, Page: 2, Mode: "chart"}}) {
+		t.Fatalf("explicit delegation lost its validated slide: %+v %v", got, err)
+	}
+	for _, text := range []string{
+		"请不要委派子 Agent，自己看第 2 页。",
+		"解释「请让一个子 Agent 专门看图」是什么意思。",
+	} {
+		question.Question = text
+		got, err := parseTurnIntent(raw, question)
+		if err != nil || got.Delegate {
+			t.Errorf("%q should not delegate: %+v %v", text, got, err)
+		}
+	}
+	question.Question = "请让一个子 Agent 看第 3 页。"
+	if _, err := parseTurnIntent(strings.Replace(raw, `"page":2`, `"page":3`, 1), question); err == nil {
+		t.Fatal("accepted an out-of-range slide")
+	}
+}
