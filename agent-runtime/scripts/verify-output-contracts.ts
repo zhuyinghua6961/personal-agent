@@ -20,7 +20,7 @@ const config = { providers: [
 ] };
 
 type WireFormat = { type: string; schema?: object; name?: string; strict?: boolean; json_schema?: Omit<WireFormat, 'type' | 'json_schema'> };
-type WireRequest = { stream: boolean; response_format?: WireFormat; text?: { format: WireFormat } };
+type WireRequest = { stream: boolean; max_output_tokens?: number; max_tokens?: number; response_format?: WireFormat; text?: { format: WireFormat } };
 const calls: { url: string; body: WireRequest }[] = [];
 const billingEvents: object[] = [];
 let text = '';
@@ -93,6 +93,9 @@ const cases = [
 
 const streamInput = (input: Record<string, unknown>) => ({ messages, billingPurpose: 'unmetered', ...input });
 for (const modelId of [responsesId, builtinId]) {
+  const context = await (await post('context', modelId, {})).json();
+  assert.equal(context.outputReserve, 2048);
+  assert.equal(context.skillDraftOutputReserve, modelId === responsesId ? 4096 : 2048);
   for (const { id, path, input, reply } of cases) {
     text = JSON.stringify(reply);
     const response = await post(path, modelId, path === 'stream' ? streamInput(input) : input);
@@ -102,6 +105,11 @@ for (const modelId of [responsesId, builtinId]) {
     const isResponses = modelId === responsesId;
     assert.equal(request.url.endsWith(isResponses ? '/responses' : '/chat/completions'), true);
     assert.equal(Boolean(request.body.stream), path === 'stream');
+    if (path === 'stream') {
+      const expected = ('agentStep' in input ? input.agentStep?.maxOutputTokens : undefined) ??
+        (id === 'skill_draft' ? context.skillDraftOutputReserve : context.outputReserve);
+      assert.equal(request.body.max_output_tokens ?? request.body.max_tokens, expected, `${modelId} ${id} output budget`);
+    }
     const format = isResponses ? request.body.text?.format : request.body.response_format;
     assert.equal(format?.type, 'json_schema', `${modelId} ${id}`);
     const jsonSchema = isResponses ? format : format?.json_schema;

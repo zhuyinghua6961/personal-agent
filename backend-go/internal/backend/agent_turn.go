@@ -53,10 +53,12 @@ func enterAgentTurn(ctx context.Context, db *pgxpool.Pool, client *runtimeClient
 			return input, err
 		}
 	}
-	if !budget.fits(answer) {
+	answerBudget := budget.forAnswer(answer)
+	if !answerBudget.fits(answer) {
 		return input, contextTooLarge
 	}
-	answer.billingInput = meteredInputBound(budget, answer.Messages) + answer.imageTokens()
+	answer.billingInput = meteredInputBound(answerBudget, answer.Messages) + answer.imageTokens()
+	answer.billingOutput = answerBudget.OutputReserve
 	if prior.Completed {
 		t.answerCallID, t.answerReplayedCompleted = prior.ID, true
 		t.skillDraft = prior.SkillDraft

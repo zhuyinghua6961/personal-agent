@@ -1,6 +1,24 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { rangeReviewOutput, skillDraftOutput, workbookOutput } from '../src/output-deliverables.js';
+import { compileModelCatalog } from '../src/config.js';
+import { skillDraftOutputReserve } from '../src/model-output.js';
+
+const budgetPolicy = { validateBaseUrl: (value: string) => new URL(value), fetchFor: () => fetch };
+
+test('skill draft reserve respects the model window, input minimum, and higher reserves', () => {
+  for (const [contextWindow, outputReserve, minimumInputTokens, draftReserve] of [
+    [8192, 2048, 0, 4096], [4096, 1024, 0, 2048], [8192, 2048, 6000, 2192], [16000, 6000, 0, 6000],
+  ]) {
+    const modelId = 'deepseek-v4.1-flash';
+    const config = { providers: [{ id: 'llmHost', name: 'LLM Host', protocol: 'openai-responses', baseUrl: 'https://fixture.example', apiKey: 'fixture',
+      models: [{ id: modelId, name: modelId, upstreamModel: modelId, enabled: true, contextWindow, outputReserve, minimumInputTokens }] }] };
+    const model = compileModelCatalog(config, budgetPolicy).get('llmHost/' + modelId);
+    assert.ok(model);
+    assert.equal(skillDraftOutputReserve(model), draftReserve);
+    assert.equal(model.budget.outputReserve, outputReserve);
+  }
+});
 
 function accepts(schema: { safeParse: (value: unknown) => { success: boolean } }, value: unknown) {
   assert.equal(schema.safeParse(value).success, true, JSON.stringify(value));

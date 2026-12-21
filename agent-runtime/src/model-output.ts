@@ -6,13 +6,27 @@ export type OutputContract = { id: string; schema: z.ZodType };
 export type ProviderOutputFormat = { type: 'json_object' } |
   { type: 'json_schema'; name: string; strict: true; schema: Record<string, unknown> };
 
+function llmHostSchemaRoute({ summary, provider, upstreamModel }: ConfiguredModel) {
+  return summary.id === 'llmHost/deepseek-v4.1-flash' && provider.protocol === 'openai-responses' &&
+    upstreamModel === 'deepseek-v4.1-flash';
+}
+
 function schemaRoute(model: ConfiguredModel) {
   const { summary, provider, upstreamModel } = model;
   // Capability is specific to the probed catalog routes, not the wire protocol.
-  return (summary.id === 'llmHost/deepseek-v4.1-flash' && provider.protocol === 'openai-responses' &&
-    upstreamModel === 'deepseek-v4.1-flash') ||
+  return llmHostSchemaRoute(model) ||
     (summary.id === 'builtin-deepseek/deepseek-v4-flash' && provider.protocol === 'openai-compatible' &&
       new URL(provider.baseUrl).origin === deepSeekOrigin && upstreamModel === 'deepseek-v4-flash');
+}
+
+// Responses counts reasoning tokens against the output budget. Raise only the
+// verified LLM Host route's final skill draft, leaving room for input even with
+// a small configured context window. Never lower the normal output reserve.
+export function skillDraftOutputReserve(model: ConfiguredModel): number {
+  const { outputReserve, contextWindow, minimumInputTokens } = model.budget;
+  return llmHostSchemaRoute(model)
+    ? Math.max(outputReserve, Math.min(4096, Math.floor(contextWindow / 2), contextWindow - Math.max(1, minimumInputTokens)))
+    : outputReserve;
 }
 
 // Send the structural subset used in the provider probes. Further constraints

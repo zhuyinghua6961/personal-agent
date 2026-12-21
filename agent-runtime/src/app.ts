@@ -11,6 +11,7 @@ import { configVersionId, contextRequest, errorResponse, followUpRequest, stream
 import type { OutboundPolicy } from './outbound.js';
 import { createModelProbe, generateAuxiliary, generateContextSummary, generateVision, generateSummary, generateStructuredText, openModelStream } from './provider.js';
 import { analysisOutputId, fixedOutput, followUpOutput, ocrOutput, streamOutput } from './output-contracts.js';
+import { skillDraftOutputReserve } from './model-output.js';
 import { mainSystemPrompt } from './profile-preferences.js';
 import type { PromptBundle } from './prompts.js';
 import { deadlineHeader, deadlineSignal, timeouts } from './timeouts.js';
@@ -192,7 +193,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
       if (!model) return errorResponse('MODEL_NOT_FOUND', id);
       const prompts = await promptsFor(promptVersion, signal);
       const systemPrompt = await mainSystemPrompt(prompts, preferences, (version) => promptsFor(version, signal));
-      return c.json({ ...model.budget, upstreamModel: model.upstreamModel, thinking: model.summary.thinking,
+      return c.json({ ...model.budget, skillDraftOutputReserve: skillDraftOutputReserve(model), upstreamModel: model.upstreamModel, thinking: model.summary.thinking,
         webEvidenceThinkingEffort: webEvidenceThinkingEffort(model),
         systemPrompt, summaryPrompt: prompts['context-summary.txt'] },
       200, { 'Cache-Control': 'no-store' });
@@ -553,7 +554,9 @@ export function createRuntimeApp(options: RuntimeOptions) {
         }, Math.min(Date.now() + mainLimit, c.get('deadlineMs') ?? Infinity), signal);
       }
       measurement = measure(c, modelRoute(model), 'answer', billingAttempt);
-      const streamModel = agentStep ? { ...model, budget: { ...model.budget, outputReserve: agentStep.maxOutputTokens } } : model;
+      const outputReserve = agentStep?.maxOutputTokens ??
+        (outputContract?.id === 'skill_draft' ? skillDraftOutputReserve(model) : model.budget.outputReserve);
+      const streamModel = outputReserve === model.budget.outputReserve ? model : { ...model, budget: { ...model.budget, outputReserve } };
       const body = await openModelStream({
         model: streamModel, policy: options.outbound, messages, images, system, webEnabled, thinkingMode, thinkingEffort, intent,
         requestId, callerSignal, deadline, onEnd, measurement, conversationId,

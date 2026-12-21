@@ -503,10 +503,12 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	summaryStatus := "unchanged"
 	var compressionBase *int64
 	compressionBefore, attachmentTokens, webTokens, historyTokens := 0, 0, 0, 0
+	modelOutputReserve := budget.OutputReserve
 	baseTokens := budget.inputTokens(nil)
 	defer func() {
 		imageTokens := input.imageTokens()
 		input.agentBudget = budget
+		input.agentBudget.OutputReserve = modelOutputReserve
 		input.billingInput, input.billingOutput = meteredInputBound(budget, input.Messages)+imageTokens, budget.OutputReserve
 		trace := object{"contextWindow": budget.ContextWindow, "inputLimit": budget.inputLimit(),
 			"outputReserve": budget.OutputReserve, "inputTokensEstimate": budget.inputTokens(input.Messages) + imageTokens,
@@ -549,6 +551,8 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 		budget.SystemPrompt += "\n\n" + input.SkillInstructions
 		baseTokens = budget.inputTokens(nil)
 	}
+	auxiliaryBudget := budget
+	budget = budget.forAnswer(input)
 	current := input.Messages
 	for _, m := range current[:len(current)-1] {
 		switch {
@@ -606,7 +610,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 		compressionDeadline := time.Now().Add(settings.Standard)
 		compactCtx, cancel := context.WithTimeout(ctx, min(settings.AuxLLM, settings.Standard))
 		defer cancel()
-		summarizer := turnSummarizer{db: db, client: client, turn: t, input: input.contextInput, budget: budget, revision: summary.Revision}
+		summarizer := turnSummarizer{db: db, client: client, turn: t, input: input.contextInput, budget: auxiliaryBudget, revision: summary.Revision}
 		candidate := input
 		candidate.Messages = append(summaryBackground(summary), current...)
 		if !budget.fits(candidate) {
@@ -632,7 +636,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 			// Leave room for a similarly sized follow-up before the summary needs rewriting.
 			currentTokens := budget.inputTokens(current) - budget.inputTokens(nil)
 			followUpReserve := min(currentTokens, budget.inputLimit()/3)
-			compressionLimit := budget.inputLimit() - budget.summaryOutput()
+			compressionLimit := budget.inputLimit() - auxiliaryBudget.summaryOutput()
 			_, start, _ := selectRecent(budget, input, summary, recent, current, compressionLimit-followUpReserve)
 			if len(recent) > 0 && start == len(recent) {
 				// Keep the newest raw turn when it fits without the optional reserve.

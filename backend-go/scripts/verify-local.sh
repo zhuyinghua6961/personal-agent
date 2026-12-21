@@ -13,7 +13,9 @@ trap 'exit 143' TERM
 
 if ! node scripts/stack.mjs status auth-test >/dev/null; then
   owned=true
-  SESSION_IDLE_TTL=6s SESSION_ABSOLUTE_TTL=24s node scripts/stack.mjs start auth-test
+  # The queued-prompt regression holds one turn upstream to pin a second turn
+  # in the queue across a prompt release. Use one interactive slot for this stack.
+  CONVERSATION_WORKER_CONCURRENCY=1 SESSION_IDLE_TTL=6s SESSION_ABSOLUTE_TTL=24s node scripts/stack.mjs start auth-test
 fi
 if [ "${1:-}" != "--browser-only" ]; then
   TEST_DATABASE_URL=$(node --input-type=module -e "import { localConfig } from './scripts/local-config.mjs'; console.log(localConfig('auth-test').dsn)")

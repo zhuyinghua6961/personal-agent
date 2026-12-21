@@ -255,7 +255,7 @@ func runAgentSkillReviewFixture(t *testing.T, mode, skillID string) {
 		case "/internal/v1/models":
 			_, _ = fmt.Fprint(w, `{"models":[{"id":"mock/chat","name":"Chat","providerId":"mock","providerName":"Mock","intentPriority":1}]}`)
 		case "/internal/v1/llm/context":
-			_, _ = fmt.Fprint(w, `{"contextWindow":32000,"outputReserve":1024,"tokenizer":"utf8","upstreamModel":"chat","systemPrompt":"system","summaryPrompt":"summary"}`)
+			_, _ = fmt.Fprint(w, `{"contextWindow":32000,"outputReserve":1024,"skillDraftOutputReserve":4096,"tokenizer":"utf8","upstreamModel":"chat","systemPrompt":"system","summaryPrompt":"summary"}`)
 		case "/internal/v1/llm/intent":
 			_ = json.NewEncoder(w).Encode(object{"text": `{"web":"none","attachment":false,"clarify":false,"links":[],"topic":"","delegate":true}`})
 		case "/internal/v1/llm/skill-analysis":
@@ -272,6 +272,9 @@ func runAgentSkillReviewFixture(t *testing.T, mode, skillID string) {
 				t.Error(err)
 				w.WriteHeader(http.StatusBadRequest)
 				return
+			}
+			if input.AgentStep != nil && input.AgentStep.MaxOutputTokens != 1024 {
+				t.Errorf("skill draft budget leaked into an Agent step: %+v", input.AgentStep)
 			}
 			var output string
 			switch {
@@ -455,10 +458,12 @@ func runAgentSkillReviewFixture(t *testing.T, mode, skillID string) {
 	} else {
 		var draft skillDraft
 		var installed bool
-		if err := db.QueryRow(ctx, `SELECT a.skill_draft,EXISTS(SELECT FROM marketplace_skills WHERE id=t.id)
+		var outputReserve int
+		if err := db.QueryRow(ctx, `SELECT a.skill_draft,EXISTS(SELECT FROM marketplace_skills WHERE id=t.id),
+			(t.context_budget->>'outputReserve')::integer
 			FROM conversation_turns t JOIN agent_answer_calls a ON a.call_id=t.agent_answer_call_id
-			WHERE t.id=$1 AND t.skill->'draft'=a.skill_draft`, ids.TurnID).Scan(&draft, &installed); err != nil || installed || !draft.valid() {
-			t.Fatalf("Creator did not checkpoint its unsaved draft: %+v installed=%v %v", draft, installed, err)
+			WHERE t.id=$1 AND t.skill->'draft'=a.skill_draft`, ids.TurnID).Scan(&draft, &installed, &outputReserve); err != nil || installed || !draft.valid() || outputReserve != 4096 {
+			t.Fatalf("Creator did not checkpoint its unsaved draft with the draft reserve: %+v installed=%v reserve=%d %v", draft, installed, outputReserve, err)
 		}
 		requestContext := chi.NewRouteContext()
 		requestContext.URLParams.Add("turnID", ids.TurnID)
