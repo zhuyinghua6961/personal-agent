@@ -121,7 +121,7 @@ func verifyAgentReportSources(ctx context.Context, tx pgx.Tx, t *turn, attemptID
 		var title *string
 		err := tx.QueryRow(ctx, `SELECT (
 			SELECT CASE d.action->>'kind'
-				WHEN 'tool' THEN d.action_result->'tool'->>'name'
+				WHEN 'tool' THEN COALESCE(d.action_result->'tool'->>'name',d.action_result#>>'{web,sources,0,title}')
 				WHEN 'mcp' THEN d.action_result->'mcp'->>'tool'
 				WHEN 'skill' THEN COALESCE(d.action_result->'skill'->>'name',
 					(SELECT o.filename FROM agent_artifacts p JOIN stored_objects o ON o.id=p.object_id WHERE p.call_id=d.model_call_id))
