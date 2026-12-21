@@ -227,10 +227,13 @@ func renderWorkbook(ctx context.Context, db database, storage *objectStorage, t 
 	defer book.Close()
 	if file != nil {
 		err = copyExportTable(ctx, storage, book, *file, t.exportPlan.Table)
+		if err == nil && t.exportPlan.Table != nil && t.exportPlan.workbook != "" {
+			err = writeWorkbookSpec(book, t.exportPlan.workbook, true)
+		}
 	} else if len(files) > 0 {
 		return nil, exportSourceUnavailable
 	} else {
-		err = writeWorkbookSpec(book, t.exportPlan.workbook)
+		err = writeWorkbookSpec(book, t.exportPlan.workbook, false)
 	}
 	if err != nil {
 		return nil, err
@@ -249,7 +252,7 @@ func workbookBytes(book *excelize.File) ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
-func writeWorkbookSpec(book *excelize.File, raw string) error {
+func writeWorkbookSpec(book *excelize.File, raw string, appendReconciliation bool) error {
 	var spec workbookSpec
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -261,15 +264,27 @@ func writeWorkbookSpec(book *excelize.File, raw string) error {
 	if err != nil {
 		return err
 	}
-	count := 0
-	names := make([]string, 0, len(spec.Sheets))
+	count, firstIndex := 0, 0
+	var names []string
+	if appendReconciliation {
+		if len(spec.Sheets) != 1 || len(spec.Sheets[0].Rows) == 0 {
+			return exportInvalidContent
+		}
+		names = book.GetSheetList()
+		firstIndex = len(names)
+		name := "核对结果"
+		for index := 2; slices.Contains(names, name); index++ {
+			name = fmt.Sprintf("核对结果 %d", index)
+		}
+		spec.Sheets[0].Name = name
+	}
 	for index, sheet := range spec.Sheets {
 		name := strings.TrimSpace(sheet.Name)
 		if name == "" || slices.ContainsFunc(names, func(other string) bool { return strings.EqualFold(name, other) }) || len(sheet.Headers) == 0 || len(sheet.Headers) > 16384 {
 			return exportInvalidContent
 		}
 		names = append(names, name)
-		if err := initExportSheet(book, index, name); err != nil {
+		if err := initExportSheet(book, firstIndex+index, name); err != nil {
 			return exportInvalidContent
 		}
 		if count+len(sheet.Headers)*(len(sheet.Rows)+1) > 50000 {

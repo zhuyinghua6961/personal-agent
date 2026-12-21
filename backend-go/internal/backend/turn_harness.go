@@ -292,7 +292,9 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	if agentSkillChain || agentTableChain || agentCreatorChain {
 		input.agentPreferredSkill = selectedSkillID
 	}
-	agentCapabilityChain := agentFileChain || agentSkillChain || agentCreatorChain || agentTableChain
+	input.exportRangeReview = e.turn.dispatchKind == "interactive" && !input.createSkill &&
+		e.turn.exportPlan != nil && e.turn.exportPlan.Table != nil && (len(intent.MCP) > 0 || intent.MCPNeeded || e.turn.agentDeadline != nil)
+	agentCapabilityChain := agentFileChain || agentSkillChain || agentCreatorChain || agentTableChain || input.exportRangeReview
 	if !agentCapabilityChain && (definition.ID != "" || intent.Skill != nil || e.turn.exportPlan != nil) && len(intent.MCP) > 0 {
 		if err := h.noteMCPFailure(ctx, budget, input, background, "MCP_SKILL_UNSUPPORTED"); err != nil {
 			return err
@@ -381,9 +383,15 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 		// Tool results are obtained in the execution loop for delegated turns.
 		// Existing skill/export and web preparation retain their own entry paths.
 		delegated := agentCapabilityChain || intent.Delegate && input.SkillInstructions == "" &&
-			!search && !read && !intent.usesSnapshot() && e.turn.exportPlan == nil
+			!intent.usesSnapshot() && e.turn.exportPlan == nil
 		if delegated {
+			if input.exportRangeReview {
+				e.turn.exportFromAnswer, e.turn.exportCanKeepAnswer = false, false
+			}
 			input.agentFiles = append([]turnAttachment{}, evidence.files...)
+			if !prohibitsWeb(question.Content) && clarificationAllowsWeb(answers) {
+				e.turn.agentWeb = &agentWebScope{links: links}
+			}
 			input.agentClarification, input.agentClarificationAnswers = prior, answers
 			input.agentEvidenceRevision, _ = ctx.Value(skillRevisionKey{}).(int64)
 		}
@@ -766,24 +774,11 @@ func (h *turnHarness) call(ctx, webCtx context.Context, kind builtinKind, input 
 	if err := ctx.Err(); err != nil {
 		return harnessCall{}, nil, err
 	}
-	sources := make([]builtinSource, 0, len(result.Sources))
-	if result.ErrorCode == "" || result.ErrorCode == "BUILTIN_EMPTY_PAGE" {
-		for _, source := range result.Sources {
-			if kind == webSearch {
-				source.URL = searchEvidenceURL(source.URL)
-			} else {
-				source.URL = normalizeWebURL(source.URL)
-			}
-			if source.URL == "" || (kind == webFetch && source.URL != input.(builtinFetchInput).URL) ||
-				slices.ContainsFunc(sources, func(prior builtinSource) bool { return prior.URL == source.URL }) {
-				continue
-			}
-			sources = append(sources, source)
-			if trim(source.Text) == "" {
-				continue
-			}
-		}
+	var address string
+	if fetch, ok := input.(builtinFetchInput); ok {
+		address = fetch.URL
 	}
+	sources := normalizeBuiltinWebSources(kind, address, result)
 	call.Status, call.ErrorCode = "completed", result.ErrorCode
 	outcome, reason := "ok", ""
 	switch {
@@ -820,6 +815,25 @@ func (h *turnHarness) call(ctx, webCtx context.Context, kind builtinKind, input 
 	return call, sources, err
 }
 
+func normalizeBuiltinWebSources(kind builtinKind, address string, result builtinResult) []builtinSource {
+	sources := make([]builtinSource, 0, len(result.Sources))
+	if result.ErrorCode == "" || result.ErrorCode == "BUILTIN_EMPTY_PAGE" {
+		for _, source := range result.Sources {
+			if kind == webSearch {
+				source.URL = searchEvidenceURL(source.URL)
+			} else {
+				source.URL = normalizeWebURL(source.URL)
+			}
+			if source.URL == "" || (kind == webFetch && source.URL != address) ||
+				slices.ContainsFunc(sources, func(prior builtinSource) bool { return prior.URL == source.URL }) {
+				continue
+			}
+			sources = append(sources, source)
+		}
+	}
+	return sources
+}
+
 func (h *turnHarness) finish(ctx context.Context, stage executionStep, summary string, webUsed bool) error {
 	_, err := transaction(ctx, h.db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
 		var zero struct{}
@@ -837,11 +851,14 @@ func (h *turnHarness) finish(ctx context.Context, stage executionStep, summary s
 		if len(h.calls) == 0 && slices.Contains(h.reasons, "missing_key") {
 			web["errorCode"] = "BUILTIN_KEY_REQUIRED"
 		}
-		if _, err := tx.Exec(ctx, "UPDATE conversation_messages SET web=$2 WHERE id=$1", h.turn.AssistantID, web); err != nil {
+		var public json.RawMessage
+		if err := tx.QueryRow(ctx, `UPDATE conversation_messages
+			SET web=$2::jsonb||jsonb_build_object('sources',COALESCE(web->'sources','[]'::jsonb)) WHERE id=$1
+			RETURNING web`, h.turn.AssistantID, web).Scan(&public); err != nil {
 			return zero, err
 		}
 		payload := h.turn.event()
-		payload["web"] = web
+		payload["web"] = public
 		return zero, appendEvent(ctx, tx, h.turn.accountID, "message.web", payload)
 	})
 	return err

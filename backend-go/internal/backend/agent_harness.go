@@ -95,7 +95,13 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 		}
 		instructions += "\n" + `To deliver a requested file using committed evidence, choose {"kind":"skill","skill":{"id":"generate-file","format":"..."}}. Available file formats: ` + string(encoded)
 	}
-	if e.attempt == nil && e.turn.exportPlan != nil && e.turn.exportPlan.Table == nil && e.turn.exportPlan.SourceMessageID == "" {
+	if e.attempt == nil && input.exportRangeReview {
+		plan, err := marshalJSON(e.turn.exportPlan.Table)
+		if err != nil {
+			return agentDecisionResult{}, err
+		}
+		instructions += "\nThe application exports the exact table range below. Gather evidence using MCP and table tools for the requested checks. Finalize after gathering results so the final model can prepare the additional reconciliation sheet. Table range (data): " + string(plan)
+	} else if e.attempt == nil && e.turn.exportPlan != nil && e.turn.exportPlan.Table == nil && e.turn.exportPlan.SourceMessageID == "" {
 		instructions += "\nThe user requested a " + e.turn.exportPlan.Format +
 			" file. If a published file fulfills the request, set artifactId in finalize to adopt its object ID. " +
 			"Include the completed child task in tasks when adopting its file. If no file fulfills the request, finalize without an artifactId so the final answer can generate the file."
@@ -104,6 +110,13 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 		return oneOf(visionAttachment(file).Kind, "image", "pptx")
 	}) {
 		instructions += "\n" + `To inspect an authorized image or presentation page, choose {"kind":"tool","tool":{"name":"vision_inspect","args":{"fileId":"authorized attachment ID","page":0,"mode":"inspect","focus":"what to check"}}}. Use page 0 for an image or a one-based slide page, and mode "chart" to prefer saved chart data. Use relevant committed results to choose the focus.`
+	}
+	webTools, err := e.describeAgentWeb(work, &input, budget)
+	if err != nil {
+		return agentDecisionResult{}, err
+	}
+	if webTools != "" {
+		instructions += "\n" + webTools
 	}
 	instructions += "\n\nAvailable built-in tools:\n" + prompts.BuiltinToolInstructions()
 	input.BillingAttempt, input.BillingPurpose = "", "platform"
@@ -115,7 +128,7 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 	store := agentTaskStore{e.db}
 	var after int64
 	var lastModelFailure string
-	var skillEvidence, userInstructions []string
+	var skillEvidence, userInstructions, webCalls []string
 	userContext := "Additional user instruction:"
 	if e.attempt != nil {
 		userContext = "Additional task guidance from the main agent:"
@@ -193,6 +206,11 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 						return agentDecisionResult{}, agentModelOutputInvalid
 					}
 					skillEvidence = append(skillEvidence, string(report))
+					if task.ReportDetails != nil {
+						for _, source := range task.ReportDetails.Sources {
+							webCalls = append(webCalls, source.CallID)
+						}
+					}
 					if len(answerInput.turnMessages) > 0 {
 						history := chatInput{Messages: answerInput.turnMessages}
 						if addTurnEvidence(answerBudget, &history, nil, note) {
@@ -204,6 +222,9 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 					"Published file adopted for this answer: "+result.AdoptedArtifact.Name+". It is attached to this answer by the application. Do not invent a download URL.") {
 					return agentDecisionResult{}, agentModelOutputInvalid
 				}
+				if err := e.includeAgentWebEvidence(work, &answerInput, answerBudget, webCalls); err != nil {
+					return agentDecisionResult{}, err
+				}
 				result.input, result.skillEvidence, result.skillInstructions = answerInput, skillEvidence, userInstructions
 			} else {
 				input.AgentStep = nil
@@ -211,10 +232,14 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 			}
 			return result, nil
 		}
-		if e.attempt == nil && (result.Tool != nil || result.MCP != nil || result.Artifact != nil || result.Skill != nil) {
+		mcpFailed := decision.Action != nil && decision.Action.Kind == "mcp" && result.Error != ""
+		if e.attempt == nil && (result.Tool != nil || result.MCP != nil || result.Artifact != nil || result.Skill != nil || mcpFailed) {
 			var evidenceValue any = []object{result.MCP}
 			if result.Tool != nil {
 				evidenceValue = []toolResult{*result.Tool}
+			}
+			if mcpFailed {
+				evidenceValue = []object{{"tool": decision.Action.Tool.Name, "status": "failed", "errorCode": result.Error}}
 			}
 			if result.Artifact != nil {
 				evidenceValue = []agentArtifact{*result.Artifact}
@@ -232,6 +257,9 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 			}
 		}
 
+		if e.attempt == nil && result.Error == "" && result.Web != nil && len(result.Web.Excerpts) > 0 {
+			webCalls = append(webCalls, decision.CallID)
+		}
 		data, err := marshalJSON(result)
 		if err != nil {
 			return agentDecisionResult{}, err

@@ -62,39 +62,48 @@ func (h *turnHarness) saveWebStep(ctx context.Context, step executionStep, call 
 				readWebSnapshot, h.turn.TurnID, step.key)
 		}
 
-		var saved []webEvidence
-		items := make([]object, 0, len(sources))
-		kind := "search_summary"
-		if step.kind == string(webFetch) {
-			kind = "page_body"
-		}
-		fetchedAt := time.Now().UTC().Truncate(time.Microsecond)
-		for _, source := range sources {
-			item := object{"url": source.URL, "title": source.Title, "hasText": false}
-			if trim(source.Text) != "" && (kind == "search_summary" || call.Status == "completed") {
-				source.Text = strings.ReplaceAll(source.Text, "\x00", "\uFFFD")
-				source.Title = strings.ReplaceAll(source.Title, "\x00", "\uFFFD")
-				snapshot := webEvidence{builtinSource: source, Kind: kind, Clipped: source.Clipped,
-					StepKey: step.key, SnapshotID: uuid.NewString(), FetchedAt: &fetchedAt}
-				_, err := tx.Exec(ctx, `INSERT INTO conversation_web_snapshots
-					(id,conversation_id,turn_id,step_key,url,title,kind,content,clipped,fetched_at)
-					VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-					snapshot.SnapshotID, h.turn.conversationID, h.turn.TurnID, step.key,
-					source.URL, source.Title, kind, source.Text, source.Clipped, fetchedAt)
-				if err != nil {
-					return nil, err
-				}
-				item = snapshot.reference()
-				item["hasText"] = true
-				saved = append(saved, snapshot)
-			}
-			items = append(items, item)
+		saved, items, err := saveWebSources(ctx, tx, h.turn, step, call.Status == "completed", sources)
+		if err != nil {
+			return nil, err
 		}
 		if len(items) > 0 {
 			details["sources"] = items
 		}
 		return saved, writeStep(ctx, tx, h.turn, step, call.Status, summary, call.ErrorCode, details)
 	})
+}
+
+// The caller holds the turn lease and has created the source step.
+func saveWebSources(ctx context.Context, tx pgx.Tx, t *turn, step executionStep, completed bool, sources []builtinSource) ([]webEvidence, []object, error) {
+	var saved []webEvidence
+	items := make([]object, 0, len(sources))
+	kind := "search_summary"
+	if step.kind == string(webFetch) {
+		kind = "page_body"
+	}
+	fetchedAt := time.Now().UTC().Truncate(time.Microsecond)
+	for _, source := range sources {
+		item := object{"url": source.URL, "title": source.Title, "hasText": false}
+		if trim(source.Text) != "" && (kind == "search_summary" || completed) {
+			source.Text = strings.ReplaceAll(source.Text, "\x00", "\uFFFD")
+			source.Title = strings.ReplaceAll(source.Title, "\x00", "\uFFFD")
+			snapshot := webEvidence{builtinSource: source, Kind: kind, Clipped: source.Clipped,
+				StepKey: step.key, SnapshotID: uuid.NewString(), FetchedAt: &fetchedAt}
+			_, err := tx.Exec(ctx, `INSERT INTO conversation_web_snapshots
+				(id,conversation_id,turn_id,step_key,url,title,kind,content,clipped,fetched_at)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+				snapshot.SnapshotID, t.conversationID, t.TurnID, step.key,
+				source.URL, source.Title, kind, source.Text, source.Clipped, fetchedAt)
+			if err != nil {
+				return nil, nil, err
+			}
+			item = snapshot.reference()
+			item["hasText"] = true
+			saved = append(saved, snapshot)
+		}
+		items = append(items, item)
+	}
+	return saved, items, nil
 }
 
 func (s *Service) getWebSnapshot(r *request) error {

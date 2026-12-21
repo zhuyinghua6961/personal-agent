@@ -88,7 +88,7 @@ func markSubmitted(ctx context.Context, db *pgxpool.Pool, t *turn, input chatInp
 			return false, err
 		}
 		var web json.RawMessage
-		if err := tx.QueryRow(ctx, `UPDATE conversation_messages SET web=jsonb_set(web,'{sources}',$2) WHERE id=$1 RETURNING web`,
+		if err := tx.QueryRow(ctx, `UPDATE conversation_messages SET web=jsonb_set(COALESCE(web,'{"calls":[]}'::jsonb),'{sources}',$2) WHERE id=$1 RETURNING web`,
 			t.AssistantID, references).Scan(&web); err != nil {
 			return false, err
 		}
