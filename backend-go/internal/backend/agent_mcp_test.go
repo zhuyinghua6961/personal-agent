@@ -1,13 +1,18 @@
 package backend
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -70,6 +75,15 @@ func TestAgentMCPUsesMainCatalogAndConsent(t *testing.T) {
 }
 
 func TestAgentMCPConfirmationResumesChildWithSharedWorkerSlot(t *testing.T) {
+	for _, format := range []string{"markdown", "xlsx"} {
+		t.Run(format, func(t *testing.T) {
+			checkAgentMCPConfirmationAndFile(t, format)
+		})
+	}
+}
+
+func checkAgentMCPConfirmationAndFile(t *testing.T, format string) {
+	t.Helper()
 	t.Setenv("DOCUMENT_EXPORTS_ENABLED", "true")
 	db := integrationDB(t)
 	conversation := insertAgentTestConversation(t, db)
@@ -137,7 +151,7 @@ func TestAgentMCPConfirmationResumesChildWithSharedWorkerSlot(t *testing.T) {
 		}
 		messages, _ := marshalJSON(input.Messages)
 		value := `{"kind":"report"}`
-		if strings.Contains(input.AgentStep.Instructions, "The user requested a markdown file") {
+		if strings.Contains(input.AgentStep.Instructions, "The user requested a "+format+" file") {
 			var fileID string
 			var taskID string
 			if err := db.QueryRow(r.Context(), `SELECT p.object_id,x.task_id FROM agent_artifacts p
@@ -156,9 +170,9 @@ func TestAgentMCPConfirmationResumesChildWithSharedWorkerSlot(t *testing.T) {
 					t.Errorf("missing committed MCP or table result: %s", messages)
 				}
 				if input.SkillInstructions != "" {
-					value = "# Order 42\n\nThe MCP stock is 18. The sheet shows 16. The difference is 2."
+					value = "# Order 42\n\n| SKU | MCP stock | Uploaded count | Difference |\n| --- | --- | --- | --- |\n| 42 | 18 | 16 | 2 |"
 				} else {
-					if !strings.Contains(string(messages), `\"format\":\"markdown\"`) {
+					if !strings.Contains(string(messages), fmt.Sprintf(`\"format\":\"%s\"`, format)) {
 						t.Errorf("report missed the published file: %s", messages)
 					}
 					value = "Order 42 has 18 units."
@@ -171,7 +185,7 @@ func TestAgentMCPConfirmationResumesChildWithSharedWorkerSlot(t *testing.T) {
 			case !strings.Contains(string(messages), "table_group"):
 				value = `{"kind":"tool","tool":{"name":"table_group","args":{"range":{"file":1,"start":2,"end":2},"key":"SKU","amount":"Quantity","filters":[{"column":"SKU","operator":"eq","value":"42"}]}}}`
 			case !strings.Contains(string(messages), `\"artifact\"`) && !strings.Contains(string(messages), "generate-file"):
-				value = `{"kind":"skill","skill":{"id":"generate-file","format":"markdown"}}`
+				value = fmt.Sprintf(`{"kind":"skill","skill":{"id":"generate-file","format":%q}}`, format)
 			}
 		}
 		frame, _ := marshalJSON(object{"text": value})
@@ -284,8 +298,15 @@ func TestAgentMCPConfirmationResumesChildWithSharedWorkerSlot(t *testing.T) {
 		t.Fatalf("same-child resume: %+v %v, calls=%d, decisions=%v", result, err, remoteCalls.Load(), rows)
 	}
 	artifacts := result.Tasks[0].Artifacts
-	if len(artifacts) != 1 || !strings.Contains(published.String(), "The difference is 2") {
-		t.Fatalf("unexpected published work: %+v %s", artifacts, published.String())
+	if len(artifacts) != 1 || artifacts[0].Format != format {
+		t.Fatalf("unexpected published work: %+v", artifacts)
+	}
+	const expectedRow = "| 42 | 18 | 16 | 2 |"
+	if format == "markdown" && !strings.Contains(published.String(), expectedRow) {
+		t.Fatalf("unexpected Markdown content: %s", published.String())
+	}
+	if format == "xlsx" {
+		checkAgentReconciliationWorkbook(t, published.Bytes())
 	}
 	attestation := func(path string, handler func(*request) error) []storedFile {
 		t.Helper()
@@ -318,14 +339,72 @@ func TestAgentMCPConfirmationResumesChildWithSharedWorkerSlot(t *testing.T) {
 		trace.Items[0].Artifact.ID != artifacts[0].ID || trace.Items[0].ID != library[0].AgentSource.ActivityID {
 		t.Fatalf("source thread: %s %v", response.Body.String(), err)
 	}
-	parent.exportPlan = &documentExport{Format: "markdown"}
+	parent.exportPlan = &documentExport{Format: format}
 	main := agentDecisionRun{turnExecution: execution}
 	decision, err := main.runAgentDecisions(ctx, chatInput{
 		contextInput: contextInput{ModelID: "mock/chat"},
-		Messages:     []message{{Role: "user", Content: "核对库存并生成 Markdown 文件。"}},
+		Messages:     []message{{Role: "user", Content: "核对库存并生成 " + format + " 文件。"}},
 	}, modelBudget{ContextWindow: 16000, OutputReserve: 1024}, []turnAttachment{toolFile})
 	if err != nil || decision.AdoptedArtifact == nil || decision.AdoptedArtifact.ID != artifacts[0].ID {
 		t.Fatalf("main Agent did not adopt the same file: %+v %v", decision, err)
+	}
+}
+
+func checkAgentReconciliationWorkbook(t *testing.T, data []byte) {
+	t.Helper()
+	workbook, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	readEntry := func(name string) []byte {
+		t.Helper()
+		entry, err := workbook.Open(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer entry.Close()
+		content, err := io.ReadAll(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return content
+	}
+	var stringsTable struct {
+		Items []string `xml:"si>t"`
+	}
+	if err := xml.Unmarshal(readEntry("xl/sharedStrings.xml"), &stringsTable); err != nil {
+		t.Fatal(err)
+	}
+	var sheet struct {
+		Rows []struct {
+			Cells []struct {
+				Type string `xml:"t,attr"`
+				Text string `xml:"v"`
+			} `xml:"c"`
+		} `xml:"sheetData>row"`
+	}
+	if err := xml.Unmarshal(readEntry("xl/worksheets/sheet1.xml"), &sheet); err != nil {
+		t.Fatal(err)
+	}
+	var rows [][]string
+	for _, row := range sheet.Rows {
+		values := make([]string, 0, len(row.Cells))
+		for _, cell := range row.Cells {
+			value := cell.Text
+			if cell.Type == "s" {
+				index, err := strconv.Atoi(value)
+				if err != nil || index < 0 || index >= len(stringsTable.Items) {
+					t.Fatalf("invalid shared string reference %q", value)
+				}
+				value = stringsTable.Items[index]
+			}
+			values = append(values, value)
+		}
+		rows = append(rows, values)
+	}
+	expected := [][]string{{"SKU", "MCP stock", "Uploaded count", "Difference"}, {"42", "18", "16", "2"}}
+	if !slices.EqualFunc(rows, expected, slices.Equal[[]string]) {
+		t.Fatalf("unexpected reconciled workbook cells: %v", rows)
 	}
 }
 
