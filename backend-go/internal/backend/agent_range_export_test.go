@@ -110,7 +110,7 @@ func TestAgentMCPRangeExportAppendsReconciliationSheet(t *testing.T) {
 				*intent.ExportRange != *parent.exportPlan.Table {
 				t.Errorf("Intent did not receive the selected export range: %+v %v", intent.ExportRange, err)
 			}
-			_ = json.NewEncoder(w).Encode(object{"text": `{"web":"none","attachment":false,"clarify":false,"links":[],"topic":"","mcp":[{"name":"mcp_1","args":{"id":"0007"}}]}`})
+			_ = json.NewEncoder(w).Encode(object{"text": `{"web":"none","attachment":false,"clarify":false,"links":[],"topic":"","skill":{"id":"table-transform"},"mcp":[{"name":"mcp_1","args":{"id":"0007"}}]}`})
 		case "/internal/v1/llm/stream":
 			var input chatInput
 			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
@@ -130,6 +130,11 @@ func TestAgentMCPRangeExportAppendsReconciliationSheet(t *testing.T) {
 			} else {
 				switch steps.Add(1) {
 				case 1:
+					if !slices.ContainsFunc(input.Messages, func(msg message) bool {
+						return strings.Contains(msg.Content, "MCP lookups identified for the current request") && strings.Contains(msg.Content, "0007")
+					}) {
+						t.Error("validated MCP lookup was not passed to the agent")
+					}
 					output = `{"kind":"mcp","tool":{"name":"mcp_1","args":{"id":"0007"}}}`
 				case 2:
 					output = `{"kind":"tool","tool":{"name":"table_group","args":{"range":{"file":1,"start":3,"end":3},"key":"SKU","amount":"Quantity","filters":[{"column":"SKU","operator":"eq","value":"0007"}]}}}`

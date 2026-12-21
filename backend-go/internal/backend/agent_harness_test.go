@@ -478,6 +478,19 @@ func TestAgentDecisionAcceptsSingleCommandDiscriminator(t *testing.T) {
 	}
 }
 
+func TestAgentReportDecisionIgnoresInlineDraft(t *testing.T) {
+	for _, output := range []string{
+		`{"kind":"report","report":"A-017 new demand is 34."}`,
+		`{"kind":"report","content":"A-017 new demand is 34."}`,
+	} {
+		action, err := parseAgentAction(output)
+		saved, _ := marshalJSON(action)
+		if err != nil || string(saved) != `{"kind":"report"}` {
+			t.Errorf("expected only the report action: %s, %v", saved, err)
+		}
+	}
+}
+
 func TestAgentHarnessCanAnswerAfterTwoRejectedInitialDecisions(t *testing.T) {
 	db := integrationDB(t)
 	parent := startAgentTestTurn(t, db, insertAgentTestConversation(t, db))

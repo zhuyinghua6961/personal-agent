@@ -33,6 +33,8 @@ func parseAgentAction(value string) (agentAction, error) {
 		Version   *int           `json:"version,omitempty"`
 		Spec      *agentTaskSpec `json:"spec,omitempty"`
 		Hint      string         `json:"hint,omitempty"`
+		Report    *string        `json:"report,omitempty"`
+		Content   *string        `json:"content,omitempty"`
 	}
 	decoder := json.NewDecoder(strings.NewReader(value))
 	decoder.DisallowUnknownFields()
@@ -40,6 +42,12 @@ func parseAgentAction(value string) (agentAction, error) {
 		return agentAction{}, agentModelOutputInvalid
 	}
 	action := output.agentAction
+	// Some models include a draft with the terminal report signal. The
+	// separately generated report still goes through the evidence contract.
+	if (output.Report != nil || output.Content != nil) &&
+		(action.Kind != "report" || output.Report != nil && output.Content != nil) {
+		return agentAction{}, agentModelOutputInvalid
+	}
 	if oneOf(action.Kind, "create", "wake", "update", "hint", "retry", "interrupt") {
 		if action.Command != nil {
 			return agentAction{}, agentModelOutputInvalid

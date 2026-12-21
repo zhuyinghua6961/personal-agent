@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"personal-agent/backend-go/internal/skills"
 	"personal-agent/backend-go/internal/timeouts"
 )
 
@@ -189,6 +190,13 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 	if len(i.Questions) > 0 && (!i.Clarify || !validClarificationQuestions(i.Questions) ||
 		slices.ContainsFunc(i.Questions, func(item clarificationQuestion) bool { return item.ID == "session_image" })) {
 		i.Questions = []clarificationQuestion{}
+	}
+	if question.ExportRange != nil {
+		// The submitted range takes precedence over classifier proposals.
+		i.Export = nil
+		if i.Skill != nil && i.Skill.ID == skills.TableTransformID && question.RequestedSkill != skills.TableTransformID {
+			i.Skill = nil
+		}
 	}
 	if i.Export != nil && (len(question.ExportFormats) == 0 || !i.Export.valid(question)) {
 		return i, invalidIntent
