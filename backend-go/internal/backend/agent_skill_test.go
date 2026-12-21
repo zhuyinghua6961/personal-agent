@@ -264,7 +264,7 @@ func runAgentSkillReviewFixture(t *testing.T, mode, skillID string) {
 				!strings.Contains(input.Content, "The checked quantity is 42.") || !strings.Contains(input.Content, "inventory by SKU") {
 				t.Errorf("Table Skill missing the accepted report or adopted guidance: %+v %v", input, err)
 			}
-			analysis := fmt.Sprintf(`{"summary":"SKU mapping checked","mappingSpec":{"sources":[{"file_id":%q}],"target":{"template_file_id":%q}}}`, source, template)
+			analysis := fmt.Sprintf(`{"clarify":false,"summary":"SKU mapping checked","outputFilename":"SKU mapping.xlsx","mappingSpec":{"spec_version":"1.0","sources":[{"alias":"orders","file_id":%q,"kind":"csv"}],"pipeline":[],"target":{"template_file_id":%q,"regions":[{"sheet":"Orders","write_mode":"expand_rows","source_table":"orders","start_row":2,"template_style_row":2,"column_mappings":[{"target_col":"A","from_col":"ID"}]}]},"checks":{}}}`, source, template)
 			_ = json.NewEncoder(w).Encode(object{"analysis": analysis})
 		case "/internal/v1/llm/stream":
 			var input chatInput
@@ -280,9 +280,12 @@ func runAgentSkillReviewFixture(t *testing.T, mode, skillID string) {
 					!slices.ContainsFunc(input.Messages, func(m message) bool { return strings.Contains(m.Content, "inventory by SKU") }) {
 					t.Errorf("unexpected final model call: %+v", input)
 				}
+				if input.OutputContract == nil || input.OutputContract.ID != "skill_draft" {
+					t.Errorf("Creator final answer missing skill_draft contract: %+v", input.OutputContract)
+				}
 				output = `{"name":"Inventory audit","description":"Audit inventory by SKU","inputHint":"Provide the source list","instructions":"Check inventory totals by SKU."}`
 			case input.AgentStep.Kind == "report":
-				output = "The checked quantity is 42."
+				output = `{"reportVersion":1,"report":"The checked quantity is 42.","sourceCallIds":[],"unresolved":[]}`
 			case strings.Contains(input.AgentStep.Instructions, "assigned task"):
 				step := childSteps.Add(1)
 				if skillID == skills.TableTransformID {

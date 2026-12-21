@@ -87,7 +87,7 @@ func TestAgentVisionCommitsAuthorizedObservation(t *testing.T) {
 				if err != nil || !slices.ContainsFunc(input.Messages, func(m message) bool { return strings.Contains(m.Content, observation) }) {
 					t.Errorf("report lacks committed observation: %v", err)
 				}
-				output = fmt.Sprintf(`{"reportVersion":1,"report":%q,"sourceCallIds":[%q]}`, observation, callID)
+				output = fmt.Sprintf(`{"reportVersion":1,"report":%q,"sourceCallIds":[%q],"unresolved":[]}`, observation, callID)
 			default:
 				switch decisions.Add(1) {
 				case 1:

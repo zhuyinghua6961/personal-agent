@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"personal-agent/backend-go/internal/timeouts"
 	"strings"
 	"time"
@@ -63,10 +64,17 @@ func (s *Service) draftScheduledTask(r *request) error {
 		}
 		decoder := json.NewDecoder(strings.NewReader(data))
 		decoder.DisallowUnknownFields()
-		if decoder.Decode(&draft) != nil {
+		if decoder.Decode(&draft) != nil || decoder.Decode(new(any)) != io.EOF {
 			continue
 		}
-		if validText(draft.Clarification, 400) {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal([]byte(data), &fields) != nil {
+			continue
+		}
+		if _, present := fields["clarification"]; present {
+			if len(fields) != 1 || !validText(draft.Clarification, 400) {
+				continue
+			}
 			return r.json(200, object{"clarification": draft.Clarification})
 		}
 		next, err := draft.Schedule.next(now)

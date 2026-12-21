@@ -112,6 +112,27 @@ func parseAgentAction(value string) (agentAction, error) {
 	return action, nil
 }
 
+// Check the scope and authorized MCP catalog before persisting a model action.
+// Runtime output schemas mirror this allowed set, but persisted decisions must
+// remain safe if a provider path skips structured output validation.
+func (e agentDecisionRun) allowedAgentAction(action agentAction) bool {
+	if e.attempt != nil {
+		if !oneOf(action.Kind, "tool", "mcp", "skill", "report") {
+			return false
+		}
+	} else if action.Kind == "report" {
+		return false
+	}
+	if action.Kind == "mcp" {
+		if action.Tool == nil {
+			return false
+		}
+		_, allowed := e.turn.mcpCatalog[action.Tool.Name]
+		return allowed
+	}
+	return true
+}
+
 type agentDecision struct {
 	CallID            string
 	InstructionCursor int64
@@ -218,8 +239,7 @@ func (e agentDecisionRun) nextDecision(ctx context.Context, position int, cursor
 	}
 	if err == nil {
 		action, parseErr := parseAgentAction(result.Text)
-		if parseErr == nil && (e.attempt == nil && action.Kind == "report" ||
-			e.attempt != nil && !oneOf(action.Kind, "tool", "mcp", "skill", "report")) {
+		if parseErr == nil && !e.allowedAgentAction(action) {
 			parseErr = agentModelOutputInvalid
 		}
 		if parseErr == nil {

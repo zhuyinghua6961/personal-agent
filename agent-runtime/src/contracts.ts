@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { thinkingEffort, thinkingMode } from './thinking.js';
+import { ModelOutputError } from './model-output.js';
+import { streamOutputRequest } from './output-contracts.js';
 
 export const modelIdSegment = /^[A-Za-z0-9._-]{1,128}$/;
 export const modelId = z.string().regex(/^[A-Za-z0-9._-]{1,128}\/[A-Za-z0-9._-]{1,128}$/);
@@ -44,12 +46,25 @@ export const streamRequest = z.strictObject({
   intent: z.enum(['chat', 'attachment', 'search', 'read']).optional(),
   images: z.array(streamImage).max(6).optional(),
   agentStep: agentStep.optional(),
+  outputContract: streamOutputRequest.optional(),
   messages: z.array(z.strictObject({
     role: z.enum(['user', 'assistant']),
     content: z.string().refine((text) => text.trim().length > 0),
   })).min(1).max(4095).refine((messages) => messages.at(-1)?.role === 'user'),
 }).refine(({ preferences, promptVersion }) => !preferences || !!promptVersion)
-  .refine(({ agentStep, webEnabled }) => !agentStep || !webEnabled);
+  .refine(({ agentStep, outputContract, webEnabled }) => {
+    if (webEnabled && (agentStep || outputContract)) return false;
+    if (!outputContract) return true; // Compatibility during a rolling Go/Runtime upgrade.
+    switch (outputContract.id) {
+      case 'agent_decision':
+      case 'answer_recovery':
+        return agentStep?.kind === 'decision';
+      case 'agent_report':
+        return agentStep?.kind === 'report' && agentStep.reportEnvelope === true;
+      default:
+        return !agentStep;
+    }
+  });
 export const summaryRequest = versionedModel.extend({
   content: z.string().min(1),
   maxOutputTokens: z.number().int().positive(),
@@ -74,13 +89,16 @@ const errors = {
   MODEL_NOT_FOUND: [404, '模型不可用'],
   PAYLOAD_TOO_LARGE: [413, '请求体超过大小限制'],
   UPSTREAM_ERROR: [502, '模型暂时不可用'],
+  MODEL_OUTPUT_INVALID: [502, '模型输出不符合要求。'],
+  MODEL_OUTPUT_INCOMPLETE: [502, '模型输出未完成。'],
+  MODEL_FORMAT_REJECTED: [502, '模型供应商未接受指定的输出格式。'],
   UPSTREAM_TIMEOUT: [504, '模型调用超时'],
   CONTEXT_LIMIT: [422, '当前输入超出模型窗口，请缩短消息或切换模型。'],
   INPUT_TOO_SHORT: [422, '模型要求更长的输入，请补充问题细节，或切换模型。'],
 } as const;
 
 export type ErrorCode = keyof typeof errors;
-export type UpstreamErrorCode = Extract<ErrorCode, 'UPSTREAM_ERROR' | 'UPSTREAM_TIMEOUT' | 'INPUT_TOO_SHORT' | 'CONTEXT_LIMIT'>;
+export type UpstreamErrorCode = Extract<ErrorCode, `UPSTREAM_${string}` | `MODEL_OUTPUT_${string}` | 'MODEL_FORMAT_REJECTED' | 'INPUT_TOO_SHORT' | 'CONTEXT_LIMIT'>;
 
 export function apiError(code: ErrorCode, requestId: string) {
   return { code, message: errors[code][1], requestId };
@@ -93,14 +111,19 @@ export function errorResponse(code: ErrorCode, requestId: string) {
   });
 }
 
-export function upstreamErrorCode(error: unknown, deadline: AbortSignal, minimum = 0): UpstreamErrorCode {
+export function upstreamErrorCode(error: unknown, deadline: AbortSignal, minimum = 0, hasFormat = false): UpstreamErrorCode {
   if (deadline.aborted) return 'UPSTREAM_TIMEOUT';
   const timeoutCodes = new Set(['UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']);
   const seen = new Set<Error>();
   while (error instanceof Error && !seen.has(error)) {
+    if (error instanceof ModelOutputError) return error.code;
     if ([400, 413, 422].includes(Number(Reflect.get(error, 'statusCode')))) {
       const body = String(Reflect.get(error, 'responseBody') ?? '').slice(0, 8192);
       const detail = error.message + ' ' + body;
+      if (hasFormat && /response_format|text\.format|json_schema/i.test(detail) &&
+          /invalid|unsupported|not support|not allowed|not permitted|unknown|unrecognized|not available/i.test(detail)) {
+        return 'MODEL_FORMAT_REJECTED';
+      }
       if (/context_length_exceeded|maximum context length|context (?:window|length).{0,100}(?:exceed|limit|maximum)|(?:exceed|beyond).{0,60}(?:context|token limit)/i.test(detail)) {
         return 'CONTEXT_LIMIT';
       }

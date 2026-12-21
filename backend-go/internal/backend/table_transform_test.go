@@ -165,6 +165,18 @@ func TestTransformConfirmValidationAndHelpers(t *testing.T) {
 	}
 }
 
+func TestTableAnalysisErrorPreservesMappingInvalidAndPassesProviderErrors(t *testing.T) {
+	for _, err := range []error{modelOutputInvalid, modelOutputIncomplete} {
+		mapped := tableAnalysisError(err)
+		if got := errorCodeOf(mapped); got != "TABLE_MAPPING_INVALID" {
+			t.Fatalf("expected TABLE_MAPPING_INVALID for %v, got %s", err, got)
+		}
+	}
+	if got := tableAnalysisError(upstreamTimeout); !errors.Is(got, upstreamTimeout) {
+		t.Fatalf("timeout should pass through, got %v", got)
+	}
+}
+
 func TestTableWorkerUDSMultipartResponseParsing(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "tw-*")
 	if err != nil {

@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"slices"
 	"strings"
 
@@ -21,7 +22,17 @@ type agentReportDetails struct {
 	RequestedIDs []string            `json:"-"`
 }
 
+// Keep the legacy reader for historical or bare reports; a new formal report
+// must always use the complete envelope, even with an older Runtime instance.
 func parseAgentReport(spec agentTaskSpec, text string) (json.RawMessage, *agentReportDetails) {
+	return parseAgentReportOutput(spec, text, false)
+}
+
+func parseFormalAgentReport(spec agentTaskSpec, text string) (json.RawMessage, *agentReportDetails) {
+	return parseAgentReportOutput(spec, text, true)
+}
+
+func parseAgentReportOutput(spec agentTaskSpec, text string, formal bool) (json.RawMessage, *agentReportDetails) {
 	details := &agentReportDetails{}
 	if len(text) > 128<<10 || trim(text) == "" {
 		details.Issues = []string{"报告为空或超过长度上限"}
@@ -33,8 +44,19 @@ func parseAgentReport(spec agentTaskSpec, text string) (json.RawMessage, *agentR
 		SourceIDs  []string        `json:"sourceCallIds"`
 		Unresolved []string        `json:"unresolved"`
 	}
+	if formal {
+		decoder := json.NewDecoder(strings.NewReader(text))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&envelope) != nil || decoder.Decode(new(any)) != io.EOF || envelope.Version == nil ||
+			len(envelope.Report) == 0 || envelope.SourceIDs == nil || envelope.Unresolved == nil {
+			details.Issues = []string{"正式报告必须包含完整的报告信封"}
+			return nil, details
+		}
+	} else if json.Unmarshal([]byte(text), &envelope) != nil {
+		envelope.Version = nil
+	}
 	var report json.RawMessage
-	if json.Unmarshal([]byte(text), &envelope) == nil && envelope.Version != nil {
+	if envelope.Version != nil {
 		if *envelope.Version != 1 || len(envelope.SourceIDs) > 16 || len(envelope.Unresolved) > 16 {
 			details.Issues = []string{"报告版本或来源与缺项数量不符合约定"}
 			return nil, details

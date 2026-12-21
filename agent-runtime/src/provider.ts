@@ -9,6 +9,25 @@ import { intentThinkingMode, thinkingParameters, usesLucooFlash, type ThinkingMo
 import { generateResponsesText, ResponsesError, streamResponses } from './openai-responses.js';
 import { openDeepSeekWebStream } from './deepseek-web.js';
 import { completeUsage, mergeUsage, openAICacheParameters, providerUsage, reportsCacheHit, type ModelMeasurement } from './model-usage.js';
+import { ModelOutputError, providerOutputFormat, validateModelOutput, type OutputContract, type ProviderOutputFormat } from './model-output.js';
+
+// Bound buffering to the largest application payload (generated XLSX spec).
+const maxStructuredBytes = 2 * 1024 * 1024;
+
+function chatOutputFormat(format: ProviderOutputFormat | undefined) {
+  if (!format) return {};
+  if (format.type === 'json_object') return { response_format: format };
+  const { type, ...json_schema } = format;
+  return { response_format: { type, json_schema } };
+}
+
+function outputFailure(error: unknown, signal: AbortSignal, format?: ProviderOutputFormat, structured = false): never {
+  if (structured && error instanceof ResponsesError && error.incomplete) throw new ModelOutputError('MODEL_OUTPUT_INCOMPLETE');
+  if (format && upstreamErrorCode(error, signal, 0, true) === 'MODEL_FORMAT_REJECTED') {
+    throw new ModelOutputError('MODEL_FORMAT_REJECTED');
+  }
+  throw error;
+}
 
 function chatCompletions(model: ConfiguredModel, policy: OutboundPolicy, streaming = false, parameters: object = {}) {
   const { provider } = model;
@@ -33,26 +52,40 @@ function chatCompletions(model: ConfiguredModel, policy: OutboundPolicy, streami
 
 async function generateText(model: ConfiguredModel, policy: OutboundPolicy, system: string | undefined,
   content: string | { image: string; mediaType: string; question?: string }, maxOutputTokens: number, abortSignal: AbortSignal,
-  probe = false, effort?: ThinkingEffort, mode?: ThinkingMode, json = false, measurement?: ModelMeasurement) {
+  probe = false, effort?: ThinkingEffort, mode?: ThinkingMode, json = false, measurement?: ModelMeasurement, output?: OutputContract) {
   const parameters = thinkingParameters(model, mode, effort, false);
-  if (model.provider.protocol === 'openai-responses') {
-    return generateResponsesText(model, policy, system, content, maxOutputTokens, abortSignal,
-      parameters.responses, measurement);
+  const format = providerOutputFormat(model, output, json && model.provider.protocol === 'openai-compatible');
+  let text: string;
+  try {
+    if (model.provider.protocol === 'openai-responses') {
+      text = await generateResponsesText(model, policy, system, content, maxOutputTokens, abortSignal,
+        parameters.responses, measurement, format, Boolean(output));
+    } else {
+      const part = typeof content === 'string' ? { type: 'text' as const, text: content } :
+        { type: 'file' as const, data: { type: 'data' as const, data: content.image }, mediaType: content.mediaType };
+      const userParts = typeof content !== 'string' && content.question ? [{ type: 'text' as const, text: content.question }, part] : [part];
+      const result = await chatCompletions(model, policy, false, { ...parameters.chat, ...chatOutputFormat(format) }).doGenerate({
+        prompt: [...(system ? [{ role: 'system' as const, content: system }] : []), { role: 'user', content: userParts }],
+        maxOutputTokens, ...(json && { temperature: 0 }), abortSignal,
+      });
+      if (measurement) measurement.usage = providerUsage((result.response?.body as { usage?: unknown } | undefined)?.usage) ??
+        sdkUsage(result.usage);
+      if (probe ? result.finishReason.unified === 'error' : result.finishReason.unified !== 'stop') {
+        if (output && ['length', 'other'].includes(result.finishReason.unified)) throw new ModelOutputError('MODEL_OUTPUT_INCOMPLETE');
+        throw new Error('Provider generation did not complete.');
+      }
+      text = result.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('');
+    }
+    if (output) {
+      if (Buffer.byteLength(text) > maxStructuredBytes) throw new ModelOutputError('MODEL_OUTPUT_INVALID');
+      // The text-only OCR path historically accepted a single fenced object.
+      if (output.id === 'ocr' && !format) text = text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1');
+      validateModelOutput(output, text);
+    }
+    return text;
+  } catch (error) {
+    outputFailure(error, abortSignal, format, Boolean(output));
   }
-  const part = typeof content === 'string' ? { type: 'text' as const, text: content } :
-    { type: 'file' as const, data: { type: 'data' as const, data: content.image }, mediaType: content.mediaType };
-  const userParts = typeof content !== 'string' && content.question ? [{ type: 'text' as const, text: content.question }, part] : [part];
-  const result = await chatCompletions(model, policy, false, parameters.chat).doGenerate({
-    prompt: [...(system ? [{ role: 'system' as const, content: system }] : []), { role: 'user', content: userParts }],
-    maxOutputTokens, ...(json ? { responseFormat: { type: 'json' as const }, temperature: 0 } : {}),
-    abortSignal,
-  });
-  if (measurement) measurement.usage = providerUsage((result.response?.body as { usage?: unknown } | undefined)?.usage) ??
-    sdkUsage(result.usage);
-  if (probe ? result.finishReason.unified === 'error' : result.finishReason.unified !== 'stop') {
-    throw new Error('Provider generation did not complete.');
-  }
-  return result.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('');
 }
 
 export function generateVision(model: ConfiguredModel, policy: OutboundPolicy, input: { image: string; mediaType: string; question: string }, signal: AbortSignal, measurement?: ModelMeasurement) {
@@ -64,23 +97,26 @@ export function generateSummary(model: ConfiguredModel, policy: OutboundPolicy, 
   return generateText(model, policy, system, content, maxOutputTokens, abortSignal, false, undefined, undefined, false, measurement);
 }
 
-export async function generateContextSummary(model: ConfiguredModel, policy: OutboundPolicy, system: string,
-  content: string, maxOutputTokens: number, signal: AbortSignal, measurement?: ModelMeasurement) {
+export function generateStructuredText(model: ConfiguredModel, policy: OutboundPolicy, system: string,
+  content: string, maxOutputTokens: number, signal: AbortSignal, output: OutputContract, measurement?: ModelMeasurement) {
+  return generateText(model, policy, system, content, maxOutputTokens, signal, false, undefined, undefined, false, measurement, output);
+}
+
+export function generateContextSummary(model: ConfiguredModel, policy: OutboundPolicy, system: string,
+  content: string, maxOutputTokens: number, signal: AbortSignal, output: OutputContract, measurement?: ModelMeasurement) {
   const mode = intentThinkingMode(model);
   const effort = mode === undefined
     ? (['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const).find((value) => model.reasoning.efforts.includes(value))
     : undefined;
-  const text = await generateText(model, policy, system, content, maxOutputTokens, signal, false, effort, mode, false, measurement);
-  if (!text.trim()) throw new Error('Provider returned an empty conversation summary.');
-  return text;
+  return generateText(model, policy, system, content, maxOutputTokens, signal, false, effort, mode, false, measurement, output);
 }
 
 export async function generateAuxiliary(model: ConfiguredModel, policy: OutboundPolicy, system: string,
   input: ({ question: string } & Record<string, unknown>) | { image: string; mediaType: string }, signal: AbortSignal,
-  mode?: ThinkingMode, json = false, measurement?: ModelMeasurement) {
+  output: OutputContract, mode?: ThinkingMode, json = false, measurement?: ModelMeasurement) {
   const intent = 'question' in input;
   const text = await generateText(model, policy, system, intent ? JSON.stringify(input) : input,
-    Math.min(intent ? 1536 : 4096, model.budget.outputReserve), signal, false, undefined, mode, json, measurement);
+    Math.min(intent ? 1536 : 4096, model.budget.outputReserve), signal, false, undefined, mode, json, measurement, output);
   return text.trim();
 }
 
@@ -123,7 +159,7 @@ export function createModelProbe(policy: OutboundPolicy, timeoutMs: number) {
 
 type StreamOutcome =
   | { status: 'done'; usage: Usage | null; billingUsage?: Usage | null }
-  | { status: 'error'; code: UpstreamErrorCode }
+  | { status: 'error'; code: UpstreamErrorCode; providerCompleted?: boolean; billingUsage?: Usage | null }
   | { status: 'cancelled' };
 
 export interface ModelStreamOptions {
@@ -134,6 +170,7 @@ export interface ModelStreamOptions {
   system?: string;
   webEnabled?: boolean;
   jsonObject?: boolean;
+  output?: OutputContract;
   thinkingMode?: ThinkingMode;
   thinkingEffort?: ThinkingEffort;
   intent?: 'chat' | 'attachment' | 'search' | 'read';
@@ -150,19 +187,17 @@ function sdkUsage(usage: { inputTokens: { total?: number }; outputTokens: { tota
   return providerUsage({ prompt_tokens: usage.inputTokens.total, completion_tokens: usage.outputTokens.total });
 }
 
-export async function openModelStream(options: ModelStreamOptions) {
-  if (options.webEnabled && options.model.provider.protocol === 'openai-compatible') return openDeepSeekWebStream(options);
-  const { model, policy, messages, images, system, requestId, callerSignal, deadline, onEnd, measurement, conversationId } = options;
-  const cancel = new AbortController();
-  const abortSignal = AbortSignal.any([callerSignal, deadline, cancel.signal]);
+async function openProviderStream(options: ModelStreamOptions, abortSignal: AbortSignal, format: ProviderOutputFormat | undefined) {
+  const { model, policy, messages, images, system, measurement, conversationId, output } = options;
   const parameters = thinkingParameters(model, options.thinkingMode, options.thinkingEffort);
   const cache = openAICacheParameters(model, conversationId);
-  const stream = model.provider.protocol === 'openai-responses'
-    ? await streamResponses(model, policy, messages, system, abortSignal, options.webEnabled === true,
-      parameters.responses, cache, measurement, images, options.jsonObject)
-    : (await chatCompletions(model, policy, true, { ...parameters.chat, ...cache }).doStream({
+  try {
+    if (model.provider.protocol === 'openai-responses') {
+      return await streamResponses(model, policy, messages, system, abortSignal, options.webEnabled === true,
+        parameters.responses, cache, measurement, images, format, Boolean(output));
+    }
+    return (await chatCompletions(model, policy, true, { ...parameters.chat, ...cache, ...chatOutputFormat(format) }).doStream({
       includeRawChunks: true,
-      ...(options.jsonObject && { responseFormat: { type: 'json' as const } }),
       prompt: [
         ...(system ? [{ role: 'system' as const, content: system }] : []),
         ...messages.map(({ role, content }, index) => {
@@ -184,7 +219,43 @@ export async function openModelStream(options: ModelStreamOptions) {
       maxOutputTokens: model.budget.outputReserve,
       abortSignal,
     })).stream;
-  const reader = stream.getReader();
+  } catch (error) {
+    outputFailure(error, abortSignal, format, Boolean(output));
+  }
+}
+
+function structuredStreamBuffer() {
+  const parts: string[] = [];
+  let bytes = 0;
+  return {
+    add(delta: string) {
+      if (bytes > maxStructuredBytes) return;
+      bytes += Buffer.byteLength(delta);
+      if (bytes <= maxStructuredBytes) parts.push(delta);
+    },
+    *acceptedChunks(output: OutputContract) {
+      if (bytes > maxStructuredBytes) throw new ModelOutputError('MODEL_OUTPUT_INVALID');
+      const text = parts.join('');
+      validateModelOutput(output, text);
+      // Keep the existing bounded SSE frames, without splitting a Unicode pair.
+      for (let i = 0; i < text.length;) {
+        let next = Math.min(text.length, i + 32768);
+        const last = text.charCodeAt(next - 1);
+        if (next < text.length && last >= 0xd800 && last <= 0xdbff) next--;
+        yield text.slice(i, next);
+        i = next;
+      }
+    },
+  };
+}
+
+export async function openModelStream(options: ModelStreamOptions) {
+  if (options.webEnabled && options.model.provider.protocol === 'openai-compatible') return openDeepSeekWebStream(options);
+  const { model, requestId, callerSignal, deadline, onEnd, measurement, output } = options;
+  const cancel = new AbortController();
+  const abortSignal = AbortSignal.any([callerSignal, deadline, cancel.signal]);
+  const format = providerOutputFormat(model, output, options.jsonObject);
+  const reader = (await openProviderStream(options, abortSignal, format)).getReader();
   const encoder = new TextEncoder();
   let ended = false;
   let answering = false;
@@ -193,6 +264,9 @@ export async function openModelStream(options: ModelStreamOptions) {
   let sawCacheHitField = false;
   const omitsZeroCacheHits = model.provider.includeUsage !== false && usesLucooFlash(model.provider, model.upstreamModel);
   let reportedReasoning: string | undefined;
+  const outputBuffer = structuredStreamBuffer();
+  let providerCompleted = false;
+  let stopBillingUsage: Usage | null = null;
 
   async function end(outcome: StreamOutcome) {
     if (ended) return;
@@ -214,13 +288,17 @@ export async function openModelStream(options: ModelStreamOptions) {
           const { done, value } = await reader.read();
           if (ended) return;
           abortSignal.throwIfAborted();
-          if (done) throw new Error('Provider stream closed prematurely.');
+          if (done) {
+            if (output) throw new ModelOutputError('MODEL_OUTPUT_INCOMPLETE');
+            throw new Error('Provider stream closed prematurely.');
+          }
           if (value.type === 'raw' && value.rawValue && typeof value.rawValue === 'object') {
-            const raw = Reflect.get(value.rawValue, 'usage');
+            const rawValue = value.rawValue as { usage?: unknown; choices?: unknown };
+            const raw = rawValue.usage;
             const observed = providerUsage(raw, true);
             sawCacheHitField ||= reportsCacheHit(raw);
             rawUsage = mergeUsage(rawUsage, observed);
-            const choices: unknown = Reflect.get(value.rawValue, 'choices');
+            const choices = rawValue.choices;
             if (Array.isArray(choices) && (choices.length === 0 ||
                 choices.some((choice: { finish_reason?: unknown } | null) => typeof choice?.finish_reason === 'string'))) {
               billingUsage = mergeUsage(billingUsage, observed);
@@ -228,13 +306,19 @@ export async function openModelStream(options: ModelStreamOptions) {
             }
             if (measurement) measurement.usage = rawUsage;
           }
-          if (value.type === 'error') throw value.error;
+          if (value.type === 'error') {
+            // The compatible SDK reports a missing terminal finish reason as an error before its finish frame.
+            if (output && value.error instanceof Error && value.error.message === 'Response stream ended without a finish reason.') {
+              throw new ModelOutputError('MODEL_OUTPUT_INCOMPLETE');
+            }
+            throw value.error;
+          }
           if (!answering && (value.type === 'raw' || value.type === 'reasoning-summary')) {
             let delta: unknown;
             if (value.type === 'reasoning-summary') {
               delta = { reasoning_summary: value.summary };
             } else if (value.rawValue && typeof value.rawValue === 'object') {
-              const choices: unknown = Reflect.get(value.rawValue, 'choices');
+              const { choices } = value.rawValue as { choices?: unknown };
               if (Array.isArray(choices)) delta = choices[0]?.delta;
             }
             const update = publicReasoning(delta, model.provider.apiKey);
@@ -248,6 +332,10 @@ export async function openModelStream(options: ModelStreamOptions) {
           if (value.type === 'text-delta' && value.delta.length > 0) {
             measurement?.firstToken();
             answering = true;
+            if (output) {
+              outputBuffer.add(value.delta);
+              continue;
+            }
             controller.enqueue(event('delta', { text: value.delta }));
             return;
           }
@@ -269,9 +357,20 @@ export async function openModelStream(options: ModelStreamOptions) {
             const usage = value.type === 'responses-completed' ? value.usage : completeUsage(mergeUsage(sdkUsage(value.usage), rawUsage));
             if (measurement) measurement.usage = usage;
             if (value.type === 'finish' && value.finishReason.unified === 'error') throw new Error('Provider stream failed.');
-            await end({ status: 'done', usage,
-              billingUsage: value.type === 'responses-completed' ? value.billingUsage : completeUsage(billingUsage) });
-            controller.enqueue(event('done', { usage, ...(value.type === 'finish' && value.finishReason.unified === 'length' && { truncated: true }) }));
+            stopBillingUsage = (value.type === 'responses-completed' ? value.billingUsage : completeUsage(billingUsage)) ?? null;
+            const truncated = value.type === 'finish' && value.finishReason.unified === 'length';
+            if (output) {
+              providerCompleted = value.type === 'responses-completed' || (value.type === 'finish' &&
+                ['stop', 'length', 'content-filter', 'tool-calls'].includes(value.finishReason.unified));
+              if (!providerCompleted || truncated) throw new ModelOutputError('MODEL_OUTPUT_INCOMPLETE');
+              if ((value.type === 'finish' && value.finishReason.unified !== 'stop') ||
+                  (value.type === 'responses-completed' && value.refused)) {
+                throw new ModelOutputError('MODEL_OUTPUT_INVALID');
+              }
+              for (const text of outputBuffer.acceptedChunks(output)) controller.enqueue(event('delta', { text }));
+            }
+            await end({ status: 'done', usage, billingUsage: stopBillingUsage });
+            controller.enqueue(event('done', { usage, ...(truncated && { truncated: true }) }));
             controller.close();
             return;
           }
@@ -282,10 +381,11 @@ export async function openModelStream(options: ModelStreamOptions) {
           controller.close();
           return end({ status: 'cancelled' });
         }
-        const code = upstreamErrorCode(error, deadline, model.budget.minimumInputTokens);
+        const code = output && error instanceof ResponsesError && error.incomplete && !deadline.aborted
+          ? 'MODEL_OUTPUT_INCOMPLETE' : upstreamErrorCode(error, deadline, model.budget.minimumInputTokens, Boolean(format));
         controller.enqueue(event('error', apiError(code, requestId)));
         controller.close();
-        await end({ status: 'error', code });
+        await end({ status: 'error', code, ...(providerCompleted && { providerCompleted, billingUsage: stopBillingUsage }) });
       }
     },
     cancel() {

@@ -83,8 +83,8 @@ func TestAgentReportSettlesIndependentlyFromMainAnswer(t *testing.T) {
 			t.Errorf("billing charged before report acceptance: %+v %v", wallet, err)
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = fmt.Fprint(w, "event: reasoning\ndata: {\"summary\":\"Checking invoice\"}\n\n"+
-			"event: delta\ndata: {\"text\":\"{\\\"total\\\":5}\"}\n\nevent: done\ndata: {}\n\n")
+		frame, _ := marshalJSON(object{"text": `{"reportVersion":1,"report":{"total":5},"sourceCallIds":[],"unresolved":[]}`})
+		_, _ = fmt.Fprintf(w, "event: reasoning\ndata: {\"summary\":\"Checking invoice\"}\n\nevent: delta\ndata: %s\n\nevent: done\ndata: {}\n\n", frame)
 	}))
 	defer runtime.Close()
 	execution := turnExecution{db: db, client: &runtimeClient{base: runtime.URL, token: "fixture", timeout: time.Second}, turn: parent}

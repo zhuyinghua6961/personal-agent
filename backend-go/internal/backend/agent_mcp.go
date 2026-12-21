@@ -23,6 +23,15 @@ func (e agentDecisionRun) agentMCPTools() []mcpIntentTool {
 	return tools
 }
 
+func (e agentDecisionRun) agentMCPToolNames() []string {
+	tools := e.agentMCPTools()
+	names := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		names = append(names, tool.ID)
+	}
+	return names
+}
+
 func (e agentDecisionRun) executeAgentMCP(ctx context.Context, callID string, request toolRequest, until time.Time) (object, string, error) {
 	var pinned *mcpInvocation
 	if err := e.db.QueryRow(ctx, `SELECT COALESCE(d.mcp_invocation,c.invocation) FROM agent_decisions d

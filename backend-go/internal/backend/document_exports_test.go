@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,9 @@ func TestExportAnswerExplainsFileDelivery(t *testing.T) {
 	configureExportAnswer(&turn{exportPlan: &documentExport{Format: "pdf"}}, &input)
 	if !input.exportDocument {
 		t.Fatal("expected exportDocument to be enabled for PDF generation")
+	}
+	if input.OutputContract != nil {
+		t.Fatalf("plain Markdown document export unexpectedly got an output contract: %+v", input.OutputContract)
 	}
 	for _, want := range []string{
 		"Preserve source citations.",
@@ -41,11 +45,147 @@ func TestResearchSkillExportSuppressesRedundantChatBody(t *testing.T) {
 	if !strings.Contains(pdfInput.SkillInstructions, exportDescriptionPrefix) {
 		t.Fatalf("expected file description prefix instruction, got %q", pdfInput.SkillInstructions)
 	}
+	if pdfInput.OutputContract != nil {
+		t.Fatalf("plain Markdown PDF export unexpectedly got an output contract: %+v", pdfInput.OutputContract)
+	}
 
 	xlsxInput := chatInput{SkillInstructions: "Research brief instructions."}
 	configureExportAnswer(&turn{exportPlan: &documentExport{Format: "xlsx"}, exportFromAnswer: true}, &xlsxInput)
 	if !xlsxInput.exportDocument || xlsxInput.exportWorkbook || !strings.Contains(xlsxInput.SkillInstructions, "Markdown tables") {
 		t.Fatal("expected the report tables to be buffered for the workbook")
+	}
+	if xlsxInput.OutputContract != nil {
+		t.Fatalf("Markdown table workbook export unexpectedly got a structured contract: %+v", xlsxInput.OutputContract)
+	}
+}
+
+func TestConfigureExportAnswerSelectsStructuredContracts(t *testing.T) {
+	cases := []struct {
+		name      string
+		turn      turn
+		input     chatInput
+		contract  string
+		workbook  bool
+		document  bool
+		wantInstr string
+	}{
+		{name: "workbook", turn: turn{exportPlan: &documentExport{Format: "xlsx"}},
+			input: chatInput{SkillInstructions: "Research."}, contract: "export_workbook", workbook: true,
+			wantInstr: "leading-zero"},
+		{name: "range_review", turn: turn{exportPlan: &documentExport{Format: "xlsx"}},
+			input: chatInput{exportRangeReview: true}, contract: "export_range_review", workbook: true,
+			wantInstr: "exactly one reconciliation sheet"},
+		{name: "creator", input: chatInput{createSkill: true, SkillInstructions: "Create."},
+			contract: "skill_draft"},
+		{name: "creator_with_export", turn: turn{exportPlan: &documentExport{Format: "xlsx"}},
+			input: chatInput{createSkill: true}, contract: "skill_draft"},
+		{name: "pdf", turn: turn{exportPlan: &documentExport{Format: "pdf"}},
+			input: chatInput{}, document: true, wantInstr: exportDescriptionPrefix},
+		{name: "docx", turn: turn{exportPlan: &documentExport{Format: "docx"}},
+			input: chatInput{}, document: true, wantInstr: exportDescriptionPrefix},
+		{name: "markdown", turn: turn{exportPlan: &documentExport{Format: "markdown"}},
+			input: chatInput{}, document: true, wantInstr: exportDescriptionPrefix},
+		{name: "xlsx_from_answer", turn: turn{exportPlan: &documentExport{Format: "xlsx"}, exportFromAnswer: true},
+			input: chatInput{}, document: true, wantInstr: "Markdown tables"},
+		{name: "skill_needs_input", turn: turn{exportPlan: &documentExport{Format: "xlsx"}},
+			input: chatInput{skillNeedsInput: true}},
+		{name: "no_export", input: chatInput{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			input := tc.input
+			tr := tc.turn
+			configureExportAnswer(&tr, &input)
+			got := ""
+			if input.OutputContract != nil {
+				got = input.OutputContract.ID
+			}
+			if got != tc.contract || input.exportWorkbook != tc.workbook || input.exportDocument != tc.document {
+				t.Fatalf("contract=%q workbook=%v document=%v, want contract=%q workbook=%v document=%v",
+					got, input.exportWorkbook, input.exportDocument, tc.contract, tc.workbook, tc.document)
+			}
+			if input.OutputContract != nil && !input.OutputContract.valid() {
+				t.Fatalf("selected contract is invalid: %+v", input.OutputContract)
+			}
+			if tc.wantInstr != "" && !strings.Contains(input.SkillInstructions, tc.wantInstr) {
+				t.Fatalf("instructions %q missing %q", input.SkillInstructions, tc.wantInstr)
+			}
+		})
+	}
+}
+
+func TestWorkbookSpecEnforcesExcelLimits(t *testing.T) {
+	sheet := func(name string) map[string]any {
+		return map[string]any{
+			"name":    name,
+			"headers": []string{"ID"},
+			"rows":    []any{[]any{map[string]any{"text": "0007"}}},
+		}
+	}
+	marshal := func(value any) string {
+		t.Helper()
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	render := func(raw string, appendReconciliation bool) error {
+		book := excelize.NewFile()
+		defer book.Close()
+		return writeWorkbookSpec(book, raw, appendReconciliation)
+	}
+	maxSheets := make([]any, maxWorkbookSheets)
+	for index := range maxSheets {
+		maxSheets[index] = sheet(fmt.Sprintf("S%d", index))
+	}
+	if err := render(marshal(map[string]any{"sheets": maxSheets}), false); err != nil {
+		t.Fatalf("accepted limit sheets: %v", err)
+	}
+	if err := render(marshal(map[string]any{"sheets": append(maxSheets, sheet("Extra"))}), false); !errors.Is(err, exportInvalidContent) {
+		t.Fatalf("accepted more than %d sheets: %v", maxWorkbookSheets, err)
+	}
+	wideHeaders := make([]string, maxWorkbookColumns+1)
+	for index := range wideHeaders {
+		wideHeaders[index] = fmt.Sprintf("H%d", index)
+	}
+	invalidSheets := [][]any{
+		{sheet("Sales"), sheet("sales")},
+		{sheet(" ")},
+		{sheet("bad:name")},
+		{sheet(strings.Repeat("a", 32))},
+		{map[string]any{"name": "Empty", "headers": []string{}, "rows": []any{}}},
+		{map[string]any{"name": "Wide", "headers": wideHeaders, "rows": []any{}}},
+		{map[string]any{"name": "Mismatch", "headers": []string{"A", "B"}, "rows": []any{[]any{map[string]any{"text": "x"}}}}},
+		{map[string]any{"name": "Formula", "headers": []string{"A"}, "rows": []any{[]any{map[string]any{"formula": "=1+1"}}}}},
+		{map[string]any{"name": "Long", "headers": []string{"A"}, "rows": []any{[]any{map[string]any{"text": strings.Repeat("x", maxWorkbookCellRunes+1)}}}}},
+		{map[string]any{"name": "Date", "headers": []string{"A"}, "rows": []any{[]any{map[string]any{"date": "1899-12-31"}}}}},
+		{map[string]any{"name": "Number", "headers": []string{"A"}, "rows": []any{[]any{map[string]any{"number": json.Number("1234567890123456")}}}}},
+	}
+	for _, sheets := range invalidSheets {
+		if err := render(marshal(map[string]any{"sheets": sheets}), false); err == nil {
+			t.Fatalf("accepted invalid workbook sheets: %v", sheets)
+		}
+	}
+	tooMany := make([]any, maxWorkbookCells)
+	for index := range tooMany {
+		tooMany[index] = []any{nil}
+	}
+	if err := render(marshal(map[string]any{"sheets": []any{
+		map[string]any{"name": "Limit", "headers": []string{"A"}, "rows": tooMany},
+	}}), false); !errors.Is(err, exportTooLarge) {
+		t.Fatalf("accepted more than %d cells: %v", maxWorkbookCells, err)
+	}
+	if err := render(marshal(map[string]any{"sheets": []any{sheet("One"), sheet("Two")}}), true); !errors.Is(err, exportInvalidContent) {
+		t.Fatalf("range review accepted multiple sheets: %v", err)
+	}
+	emptyRows := sheet("One")
+	emptyRows["rows"] = []any{}
+	if err := render(marshal(map[string]any{"sheets": []any{emptyRows}}), true); !errors.Is(err, exportInvalidContent) {
+		t.Fatalf("range review accepted no rows: %v", err)
+	}
+	if err := render(marshal(map[string]any{"sheets": []any{sheet("One")}}), true); err != nil {
+		t.Fatalf("range review rejected one non-empty sheet: %v", err)
 	}
 }
 

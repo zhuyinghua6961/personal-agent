@@ -1,11 +1,13 @@
 package backend
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"slices"
 	"strings"
@@ -221,7 +223,7 @@ func (h *turnHarness) analyzeSkillStage(ctx context.Context, input skillAnalysis
 	}
 	key := fmt.Sprintf("%s:%s:%x", input.Operation, version, sha256.Sum256(data))
 	decode := func(value []byte) bool {
-		return len(value) <= maxBytes && json.Unmarshal(value, output) == nil && valid()
+		return len(value) <= maxBytes && decodeSkillAnalysis(value, output) && valid()
 	}
 	if err := authorizeSkillDispatch(ctx, h.db, h.turn); err != nil {
 		return false, err
@@ -269,8 +271,14 @@ func (h *turnHarness) analyzeSkillStage(ctx context.Context, input skillAnalysis
 	return err == nil, err
 }
 
+func decodeSkillAnalysis(value []byte, output any) bool {
+	decoder := json.NewDecoder(bytes.NewReader(value))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(output) == nil && decoder.Decode(new(any)) == io.EOF
+}
+
 func safeSkillQuery(text string) bool {
-	return text != "" && utf8.RuneCountInString(text) <= maxSearchTopic && !privateSearchText.MatchString(text) && validEvidenceQuery(text)
+	return strings.TrimSpace(text) != "" && utf8.RuneCountInString(text) <= maxSearchTopic && !privateSearchText.MatchString(text) && validEvidenceQuery(text)
 }
 
 func publicSkillTopic(question string, candidates ...string) string {

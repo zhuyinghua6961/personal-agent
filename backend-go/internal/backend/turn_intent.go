@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -170,7 +171,12 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 			target, exists = optional[name]
 		}
 		var value json.RawMessage
-		if !exists || decoder.Decode(&value) != nil || string(value) == "null" || json.Unmarshal(value, target) != nil {
+		if !exists || decoder.Decode(&value) != nil || string(value) == "null" {
+			return i, invalidIntent
+		}
+		fieldDecoder := json.NewDecoder(bytes.NewReader(value))
+		fieldDecoder.DisallowUnknownFields()
+		if fieldDecoder.Decode(target) != nil {
 			return i, invalidIntent
 		}
 		delete(fields, name)
@@ -287,6 +293,10 @@ func (e turnExecution) recognizeIntent(ctx context.Context, question intentQuest
 			intentQuestion
 		}{input, question}, &result)
 		if err != nil {
+			if errors.Is(err, modelOutputInvalid) {
+				rejected = true
+				return "", invalidIntent
+			}
 			return "", err
 		}
 		next, err := parseTurnIntent(result.Text, question)

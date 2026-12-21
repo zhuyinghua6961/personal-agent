@@ -121,6 +121,9 @@ func TestAgentMCPRangeExportAppendsReconciliationSheet(t *testing.T) {
 			var output string
 			if input.AgentStep == nil {
 				finalCalls.Add(1)
+				if input.OutputContract == nil || input.OutputContract.ID != "export_range_review" {
+					t.Errorf("final answer missing export_range_review contract: %+v", input.OutputContract)
+				}
 				messages, _ := marshalJSON(input.Messages)
 				if !strings.Contains(input.SkillInstructions, "exactly one reconciliation sheet") ||
 					!strings.Contains(string(messages), `\"quantity\":\"18\"`) || !strings.Contains(string(messages), `\"sum\":\"16\"`) {
@@ -128,6 +131,9 @@ func TestAgentMCPRangeExportAppendsReconciliationSheet(t *testing.T) {
 				}
 				output = `{"title":"Check inventory","sheets":[{"name":"override","headers":["SKU","Table","MCP","Difference"],"rows":[[{"text":"0007"},{"number":16},{"number":18},{"number":2}]]}]}`
 			} else {
+				if input.OutputContract != nil && input.OutputContract.ID == "export_range_review" {
+					t.Error("range review contract leaked into an Agent step")
+				}
 				switch steps.Add(1) {
 				case 1:
 					if !slices.ContainsFunc(input.Messages, func(msg message) bool {

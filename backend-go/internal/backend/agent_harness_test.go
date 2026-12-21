@@ -187,7 +187,7 @@ func TestMainAndChildAgentShareToolResults(t *testing.T) {
 			if !strings.Contains(string(data), `\"value\":\"10\"`) {
 				t.Errorf("report missing verified tool result: %s", data)
 			}
-			value = "The amount is 10."
+			value = `{"reportVersion":1,"report":"The amount is 10.","sourceCallIds":[],"unresolved":[]}`
 		case strings.Contains(input.AgentStep.Instructions, "assigned task"):
 			if childSteps.Add(1) == 1 {
 				if !strings.Contains(string(data), `\"base\": \"5\"`) {
@@ -376,7 +376,7 @@ func runDelegatedTurnFixture(t *testing.T, mode string) {
 			}
 			value = "The delegated check returned 42."
 		case input.AgentStep.Kind == "report":
-			value = "The product is 42."
+			value = `{"reportVersion":1,"report":"The product is 42.","sourceCallIds":[],"unresolved":[]}`
 		case strings.Contains(input.AgentStep.Instructions, "assigned task"):
 			payload, _ := marshalJSON(input.Messages)
 			if strings.Contains(string(payload), `\"value\":\"42\"`) {

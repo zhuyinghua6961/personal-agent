@@ -131,3 +131,67 @@ func TestResolveNamedSkill(t *testing.T) {
 		}
 	}
 }
+
+func TestParseSkillDraftStrictClarifyAndFull(t *testing.T) {
+	const ready = "技能草稿已生成。确认内容后，保存到「已安装」。"
+	validDrafts := []struct {
+		raw  string
+		want skillDraft
+	}{
+		{
+			raw:  `{"name":" 库存核对 ","description":" 按 SKU 核对库存 ","inputHint":" 提供库存表 ","instructions":" 核对每个 SKU 的数量。 "}`,
+			want: skillDraft{Name: "库存核对", Description: "按 SKU 核对库存", InputHint: "提供库存表", Instructions: "核对每个 SKU 的数量。"},
+		},
+		{
+			raw:  "```json\n{\"name\":\"" + strings.Repeat("技", 48) + "\",\"description\":\"" + strings.Repeat("d", 240) + "\",\"inputHint\":\"" + strings.Repeat("h", 240) + "\",\"instructions\":\"" + strings.Repeat("i", 4000) + "\"}\n```",
+			want: skillDraft{Name: strings.Repeat("技", 48), Description: strings.Repeat("d", 240), InputHint: strings.Repeat("h", 240), Instructions: strings.Repeat("i", 4000)},
+		},
+	}
+	for _, tc := range validDrafts {
+		draft, reply, err := parseSkillDraft(tc.raw)
+		if err != nil || reply != ready || draft == nil || *draft != tc.want {
+			t.Fatalf("parseSkillDraft(%q) = %+v, %q, %v", tc.raw, draft, reply, err)
+		}
+	}
+	for _, tc := range []struct{ raw, want string }{
+		{`{"question":"  Which warehouse?  "}`, "Which warehouse?"},
+		{"```json\n{\"question\":\"" + strings.Repeat("q", 600) + "\"}\n```", strings.Repeat("q", 600)},
+	} {
+		draft, reply, err := parseSkillDraft(tc.raw)
+		if err != nil || draft != nil || reply != tc.want {
+			t.Fatalf("clarify %q = %+v, %q, %v; want %q", tc.raw, draft, reply, err, tc.want)
+		}
+	}
+	invalid := []string{
+		``,
+		`{}`,
+		`[]`,
+		`"text"`,
+		`{"question":""}`,
+		`{"question":"   "}`,
+		`{"question":null}`,
+		`{"question":"` + strings.Repeat("q", 601) + `"}`,
+		`{"question":"Which warehouse?"} {}`,
+		`{"question":"Why?","name":"Draft"}`,
+		`{"question":"Why?","name":"","description":"","inputHint":"","instructions":""}`,
+		`{"question":"Why?","extra":true}`,
+		`{"name":"Draft","description":"Outline","inputHint":"Brief"}`,
+		`{"name":"Draft","description":"Outline","inputHint":"Brief","instructions":""}`,
+		`{"name":"","description":"Outline","inputHint":"Brief","instructions":"Do it"}`,
+		`{"name":"Draft","description":"Outline","inputHint":"Brief","instructions":"Do it","question":""}`,
+		`{"name":"Draft","description":"Outline","inputHint":"Brief","instructions":"Do it","extra":true}`,
+		`{"name":null,"description":"Outline","inputHint":"Brief","instructions":"Do it"}`,
+		`{"name":1,"description":"Outline","inputHint":"Brief","instructions":"Do it"}`,
+		`{"name":"` + strings.Repeat("n", 49) + `","description":"Outline","inputHint":"Brief","instructions":"Do it"}`,
+		`{"name":"Draft","description":"` + strings.Repeat("d", 241) + `","inputHint":"Brief","instructions":"Do it"}`,
+		`{"name":"Draft","description":"Outline","inputHint":"` + strings.Repeat("h", 241) + `","instructions":"Do it"}`,
+		`{"name":"Draft","description":"Outline","inputHint":"Brief","instructions":"` + strings.Repeat("i", 4001) + `"}`,
+		`{"name":"Draft\nName","description":"Outline","inputHint":"Brief","instructions":"Do it"}`,
+		`{"name":"Draft","description":"Outline\u0000","inputHint":"Brief","instructions":"Do it"}`,
+	}
+	for _, raw := range invalid {
+		if draft, reply, err := parseSkillDraft(raw); err != skillDraftInvalid || draft != nil || reply != "" {
+			t.Fatalf("parseSkillDraft(%q) = %+v, %q, %v; want invalid", raw, draft, reply, err)
+		}
+	}
+}

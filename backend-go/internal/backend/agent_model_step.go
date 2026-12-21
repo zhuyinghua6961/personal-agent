@@ -19,6 +19,17 @@ type agentModelResult struct {
 
 var agentModelOutputInvalid = problem(502, "AGENT_MODEL_OUTPUT_INVALID", "模型未返回完整的子任务结果。")
 
+// Shape errors still enter the existing Agent correction/recovery path. A
+// rejected format parameter is a provider failure, not bad model output.
+func agentStepOutputError(err error) error {
+	switch err {
+	case modelOutputInvalid, modelOutputIncomplete:
+		return agentModelOutputInvalid
+	default:
+		return err
+	}
+}
+
 // Use the same stream, usage reporting and billing-attempt handling as a normal
 // model call. Only a completed stream becomes input to the command parser.
 func (c *runtimeClient) runAgentModelStep(ctx context.Context, id string, input chatInput, progress func(string) error) (agentModelResult, error) {
@@ -28,7 +39,7 @@ func (c *runtimeClient) runAgentModelStep(ctx context.Context, id string, input 
 	}
 	body, err := c.stream(ctx, id, input)
 	if err != nil {
-		return result, err
+		return result, agentStepOutputError(err)
 	}
 	defer body.Close()
 	var text strings.Builder
@@ -51,5 +62,5 @@ func (c *runtimeClient) runAgentModelStep(ctx context.Context, id string, input 
 		result.Usage, _ = frame["usage"].(map[string]any)
 		return nil
 	})
-	return result, err
+	return result, agentStepOutputError(err)
 }

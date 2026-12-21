@@ -2,7 +2,6 @@ package backend
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -394,7 +393,7 @@ func (h *turnHarness) analyzeDocumentScopes(ctx, work context.Context, budget mo
 			continue
 		}
 		var result documentFacts
-		if len(analysis) > maxDocumentFactsBytes || json.Unmarshal(analysis, &result) != nil ||
+		if len(analysis) > maxDocumentFactsBytes || !decodeSkillAnalysis(analysis, &result) ||
 			!result.valid(func(href string) bool {
 				return slices.ContainsFunc(batch.parts, func(p documentReadPart) bool { return p.excerpt.URL == href })
 			}) {

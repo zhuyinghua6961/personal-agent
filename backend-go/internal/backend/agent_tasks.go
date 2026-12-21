@@ -49,29 +49,7 @@ func (s *agentTaskSpec) valid() bool {
 			return false
 		}
 	}
-	switch s.ReportKind {
-	case "", "text", "markdown":
-		return len(s.ReportFields) == 0 && len(s.ReportFieldTypes) == 0
-	case "json":
-		if len(s.ReportFields) == 0 || len(s.ReportFields) > 32 {
-			return false
-		}
-		seen := make(map[string]bool, len(s.ReportFields))
-		for _, field := range s.ReportFields {
-			if !validText(field, 128) || seen[field] {
-				return false
-			}
-			seen[field] = true
-		}
-		for name, kind := range s.ReportFieldTypes {
-			if !seen[name] || !oneOf(kind, "string", "boolean", "number", "array", "object") {
-				return false
-			}
-		}
-		return true
-	default:
-		return false
-	}
+	return validAgentReportFields(s.ReportKind, s.ReportFields, s.ReportFieldTypes)
 }
 
 type agentCommand struct {

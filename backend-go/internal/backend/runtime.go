@@ -22,14 +22,17 @@ const runtimeBodyLimit = 128 * 1024
 const internalContextBodyLimit = 16 << 20
 
 var (
-	llmInvalid      = invalid("请求格式无效")
-	modelMissing    = problem(404, "MODEL_NOT_FOUND", "模型不可用")
-	llmTooLarge     = problem(413, "PAYLOAD_TOO_LARGE", "请求体超过大小限制")
-	upstreamError   = problem(502, "UPSTREAM_ERROR", "模型暂时不可用")
-	upstreamTimeout = problem(504, "UPSTREAM_TIMEOUT", "模型调用超时")
-	inputTooShort   = problem(422, "INPUT_TOO_SHORT", "模型要求更长的输入，请补充问题细节，或切换模型。")
-	contextTooLarge = problem(422, "CONTEXT_LIMIT", "当前消息超出模型可用的上下文空间，请缩短消息或切换到上下文更长的模型。")
-	summaryTooLarge = problem(422, "CONTEXT_SUMMARY_LIMIT", "现有对话摘要超出模型可用的上下文空间，请切换到上下文更长的模型。")
+	llmInvalid            = invalid("请求格式无效")
+	modelMissing          = problem(404, "MODEL_NOT_FOUND", "模型不可用")
+	llmTooLarge           = problem(413, "PAYLOAD_TOO_LARGE", "请求体超过大小限制")
+	upstreamError         = problem(502, "UPSTREAM_ERROR", "模型暂时不可用")
+	upstreamTimeout       = problem(504, "UPSTREAM_TIMEOUT", "模型调用超时")
+	inputTooShort         = problem(422, "INPUT_TOO_SHORT", "模型要求更长的输入，请补充问题细节，或切换模型。")
+	contextTooLarge       = problem(422, "CONTEXT_LIMIT", "当前消息超出模型可用的上下文空间，请缩短消息或切换到上下文更长的模型。")
+	summaryTooLarge       = problem(422, "CONTEXT_SUMMARY_LIMIT", "现有对话摘要超出模型可用的上下文空间，请切换到上下文更长的模型。")
+	modelOutputInvalid    = problem(502, "MODEL_OUTPUT_INVALID", "模型输出不符合要求。")
+	modelOutputIncomplete = problem(502, "MODEL_OUTPUT_INCOMPLETE", "模型输出未完成。")
+	modelFormatRejected   = problem(502, "MODEL_FORMAT_REJECTED", "模型供应商未接受指定的输出格式。")
 )
 
 type runtimeClient struct {
@@ -130,10 +133,11 @@ type chatInput struct {
 	Messages          []message        `json:"messages"`
 	Images            []streamImage    `json:"images,omitempty"`
 	createSkill       bool
-	SkillInstructions string          `json:"skillInstructions,omitempty"`
-	ThinkingMode      string          `json:"thinkingMode,omitempty"`
-	ThinkingEffort    string          `json:"thinkingEffort,omitempty"`
-	AgentStep         *agentModelStep `json:"agentStep,omitempty"`
+	SkillInstructions string               `json:"skillInstructions,omitempty"`
+	ThinkingMode      string               `json:"thinkingMode,omitempty"`
+	ThinkingEffort    string               `json:"thinkingEffort,omitempty"`
+	AgentStep         *agentModelStep      `json:"agentStep,omitempty"`
+	OutputContract    *modelOutputContract `json:"outputContract,omitempty"`
 }
 
 func (c *runtimeClient) call(ctx context.Context, path, id string, body any) (*http.Response, error) {
@@ -205,20 +209,34 @@ func runtimeStatus(res *http.Response) error {
 	if res.StatusCode == 504 {
 		return upstreamTimeout
 	}
-	if res.StatusCode == 404 || res.StatusCode == 422 {
+	if res.StatusCode == 404 || res.StatusCode == 422 || res.StatusCode == 502 {
 		var payload struct{ Error apiError }
 		if readRuntimeJSON(res.Body, &payload) == nil {
-			switch payload.Error.Code {
-			case "MODEL_NOT_FOUND":
-				return modelMissing
-			case "INPUT_TOO_SHORT":
-				return inputTooShort
-			case "CONTEXT_LIMIT":
-				return contextTooLarge
-			}
+			return runtimeErrorCode(payload.Error.Code)
 		}
 	}
 	return upstreamError
+}
+
+func runtimeErrorCode(code string) error {
+	switch code {
+	case "MODEL_NOT_FOUND":
+		return modelMissing
+	case "INPUT_TOO_SHORT":
+		return inputTooShort
+	case "CONTEXT_LIMIT":
+		return contextTooLarge
+	case "UPSTREAM_TIMEOUT":
+		return upstreamTimeout
+	case "MODEL_OUTPUT_INVALID":
+		return modelOutputInvalid
+	case "MODEL_OUTPUT_INCOMPLETE":
+		return modelOutputIncomplete
+	case "MODEL_FORMAT_REJECTED":
+		return modelFormatRejected
+	default:
+		return upstreamError
+	}
 }
 
 func (c *runtimeClient) postJSON(ctx context.Context, path, id string, input, output any) error {

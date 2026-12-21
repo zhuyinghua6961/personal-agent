@@ -31,7 +31,7 @@ const yamlCatalog = compileModelCatalog({ providers: [{
   models: [{ id: 'deepseek-v4.1-flash', upstreamModel: 'deepseek-v4.1-flash', name: 'Flash', enabled: true, intentPriority: 1 }],
 }] }, outbound);
 const app = createRuntimeApp({ serviceToken: token, yamlCatalog, outbound, resolveBuiltinKey: async () => key,
-  resolvePrompts: async () => ({ 'intent.txt': 'Return a JSON intent.' }),
+  resolvePrompts: async () => ({ 'system.txt': 'System', 'context-summary.txt': 'Summary', 'intent.txt': 'Return a JSON intent.' }),
 });
 const call = async (kind: string, input: object, authorized = true, signal?: AbortSignal) => {
   const response = await app.request('http://localhost/internal/v1/builtin-tools/' + kind, {
@@ -73,7 +73,10 @@ verify = async (request) => {
   assert.equal(body.model, 'deepseek-v4-flash');
   assert.deepEqual(body.thinking, { type: 'disabled' });
   assert.equal(body.reasoning_effort, undefined);
-  assert.deepEqual(body.response_format, { type: 'json_object' });
+  assert.equal(body.response_format.type, 'json_schema');
+  assert.equal(body.response_format.json_schema.name, 'intent');
+  assert.equal(body.response_format.json_schema.strict, true);
+  assert.equal(body.response_format.json_schema.schema.properties.attachment.type, 'boolean');
   return Response.json({ choices: [{ index: 0, finish_reason: 'stop',
     message: { role: 'assistant', content: classification },
   }] });

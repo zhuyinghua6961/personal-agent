@@ -67,7 +67,7 @@ func TestAgentWebReadsCommittedChildSearchResult(t *testing.T) {
 				if err != nil {
 					t.Error(err)
 				}
-				action = fmt.Sprintf(`{"reportVersion":1,"report":%q,"sourceCallIds":[%q]}`, expectedFact, callID)
+				action = fmt.Sprintf(`{"reportVersion":1,"report":%q,"sourceCallIds":[%q],"unresolved":[]}`, expectedFact, callID)
 			} else {
 				step := childSteps.Add(1)
 				if step == 1 && slices.ContainsFunc(input.Messages, func(m message) bool { return strings.Contains(m.Content, "/previous") }) {

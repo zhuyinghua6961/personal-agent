@@ -165,12 +165,24 @@ func (h *turnHarness) callTableAnalysisLLM(ctx context.Context, config contextIn
 		if ctx.Err() != nil {
 			return reply, ctx.Err()
 		}
-		return reply, err
+		return reply, tableAnalysisError(err)
 	}
 	if err := parseJSONBlock(resp.Analysis, &reply); err != nil {
-		return reply, problem(502, "TABLE_MAPPING_INVALID", "模型未能生成有效的字段映射方案，请重试或补充更明确的列对应关系。")
+		return reply, tableMappingInvalidProblem()
 	}
 	return reply, nil
+}
+
+func tableMappingInvalidProblem() error {
+	return problem(502, "TABLE_MAPPING_INVALID", "模型未能生成有效的字段映射方案，请重试或补充更明确的列对应关系。")
+}
+
+// Runtime local response validation rejects malformed table mapping output before Go receives text.
+func tableAnalysisError(err error) error {
+	if errors.Is(err, modelOutputInvalid) || errors.Is(err, modelOutputIncomplete) {
+		return tableMappingInvalidProblem()
+	}
+	return err
 }
 
 func extractSpecFileIDs(rawSpec json.RawMessage) ([]string, string, error) {

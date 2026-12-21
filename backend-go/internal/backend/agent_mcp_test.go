@@ -218,6 +218,10 @@ func checkAgentMCPConfirmationAndFile(t *testing.T, format string) {
 				value = fmt.Sprintf(`{"kind":"skill","skill":{"id":"generate-file","format":%q}}`, format)
 			}
 		}
+		if input.AgentStep.ReportEnvelope {
+			report, _ := marshalJSON(object{"reportVersion": 1, "report": value, "sourceCallIds": []string{}, "unresolved": []string{}})
+			value = string(report)
+		}
 		frame, _ := marshalJSON(object{"text": value})
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprintf(w, "event: delta\ndata: %s\n\nevent: done\ndata: {}\n\n", frame)
