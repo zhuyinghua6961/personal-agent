@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -20,6 +21,16 @@ type agentInstruction struct {
 	ID        int64
 	Content   string
 	CreatedAt time.Time
+}
+
+// Callers hold the turn lock used to submit instructions.
+func agentNetworkAllowed(ctx context.Context, tx pgx.Tx, turnID string) (bool, error) {
+	instructions, err := queryRows(ctx, tx, "SELECT content FROM agent_turn_instructions WHERE turn_id=$1", func(row rowScanner) (string, error) {
+		var content string
+		err := row.Scan(&content)
+		return content, err
+	}, turnID)
+	return !slices.ContainsFunc(instructions, prohibitsWeb), err
 }
 
 func scanAgentInstruction(row rowScanner) (agentInstruction, error) {
@@ -83,6 +94,19 @@ func (s agentTaskStore) submitInstruction(ctx context.Context, accountID, conver
 			VALUES ($1,$2,$3) RETURNING id,content,created_at`, turnID, op, content))
 		if err != nil {
 			return item, err
+		}
+		if prohibitsWeb(content) {
+			t := &turn{turnIDs: turnIDs{TurnID: turnID, AssistantID: assistantID}, conversationID: conversationID, accountID: accountID}
+			tag, err := tx.Exec(ctx, `UPDATE agent_mcp_confirmations c SET decision='invalidated'
+				FROM agent_decisions d WHERE d.turn_id=$1 AND d.model_call_id=c.call_id AND c.decision IS NULL`, turnID)
+			if err != nil {
+				return item, err
+			}
+			if tag.RowsAffected() != 0 {
+				if err := notifyAgentMCPConfirmation(ctx, tx, t); err != nil {
+					return item, err
+				}
+			}
 		}
 		return item, appendEvent(ctx, tx, accountID, "turn.agent.instruction", object{
 			"conversationId": conversationID, "turnId": turnID, "assistantMessageId": assistantID,
@@ -212,9 +236,13 @@ func (s agentTaskStore) observe(ctx context.Context, t *turn, refs []agentTaskRe
 				&item.AttemptID, &item.ErrorCode, &item.Report, &item.Artifacts, &item.Recovery, &item.ReportDetails, &item.SkillReviews)
 			return item, err
 		}, t.TurnID, ids, versions)
-		if err == nil && len(result.Tasks) != len(refs) {
-			err = agentMissing
+		if err != nil {
+			return result, err
 		}
+		if len(result.Tasks) != len(refs) {
+			return result, agentMissing
+		}
+		_, err = recheckObservedAgentReports(ctx, tx, t.TurnID, result.Tasks)
 		return result, err
 	})
 }

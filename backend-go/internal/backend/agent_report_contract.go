@@ -145,8 +145,11 @@ func verifyAgentReportSources(ctx context.Context, tx pgx.Tx, t *turn, attemptID
 // revision must still match. Local tools have no remote connection to recheck.
 const agentSourceConnectionCurrent = `d.action->>'kind'<>'mcp' OR EXISTS(
 	SELECT FROM mcp_connections c LEFT JOIN mcp_template_settings s ON s.id=c.template
-	WHERE c.id::text=d.mcp_invocation->'Revision'->>'id' AND c.account_id=scope.account_id AND c.enabled
-	AND c.revision=(d.mcp_invocation->'Revision'->>'version')::bigint
-	AND (c.template IS NULL AND (d.mcp_invocation->'Revision'->>'template')::bigint=0
-		OR s.enabled AND s.revision=c.template_revision AND s.revision=(d.mcp_invocation->'Revision'->>'template')::bigint)
+	CROSS JOIN LATERAL (SELECT COALESCE(d.mcp_invocation,(
+		SELECT confirmation.invocation FROM agent_mcp_confirmations confirmation WHERE confirmation.call_id=d.model_call_id
+	))->'Revision' AS revision) pinned
+	WHERE c.id::text=pinned.revision->>'id' AND c.account_id=scope.account_id AND c.enabled
+	AND c.revision=(pinned.revision->>'version')::bigint
+	AND (c.template IS NULL AND (pinned.revision->>'template')::bigint=0
+		OR s.enabled AND s.revision=c.template_revision AND s.revision=(pinned.revision->>'template')::bigint)
 )`

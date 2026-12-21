@@ -152,6 +152,13 @@ func (e agentDecisionRun) waitAgentMCPConfirmation(ctx context.Context, callID s
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return state, err
 		}
+		allowed, err := agentNetworkAllowed(ctx, tx, e.turn.TurnID)
+		if err != nil {
+			return "", err
+		}
+		if !allowed {
+			return "invalidated", nil
+		}
 		if !time.Now().Before(until) {
 			return "expired", nil
 		}

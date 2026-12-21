@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"time"
@@ -9,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"personal-agent/backend-go/internal/timeouts"
 )
+
+var agentMCPNetworkDenied = problem(409, "MCP_NETWORK_NOT_ALLOWED", "用户已要求本轮停止联网。")
 
 func (e agentDecisionRun) agentMCPTools() []mcpIntentTool {
 	catalog := e.turn.mcpCatalog
@@ -41,6 +44,14 @@ func (e agentDecisionRun) executeAgentMCP(ctx context.Context, callID string, re
 			if err := e.lock(ctx, tx); err != nil {
 				return mcpConnection{}, err
 			}
+			allowed, err := agentNetworkAllowed(ctx, tx, e.turn.TurnID)
+			if err != nil {
+				return mcpConnection{}, err
+			}
+			if !allowed {
+				blocked = agentMCPNetworkDenied.Code
+				return mcpConnection{}, nil
+			}
 			connection, reason, err := e.prepareMCPConnection(ctx, tx, call.Revision)
 			blocked = reason
 			return connection, err
@@ -62,6 +73,10 @@ func (e agentDecisionRun) executeAgentMCP(ctx context.Context, callID string, re
 		case "expired":
 			return nil, "MCP_CONFIRMATION_EXPIRED", nil
 		default:
+			// A pending confirmation can have been revoked by a user instruction.
+			if _, err := readConnection(); err != nil || blocked != "" {
+				return nil, blocked, err
+			}
 			return nil, "MCP_CONNECTION_CHANGED", nil
 		}
 		// Do not use the review-time connection or credentials after a wait.
@@ -79,6 +94,13 @@ func (e agentDecisionRun) executeAgentMCP(ctx context.Context, callID string, re
 			var empty struct{}
 			if err := e.lock(ctx, tx); err != nil {
 				return empty, err
+			}
+			allowed, err := agentNetworkAllowed(ctx, tx, e.turn.TurnID)
+			if err != nil {
+				return empty, err
+			}
+			if !allowed {
+				return empty, agentMCPNetworkDenied
 			}
 			if _, reason, err := e.prepareMCPConnection(ctx, tx, call.Revision); err != nil || reason != "" {
 				invalidated = reason != ""
@@ -98,6 +120,9 @@ func (e agentDecisionRun) executeAgentMCP(ctx context.Context, callID string, re
 		code, _, _ := mcpFailure(work, err)
 		return code
 	})
+	if errors.Is(err, agentMCPNetworkDenied) {
+		return nil, agentMCPNetworkDenied.Code, nil
+	}
 	if invalidated {
 		return nil, "MCP_CONNECTION_CHANGED", nil
 	}
