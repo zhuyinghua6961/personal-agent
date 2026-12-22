@@ -1,0 +1,285 @@
+import { randomUUID } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type { LocalProject, LocalSession, LocalTurn, LocalView } from '../../frontend/user/src/desktopLocal/contract';
+import { LocalInputError } from './local-workspace';
+
+type ProjectRow = Omit<LocalProject, 'sessions' | 'archived'> & { archived: number };
+type SessionRow = Omit<LocalSession, 'archived'> & { archived: number };
+type TurnRow = Omit<LocalTurn, 'messages'> & { seq: number };
+type MessageRow = LocalTurn['messages'][number] & { turnId: string };
+
+function text(value: unknown, label: string, limit: number, required = true): string {
+  if (typeof value !== 'string' || value.length > limit || value.includes('\0') || (required && !value.trim())) {
+    throw new LocalInputError(`${label}须为${required ? '非空文本，且' : ''}最多 ${limit} 个字符。`);
+  }
+  return required ? value.trim() : value;
+}
+
+function id(value: unknown): string {
+  if (typeof value !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value)) {
+    throw new LocalInputError('本地记录标识无效。');
+  }
+  return value;
+}
+
+export class LocalStore {
+  private readonly db: DatabaseSync;
+
+  constructor(fileName: string) {
+    mkdirSync(dirname(fileName), { recursive: true, mode: 0o700 });
+    this.db = new DatabaseSync(fileName);
+    try {
+      const version = this.db.prepare('PRAGMA user_version').get()?.user_version;
+      if (version === 0) {
+        this.transaction(() => this.db.exec(`
+          CREATE TABLE projects (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, instructions TEXT NOT NULL,
+            workspace_path TEXT, archived INTEGER NOT NULL DEFAULT 0,
+            selected_session_id TEXT
+          ) STRICT;
+          CREATE TABLE sessions (
+            id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+            title TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0
+          ) STRICT;
+          CREATE INDEX sessions_project ON sessions(project_id);
+          CREATE TABLE turns (
+            seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE,
+            session_id TEXT NOT NULL REFERENCES sessions(id),
+            workspace_path TEXT, instructions TEXT NOT NULL, created_at TEXT NOT NULL
+          ) STRICT;
+          CREATE INDEX turns_session ON turns(session_id);
+          CREATE TABLE messages (
+            seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE,
+            turn_id TEXT NOT NULL REFERENCES turns(id),
+            role TEXT NOT NULL CHECK (role IN ('user', 'assistant')), content TEXT NOT NULL
+          ) STRICT;
+          CREATE INDEX messages_turn ON messages(turn_id);
+          CREATE TABLE selection (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            project_id TEXT REFERENCES projects(id)
+          ) STRICT;
+          INSERT INTO selection (singleton) VALUES (1);
+          PRAGMA user_version = 1;
+        `));
+      } else if (version !== 1) {
+        throw new LocalInputError('本地记录版本不受支持。请使用创建这些记录的版本打开。');
+      }
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  view(): LocalView {
+    const projects = (this.db.prepare(`
+      SELECT id, name, instructions, workspace_path AS workspacePath, archived FROM projects ORDER BY rowid
+    `).all() as ProjectRow[]).map((project): LocalProject => ({
+      ...project, archived: Boolean(project.archived), sessions: [],
+    }));
+    const projectsById = new Map(projects.map((project) => [project.id, project]));
+    const sessions = this.db.prepare('SELECT id, project_id AS projectId, title, archived FROM sessions ORDER BY rowid').all() as SessionRow[];
+    for (const session of sessions) {
+      projectsById.get(session.projectId)?.sessions.push({ ...session, archived: Boolean(session.archived) });
+    }
+    const { projectId, sessionId } = this.db.prepare(`
+      SELECT p.id AS projectId, s.id AS sessionId
+      FROM selection
+      LEFT JOIN projects p ON p.id = selection.project_id AND p.archived = 0
+      LEFT JOIN sessions s ON s.id = p.selected_session_id AND s.project_id = p.id AND s.archived = 0
+    `).get() as Pick<LocalView, 'projectId' | 'sessionId'>;
+    return { projects, projectId, sessionId, turns: sessionId ? this.readContext(sessionId).turns : [] };
+  }
+
+  // An invocation for an existing turn reads its original instructions and directory.
+  // Callers must check that recorded directory again before using it for execution.
+  readContext(sessionId: string, turnId?: string) {
+    const session = this.session(sessionId);
+    const project = this.project(session.projectId);
+    const turn = turnId ? this.db.prepare(`
+      SELECT seq, workspace_path AS workspacePath, instructions FROM turns WHERE id = ? AND session_id = ?
+    `).get(turnId, session.id) as Pick<TurnRow, 'seq' | 'workspacePath' | 'instructions'> | undefined : undefined;
+    if (turnId && !turn) throw new LocalInputError('该轮次不属于当前会话。');
+
+    const through = turn?.seq ?? Number.MAX_SAFE_INTEGER;
+    const turns = this.db.prepare(`
+      SELECT id, workspace_path AS workspacePath, instructions, created_at AS createdAt
+      FROM turns WHERE session_id = ? AND seq <= ? ORDER BY seq
+    `).all(session.id, through) as Omit<LocalTurn, 'messages'>[];
+    const messages = this.db.prepare(`
+      SELECT m.id, m.turn_id AS turnId, m.role, m.content
+      FROM messages m JOIN turns t ON t.id = m.turn_id
+      WHERE t.session_id = ? AND t.seq <= ? ORDER BY t.seq, m.seq
+    `).all(session.id, through) as MessageRow[];
+    const byTurn = new Map(turns.map((row): [string, LocalTurn] => [row.id, { ...row, messages: [] }]));
+    for (const { turnId: key, ...message } of messages) byTurn.get(key)?.messages.push(message);
+    return {
+      projectId: project.id, sessionId: session.id,
+      workspacePath: turn ? turn.workspacePath : project.workspacePath,
+      instructions: turn ? turn.instructions : project.instructions,
+      turns: [...byTurn.values()],
+    };
+  }
+
+  workspacePath(projectId: unknown): string | null {
+    return this.activeProject(projectId).workspacePath;
+  }
+
+  setWorkspace(projectId: unknown, directory: string | null): LocalView {
+    return this.transaction(() => {
+      const project = this.activeProject(projectId);
+      this.db.prepare('UPDATE projects SET workspace_path = ? WHERE id = ?').run(directory, project.id);
+      return this.view();
+    });
+  }
+
+  update(raw: unknown): LocalView {
+    if (!raw || typeof raw !== 'object') throw new LocalInputError('操作参数无效。');
+    const action = raw as Record<string, unknown>;
+    // Each command and its resulting selection are committed together.
+    return this.transaction(() => {
+      this.apply(action);
+      return this.view();
+    });
+  }
+
+  private apply(action: Record<string, unknown>): void {
+    const key = id(action.id);
+    switch (action.type) {
+      case 'create-project': {
+        const name = text(action.name, '项目名称', 120);
+        const instructions = text(action.instructions, '项目指令', 20000, false);
+        this.db.prepare('INSERT INTO projects(id, name, instructions) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING').run(key, name, instructions);
+        this.selectProject(this.activeProject(key).id);
+        return;
+      }
+      case 'edit-project': {
+        this.activeProject(key);
+        this.db.prepare('UPDATE projects SET name = ?, instructions = ? WHERE id = ?')
+          .run(text(action.name, '项目名称', 120), text(action.instructions, '项目指令', 20000, false), key);
+        return;
+      }
+      case 'select-project':
+        this.selectProject(this.activeProject(key).id);
+        return;
+      case 'archive-project':
+        this.project(key);
+        this.db.prepare('UPDATE projects SET archived = 1 WHERE id = ?').run(key);
+        this.db.prepare('UPDATE selection SET project_id = NULL WHERE project_id = ?').run(key);
+        return;
+      case 'restore-project':
+        this.project(key);
+        this.db.prepare('UPDATE projects SET archived = 0 WHERE id = ?').run(key);
+        this.selectProject(key);
+        return;
+      case 'unbind-workspace':
+        this.activeProject(key);
+        this.db.prepare('UPDATE projects SET workspace_path = NULL WHERE id = ?').run(key);
+        return;
+      case 'create-session': {
+        const project = this.activeProject(action.projectId);
+        this.db.prepare('INSERT INTO sessions(id, project_id, title) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING')
+          .run(key, project.id, text(action.title, '会话名称', 120));
+        const session = this.session(key);
+        if (session.projectId !== project.id) throw new LocalInputError('会话标识已被占用。');
+        this.selectSession(session);
+        return;
+      }
+      case 'rename-session': {
+        const session = this.session(key);
+        this.activeProject(session.projectId);
+        if (session.archived) throw new LocalInputError('请先恢复会话。');
+        this.db.prepare('UPDATE sessions SET title = ? WHERE id = ?').run(text(action.title, '会话名称', 120), key);
+        return;
+      }
+      case 'select-session':
+        this.selectSession(this.session(key));
+        return;
+      case 'archive-session': {
+        const session = this.session(key);
+        this.activeProject(session.projectId);
+        this.db.prepare('UPDATE sessions SET archived = 1 WHERE id = ?').run(key);
+        this.db.prepare('UPDATE projects SET selected_session_id = NULL WHERE selected_session_id = ? AND id = ?').run(key, session.projectId);
+        return;
+      }
+      case 'restore-session': {
+        const session = this.session(key);
+        this.activeProject(session.projectId);
+        this.db.prepare('UPDATE sessions SET archived = 0 WHERE id = ?').run(key);
+        this.selectSession({ ...session, archived: 0 });
+        return;
+      }
+      case 'append-turn':
+        this.appendTurn(key, this.session(action.sessionId), text(action.content, '消息', 100000));
+        return;
+      default:
+        throw new LocalInputError('未知的本地操作。');
+    }
+  }
+
+  private appendTurn(turnId: string, session: SessionRow, content: string): void {
+    const existing = this.db.prepare(`
+      SELECT t.session_id AS sessionId, m.content
+      FROM turns t JOIN messages m ON m.turn_id = t.id AND m.role = 'user' WHERE t.id = ?
+    `).get(turnId);
+    if (existing) {
+      if (existing.sessionId !== session.id || existing.content !== content) throw new LocalInputError('轮次标识已被占用。');
+      return;
+    }
+    const project = this.activeProject(session.projectId);
+    if (session.archived) throw new LocalInputError('请先恢复会话。');
+    this.db.prepare('INSERT INTO turns(id, session_id, workspace_path, instructions, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(turnId, session.id, project.workspacePath, project.instructions, new Date().toISOString());
+    this.db.prepare("INSERT INTO messages(id, turn_id, role, content) VALUES (?, ?, 'user', ?)").run(randomUUID(), turnId, content);
+  }
+
+  private session(sessionId: unknown): SessionRow {
+    const session = this.db.prepare('SELECT id, project_id AS projectId, title, archived FROM sessions WHERE id = ?')
+      .get(id(sessionId)) as SessionRow | undefined;
+    if (!session) throw new LocalInputError('会话不存在。');
+    return session;
+  }
+
+  private project(projectId: unknown): ProjectRow {
+    const project = this.db.prepare(`
+      SELECT id, name, instructions, workspace_path AS workspacePath, archived
+      FROM projects WHERE id = ?
+    `).get(id(projectId)) as ProjectRow | undefined;
+    if (!project) throw new LocalInputError('项目不存在。');
+    return project;
+  }
+
+  private activeProject(projectId: unknown): ProjectRow {
+    const project = this.project(projectId);
+    if (project.archived) throw new LocalInputError('请先恢复项目。');
+    return project;
+  }
+
+  private selectProject(projectId: string): void {
+    this.db.prepare('UPDATE selection SET project_id = ? WHERE singleton = 1').run(projectId);
+  }
+
+  private selectSession(session: SessionRow): void {
+    this.activeProject(session.projectId);
+    if (session.archived) throw new LocalInputError('请先恢复会话。');
+    this.db.prepare('UPDATE projects SET selected_session_id = ? WHERE id = ?').run(session.id, session.projectId);
+    this.selectProject(session.projectId);
+  }
+
+  private transaction<T>(run: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = run();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+}

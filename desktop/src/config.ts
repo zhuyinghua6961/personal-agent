@@ -29,6 +29,7 @@ export interface WindowBounds {
 }
 
 export interface DesktopConfig {
+  localMode?: boolean;
   serverOrigin?: string;
   allowInsecureLoopbackTls?: boolean;
   updateFeedUrl?: string;
@@ -163,6 +164,7 @@ export function loadConfig(filePath: string): DesktopConfig {
     }
     const obj = parsed as Record<string, unknown>;
     const cfg: DesktopConfig = {};
+    if (typeof obj.localMode === 'boolean') cfg.localMode = obj.localMode;
     if (typeof obj.serverOrigin === 'string' && obj.serverOrigin.trim()) {
       try {
         cfg.serverOrigin = normalizeServerOrigin(obj.serverOrigin).origin;

@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { DesktopLocalBridge, LocalAction } from '../../frontend/user/src/desktopLocal/contract';
 
 export interface SetupState {
   serverOrigin: string;
@@ -52,3 +53,13 @@ contextBridge.exposeInMainWorld('personalAgentUpdates', {
     return () => ipcRenderer.removeListener('desktop:updates-tab', wrapped);
   },
 });
+
+// Keep the local store bridge out of cloud routes and secondary windows.
+if (process.isMainFrame && location.protocol === 'app:' && location.host === 'personal-agent' && location.pathname === '/desktop/local') {
+  contextBridge.exposeInMainWorld('personalAgentLocal', {
+    load: () => ipcRenderer.invoke('desktop:local-load'),
+    update: (action: LocalAction) => ipcRenderer.invoke('desktop:local-update', action),
+    pickWorkspace: (projectId: string) => ipcRenderer.invoke('desktop:local-pick-workspace', projectId),
+    workspaceStatus: (projectId: string) => ipcRenderer.invoke('desktop:local-workspace-status', projectId),
+  } satisfies DesktopLocalBridge);
+}

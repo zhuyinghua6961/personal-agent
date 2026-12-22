@@ -280,7 +280,14 @@ button[aria-pressed="true"] { background: var(--accent-soft); color: var(--ink);
   font-size: 13px;
   font-weight: 500;
 }
-.history-schedules:hover:enabled { color: var(--ink); background: var(--surface-hover); border-color: transparent; }
+.history-features a.history-schedules {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: none;
+  border-radius: var(--control-radius);
+}
+.history-features a.history-schedules:hover, .history-schedules:hover:enabled { color: var(--ink); background: var(--surface-hover); border-color: transparent; }
 .history-schedules[aria-current] { color: var(--ink); background: var(--accent-soft); font-weight: 600; }
 
 /* History Search Box */

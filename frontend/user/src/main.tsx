@@ -1,5 +1,5 @@
 import type { Skill } from './conversations';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Archive, Bot, Brain, CalendarClock, Check, ChevronDown, CircleAlert, Download, FolderOpen, Gauge, Megaphone, MessagesSquare, PanelLeft, PanelRight, RefreshCw, SquarePen, Store, X } from 'lucide-react';
 import { ApiError, requireOk, useConversations, exportLabels, type Api, type ExportFormat, type ExportRequest, type Request, type ClarificationReply, type TransformConfirm } from './conversations';
@@ -36,6 +36,10 @@ import './styles.css';
 
 initTheme();
 initToast();
+
+const desktopLocalPath = '/desktop/local';
+const isDesktop = location.protocol === 'app:' && location.host === 'personal-agent';
+const DesktopLocalWorkspace = lazy(() => import('./desktopLocal/DesktopLocalWorkspace'));
 
 type Model = ModelContext & { name: string; providerName: string; thinking?: { modes?: string[]; efforts: string[] };
   billingQuote?: { version: string; currency: string; input: string; cacheRead: string; cacheWrite: string; output: string };
@@ -138,6 +142,7 @@ function App() {
     {selfServiceEnabled && !loading && <nav className="account-actions" aria-label="账号">
       <a href="/register">注册账号</a><a href="/forgot-password">忘记密码</a>
     </nav>}
+    {isDesktop && <a href={desktopLocalPath}>进入本地模式</a>}
     <a className="android-download" href="/download"><Download size={16} aria-hidden="true" />下载 Android App</a>
   </AccountLayout>;
 }
@@ -648,6 +653,7 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
           <SquarePen size={16} aria-hidden="true" /><span>新建对话</span><kbd className="shortcut-hint" aria-hidden="true">⌘⇧O</kbd>
         </button>
         <div className="history-features">
+          {isDesktop && <a className="history-schedules desktop-local-link" href={desktopLocalPath}><FolderOpen size={16} aria-hidden="true" /> 本地模式</a>}
           {(scheduledTasksEnabled || hasScheduledTasks || workspacePage === 'tasks') && <button type="button" className="history-schedules" aria-current={workspacePage === 'tasks' ? 'page' : undefined}
             onClick={() => {
               setCreatingTask(false);
@@ -887,4 +893,8 @@ function Announcements({ client, onReadChange }: { client: ReturnType<typeof cre
   </section>;
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  isDesktop && location.pathname === desktopLocalPath
+    ? <Suspense fallback={<p role="status">正在打开本地模式…</p>}><DesktopLocalWorkspace /></Suspense>
+    : <App />,
+);

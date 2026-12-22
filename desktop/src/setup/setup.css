@@ -278,6 +278,8 @@ h1 {
   margin-block-start: 4px;
 }
 
+.actions a.btn { text-decoration: none; }
+
 .btn {
   font: inherit;
   font-weight: 600;
