@@ -1,6 +1,27 @@
 {
   "releases": [
     {
+      "versionName": "0.4.3",
+      "versionCode": 8,
+      "date": "2026-12-23",
+      "title": "彻底修复子 Agent MCP 确认触发并恢复对话内直出面板",
+      "summary": "修复子 Agent 发起 MCP 确认仅推送 turn.agent 事件时未触发拉取的根因，修复对话加载期 SSE 竞态丢事件问题，并将确认面板恢复为对话内直接展开的内嵌卡片形式。",
+      "changes": [
+        {
+          "type": "fixed",
+          "text": "修复子 Agent 发起 MCP 确认（turn.agent: tool.confirmation / waiting_confirmation）或状态变更时未递增确认修订号，导致子 Agent 确认完全不触发拉取的问题。"
+        },
+        {
+          "type": "fixed",
+          "text": "修复新建或重载对话详情时 HTTP 快照与实时 SSE 竞态可能丢失 turn.agent.inputs 的问题，并在收到活跃轮次子 Agent 等待确认事件时自动兜底恢复输入轮次。"
+        },
+        {
+          "type": "improved",
+          "text": "将多 Agent MCP 确认恢复为对话输入框上方直接展开的内嵌卡片面板（新确认到达自动展开、支持手动折叠），同时限制长 JSON 参数区高度避免顶出操作按钮，并保留详情抽屉顶部快捷跳转。"
+        }
+      ]
+    },
+    {
       "versionName": "0.4.2",
       "versionCode": 7,
       "date": "2026-12-23",

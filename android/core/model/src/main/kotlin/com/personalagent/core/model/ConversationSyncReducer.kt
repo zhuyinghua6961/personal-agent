@@ -425,12 +425,28 @@ object ConversationSyncReducer {
                 )
             }
 
-            is ParsedSyncEvent.TurnAgent,
+            is ParsedSyncEvent.TurnAgent -> {
+                val d = event.data
+                if (d.conversationId != detail.conversation.id) return detail
+                val waitingConfirmation = d.activity == "tool.confirmation" ||
+                    d.agent?.status == "waiting_confirmation"
+                val shouldBackfillInputTurn = waitingConfirmation &&
+                    !detail.conversation.archived &&
+                    detail.agentInputTurnId.isNullOrBlank() &&
+                    d.turnId.isNotBlank() &&
+                    detail.messages.any { msg ->
+                        msg.turnId == d.turnId && (msg.status == "queued" || msg.status == "generating")
+                    }
+                detail.copy(
+                    lastEventId = eventId,
+                    agentInputTurnId = if (shouldBackfillInputTurn) d.turnId else detail.agentInputTurnId,
+                )
+            }
+
             is ParsedSyncEvent.TurnAgentConfirmation,
             is ParsedSyncEvent.ConversationFilesChanged,
             -> {
                 val eventConversationId = when (event) {
-                    is ParsedSyncEvent.TurnAgent -> event.data.conversationId
                     is ParsedSyncEvent.TurnAgentConfirmation -> event.data.conversationId
                     is ParsedSyncEvent.ConversationFilesChanged -> event.data.conversationId
                     else -> return detail
@@ -638,6 +654,27 @@ object ConversationSyncReducer {
 
             is ParsedSyncEvent.BillingUpdated -> applyBillingUpdate(detail, event.data)
         }
+    }
+
+    /**
+     * Replays SSE frames buffered while a `conversationDetail` HTTP snapshot was in flight,
+     * applying only frames newer than the snapshot cursor (plus billing updates).
+     */
+    fun replayPendingFrames(
+        snapshot: ConversationDetail,
+        frames: List<Pair<String, ParsedSyncEvent>>,
+    ): ConversationDetail {
+        var current = snapshot
+        for ((frameId, event) in frames) {
+            if (event is ParsedSyncEvent.BillingUpdated) {
+                current = applyBillingUpdate(current, event.data) ?: current
+                continue
+            }
+            if (compareEventId(frameId, current.lastEventId) > 0) {
+                current = applyToDetail(current, frameId, event) ?: current
+            }
+        }
+        return current
     }
 
     private fun mergeTurnStep(previous: TurnStep, incoming: TurnStep): TurnStep {
