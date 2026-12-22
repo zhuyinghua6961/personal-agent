@@ -164,7 +164,7 @@ export class LocalStore {
 
   executions(sessionId?: string): LocalExecution[] {
     const rows = sessionId === undefined
-      ? this.db.prepare("SELECT record FROM local_executions WHERE json_extract(record, '$.state') IN ('started','pending','allowed')").all()
+      ? this.db.prepare("SELECT record FROM local_executions WHERE json_extract(record, '$.state') IN ('started','pending','allowed','running','stopping')").all()
       : this.db.prepare(`
         SELECT e.record FROM local_executions e JOIN turns t ON t.id = e.turn_id WHERE t.session_id = ? ORDER BY e.rowid
       `).all(this.session(sessionId).id);

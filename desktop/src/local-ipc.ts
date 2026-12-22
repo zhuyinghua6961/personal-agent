@@ -1,5 +1,8 @@
-import { dialog, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
-import type { ArtifactRequest, FileDecision, FileInvocation, LocalResult, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
+import { join } from 'node:path';
+import { app, dialog, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
+import type { ArtifactRequest, CommandInvocation, CommandRetry, FileDecision, FileInvocation, LocalResult, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
+import { LocalCommands } from './local-commands';
+import { CommandRunner } from './local-command-process';
 import { isAppUrl } from './config';
 import { LocalExecutionError, LocalExecutions, localFailure } from './local-execution';
 import { checkArtifact, parseFileAction, prepareFile, previewArtifact, requestedTargets } from './local-files';
@@ -8,21 +11,30 @@ import { inspectWorkspace, LocalInputError, resolveWorkspace } from './local-wor
 
 export const LOCAL_PATH = '/desktop/local';
 
-export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWindow | null): () => void {
+export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWindow | null) {
   let store: LocalStore | undefined;
   let picking = false;
   let executionService: LocalExecutions | undefined;
+  let commandService: LocalCommands | undefined;
+
+  function notify({ sessionId }: TurnScope) {
+    const win = mainWindow();
+    if (win && !win.isDestroyed()) {
+      const url = new URL(win.webContents.getURL(), 'app://personal-agent');
+      if (!isAppUrl(url) || url.pathname !== LOCAL_PATH) return;
+      // Persisted records are queryable if the renderer navigates before delivery.
+      try { win.webContents.send('desktop:local-execution-changed', sessionId); } catch { /* frame closed */ }
+    }
+  }
 
   function executions(data: LocalStore) {
-    return executionService ??= new LocalExecutions(data, ({ sessionId }) => {
-      const win = mainWindow();
-      if (win && !win.isDestroyed()) {
-        const url = new URL(win.webContents.getURL(), 'app://personal-agent');
-        if (!isAppUrl(url) || url.pathname !== LOCAL_PATH) return;
-        // Persisted records are queryable if the renderer navigates before delivery.
-        try { win.webContents.send('desktop:local-execution-changed', sessionId); } catch { /* frame closed */ }
-      }
-    });
+    return executionService ??= new LocalExecutions(data, notify);
+  }
+
+  function commands(data: LocalStore) {
+    const helper = app.isPackaged ? join(process.resourcesPath, 'local-command-helper')
+      : join(__dirname, 'local-command-helper');
+    return commandService ??= new LocalCommands(data, executions(data), new CommandRunner(helper, app.isPackaged, process.getSystemVersion()), notify);
   }
 
   function allowed(event: IpcMainInvokeEvent, win: BrowserWindow | null): win is BrowserWindow {
@@ -50,16 +62,17 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
   }
 
   handle('load', (data) => {
-    executions(data);
+    commands(data);
     return data.view();
   });
   handle('update', (data, action) => {
     const view = data.update(action);
     executions(data).invalidateInactive();
+    commands(data).invalidateInactive();
     return view;
   });
   handle('executions', (data, sessionId) => {
-    executions(data);
+    commands(data);
     if (typeof sessionId !== 'string') throw new LocalInputError('会话标识无效。');
     return data.executions(sessionId);
   });
@@ -74,7 +87,19 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
     if (input.decision !== 'allow' && input.decision !== 'deny') throw new LocalInputError('审批决定无效。');
     return executions(data).decide(input);
   });
-  handle('cancel-turn', (data, raw) => executions(data).cancelTurn(request<TurnScope>(raw)));
+  handle('command-capability', (data, raw) => commands(data).capability(request<TurnScope>(raw)));
+  handle('run-command', (data, raw) => {
+    const { sessionId, turnId, id, spec } = request<CommandInvocation>(raw);
+    return commands(data).start({ sessionId, turnId, id, spec });
+  });
+  handle('retry-command', (data, raw) => {
+    const { sessionId, turnId, id, previousId } = request<CommandRetry>(raw);
+    return commands(data).start({ sessionId, turnId, id, previousId });
+  });
+  handle('cancel-turn', (data, raw) => {
+    executions(data).cancelTurn(request<TurnScope>(raw));
+    commands(data).invalidateInactive();
+  });
   handle('artifact', async (data, raw, win, event) => {
     const input = request<ArtifactRequest>(raw);
     const execution = data.execution(input.id);
@@ -118,11 +143,15 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
       picking = false;
     }
   });
-  return () => {
-    executionService?.close();
-    executionService = undefined;
-    store?.close();
-    store = undefined;
+  return {
+    shutdown: () => commandService?.shutdown(),
+    close() {
+      executionService?.close();
+      executionService = undefined;
+      commandService = undefined;
+      store?.close();
+      store = undefined;
+    },
   };
 }
 

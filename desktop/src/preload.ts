@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { ArtifactRequest, DesktopLocalBridge, FileDecision, FileInvocation, LocalAction, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
+import type { ArtifactRequest, CommandInvocation, CommandRetry, DesktopLocalBridge, FileDecision, FileInvocation, LocalAction, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
 
 export interface SetupState {
   serverOrigin: string;
@@ -63,6 +63,9 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === 'pe
     workspaceStatus: (projectId: string) => ipcRenderer.invoke('desktop:local-workspace-status', projectId),
     runFile: (input: FileInvocation) => ipcRenderer.invoke('desktop:local-run-file', input),
     decideFile: (input: FileDecision) => ipcRenderer.invoke('desktop:local-decide-file', input),
+    commandCapability: (input: TurnScope) => ipcRenderer.invoke('desktop:local-command-capability', input),
+    runCommand: (input: CommandInvocation) => ipcRenderer.invoke('desktop:local-run-command', input),
+    retryCommand: (input: CommandRetry) => ipcRenderer.invoke('desktop:local-retry-command', input),
     cancelTurn: (input: TurnScope) => ipcRenderer.invoke('desktop:local-cancel-turn', input),
     artifact: (input: ArtifactRequest) => ipcRenderer.invoke('desktop:local-artifact', input),
     executions: (sessionId: string) => ipcRenderer.invoke('desktop:local-executions', sessionId),

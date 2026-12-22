@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { File, FolderOpen, ShieldAlert } from 'lucide-react';
 import { ConfirmDialog } from '../ConfirmDialog';
+import { LocalTurnCommands } from './LocalTurnCommands';
 import { LocalArtifactPreview } from './LocalArtifactPreview';
 import type {
   ArtifactPreview, ArtifactRequest, DesktopLocalBridge, ExecutionKind, ExecutionState, FileInvocation, FileOutput,
@@ -16,7 +17,8 @@ const labels: Record<ExecutionKind, string> = {
 };
 const states: Record<ExecutionState, string> = {
   started: '已发起', pending: '待审批', allowed: '已允许', denied: '已拒绝', expired: '已失效',
-  succeeded: '执行成功', failed: '执行失败',
+  succeeded: '执行成功', failed: '执行失败', running: '运行中', stopping: '停止中',
+  cancelled: '已取消', interrupted: '已中断',
 };
 const effects = { unchanged: '目标未更改', written: '已写入', deleted: '已删除', partial: '部分完成', unknown: '结果未知' };
 const connectionError = '无法连接桌面本地服务。可保留原操作并重试。';
@@ -47,6 +49,7 @@ export function LocalTurnFiles({ bridge, sessionId, turn, executions, refresh }:
   const select = useRef<HTMLSelectElement>(null);
   const id = useId();
   const stopped = turn.cancelled || cancelled;
+  const stopping = executions.some(({ state }) => state === 'stopping');
   const isWrite = kind === 'create' || kind === 'modify' || kind === 'overwrite';
 
   async function submit(event: FormEvent) {
@@ -104,9 +107,11 @@ export function LocalTurnFiles({ bridge, sessionId, turn, executions, refresh }:
   }
 
   return <>
+    <LocalTurnCommands bridge={bridge} sessionId={sessionId} turn={turn} stopped={stopped}
+      executions={executions} refresh={refresh} />
     <details className="local-file-tools">
       <summary ref={summary}>本地文件工具</summary>
-      {stopped ? <p role="status">本轮已取消。请在新轮次继续文件操作。</p> : <>
+      {stopped ? <p role="status">{stopping ? '正在停止本轮…' : '本轮已取消。请在新轮次继续文件操作。'}</p> : <>
         <p className="muted local-path">相对路径基于本轮工作区：{turn.workspacePath ?? '未绑定工作区，请使用绝对路径'}</p>
         <form onSubmit={(event) => void submit(event)} aria-label="本地文件工具">
           <fieldset disabled={busy} className="local-file-fields">
@@ -132,7 +137,6 @@ export function LocalTurnFiles({ bridge, sessionId, turn, executions, refresh }:
             <div className="local-file-buttons"><button type="submit" className="primary">{busy ? '处理中…' : '运行文件操作'}</button></div>
           </fieldset>
         </form>
-        <button ref={cancelTrigger} type="button" onClick={() => { setCancelError(''); setConfirmCancel(true); }}>取消本轮执行</button>
       </>}
       {error && <p role="alert" className="error">{error}</p>}
       <p role="status">{notice}</p>
@@ -154,8 +158,10 @@ export function LocalTurnFiles({ bridge, sessionId, turn, executions, refresh }:
         </>}
       </div>}
     </details>
+    {!stopped && <button ref={cancelTrigger} type="button"
+      onClick={() => { setCancelError(''); setConfirmCancel(true); }}>取消本轮执行</button>}
     {executions.map((execution) => <ExecutionCard key={execution.id} execution={execution} bridge={bridge} refresh={refresh} />)}
-    <ConfirmDialog open={confirmCancel} title="取消本轮执行" message="正在读取的文件操作将停止，待审批操作将失效。已完成的文件操作仍保留。"
+    <ConfirmDialog open={confirmCancel} title="取消本轮执行" message="运行中的命令和文件操作将停止，待审批操作将失效。已完成的文件操作仍保留。"
       confirmLabel="取消本轮" cancelLabel="返回" danger busy={cancelling} error={cancelError}
       onCancel={() => { setConfirmCancel(false); requestAnimationFrame(() => cancelTrigger.current?.focus()); }}
       onConfirm={() => void cancel()} />
@@ -172,7 +178,8 @@ function ExecutionCard({ execution, bridge, refresh }: {
   const [decisionNotice, setDecisionNotice] = useState('');
   const heading = useRef<HTMLElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const pending = execution.state === 'pending';
+  const pending = execution.state === 'pending' && !execution.command;
+  const command = execution.command?.process;
 
   function closeApproval() {
     setApproving(false);
@@ -221,8 +228,18 @@ function ExecutionCard({ execution, bridge, refresh }: {
       <strong ref={heading} tabIndex={-1}>{labels[execution.kind]} · {states[execution.state]}</strong>
       {pending && <button type="button" ref={trigger} onClick={() => { setApproving(true); setError(''); }}>查看审批</button>}
     </div>
-    {targetList}
-    {state?.message && !execution.results.some(({ message }) => message) && <p>{state.message}</p>}
+    {execution.targets.length > 0 && targetList}
+    {command && <div className="local-file-output">
+      <p className="local-path">{[command.executable, ...command.args].join(' ')}{command.inputPath && ` · ${command.inputPath}`}</p>
+      <p className="local-path">{command.cwd}</p>
+      {execution.command?.processFromAttemptId && <p>沿用上次尝试的输出。</p>}
+      {!command.startedAt && <p>命令尚未启动。</p>}
+      {command.exitCode !== null && <p>退出码 {command.exitCode}</p>}
+      {command.stdout && <pre aria-label="标准输出" tabIndex={0}>{command.stdout}</pre>}
+      {command.stderr && <pre aria-label="标准错误" tabIndex={0}>{command.stderr}</pre>}
+      {(command.stdoutTruncated || command.stderrTruncated) && <p>输出达到记录上限，已截断。</p>}
+    </div>}
+    {state?.message && (command || !execution.results.some(({ message }) => message)) && <p>{state.message}</p>}
     {decisionNotice && <p role="status">{decisionNotice}</p>}
     {execution.results.length > 0 && <ul className="local-execution-results">
       {execution.results.map((result, index) => <li key={index} className={result.message ? 'error' : undefined}>

@@ -6,6 +6,7 @@ directories:
   buildResources: assets
 files:
   - dist/**/*
+  - "!dist/local-command-helper"
   - web-dist/**/*
   - assets/tray-*.png
   - assets/icon.png
@@ -15,6 +16,9 @@ asar: true
 extraMetadata:
   main: dist/main.js
 mac:
+  extraResources:
+    - from: dist/local-command-helper
+      to: local-command-helper
   category: public.app-category.productivity
   icon: assets/icon.png
   hardenedRuntime: true

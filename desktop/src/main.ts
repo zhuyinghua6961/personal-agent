@@ -108,7 +108,8 @@ const desktopVersion = loadDesktopVersion();
 const bundledChangelog = loadBundledChangelog();
 
 let configPath = '';
-let closeLocalStore: (() => void) | undefined;
+let localIpc: ReturnType<typeof registerLocalIpc> | undefined;
+let localShutdown: 'idle' | 'waiting' | 'done' = 'idle';
 let config: DesktopConfig = {};
 let mainWindow: BrowserWindow | null = null;
 let updatesWindow: BrowserWindow | null = null;
@@ -768,8 +769,25 @@ if (hasSingleInstanceLock) {
     showMainWindow();
   });
 
-  app.on('before-quit', () => {
+  app.on('before-quit', (event) => {
     isQuitting = true;
+    if (localShutdown === 'waiting') {
+      event.preventDefault();
+      return;
+    }
+    if (localShutdown === 'idle') {
+      const cleanup = localIpc?.shutdown();
+      if (cleanup) {
+        event.preventDefault();
+        localShutdown = 'waiting';
+        void cleanup.finally(() => {
+          localShutdown = 'done';
+          setImmediate(() => app.quit());
+        });
+        return;
+      }
+      localShutdown = 'done';
+    }
     clearTimeout(boundsSaveTimer);
     clearTimeout(startupCheckTimer);
     captureWindowBounds();
@@ -783,7 +801,7 @@ if (hasSingleInstanceLock) {
   });
 
   app.on('will-quit', () => {
-    closeLocalStore?.();
+    localIpc?.close();
     globalShortcut.unregisterAll();
   });
 
@@ -804,7 +822,7 @@ if (hasSingleInstanceLock) {
     registerAppProtocol();
     configurePermissionsAndDownloads();
     registerSetupIpc();
-    closeLocalStore = registerLocalIpc(join(app.getPath('userData'), 'local', 'workspace.sqlite'), () => mainWindow);
+    localIpc = registerLocalIpc(join(app.getPath('userData'), 'local', 'workspace.sqlite'), () => mainWindow);
     registerUpdatesIpc();
     refreshMenu();
 
