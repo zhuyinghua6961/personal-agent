@@ -63,6 +63,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -122,7 +123,8 @@ private data class SyncSnapshot(
 private data class AgentSnapshot(
     val revision: Int,
     val confirmationRevision: Int,
-    val lastUpdatedSessionId: String?,
+    val globalRevision: Int,
+    val sessionRevisions: Map<String, Int>,
     val fileRevision: Int,
     val page: AgentListPage?,
     val loading: Boolean,
@@ -200,7 +202,8 @@ data class ChatUiState(
     val composerFocusNonce: Int = 0,
     val agentRevision: Int = 0,
     val agentConfirmationRevision: Int = 0,
-    val agentLastUpdatedSessionId: String? = null,
+    val agentGlobalRevision: Int = 0,
+    val agentSessionRevisions: Map<String, Int> = emptyMap(),
     val fileRevision: Int = 0,
     val agentListPage: AgentListPage? = null,
     val agentListLoading: Boolean = false,
@@ -296,7 +299,10 @@ class ChatViewModel @Inject constructor(
                 val triggers = Channel<Unit>(Channel.CONFLATED)
                 triggers.trySend(Unit)
                 val observerJob = launch {
-                    merge(workspaceRepository.agentRevision, agentManualRetry).collect {
+                    merge(
+                        workspaceRepository.agentRevision.drop(1),
+                        agentManualRetry.drop(1),
+                    ).collect {
                         triggers.trySend(Unit)
                     }
                 }
@@ -373,10 +379,11 @@ class ChatViewModel @Inject constructor(
     private val agentMetaFlow = combine(
         workspaceRepository.agentRevision,
         workspaceRepository.agentConfirmationRevision,
-        workspaceRepository.agentLastUpdatedSessionId,
+        workspaceRepository.agentGlobalRevision,
+        workspaceRepository.agentSessionRevisions,
         workspaceRepository.fileRevision,
-    ) { revision, confirmationRevision, lastSessionId, fileRevision ->
-        listOf(revision, confirmationRevision, lastSessionId, fileRevision)
+    ) { revision, confirmationRevision, globalRevision, sessionRevisions, fileRevision ->
+        listOf(revision, confirmationRevision, globalRevision, sessionRevisions, fileRevision)
     }
 
     private val agentSnapshotFlow = combine(
@@ -385,11 +392,13 @@ class ChatViewModel @Inject constructor(
         agentListLoading,
         agentListError,
     ) { meta, page, loading, error ->
+        @Suppress("UNCHECKED_CAST")
         AgentSnapshot(
             revision = meta[0] as Int,
             confirmationRevision = meta[1] as Int,
-            lastUpdatedSessionId = meta[2] as String?,
-            fileRevision = meta[3] as Int,
+            globalRevision = meta[2] as Int,
+            sessionRevisions = meta[3] as Map<String, Int>,
+            fileRevision = meta[4] as Int,
             page = page,
             loading = loading,
             error = error,
@@ -484,7 +493,8 @@ class ChatViewModel @Inject constructor(
             composerFocusNonce = local.composerFocusNonce,
             agentRevision = agents.revision,
             agentConfirmationRevision = agents.confirmationRevision,
-            agentLastUpdatedSessionId = agents.lastUpdatedSessionId,
+            agentGlobalRevision = agents.globalRevision,
+            agentSessionRevisions = agents.sessionRevisions,
             fileRevision = agents.fileRevision,
             agentListPage = agents.page,
             agentListLoading = agents.loading,

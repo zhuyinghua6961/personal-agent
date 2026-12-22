@@ -296,3 +296,23 @@ fun mergeAgentSessions(
     val activeIds = active.mapTo(mutableSetOf()) { it.sessionId }
     return active + items.filterNot { it.sessionId in activeIds }
 }
+
+/**
+ * Computes a monotonically increasing revision for a single subagent thread without
+ * losing concurrent updates across sibling sessions.
+ */
+fun agentThreadRevision(
+    sessionId: String,
+    globalRevision: Int,
+    sessionRevisions: Map<String, Int>,
+): Int = globalRevision + (sessionRevisions[sessionId] ?: 0)
+
+/**
+ * Returns true when the subagent MCP confirmation sheet should auto-open for newly
+ * arrived pending calls that have not already been presented to the user.
+ */
+fun shouldAutoOpenAgentConfirmations(
+    pendingCallIds: Collection<String>,
+    autoOpenedCallIds: Set<String>,
+    autoOpen: Boolean,
+): Boolean = autoOpen && pendingCallIds.any { it !in autoOpenedCallIds }

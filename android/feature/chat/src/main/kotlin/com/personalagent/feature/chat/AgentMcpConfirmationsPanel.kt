@@ -28,6 +28,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -35,7 +36,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,6 +50,7 @@ import com.personalagent.core.designsystem.components.PaSecondaryButton
 import com.personalagent.core.designsystem.theme.PaShapeTokens
 import com.personalagent.core.designsystem.theme.PaTheme
 import com.personalagent.core.model.AgentMcpConfirmationCall
+import com.personalagent.core.model.shouldAutoOpenAgentConfirmations
 import com.personalagent.core.network.McpRepository
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -70,24 +71,27 @@ fun AgentMcpConfirmationsPanel(
     turnId: String,
     revision: Int,
     mcpRepository: McpRepository,
+    autoOpen: Boolean,
+    openRequestNonce: Int = 0,
+    onPendingCountChanged: (Int) -> Unit = {},
     onDecide: suspend (callId: String, decision: String) -> String?,
     modifier: Modifier = Modifier,
 ) {
     val colors = PaTheme.colors
     var calls by remember(conversationId, turnId) { mutableStateOf<List<AgentMcpConfirmationCall>>(emptyList()) }
     var handledIds by remember(conversationId, turnId) { mutableStateOf<Set<String>>(emptySet()) }
+    var autoOpenedIds by remember(conversationId, turnId) { mutableStateOf<Set<String>>(emptySet()) }
     var loadError by remember(conversationId, turnId) { mutableStateOf<String?>(null) }
     var retryCounter by remember(conversationId, turnId) { mutableIntStateOf(0) }
     var sheetOpen by remember(conversationId, turnId) { mutableStateOf(false) }
 
-    LaunchedEffect(conversationId, turnId) {
-        val triggers = Channel<Unit>(Channel.CONFLATED)
+    val triggers = remember(conversationId, turnId) { Channel<Unit>(Channel.CONFLATED) }
+
+    LaunchedEffect(conversationId, turnId, revision, retryCounter) {
         triggers.trySend(Unit)
-        val observer = launch {
-            snapshotFlow { revision to retryCounter }.collect {
-                triggers.trySend(Unit)
-            }
-        }
+    }
+
+    LaunchedEffect(conversationId, turnId) {
         try {
             var firstFetch = true
             for (signal in triggers) {
@@ -103,6 +107,7 @@ fun AgentMcpConfirmationsPanel(
                         calls = response.calls
                         val liveIds = response.calls.mapTo(mutableSetOf()) { it.id }
                         handledIds = handledIds.filterTo(mutableSetOf()) { it in liveIds }
+                        autoOpenedIds = autoOpenedIds.filterTo(mutableSetOf()) { it in liveIds }
                         loadError = null
                     }
                     .onFailure { err ->
@@ -110,13 +115,34 @@ fun AgentMcpConfirmationsPanel(
                     }
             }
         } finally {
-            observer.cancel()
             triggers.close()
         }
     }
 
     val pending = remember(calls, handledIds) {
         calls.filterNot { it.id in handledIds }
+    }
+    LaunchedEffect(pending.size) {
+        onPendingCountChanged(pending.size)
+    }
+    DisposableEffect(conversationId, turnId) {
+        onDispose { onPendingCountChanged(0) }
+    }
+    LaunchedEffect(pending, autoOpen) {
+        val pendingIds = pending.map { it.id }
+        if (shouldAutoOpenAgentConfirmations(pendingIds, autoOpenedIds, autoOpen)) {
+            autoOpenedIds = autoOpenedIds + pendingIds
+            sheetOpen = true
+        }
+    }
+    LaunchedEffect(openRequestNonce) {
+        if (openRequestNonce <= 0) return@LaunchedEffect
+        if (pending.isNotEmpty()) {
+            autoOpenedIds = autoOpenedIds + pending.map { it.id }
+            sheetOpen = true
+        } else {
+            retryCounter++
+        }
     }
     LaunchedEffect(pending.isEmpty(), loadError) {
         if (pending.isEmpty() && loadError.isNullOrBlank()) {

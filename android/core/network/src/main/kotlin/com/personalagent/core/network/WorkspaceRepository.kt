@@ -91,8 +91,11 @@ class WorkspaceRepository @Inject constructor(
     private val _agentConfirmationRevision = MutableStateFlow(0)
     val agentConfirmationRevision: StateFlow<Int> = _agentConfirmationRevision.asStateFlow()
 
-    private val _agentLastUpdatedSessionId = MutableStateFlow<String?>(null)
-    val agentLastUpdatedSessionId: StateFlow<String?> = _agentLastUpdatedSessionId.asStateFlow()
+    private val _agentGlobalRevision = MutableStateFlow(0)
+    val agentGlobalRevision: StateFlow<Int> = _agentGlobalRevision.asStateFlow()
+
+    private val _agentSessionRevisions = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val agentSessionRevisions: StateFlow<Map<String, Int>> = _agentSessionRevisions.asStateFlow()
 
     private val _fileRevision = MutableStateFlow(0)
     val fileRevision: StateFlow<Int> = _fileRevision.asStateFlow()
@@ -120,7 +123,8 @@ class WorkspaceRepository @Inject constructor(
             onCursorExpired = {
                 if (_selectedConversationId.value.isNotBlank()) {
                     _fileRevision.update { it + 1 }
-                    _agentLastUpdatedSessionId.value = null
+                    _agentGlobalRevision.update { it + 1 }
+                    _agentRevision.update { it + 1 }
                     _agentConfirmationRevision.update { it + 1 }
                 }
                 _billingResyncs.tryEmit(1)
@@ -147,7 +151,8 @@ class WorkspaceRepository @Inject constructor(
         _mcpSettings.value = null
         _agentRevision.value = 0
         _agentConfirmationRevision.value = 0
-        _agentLastUpdatedSessionId.value = null
+        _agentGlobalRevision.value = 0
+        _agentSessionRevisions.value = emptyMap()
         _fileRevision.value = 0
         pendingSubmissionBody = null
         pendingSubmissionKey = null
@@ -191,6 +196,7 @@ class WorkspaceRepository @Inject constructor(
         if (changed) {
             pendingSubmissionBody = null
             pendingSubmissionKey = null
+            _agentSessionRevisions.value = emptyMap()
         }
         if (id.isBlank()) {
             _detail.value = null
@@ -217,7 +223,7 @@ class WorkspaceRepository @Inject constructor(
         val selected = _selectedConversationId.value
         if (selected.isNotBlank()) {
             reloadSelectedDetail(selected)
-            _agentLastUpdatedSessionId.value = null
+            _agentGlobalRevision.update { it + 1 }
             _agentRevision.update { it + 1 }
             _agentConfirmationRevision.update { it + 1 }
         }
@@ -266,13 +272,20 @@ class WorkspaceRepository @Inject constructor(
         when (event) {
             is ParsedSyncEvent.TurnAgent -> {
                 if (event.data.conversationId == selectedId) {
-                    _agentLastUpdatedSessionId.value = event.data.agent?.sessionId?.takeIf { it.isNotBlank() }
+                    val sid = event.data.agent?.sessionId?.takeIf { it.isNotBlank() }
+                    if (sid != null) {
+                        _agentSessionRevisions.update { current ->
+                            current + (sid to ((current[sid] ?: 0) + 1))
+                        }
+                    } else {
+                        _agentGlobalRevision.update { it + 1 }
+                    }
                     _agentRevision.update { it + 1 }
                 }
             }
             is ParsedSyncEvent.TurnAgentConfirmation -> {
                 if (event.data.conversationId == selectedId) {
-                    _agentLastUpdatedSessionId.value = null
+                    _agentGlobalRevision.update { it + 1 }
                     _agentRevision.update { it + 1 }
                     _agentConfirmationRevision.update { it + 1 }
                 }
@@ -285,7 +298,7 @@ class WorkspaceRepository @Inject constructor(
             is ParsedSyncEvent.ConversationFilesChanged -> {
                 if (event.data.conversationId == selectedId) {
                     _fileRevision.update { it + 1 }
-                    _agentLastUpdatedSessionId.value = null
+                    _agentGlobalRevision.update { it + 1 }
                     _agentRevision.update { it + 1 }
                 }
             }

@@ -46,7 +46,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,6 +73,7 @@ import com.personalagent.core.model.activeAgentStep
 import com.personalagent.core.model.agentActionLabel
 import com.personalagent.core.model.agentErrorMessage
 import com.personalagent.core.model.agentStatusLabel
+import com.personalagent.core.model.agentThreadRevision
 import com.personalagent.core.model.duplicateAdoptedReportIds
 import com.personalagent.core.model.latestAgentProgress
 import com.personalagent.core.model.mergeAgentSessions
@@ -174,8 +175,8 @@ internal class AgentsTabNavState(
 @Composable
 internal fun ConversationAgentsTab(
     conversationId: String,
-    agentRevision: Int,
-    lastUpdatedSessionId: String?,
+    agentGlobalRevision: Int,
+    agentSessionRevisions: Map<String, Int>,
     livePage: AgentListPage?,
     liveLoading: Boolean,
     liveError: String?,
@@ -237,8 +238,11 @@ internal fun ConversationAgentsTab(
             conversationId = conversationId,
             sessionId = openedSessionId,
             fallbackSession = mergedAgents.firstOrNull { it.sessionId == openedSessionId },
-            agentRevision = agentRevision,
-            lastUpdatedSessionId = lastUpdatedSessionId,
+            threadRevision = agentThreadRevision(
+                sessionId = openedSessionId,
+                globalRevision = agentGlobalRevision,
+                sessionRevisions = agentSessionRevisions,
+            ),
             historyBefore = navState.historyBefore,
             targetActivityId = navState.targetActivityId,
             maxHeight = sheetMaxHeight,
@@ -466,8 +470,7 @@ private fun AgentThreadView(
     conversationId: String,
     sessionId: String,
     fallbackSession: AgentSessionSummary?,
-    agentRevision: Int,
-    lastUpdatedSessionId: String?,
+    threadRevision: Int,
     historyBefore: String?,
     targetActivityId: String?,
     maxHeight: androidx.compose.ui.unit.Dp,
@@ -492,29 +495,30 @@ private fun AgentThreadView(
 
     val isLiveMode = historyBefore == null && targetActivityId == null
 
+    val triggers = remember(conversationId, sessionId, historyBefore, targetActivityId) {
+        Channel<Unit>(Channel.CONFLATED)
+    }
+    var lastObservedRevision by remember(conversationId, sessionId, historyBefore, targetActivityId) {
+        mutableIntStateOf(threadRevision)
+    }
+    var lastObservedRetry by remember(conversationId, sessionId, historyBefore, targetActivityId) {
+        mutableIntStateOf(retry)
+    }
+
+    LaunchedEffect(conversationId, sessionId, historyBefore, targetActivityId, threadRevision, retry) {
+        val revisionChanged = threadRevision != lastObservedRevision
+        val retryChanged = retry != lastObservedRetry
+        lastObservedRevision = threadRevision
+        lastObservedRetry = retry
+        if (retryChanged || (isLiveMode && revisionChanged)) {
+            triggers.trySend(Unit)
+        }
+    }
+
     // Coalescing, non-cancelling loader: never cancels an in-flight HTTP call on rapid SSE bursts,
-    // and never auto-reloads history pages or unrelated terminal sessions.
+    // and never auto-reloads history pages or unrelated sessions.
     LaunchedEffect(conversationId, sessionId, historyBefore, targetActivityId) {
-        val triggers = Channel<Unit>(Channel.CONFLATED)
         triggers.trySend(Unit)
-        var initialObserverEmission = true
-        val observer = launch {
-            snapshotFlow { agentRevision to lastUpdatedSessionId }.collect { (_, updatedSid) ->
-                if (initialObserverEmission) {
-                    initialObserverEmission = false
-                    return@collect
-                }
-                if (!isLiveMode) return@collect
-                val isOtherSession = !updatedSid.isNullOrBlank() && updatedSid != sessionId
-                if (isOtherSession) return@collect
-                triggers.trySend(Unit)
-            }
-        }
-        val retryObserver = launch {
-            snapshotFlow { retry }.collect { count ->
-                if (count > 0) triggers.trySend(Unit)
-            }
-        }
         try {
             var firstFetch = true
             for (signal in triggers) {
@@ -537,8 +541,6 @@ private fun AgentThreadView(
                 loading = false
             }
         } finally {
-            observer.cancel()
-            retryObserver.cancel()
             triggers.close()
         }
     }
@@ -587,6 +589,7 @@ private fun AgentThreadView(
     // Auto-scroll to latest item in live mode (newest is at bottom).
     LaunchedEffect(orderedItems.lastOrNull()?.id, orderedItems.size, followBottom, isLiveMode) {
         if (!isLiveMode || !followBottom || orderedItems.isEmpty()) return@LaunchedEffect
+        withFrameNanos { }
         val total = listState.layoutInfo.totalItemsCount
         val targetIndex = (total - 1).coerceAtLeast(0)
         if (targetIndex > 0) {
