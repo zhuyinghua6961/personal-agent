@@ -1,5 +1,5 @@
 import type {
-  ExecutionKind, ExecutionState, ExecutionTarget, FileDecision, FileResponse, LocalArtifact, LocalExecution, TargetResult, TurnScope,
+  ExecutionEvent, ExecutionKind, ExecutionState, ExecutionTarget, FileCheckpoint, FileDecision, FileResponse, LocalArtifact, LocalExecution, TargetResult, TurnScope,
 } from '../../frontend/user/src/desktopLocal/contract';
 import { defaultPermission, type LocalEffect, type WorkspaceSnapshot } from './local-permissions';
 import { LocalStore } from './local-store';
@@ -15,7 +15,8 @@ export type ExecutionPlan = {
   effects: LocalEffect[];
   targets: ExecutionTarget[];
   validate: () => void;
-  execute: (signal: AbortSignal) => Outcome | Promise<Outcome>;
+  checkpoint?: FileCheckpoint;
+  execute: (signal: AbortSignal, checkpoint: (value: FileCheckpoint) => void) => Outcome | Promise<Outcome>;
 };
 
 type Attempt = {
@@ -49,15 +50,17 @@ export function localFailure(error: unknown): { code: string; message: string } 
 export class LocalExecutions {
   private readonly active = new Map<string, Attempt>();
   private readonly outputs = new Map<string, NonNullable<FileResponse['output']>>();
+  private readonly waiters = new Map<string, (execution: LocalExecution) => void>();
   private closed = false;
 
   constructor(private readonly store: LocalStore, private readonly notify: (execution: LocalExecution) => void,
     private readonly approvalLifetime = APPROVAL_LIFETIME_MS) {
     for (const record of store.executions()) {
+      if (record.kind === 'command') continue;
       if (record.state === 'allowed') {
         record.results = record.targets.map(({ path }) => ({ path, effect: 'unknown', message: '应用上次在执行时退出。请核对实际文件。' }));
         this.record(record, 'failed', '应用上次在执行时退出，结果待核对。');
-      } else this.record(record, 'expired', '应用已重启，请重新发起操作。');
+      } else this.record(record, 'expired', '应用已重启，请重新发起操作。', record.state === 'pending' ? 'expired' : undefined);
     }
   }
 
@@ -72,13 +75,14 @@ export class LocalExecutions {
   }
 
   async submit(scope: TurnScope, id: string, kind: ExecutionKind, requested: ExecutionTarget[],
-    prepare: (workspace: WorkspaceSnapshot, signal: AbortSignal) => Promise<ExecutionPlan>): Promise<FileResponse> {
+    prepare: (workspace: WorkspaceSnapshot, signal: AbortSignal) => Promise<ExecutionPlan>,
+    step?: { attemptId: string; stepId: 'save' | 'delete' }): Promise<FileResponse> {
     const previous = this.lookup(scope, id);
     if (previous) return { execution: previous, output: this.outputs.get(id), repeated: true };
     if (this.active.size >= 32) throw new LocalExecutionError('BUSY', '当前本地操作过多，请先处理待审批或运行中的操作。');
     const workspace = this.store.executionScope(scope);
     const execution: LocalExecution = { sessionId: scope.sessionId, turnId: scope.turnId, id, kind, state: 'started',
-      targets: requested, events: [], results: [], artifacts: [] };
+      targets: requested, events: [], results: [], artifacts: [], ...step };
     this.record(execution, 'started');
     const attempt: Attempt = { controller: new AbortController() };
     this.active.set(id, attempt);
@@ -92,7 +96,7 @@ export class LocalExecutions {
       if (decisions.includes('undecided')) throw new LocalExecutionError('POLICY_UNDECIDED', '该命令工作目录的默认权限尚未定义。');
       if (decisions.includes('ask')) {
         execution.expiresAt = Date.now() + this.approvalLifetime;
-        this.record(execution, 'pending');
+        this.record(execution, 'pending', undefined, 'requested');
         attempt.timer = setTimeout(() => this.expire(execution, '审批已过期，请重新发起操作。'), this.approvalLifetime);
       } else {
         return this.execute(execution, attempt, workspace, false);
@@ -123,10 +127,30 @@ export class LocalExecutions {
     if (decision === 'deny') {
       this.release(id);
       execution.results = execution.targets.map(({ path }) => ({ path, effect: 'unchanged' }));
-      this.record(execution, 'denied', '已按你的决定跳过此操作，可继续本轮的其他步骤。');
+      this.record(execution, 'denied', '已按你的决定跳过此操作，可继续本轮的其他步骤。', 'deny');
       return { execution };
     }
     return this.execute(execution, attempt, workspace, true);
+  }
+
+  interruptPending(id: string) {
+    const record = this.store.execution(id);
+    if (record?.state === 'pending') this.expire(record, '应用正在退出，请在重新打开后发起新审批。');
+  }
+
+  async settled(execution: LocalExecution, signal: AbortSignal): Promise<LocalExecution> {
+    const current = this.store.execution(execution.id)!;
+    if (current.state !== 'pending' || signal.aborted) return current;
+    return new Promise((resolve) => {
+      const abort = () => done(this.store.execution(current.id)!);
+      const done = (terminal: LocalExecution) => {
+        this.waiters.delete(current.id);
+        signal.removeEventListener('abort', abort);
+        resolve(terminal);
+      };
+      this.waiters.set(current.id, done);
+      signal.addEventListener('abort', abort, { once: true });
+    });
   }
 
   cancelTurn(scope: TurnScope): void {
@@ -158,9 +182,14 @@ export class LocalExecutions {
       return { execution };
     }
     clearTimeout(attempt.timer);
-    this.record(execution, 'allowed', approved ? '仅允许本次。' : '默认权限直接允许。');
+    if (execution.attemptId) execution.checkpoint = plan.checkpoint;
+    this.record(execution, 'allowed', approved ? '仅允许本次。' : '默认权限直接允许。', approved ? 'allow' : undefined);
     try {
-      const outcome = await plan.execute(attempt.controller.signal);
+      const outcome = await plan.execute(attempt.controller.signal, (checkpoint) => {
+        if (!execution.attemptId) return;
+        execution.checkpoint = checkpoint;
+        this.store.saveExecution(execution);
+      });
       if (this.closed) return { execution };
       execution.results = outcome.results ?? [];
       execution.artifacts = outcome.artifacts ?? [];
@@ -202,7 +231,7 @@ export class LocalExecutions {
     this.active.get(execution.id)?.controller.abort();
     this.release(execution.id);
     execution.results = execution.targets.map(({ path }) => ({ path, effect: 'unchanged' }));
-    this.record(execution, 'expired', message);
+    this.record(execution, 'expired', message, execution.state === 'pending' ? 'expired' : undefined);
   }
 
   private release(id: string) {
@@ -210,11 +239,12 @@ export class LocalExecutions {
     this.active.delete(id);
   }
 
-  private record(execution: LocalExecution, state: ExecutionState, message?: string) {
-    const events = [...execution.events, { state, at: new Date().toISOString(), message }];
+  private record(execution: LocalExecution, state: ExecutionState, message?: string, approval?: ExecutionEvent['approval']) {
+    const events = [...execution.events, { state, at: new Date().toISOString(), message, approval }];
     this.store.saveExecution({ ...execution, state, events });
     execution.state = state;
     execution.events = events;
     this.notify(execution);
+    if (state !== 'started' && state !== 'pending' && state !== 'allowed') this.waiters.get(execution.id)?.(execution);
   }
 }

@@ -13,7 +13,7 @@
     "icons": "node scripts/generate-icons.mjs",
     "verify:changelog": "node scripts/verify-changelog.mjs",
     "build:web": "npm --prefix ../frontend/user run build && node scripts/copy-web.mjs",
-    "build:main": "tsc -p tsconfig.json && node scripts/copy-setup.mjs",
+    "build:main": "tsc -p tsconfig.json && node scripts/copy-setup.mjs && node scripts/build-command-helper.mjs",
     "build": "npm run verify:changelog && npm run icons && npm run build:web && npm run build:main",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run verify:changelog && tsc -p tsconfig.test.json && node --test dist-test/test/*.test.js",

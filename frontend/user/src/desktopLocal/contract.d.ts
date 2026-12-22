@@ -50,6 +50,9 @@ export interface DesktopLocalBridge {
   workspaceStatus(projectId: string): Promise<LocalResult<WorkspaceStatus>>;
   runFile(input: FileInvocation): Promise<LocalResult<FileResponse>>;
   decideFile(input: FileDecision): Promise<LocalResult<FileResponse>>;
+  commandCapability(scope: TurnScope): Promise<LocalResult<CommandCapability>>;
+  runCommand(input: CommandInvocation): Promise<LocalResult<LocalExecution>>;
+  retryCommand(input: CommandRetry): Promise<LocalResult<LocalExecution>>;
   cancelTurn(scope: TurnScope): Promise<LocalResult<void>>;
   artifact(input: ArtifactRequest): Promise<LocalResult<ArtifactPreview | null>>;
   onExecutionChange(listener: (sessionId: string) => void): () => void;
@@ -67,9 +70,14 @@ export type LocalFileAction =
   | { kind: 'delete'; paths: string[]; recursive: boolean };
 
 export type ExecutionKind = LocalFileAction['kind'] | 'command' | 'network' | 'model' | 'skills' | 'mcp';
-export type ExecutionState = 'started' | 'pending' | 'allowed' | 'denied' | 'expired' | 'succeeded' | 'failed';
+export type ExecutionState = 'started' | 'pending' | 'allowed' | 'denied' | 'expired' | 'succeeded' | 'failed' | 'running' | 'stopping' | 'cancelled' | 'interrupted';
 export type ExecutionTarget = { path: string; requested?: string; effect: string };
-export type ExecutionEvent = { state: ExecutionState; at: string; message?: string };
+export type ExecutionEvent = {
+  state: ExecutionState;
+  at: string;
+  message?: string;
+  approval?: 'requested' | 'allow' | 'deny' | 'expired';
+};
 export type TargetResult = {
   path: string;
   effect: 'unchanged' | 'written' | 'deleted' | 'partial' | 'unknown';
@@ -87,6 +95,10 @@ export type LocalExecution = TurnScope & {
   results: TargetResult[];
   artifacts: LocalArtifact[];
   expiresAt?: number;
+  attemptId?: string;
+  stepId?: 'command' | 'save' | 'delete';
+  checkpoint?: FileCheckpoint;
+  command?: CommandRecord;
 };
 export type FileEntry = { path: string; kind: 'file' | 'directory' | 'link' | 'other' };
 export type FileOutput =
@@ -97,3 +109,49 @@ export type FileDecision = TurnScope & { id: string; decision: 'allow' | 'deny' 
 export type FileResponse = { execution: LocalExecution; output?: FileOutput; repeated?: boolean };
 export type ArtifactRequest = TurnScope & { id: string; index: number; action: 'preview' | 'open' | 'reveal' };
 export type ArtifactPreview = { name: string; mime: string; bytes: Uint8Array };
+
+export type CommandTool = 'read' | 'count' | 'uppercase' | 'match' | 'wait' | 'probe';
+export type CommandSpec = {
+  tool: CommandTool;
+  input: string;
+  query?: string;
+  save?: { kind: 'create' | 'overwrite'; path: string };
+  deletePath?: string;
+};
+export type CommandInvocation = TurnScope & { id: string; spec: CommandSpec };
+export type CommandRetry = TurnScope & { id: string; previousId: string };
+export type CommandCapability = { available: true; cwd: string } | { available: false; code: string; message: string };
+export type CommandEnd = 'exited' | 'nonzero' | 'launch-failed' | 'timeout' | 'cancelled' |
+  'sandbox-blocked' | 'sandbox-unavailable' | 'workspace-invalid' | 'interrupted' | 'cleanup-unconfirmed';
+export type CommandProcess = {
+  executable: string;
+  args: string[];
+  inputPath?: string;
+  cwd: string;
+  startedAt?: string;
+  finishedAt?: string;
+  durationMs?: number;
+  stdout: string;
+  stderr: string;
+  stdoutTruncated: boolean;
+  stderrTruncated: boolean;
+  stdoutUtf8: boolean;
+  exitCode: number | null;
+  signal: number | null;
+  end?: CommandEnd;
+};
+export type CommandRecord = {
+  spec: CommandSpec;
+  process: CommandProcess;
+  previousId?: string;
+  processFromAttemptId?: string;
+  steps: Partial<Record<'save' | 'delete', string>>;
+};
+
+export type FileCheckpoint = {
+  kind: 'write' | 'delete';
+  path: string;
+  parentId: string;
+  before?: string;
+  staged?: { path: string; identity: string; version?: string };
+};

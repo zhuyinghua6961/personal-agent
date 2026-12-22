@@ -6,7 +6,7 @@ import {
 import { opendir, open, realpath, stat } from 'node:fs/promises';
 import * as path from 'node:path';
 import type {
-  ExecutionTarget, FileEntry, FileOutput, LocalArtifact, LocalFileAction, TargetResult,
+  ExecutionTarget, FileCheckpoint, FileEntry, FileOutput, LocalArtifact, LocalFileAction, TargetResult,
 } from '../../frontend/user/src/desktopLocal/contract';
 import { LocalExecutionError, localFailure, type ExecutionPlan } from './local-execution';
 import { workspaceIdentity, type WorkspaceSnapshot } from './local-permissions';
@@ -91,6 +91,35 @@ function identity(stat: BigIntStats): string {
 
 function stamp(stat: BigIntStats): string {
   return `${identity(stat)}:${stat.mode}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
+// Publishing via rename or link can update ctime but preserves these fields.
+function publishedVersion(stat: BigIntStats): string {
+  return `${identity(stat)}:${stat.mode}:${stat.size}:${stat.mtimeNs}`;
+}
+
+export function reconcileFile(checkpoint: FileCheckpoint): 'applied' | 'unchanged' | 'unknown' {
+  try {
+    if (workspaceIdentity(path.dirname(checkpoint.path)) !== checkpoint.parentId) return 'unknown';
+    const visible = maybeStat(checkpoint.path);
+    if (checkpoint.kind === 'delete' && !visible) return 'applied';
+    if (visible && checkpoint.staged?.version === publishedVersion(visible)) return 'applied';
+    if ((visible && stamp(visible)) === checkpoint.before) return 'unchanged';
+  } catch {
+    // A filesystem error cannot establish whether the write was published.
+  }
+  return 'unknown';
+}
+
+export function cleanRecoveredStage(checkpoint: FileCheckpoint) {
+  const staged = checkpoint.staged;
+  if (!staged) return;
+  const stat = maybeStat(staged.path);
+  if (!stat) return;
+  const parent = path.dirname(checkpoint.path);
+  if (path.dirname(staged.path) !== parent || !/^\.personal-agent-[0-9a-f-]{36}\.tmp$/.test(path.basename(staged.path)) ||
+      workspaceIdentity(parent) !== checkpoint.parentId || identity(stat) !== staged.identity) changed();
+  unlinkSync(staged.path);
 }
 
 function maybeStat(target: string): BigIntStats | undefined {
@@ -201,10 +230,12 @@ function writeTarget(requested: string, create: boolean): WriteTarget {
   return { actual, parent, parentId: identity(parentStat), version: target && stamp(target), mode: target?.mode };
 }
 
-function prepareWrite(action: Extract<LocalFileAction, { content: string }>, requested: string): ExecutionPlan {
+function prepareWrite(action: Extract<LocalFileAction, { content: string }>, requested: string,
+  output?: () => string): ExecutionPlan {
   const create = action.kind === 'create';
   const bound = writeTarget(requested, create);
   const { actual, parent, parentId, version, mode } = bound;
+  const checkpoint: FileCheckpoint = { kind: 'write', path: actual, parentId, before: version };
   function validate() {
     const current = writeTarget(requested, create);
     if (current.actual !== actual || current.parentId !== parentId || current.version !== version) changed();
@@ -214,7 +245,8 @@ function prepareWrite(action: Extract<LocalFileAction, { content: string }>, req
     effects: [{ kind: 'write', path: actual }],
     targets: [targetInfo(requested, actual, create ? '新建文件' : action.kind === 'modify' ? '替换唯一匹配的文本' : '替换文件的全部内容')],
     validate,
-    execute(signal) {
+    checkpoint,
+    execute(signal, persist) {
       let staging: string | undefined;
       let stagedIdentity: string | undefined;
       let committed = false;
@@ -226,7 +258,7 @@ function prepareWrite(action: Extract<LocalFileAction, { content: string }>, req
         signal.throwIfAborted();
         validate();
         if (!create) accessSync(actual, constants.W_OK);
-        let content = action.content;
+        let content = output ? output() : action.content;
         if (action.kind === 'modify') {
           const existing = openSync(actual, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
           try {
@@ -251,9 +283,11 @@ function prepareWrite(action: Extract<LocalFileAction, { content: string }>, req
         staging = temporary;
         try {
           stagedIdentity = identity(fstatSync(fd, { bigint: true }));
+          persist({ ...checkpoint, staged: { path: temporary, identity: stagedIdentity } });
           writeFileSync(fd, bytes);
           if (mode !== undefined && process.platform !== 'win32') fchmodSync(fd, Number(mode & 0o777n));
           fsyncSync(fd);
+          persist({ ...checkpoint, staged: { path: temporary, identity: stagedIdentity, version: publishedVersion(fstatSync(fd, { bigint: true })) } });
         } finally {
           closeSync(fd);
         }
@@ -355,7 +389,9 @@ function prepareDelete(requested: string[], recursive: boolean, signal: AbortSig
           entry.parentId !== before.get(entry.path)?.parentId)) changed();
     }
   }
+  const leaf = targets.length === 1 && targets[0].entries.length === 1 ? targets[0].entries[0] : undefined;
   return {
+    checkpoint: leaf && { kind: 'delete', path: leaf.path, parentId: leaf.parentId, before: leaf.version },
     effects: targets.map(({ actual }) => ({ kind: 'delete', path: actual })),
     targets: targets.map(({ requested: before, actual, entries, directory, link }) =>
       targetInfo(before, actual, directory ? `删除目录（含目录本身共 ${entries.length} 项）` : link ? '删除链接本身' : '删除文件')),
@@ -391,6 +427,11 @@ function prepareDelete(requested: string[], recursive: boolean, signal: AbortSig
 
 export function requestedTargets(action: LocalFileAction): ExecutionTarget[] {
   return (action.kind === 'delete' ? action.paths : [action.path]).map((path) => ({ path, effect: action.kind }));
+}
+
+export function prepareCommandSave(workspace: WorkspaceSnapshot, action: { kind: 'create' | 'overwrite'; path: string },
+  output: () => string): ExecutionPlan {
+  return prepareWrite({ ...action, content: '' }, absolute(workspace, action.path), output);
 }
 
 export async function prepareFile(workspace: WorkspaceSnapshot, action: LocalFileAction, signal: AbortSignal): Promise<ExecutionPlan> {
