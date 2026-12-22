@@ -21,6 +21,7 @@ jobs:
       web: ${{ steps.scope.outputs.web }}
       table: ${{ steps.scope.outputs.table }}
       deployment: ${{ steps.scope.outputs.deployment }}
+      desktop: ${{ steps.scope.outputs.desktop }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -253,6 +254,30 @@ jobs:
             fi
           done
 
+  desktop:
+    name: Electron desktop
+    needs: scope
+    if: needs.scope.outputs.desktop == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            desktop/package-lock.json
+            frontend/user/package-lock.json
+      - run: npm ci --prefix desktop
+      - run: npm ci --prefix frontend/user
+      - run: npm test --prefix desktop
+      - run: npm run build --prefix desktop
+
   deployment:
     name: Docker Compose and gateway
     needs: scope
@@ -304,7 +329,7 @@ jobs:
 
   regression:
     name: Application regression
-    needs: [scope, integration, deployment, table-worker]
+    needs: [scope, integration, deployment, table-worker, desktop]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -314,6 +339,8 @@ jobs:
           SCOPE_RESULT: ${{ needs.scope.result }}
           INTEGRATION_SELECTED: ${{ needs.scope.outputs.application == 'true' || needs.scope.outputs.web == 'true' || needs.scope.outputs.table == 'true' }}
           DEPLOYMENT_SELECTED: ${{ needs.scope.outputs.deployment }}
+          DESKTOP_SELECTED: ${{ needs.scope.outputs.desktop }}
+          DESKTOP_RESULT: ${{ needs.desktop.result }}
           TABLE_SELECTED: ${{ needs.scope.outputs.table }}
           INTEGRATION_RESULT: ${{ needs.integration.result }}
           DEPLOYMENT_RESULT: ${{ needs.deployment.result }}
@@ -337,8 +364,9 @@ jobs:
 
           check_job "Application integration" "$INTEGRATION_SELECTED" "$INTEGRATION_RESULT"
           check_job "Docker Compose and gateway" "$DEPLOYMENT_SELECTED" "$DEPLOYMENT_RESULT"
+          check_job "Electron desktop" "$DESKTOP_SELECTED" "$DESKTOP_RESULT"
           check_job "Table worker image and tests" "$TABLE_SELECTED" "$TABLE_RESULT"
 
-          if [[ "$INTEGRATION_SELECTED" == false && "$DEPLOYMENT_SELECTED" == false && "$TABLE_SELECTED" == false ]]; then
+          if [[ "$INTEGRATION_SELECTED" == false && "$DEPLOYMENT_SELECTED" == false && "$TABLE_SELECTED" == false && "$DESKTOP_SELECTED" == false ]]; then
             echo "No application changes require regression checks." >> "$GITHUB_STEP_SUMMARY"
           fi

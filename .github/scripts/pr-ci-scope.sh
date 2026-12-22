@@ -11,9 +11,10 @@ application=false
 web=false
 table=false
 deployment=false
+desktop=false
 while IFS= read -r -d '' path; do
   case "$path" in
-    AGENTS.md|DESIGN.md|PRODUCT.md|README.md|.impeccable/surfaces/*.md|\
+    desktop/README.md|AGENTS.md|DESIGN.md|PRODUCT.md|README.md|.impeccable/surfaces/*.md|\
     docs/*.md|docs/*.png|docs/*.webp|docs/evidence/*.json|docs/evidence/*.jsonl|\
     agent-runtime/README.md|backend-go/README.md|backend/README.md|backend/src/features/*/README.md|\
     deploy/docker/README.md|deploy/keycloak/README.md|frontend/admin-vue/README.md|\
@@ -27,9 +28,13 @@ while IFS= read -r -d '' path; do
     backend-go/*|agent-runtime/*|backend/*)
       application=true
       ;;
+    desktop/*)
+      desktop=true
+      ;;
     frontend/admin-vue/*|frontend/user/*|frontend/dialog.ts|frontend/session-activity.ts|\
     frontend/theme.ts|frontend/toast.css|frontend/toast.ts|frontend/workspace.css)
       web=true
+      desktop=true
       deployment=true
       ;;
     table-worker/*|deploy/docker/table-worker.Dockerfile)
@@ -44,8 +49,9 @@ while IFS= read -r -d '' path; do
       web=true
       table=true
       deployment=true
+      desktop=true
       ;;
   esac
 done < "$changed_paths"
 
-printf 'application=%s\nweb=%s\ntable=%s\ndeployment=%s\n' "$application" "$web" "$table" "$deployment" | tee -a "$GITHUB_OUTPUT"
+printf 'application=%s\nweb=%s\ntable=%s\ndeployment=%s\ndesktop=%s\n' "$application" "$web" "$table" "$deployment" "$desktop" | tee -a "$GITHUB_OUTPUT"
