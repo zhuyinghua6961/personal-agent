@@ -470,6 +470,52 @@ func closeAgentAttempt(ctx context.Context, tx pgx.Tx, id, outcome string, repor
 	return markBillingDelivery(ctx, tx, "agent_report", id, delivery, code)
 }
 
+func trimAgentGoalSummary(goal string) string {
+	cleaned := strings.Join(strings.Fields(goal), " ")
+	runes := []rune(cleaned)
+	if len(runes) <= 240 {
+		return cleaned
+	}
+	return string(runes[:240]) + "…"
+}
+
+func syncAgentTaskStep(ctx context.Context, tx pgx.Tx, t *turn, taskID, errorCode string) error {
+	var sessionID, name, status, goal string
+	var version int
+	err := tx.QueryRow(ctx, `SELECT s.id,s.name,`+agentSessionStatus+`,a.version,COALESCE(v.spec->>'goal','')
+		FROM agent_tasks a JOIN agent_sessions s ON s.id=a.session_id
+		LEFT JOIN agent_task_versions v ON v.task_id=a.id AND v.version=a.version
+		WHERE a.id=$1 AND a.turn_id=$2`, taskID, t.TurnID).
+		Scan(&sessionID, &name, &status, &version, &goal)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	stepStatus := "running"
+	stepCode := ""
+	switch status {
+	case "completed":
+		stepStatus = "completed"
+	case "failed", "interrupted":
+		stepStatus = "failed"
+		stepCode = errorCode
+	}
+	agentSummary := object{
+		"sessionId": sessionID,
+		"taskId":    taskID,
+		"name":      name,
+		"status":    status,
+		"version":   version,
+	}
+	if summary := trimAgentGoalSummary(goal); summary != "" {
+		agentSummary["goal"] = summary
+	}
+	return writeStep(ctx, tx, t, executionStep{key: "agent-task:" + taskID, kind: "agent"},
+		stepStatus, "", stepCode, object{"agent": agentSummary})
+}
+
 func recordAgentEvent(ctx context.Context, tx pgx.Tx, t *turn, task agentTask, kind string, details object) error {
 	_, err := recordAgentActivity(ctx, tx, t, task, kind, details)
 	return err
@@ -482,6 +528,13 @@ func recordAgentActivity(ctx context.Context, tx pgx.Tx, t *turn, task agentTask
 	if err := tx.QueryRow(ctx, `INSERT INTO agent_task_events(task_id,version,kind,data)
 		VALUES ($1,$2,$3,$4) RETURNING id,at`, task.ID, task.Version, kind, details).Scan(&id, &at); err != nil {
 		return 0, err
+	}
+	if oneOf(kind, "create", "wake", "update", "started", "tool.confirmation", "tool.started",
+		"retry", "queued", "interrupt", "completed", "failed", "interrupted",
+		"attempt.resumed", "attempt.resume_pending") {
+		if err := syncAgentTaskStep(ctx, tx, t, task.ID, textValue(details["errorCode"])); err != nil {
+			return 0, err
+		}
 	}
 	payload := t.event()
 	payload["agent"] = task

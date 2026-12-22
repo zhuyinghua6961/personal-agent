@@ -150,6 +150,50 @@ func TestAgentWebReadsCommittedChildSearchResult(t *testing.T) {
 		len(input.webSubmissions) != 1 || !strings.Contains(input.Messages[0].Content, expectedFact) {
 		t.Fatalf("main answer missing accepted source: %+v %v", input, err)
 	}
+	var publicSteps []struct {
+		Kind     string `json:"kind"`
+		Status   string `json:"status"`
+		Activity struct {
+			Agent *struct {
+				SessionID string `json:"sessionId"`
+				TaskID    string `json:"taskId"`
+				Name      string `json:"name"`
+				Goal      string `json:"goal"`
+				Status    string `json:"status"`
+				Version   int    `json:"version"`
+			} `json:"agent"`
+		} `json:"activity"`
+	}
+	var rawPublic json.RawMessage
+	if err := db.QueryRow(ctx, "SELECT "+publicTurnStepsJSON+" FROM conversation_turns t WHERE t.id=$1", parent.TurnID).Scan(&rawPublic); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rawPublic, &publicSteps); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range publicSteps {
+		if s.Kind == "web_search" || s.Kind == "web_fetch" {
+			t.Fatalf("child web step leaked into publicTurnStepsJSON: %s", string(rawPublic))
+		}
+	}
+	var foundAgentStep bool
+	for _, s := range publicSteps {
+		if s.Kind == "agent" && s.Activity.Agent != nil && s.Activity.Agent.TaskID == task.ID {
+			foundAgentStep = true
+			if s.Status != "completed" || s.Activity.Agent.Status != "completed" || s.Activity.Agent.SessionID != task.SessionID || s.Activity.Agent.Goal != "Find the inventory bulletin" {
+				t.Fatalf("unexpected agent summary step: %+v", s)
+			}
+		}
+	}
+	if !foundAgentStep {
+		t.Fatalf("missing main-trajectory agent summary step: %s", string(rawPublic))
+	}
+	var leakedSSE int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM conversation_account_events
+		WHERE account_id=$1 AND event_type='turn.step' AND payload->>'turnId'=$2
+		AND payload->'step'->>'kind' IN ('web_search','web_fetch')`, parent.accountID, parent.TurnID).Scan(&leakedSSE); err != nil || leakedSSE != 0 {
+		t.Fatalf("child web step emitted turn.step SSE: count=%d err=%v", leakedSSE, err)
+	}
 }
 
 func TestAgentWebMainTurnPublishesUsedSnapshot(t *testing.T) {
@@ -227,5 +271,10 @@ func TestAgentWebMainTurnPublishesUsedSnapshot(t *testing.T) {
 	if err != nil || status != "completed" || content != fact || submitted != 1 || fetched.Load() != 1 || decisions.Load() != 2 {
 		t.Fatalf("main web turn: status=%s failure=%s content=%q submitted=%d fetches=%d decisions=%d %v",
 			status, failure, content, submitted, fetched.Load(), decisions.Load(), err)
+	}
+	var mainWebPublic int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM jsonb_array_elements((SELECT `+publicTurnStepsJSON+` FROM conversation_turns t WHERE t.id=$1)) s
+		WHERE s->>'kind'='web_fetch'`, parent.TurnID).Scan(&mainWebPublic); err != nil || mainWebPublic != 1 {
+		t.Fatalf("main agent web_fetch step missing from publicTurnStepsJSON: count=%d err=%v", mainWebPublic, err)
 	}
 }

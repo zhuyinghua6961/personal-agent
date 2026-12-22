@@ -170,6 +170,10 @@ func (e agentDecisionRun) executeAgentWeb(ctx context.Context, callID string, ca
 		if err := e.markAgentActionDispatch(ctx, tx, callID, "tool.started", call.Name, "", nil); err != nil {
 			return "", err
 		}
+		if e.attempt != nil {
+			return "", writeStep(ctx, tx, e.turn, step, "running", "", "",
+				object{"childAgent": true, "agentSessionId": e.attempt.Task.SessionID})
+		}
 		return "", writeStep(ctx, tx, e.turn, step, "running", "", "")
 	})
 	if err != nil || code != "" {
@@ -200,8 +204,12 @@ func (e agentDecisionRun) commitAgentWeb(ctx context.Context, tx pgx.Tx, staged 
 	if !completed {
 		status, outcome = "failed", "error"
 	}
-	if err := writeStep(ctx, tx, e.turn, staged.step, status, "", code,
-		object{"sources": references, "result": outcome, "returnedCount": staged.returned}); err != nil {
+	activity := object{"sources": references, "result": outcome, "returnedCount": staged.returned}
+	if e.attempt != nil {
+		activity["childAgent"] = true
+		activity["agentSessionId"] = e.attempt.Task.SessionID
+	}
+	if err := writeStep(ctx, tx, e.turn, staged.step, status, "", code, activity); err != nil {
 		return nil, err
 	}
 	out := &agentWebResult{}

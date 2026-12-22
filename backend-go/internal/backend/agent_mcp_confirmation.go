@@ -96,12 +96,13 @@ func (s agentTaskStore) decideAgentMCP(ctx context.Context, accountID, conversat
 		var prior string
 		var active bool
 		var call mcpInvocation
+		var taskID *string
 		err = tx.QueryRow(ctx, `SELECT COALESCE(c.decision,''),(`+activeAgentMCPConfirmation+`)
-			AND clock_timestamp()<LEAST(c.expires_at,t.agent_deadline_at) AND d.action_result IS NULL,c.invocation
+			AND clock_timestamp()<LEAST(c.expires_at,t.agent_deadline_at) AND d.action_result IS NULL,c.invocation,x.task_id
 			FROM agent_mcp_confirmations c JOIN agent_decisions d ON d.model_call_id=c.call_id
 			JOIN conversation_turns t ON t.id=d.turn_id
 			LEFT JOIN agent_task_attempts x ON x.id=d.attempt_id LEFT JOIN agent_tasks a ON a.id=x.task_id
-			WHERE c.call_id=$1 AND t.id=$2`, callID, turnID).Scan(&prior, &active, &call)
+			WHERE c.call_id=$1 AND t.id=$2`, callID, turnID).Scan(&prior, &active, &call, &taskID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, agentMCPStale
 		}
@@ -126,6 +127,11 @@ func (s agentTaskStore) decideAgentMCP(ctx context.Context, accountID, conversat
 		}
 		if _, err := tx.Exec(ctx, "UPDATE agent_mcp_confirmations SET decision=$2 WHERE call_id=$1", callID, decision); err != nil {
 			return false, err
+		}
+		if taskID != nil {
+			if err := syncAgentTaskStep(ctx, tx, t, *taskID, ""); err != nil {
+				return false, err
+			}
 		}
 		return decision != "invalidated", notifyAgentMCPConfirmation(ctx, tx, t)
 	})
