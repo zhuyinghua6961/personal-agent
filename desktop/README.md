@@ -54,4 +54,4 @@ npm run dist:linux  # Linux: AppImage + deb (x64)
 > ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ npm run pack
 > ```
 >
-> **提示**：正式分发 macOS 安装包时需配置 Apple Developer 代码签名与公证（Notarization）；Windows 分发建议配置代码签名证书。当前仓库 `desktop-dev` 分支暂未改动 `.github/scripts/pr-ci-scope.sh`，后续合入 `dev` 前可按需把 `desktop/*` 加入 PR 检查范围。
+> **提示**：正式分发 macOS 安装包时需配置 Apple Developer 代码签名与公证（Notarization）；Windows 分发建议配置代码签名证书。
