@@ -13,7 +13,7 @@
     - `Access Token` 仅驻留主进程内存，`Refresh Token` 通过 Electron `safeStorage` 加密持久化（若 Linux 环境无系统钥匙串，则仅本次运行有效，绝不明文落盘）。
     - 遇到 `401` 时执行单飞（single-flight）刷新并安全重试原请求（含附件上传）；SSE 流（`/v1/events`）通过 `Readable.toWeb` 零缓冲流式透传。
     - 管理员账号登录（`owner` / `operator`）和 `/v1/admin/*` 接口明确提示在浏览器中打开管理后台。
-- **安全边界**：`BrowserWindow` 启用 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`；配置页 IPC 仅允许来自 `app://personal-agent/__desktop/setup` 调用；外链与 `/download` 均交由系统浏览器打开。
+- **安全边界**：`BrowserWindow` 启用 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`；本机文件 IPC 仅允许桌面主窗口的本地模式主页面调用；配置页 IPC 仅允许来自 `app://personal-agent/__desktop/setup` 调用；外链与 `/download` 均交由系统浏览器打开。
 - **桌面壳能力**：单实例锁、窗口位置/尺寸记忆、系统托盘（关闭至托盘，Linux 无托盘时正常退出）、全局快捷键（macOS `⌘⇧Space`，Windows/Linux `Ctrl+Shift+Space`）、原生态应用菜单（含「切换服务器…」「检查更新…」「更新日志…」及编辑快捷键）、原生下载另存为对话框。
 - **更新日志与应用内更新**：
   - 更新日志格式与移动端一致，维护在 `assets/changelog.json`（含 `versionName`、`versionCode`、`date`、`title`、`summary`、`changes`），构建与测试阶段通过 `npm run verify:changelog` 校验与 `package.json` 版本号的一致性。
@@ -46,6 +46,14 @@ npm start          # 启动桌面客户端
 从「云端对话」打开「连接服务器」界面：
 - 远程服务器必须使用 `https://` 根地址（例如 `https://agent.example.com`）。
 - 本地开发支持 `http://127.0.0.1:<port>` 或 `https://127.0.0.1:16481`（可按需勾选「允许本地回环自签名证书」，该选项仅对 `127.0.0.1` / `localhost` / `::1` 生效）。
+
+## 本地文件工具
+
+在本地模式创建项目与会话、选择项目工作区，再保存一条消息。展开该轮的「本地文件工具」，可列目录、按文件名递归查找、读 UTF-8 文本、新建文件、按唯一原文修改、覆盖或删除。相对路径使用该轮保存时的目录。更换项目目录后，新轮次使用新的绑定。绝对路径可直接用于查找工作区外的文件。
+
+默认权限允许读取当前系统账户可访问的文件，也允许新建、修改和覆盖本轮工作区内的文件。区外写入和任意删除都需确认。审批卡展示实际路径及删除范围。允许仅对该次操作生效，审批五分钟后失效。取消轮次、应用重启或目标发生变化时，待审批操作失效。重启后如显示结果未知，请先核对磁盘再重新发起。新建或修改的文件在对应轮次提供预览、系统打开与定位。预览支持 UTF-8 文本、PDF 和常见位图。
+
+本机执行接口位于 `desktop/src/local-permissions.ts` 和 `desktop/src/local-execution.ts`。执行器从 SQLite 取得轮次工作区快照，请求方传入会话、轮次和操作 ID。受信任的工具适配器负责解析实际效果、准备具体操作、执行前复核，并报告每个目标的结果。执行状态写回同一个本机数据库。命令工作目录在区内时可启动，区外规则待定。命令和子进程接入安排在第 4 批，模型发起文件调用安排在第 5 批。
 
 ## 打包（三端）
 

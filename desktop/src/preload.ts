@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { DesktopLocalBridge, LocalAction } from '../../frontend/user/src/desktopLocal/contract';
+import type { ArtifactRequest, DesktopLocalBridge, FileDecision, FileInvocation, LocalAction, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
 
 export interface SetupState {
   serverOrigin: string;
@@ -61,5 +61,15 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === 'pe
     update: (action: LocalAction) => ipcRenderer.invoke('desktop:local-update', action),
     pickWorkspace: (projectId: string) => ipcRenderer.invoke('desktop:local-pick-workspace', projectId),
     workspaceStatus: (projectId: string) => ipcRenderer.invoke('desktop:local-workspace-status', projectId),
+    runFile: (input: FileInvocation) => ipcRenderer.invoke('desktop:local-run-file', input),
+    decideFile: (input: FileDecision) => ipcRenderer.invoke('desktop:local-decide-file', input),
+    cancelTurn: (input: TurnScope) => ipcRenderer.invoke('desktop:local-cancel-turn', input),
+    artifact: (input: ArtifactRequest) => ipcRenderer.invoke('desktop:local-artifact', input),
+    executions: (sessionId: string) => ipcRenderer.invoke('desktop:local-executions', sessionId),
+    onExecutionChange: (listener: (sessionId: string) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, sessionId: string) => listener(sessionId);
+      ipcRenderer.on('desktop:local-execution-changed', wrapped);
+      return () => ipcRenderer.removeListener('desktop:local-execution-changed', wrapped);
+    },
   } satisfies DesktopLocalBridge);
 }

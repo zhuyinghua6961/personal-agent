@@ -3,9 +3,10 @@ import { Cloud, FolderOpen, Laptop, PanelLeft, Plus, SquarePen } from 'lucide-re
 import { ConfirmDialog } from '../ConfirmDialog';
 import { keepDrawerFocus } from '../drawerFocus';
 import { SidebarResize, useSidebarWidths } from '../SidebarResize';
+import { LocalTurnFiles } from './LocalTurnFiles';
 import { LocalEditorDialog } from './LocalEditorDialog';
 import { LocalProjectSidebar, type LocalEditor, type OpenEditor } from './LocalProjectSidebar';
-import type { DesktopLocalBridge, LocalAction, LocalResult, LocalView, WorkspaceStatus } from './contract';
+import type { DesktopLocalBridge, LocalAction, LocalExecution, LocalResult, LocalView, WorkspaceStatus } from './contract';
 import './local.css';
 
 declare global {
@@ -45,6 +46,8 @@ export default function DesktopLocalWorkspace() {
   const operationPending = useRef(false);
   const project = view?.projects.find(({ id }) => id === view.projectId);
   const session = project?.sessions.find(({ id }) => id === view?.sessionId);
+  const { executions, refresh: refreshExecutions, error: executionError } = useExecutions(bridge, session?.id);
+  const pendingApprovals = executions.filter(({ state }) => state === 'pending').length;
   const [narrow, setNarrow] = useState(narrowWindow.matches);
   const [sidebarOpen, setSidebarOpen] = useState(!narrowWindow.matches);
   const drawer = narrow && sidebarOpen;
@@ -240,6 +243,7 @@ export default function DesktopLocalWorkspace() {
       {project && <div className="local-workspace-bar" aria-label="当前项目与工作区">
         <div className="local-workspace-info">
           <p><strong>{project.name}</strong></p>
+          <p className="local-mode" aria-live="polite">默认权限{session && ` · ${pendingApprovals ? pendingApprovals + ' 项待审批' : '无待审批'}`}</p>
           <p role="status" className={project.workspacePath && workspaceStatus !== 'ready' && workspaceStatus !== 'checking' ? 'local-path-warning' : 'muted'}>
             <FolderOpen size={15} aria-hidden="true" />
             <span>{pathStatusText[workspaceStatus]}</span>
@@ -254,6 +258,8 @@ export default function DesktopLocalWorkspace() {
         </div>
       </div>}
       {error && (!drawer || !view) && <p className="workspace-error error" role="alert">{error}</p>}
+      {executionError && <div className="workspace-error error" role="alert">{executionError}
+        <button type="button" onClick={refreshExecutions}>重试读取执行记录</button></div>}
       {!bridge ? <div className="empty-conversation"><p role="alert">无法连接桌面本地服务。请重新启动应用。</p></div>
         : !view ? <div className="empty-conversation">
           {error ? <button type="button" disabled={busy} onClick={load}>重试加载</button> : <p role="status">正在读取本地项目…</p>}
@@ -282,6 +288,8 @@ export default function DesktopLocalWorkspace() {
                 {turn.messages.map((message) => <article key={message.id} className={message.role} aria-label={message.role === 'user' ? '你的消息' : '助手回复'}>
                   <p>{message.content}</p>
                 </article>)}
+                <LocalTurnFiles bridge={bridge} sessionId={session.id} turn={turn}
+                  executions={executions.filter(({ turnId }) => turnId === turn.id)} refresh={refreshExecutions} />
               </section>)}
             </div>
           </div>
@@ -344,4 +352,38 @@ function useWorkspaceStatus(bridge: DesktopLocalBridge | undefined, projectId: s
   }, [bridge, projectId, path, revision]);
   if (!path) return 'unbound';
   return status && status.projectId === projectId && status.path === path ? status.value : 'checking';
+}
+
+function useExecutions(bridge: DesktopLocalBridge | undefined, sessionId: string | undefined) {
+  const [data, setData] = useState<{ sessionId: string; executions: LocalExecution[] }>();
+  const [failure, setFailure] = useState<{ sessionId: string; message: string }>();
+  const refreshRef = useRef<() => void>(null);
+  const refresh = useCallback(() => refreshRef.current?.(), []);
+  useEffect(() => {
+    if (!bridge || !sessionId) return;
+    let alive = true;
+    let sequence = 0;
+    refreshRef.current = async () => {
+      const request = ++sequence;
+      try {
+        const result = await bridge.executions(sessionId);
+        if (!alive || request !== sequence) return;
+        if (result.ok) {
+          setData({ sessionId, executions: result.value });
+          setFailure(undefined);
+        } else setFailure({ sessionId, message: result.message });
+      } catch {
+        if (alive && request === sequence) setFailure({ sessionId, message: '无法读取本地执行记录。' });
+      }
+    };
+    const unsubscribe = bridge.onExecutionChange((changed) => { if (changed === sessionId) refresh(); });
+    refresh();
+    return () => {
+      alive = false;
+      unsubscribe();
+      refreshRef.current = null;
+    };
+  }, [bridge, sessionId, refresh]);
+  return { executions: data?.sessionId === sessionId ? data?.executions ?? [] : [],
+    error: failure?.sessionId === sessionId ? failure?.message : undefined, refresh };
 }

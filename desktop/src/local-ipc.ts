@@ -1,6 +1,8 @@
-import { dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
-import type { LocalResult } from '../../frontend/user/src/desktopLocal/contract';
+import { dialog, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
+import type { ArtifactRequest, FileDecision, FileInvocation, LocalResult, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
 import { isAppUrl } from './config';
+import { LocalExecutionError, LocalExecutions, localFailure } from './local-execution';
+import { checkArtifact, parseFileAction, prepareFile, previewArtifact, requestedTargets } from './local-files';
 import { LocalStore } from './local-store';
 import { inspectWorkspace, LocalInputError, resolveWorkspace } from './local-workspace';
 
@@ -9,6 +11,19 @@ export const LOCAL_PATH = '/desktop/local';
 export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWindow | null): () => void {
   let store: LocalStore | undefined;
   let picking = false;
+  let executionService: LocalExecutions | undefined;
+
+  function executions(data: LocalStore) {
+    return executionService ??= new LocalExecutions(data, ({ sessionId }) => {
+      const win = mainWindow();
+      if (win && !win.isDestroyed()) {
+        const url = new URL(win.webContents.getURL(), 'app://personal-agent');
+        if (!isAppUrl(url) || url.pathname !== LOCAL_PATH) return;
+        // Persisted records are queryable if the renderer navigates before delivery.
+        try { win.webContents.send('desktop:local-execution-changed', sessionId); } catch { /* frame closed */ }
+      }
+    });
+  }
 
   function allowed(event: IpcMainInvokeEvent, win: BrowserWindow | null): win is BrowserWindow {
     if (!win || win.isDestroyed() || win.webContents !== event.sender || event.senderFrame !== event.sender.mainFrame) return false;
@@ -26,6 +41,7 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
         store ??= new LocalStore(fileName);
         return { ok: true, value: await run(store, input, win, event) };
       } catch (error) {
+        if (error instanceof LocalExecutionError) return { ok: false, code: error.code, message: error.message };
         if (error instanceof LocalInputError) return { ok: false, message: error.message };
         console.error('Desktop local operation failed:', channel, (error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN');
         return { ok: false, message: '无法完成本地操作。请检查本机存储权限和可用空间后重试。' };
@@ -33,8 +49,54 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
     });
   }
 
-  handle('load', (data) => data.view());
-  handle('update', (data, action) => data.update(action));
+  handle('load', (data) => {
+    executions(data);
+    return data.view();
+  });
+  handle('update', (data, action) => {
+    const view = data.update(action);
+    executions(data).invalidateInactive();
+    return view;
+  });
+  handle('executions', (data, sessionId) => {
+    executions(data);
+    if (typeof sessionId !== 'string') throw new LocalInputError('会话标识无效。');
+    return data.executions(sessionId);
+  });
+  handle('run-file', (data, raw) => {
+    const input = request<FileInvocation>(raw);
+    const action = parseFileAction(input.action);
+    return executions(data).submit(input, input.id, action.kind, requestedTargets(action),
+      (workspace, signal) => prepareFile(workspace, action, signal));
+  });
+  handle('decide-file', (data, raw) => {
+    const input = request<FileDecision>(raw);
+    if (input.decision !== 'allow' && input.decision !== 'deny') throw new LocalInputError('审批决定无效。');
+    return executions(data).decide(input);
+  });
+  handle('cancel-turn', (data, raw) => executions(data).cancelTurn(request<TurnScope>(raw)));
+  handle('artifact', async (data, raw, win, event) => {
+    const input = request<ArtifactRequest>(raw);
+    const execution = data.execution(input.id);
+    if (!execution || execution.sessionId !== input.sessionId || execution.turnId !== input.turnId ||
+      !Number.isSafeInteger(input.index)) throw new LocalInputError('找不到该轮次的产物。');
+    const artifact = execution.artifacts[input.index];
+    if (!artifact) throw new LocalInputError('找不到该轮次的产物。');
+    try {
+      if (input.action === 'preview') return await previewArtifact(artifact);
+      if (input.action !== 'open' && input.action !== 'reveal') throw new LocalInputError('产物操作无效。');
+      await checkArtifact(artifact, input.action === 'open');
+      if (!allowed(event, win)) throw new LocalInputError('已离开本地会话。');
+      if (input.action === 'open') {
+        const error = await shell.openPath(artifact.path);
+        if (error) throw new LocalExecutionError('OPEN_FAILED', `系统无法打开此文件。${error}`);
+      } else shell.showItemInFolder(artifact.path);
+      return null;
+    } catch (error) {
+      const failure = localFailure(error);
+      throw new LocalExecutionError(failure.code, failure.message);
+    }
+  });
   handle('workspace-status', (data, projectId) => inspectWorkspace(data.workspacePath(projectId)));
   handle('pick-workspace', async (data, projectId, win, event) => {
     if (picking) throw new LocalInputError('目录选择器已打开。');
@@ -57,7 +119,17 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
     }
   });
   return () => {
+    executionService?.close();
+    executionService = undefined;
     store?.close();
     store = undefined;
   };
+}
+
+function request<T extends TurnScope>(value: unknown): T {
+  if (!value || typeof value !== 'object' || !('sessionId' in value) || !('turnId' in value) ||
+    typeof value.sessionId !== 'string' || typeof value.turnId !== 'string') {
+    throw new LocalInputError('会话轮次参数无效。');
+  }
+  return value as T;
 }
