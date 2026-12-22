@@ -22,7 +22,28 @@ export const streamImage = z.strictObject({
 });
 export type StreamImage = z.infer<typeof streamImage>;
 
+const toolName = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
+export const desktopCall = z.strictObject({
+  id: z.string().min(1).max(200).regex(/^[a-zA-Z0-9_-]+$/),
+  name: toolName,
+  arguments: z.string().max(131072),
+});
+export const desktopTools = z.strictObject({
+  instructions: z.string().max(20000),
+  definitions: z.array(z.strictObject({
+    name: toolName, description: z.string().max(2048), schema: z.record(z.string(), z.unknown()),
+  })).max(40),
+  rounds: z.array(z.strictObject({
+    text: z.string().max(131072),
+    calls: z.array(desktopCall).min(1).max(16),
+    results: z.array(z.string().max(131072)).max(16),
+  }).refine((round) => round.calls.length === round.results.length)).max(16),
+});
+export type DesktopTools = z.infer<typeof desktopTools>;
+export type DesktopCall = z.infer<typeof desktopCall>;
+
 export const streamRequest = z.strictObject({
+  desktopTools: desktopTools.optional(),
   billingAttempt: z.uuid().optional(),
   billingPurpose: z.enum(['unmetered', 'platform', 'metered']).optional(),
   modelId,

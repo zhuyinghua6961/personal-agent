@@ -2,8 +2,8 @@ import { visionProbeImage } from './vision-probe.js';
 import { publicReasoning } from './public-reasoning.js';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { ConfiguredModel } from './config.js';
-import { apiError, upstreamErrorCode } from './contracts.js';
-import type { ChatMessage, StreamImage, Usage, UpstreamErrorCode } from './contracts.js';
+import { apiError, desktopCall, upstreamErrorCode } from './contracts.js';
+import type { ChatMessage, DesktopCall, DesktopTools, StreamImage, Usage, UpstreamErrorCode } from './contracts.js';
 import type { OutboundPolicy } from './outbound.js';
 import { intentThinkingMode, thinkingParameters, usesLucooFlash, type ThinkingMode, type ThinkingEffort } from './thinking.js';
 import { generateResponsesText, ResponsesError, streamResponses } from './openai-responses.js';
@@ -140,6 +140,7 @@ export interface ModelStreamOptions {
   onEnd: (outcome: StreamOutcome) => Promise<void>;
   measurement?: ModelMeasurement;
   conversationId?: string;
+  desktopTools?: DesktopTools;
 }
 
 function sdkUsage(usage: { inputTokens: { total?: number }; outputTokens: { total?: number } }) {
@@ -147,16 +148,20 @@ function sdkUsage(usage: { inputTokens: { total?: number }; outputTokens: { tota
   return providerUsage({ prompt_tokens: usage.inputTokens.total, completion_tokens: usage.outputTokens.total });
 }
 
+function parseToolInput(input: string): unknown {
+  try { return JSON.parse(input); } catch { return {}; }
+}
+
 export async function openModelStream(options: ModelStreamOptions) {
   if (options.webEnabled && options.model.provider.protocol === 'openai-compatible') return openDeepSeekWebStream(options);
-  const { model, policy, messages, images, system, requestId, callerSignal, deadline, onEnd, measurement, conversationId } = options;
+  const { model, policy, messages, images, system, requestId, callerSignal, deadline, onEnd, measurement, conversationId, desktopTools } = options;
   const cancel = new AbortController();
   const abortSignal = AbortSignal.any([callerSignal, deadline, cancel.signal]);
   const parameters = thinkingParameters(model, options.thinkingMode, options.thinkingEffort);
   const cache = openAICacheParameters(model, conversationId);
   const stream = model.provider.protocol === 'openai-responses'
     ? await streamResponses(model, policy, messages, system, abortSignal, options.webEnabled === true,
-      parameters.responses, cache, measurement, images)
+      parameters.responses, cache, measurement, images, desktopTools)
     : (await chatCompletions(model, policy, true, { ...parameters.chat, ...cache }).doStream({
       includeRawChunks: true,
       prompt: [
@@ -176,7 +181,22 @@ export async function openModelStream(options: ModelStreamOptions) {
           }
           return { role, content: [{ type: 'text' as const, text: content }] };
         }),
+        ...(desktopTools?.rounds.flatMap(({ text, calls, results }) => ([
+          { role: 'assistant' as const, content: [
+            ...(text ? [{ type: 'text' as const, text }] : []),
+            ...calls.map(({ id, name, arguments: args }) => ({
+              type: 'tool-call' as const, toolCallId: id, toolName: name, input: parseToolInput(args),
+            })),
+          ] },
+          { role: 'tool' as const, content: calls.map(({ id, name }, index) => ({
+            type: 'tool-result' as const, toolCallId: id, toolName: name,
+            output: { type: 'text' as const, value: results[index] },
+          })) },
+        ])) ?? []),
       ],
+      ...(desktopTools?.definitions.length ? { tools: desktopTools.definitions.map(({ name, description, schema }) => ({
+        type: 'function' as const, name, description, inputSchema: schema,
+      })) } : {}),
       maxOutputTokens: model.budget.outputReserve,
       abortSignal,
     })).stream;
@@ -184,6 +204,7 @@ export async function openModelStream(options: ModelStreamOptions) {
   const encoder = new TextEncoder();
   let ended = false;
   let answering = false;
+  const calls: DesktopCall[] = [];
   let rawUsage: Usage | null = null;
   let billingUsage: Usage | null = null;
   let sawCacheHitField = false;
@@ -247,6 +268,10 @@ export async function openModelStream(options: ModelStreamOptions) {
             controller.enqueue(event('delta', { text: value.delta }));
             return;
           }
+          if (value.type === 'tool-call' && desktopTools) {
+            calls.push(desktopCall.parse({ id: value.toolCallId, name: value.toolName, arguments: value.input }));
+            if (calls.length > 16 || new Set(calls.map(({ id }) => id)).size !== calls.length) throw new Error('Invalid tool calls.');
+          }
           if (value.type === 'web') {
             controller.enqueue(event('web', value.activity));
             return;
@@ -265,9 +290,15 @@ export async function openModelStream(options: ModelStreamOptions) {
             const usage = value.type === 'responses-completed' ? value.usage : completeUsage(mergeUsage(sdkUsage(value.usage), rawUsage));
             if (measurement) measurement.usage = usage;
             if (value.type === 'finish' && value.finishReason.unified === 'error') throw new Error('Provider stream failed.');
+            const truncated = value.type === 'finish' && value.finishReason.unified === 'length';
+            if (desktopTools && value.type === 'finish' &&
+                (!['stop', 'length', 'tool-calls'].includes(value.finishReason.unified) ||
+                 calls.length && truncated || value.finishReason.unified === 'tool-calls' && !calls.length)) {
+              throw new Error('Provider did not complete its tool calls.');
+            }
             await end({ status: 'done', usage,
               billingUsage: value.type === 'responses-completed' ? value.billingUsage : completeUsage(billingUsage) });
-            controller.enqueue(event('done', { usage, ...(value.type === 'finish' && value.finishReason.unified === 'length' && { truncated: true }) }));
+            controller.enqueue(event('done', { usage, ...(truncated && { truncated: true }), ...(calls.length && { calls }) }));
             controller.close();
             return;
           }

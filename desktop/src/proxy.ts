@@ -388,10 +388,14 @@ export class ApiProxy {
     return this.session.getAccessToken();
   }
 
-  async handle(request: Request): Promise<Response> {
+  async handle(request: Request, expectedOrigin?: string): Promise<Response> {
     const target = this.getTarget();
     if (!target) {
       return jsonError(503, 'SERVER_NOT_CONFIGURED', '尚未配置 Personal Agent 服务器地址。');
+    }
+
+    if (expectedOrigin !== undefined && expectedOrigin !== target.origin) {
+      return jsonError(409, 'SERVER_CHANGED', '服务器已经切换。请切回原服务器后继续。');
     }
 
     const reqUrl = new URL(request.url);

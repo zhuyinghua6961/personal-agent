@@ -56,7 +56,7 @@ export class LocalExecutions {
   constructor(private readonly store: LocalStore, private readonly notify: (execution: LocalExecution) => void,
     private readonly approvalLifetime = APPROVAL_LIFETIME_MS) {
     for (const record of store.executions()) {
-      if (record.kind === 'command') continue;
+      if (['command', 'model', 'network', 'skills', 'mcp'].includes(record.kind) || record.call) continue;
       if (record.state === 'allowed') {
         record.results = record.targets.map(({ path }) => ({ path, effect: 'unknown', message: '应用上次在执行时退出。请核对实际文件。' }));
         this.record(record, 'failed', '应用上次在执行时退出，结果待核对。');
@@ -76,7 +76,7 @@ export class LocalExecutions {
 
   async submit(scope: TurnScope, id: string, kind: ExecutionKind, requested: ExecutionTarget[],
     prepare: (workspace: WorkspaceSnapshot, signal: AbortSignal) => Promise<ExecutionPlan>,
-    step?: { attemptId: string; stepId: 'save' | 'delete' }): Promise<FileResponse> {
+    step?: { attemptId: string; stepId: string }): Promise<FileResponse> {
     const previous = this.lookup(scope, id);
     if (previous) return { execution: previous, output: this.outputs.get(id), repeated: true };
     if (this.active.size >= 32) throw new LocalExecutionError('BUSY', '当前本地操作过多，请先处理待审批或运行中的操作。');
@@ -140,7 +140,7 @@ export class LocalExecutions {
 
   async settled(execution: LocalExecution, signal: AbortSignal): Promise<LocalExecution> {
     const current = this.store.execution(execution.id)!;
-    if (current.state !== 'pending' || signal.aborted) return current;
+    if (!['started', 'pending', 'allowed'].includes(current.state) || signal.aborted) return current;
     return new Promise((resolve) => {
       const abort = () => done(this.store.execution(current.id)!);
       const done = (terminal: LocalExecution) => {

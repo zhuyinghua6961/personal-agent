@@ -1,30 +1,43 @@
 import { join } from 'node:path';
 import { app, dialog, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
-import type { ArtifactRequest, CommandInvocation, CommandRetry, FileDecision, FileInvocation, LocalResult, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
+import type { ArtifactRequest, CommandInvocation, CommandRetry, FileDecision, FileInvocation, LocalModelCatalog, LocalModelInvocation, LocalModelProgress, LocalResult, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
 import { LocalCommands } from './local-commands';
 import { CommandRunner } from './local-command-process';
 import { isAppUrl } from './config';
 import { LocalExecutionError, LocalExecutions, localFailure } from './local-execution';
 import { checkArtifact, parseFileAction, prepareFile, previewArtifact, requestedTargets } from './local-files';
+import { LocalModels } from './local-model';
 import { LocalStore } from './local-store';
 import { inspectWorkspace, LocalInputError, resolveWorkspace } from './local-workspace';
 
 export const LOCAL_PATH = '/desktop/local';
 
-export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWindow | null) {
+export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWindow | null,
+  serverOrigin: () => string | undefined, proxy: (request: Request, origin: string) => Promise<Response>) {
   let store: LocalStore | undefined;
   let picking = false;
   let executionService: LocalExecutions | undefined;
   let commandService: LocalCommands | undefined;
+  let modelService: LocalModels | undefined;
 
-  function notify({ sessionId }: TurnScope) {
+  function send(channel: string, value: unknown) {
     const win = mainWindow();
     if (win && !win.isDestroyed()) {
       const url = new URL(win.webContents.getURL(), 'app://personal-agent');
       if (!isAppUrl(url) || url.pathname !== LOCAL_PATH) return;
       // Persisted records are queryable if the renderer navigates before delivery.
-      try { win.webContents.send('desktop:local-execution-changed', sessionId); } catch { /* frame closed */ }
+      try { win.webContents.send(channel, value); } catch { /* frame closed */ }
     }
+  }
+
+  function notify({ sessionId }: TurnScope) {
+    send('desktop:local-execution-changed', sessionId);
+  }
+
+  function models(data: LocalStore) {
+    return modelService ??= new LocalModels(data, executions(data), commands(data), proxy, notify,
+      (progress: LocalModelProgress) => send('desktop:local-model-progress', progress),
+      (scope) => send('desktop:local-model-changed', scope));
   }
 
   function executions(data: LocalStore) {
@@ -62,13 +75,14 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
   }
 
   handle('load', (data) => {
-    commands(data);
+    models(data);
     return data.view();
   });
   handle('update', (data, action) => {
     const view = data.update(action);
     executions(data).invalidateInactive();
     commands(data).invalidateInactive();
+    models(data).invalidateInactive();
     return view;
   });
   handle('executions', (data, sessionId) => {
@@ -76,6 +90,24 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
     if (typeof sessionId !== 'string') throw new LocalInputError('会话标识无效。');
     return data.executions(sessionId);
   });
+  handle('model-catalog', async (): Promise<LocalModelCatalog> => {
+    const origin = serverOrigin();
+    if (!origin) throw new LocalExecutionError('SERVER_NOT_CONFIGURED', '请先连接服务器并登录。');
+    const get = async <T>(path: string): Promise<T> => {
+      const response = await proxy(new Request('app://personal-agent' + path), origin);
+      const payload = await response.json().catch(() => undefined);
+      if (!response.ok || !payload) throw new LocalExecutionError(payload?.error?.code ?? 'SERVER_UNAVAILABLE',
+        payload?.error?.message ?? '无法读取模型目录。');
+      return payload;
+    };
+    const [models, skills, mcp] = await Promise.all([
+      get<{ models: LocalModelCatalog['models'] }>('/v1/models'),
+      get<{ skills: LocalModelCatalog['skills'] }>('/v1/skills').catch(() => ({ skills: [] })),
+      get<{ items: LocalModelCatalog['mcp'] }>('/v1/mcp/connections').catch(() => ({ items: [] })),
+    ]);
+    return { models: models.models, skills: skills.skills, mcp: mcp.items.map(({ id, name, enabled }) => ({ id, name, enabled })) };
+  });
+  handle('start-model', (data, raw) => models(data).start(request<LocalModelInvocation>(raw), serverOrigin()));
   handle('run-file', (data, raw) => {
     const input = request<FileInvocation>(raw);
     const action = parseFileAction(input.action);
@@ -99,6 +131,7 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
   handle('cancel-turn', (data, raw) => {
     executions(data).cancelTurn(request<TurnScope>(raw));
     commands(data).invalidateInactive();
+    models(data).invalidateInactive();
   });
   handle('artifact', async (data, raw, win, event) => {
     const input = request<ArtifactRequest>(raw);
@@ -144,11 +177,16 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
     }
   });
   return {
-    shutdown: () => commandService?.shutdown(),
+    shutdown() {
+      const model = modelService?.shutdown();
+      const command = commandService?.shutdown();
+      return model || command ? Promise.allSettled([model, command]) : undefined;
+    },
     close() {
       executionService?.close();
       executionService = undefined;
       commandService = undefined;
+      modelService = undefined;
       store?.close();
       store = undefined;
     },

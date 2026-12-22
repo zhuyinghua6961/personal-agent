@@ -112,9 +112,10 @@ type chatInput struct {
 	skillNeedsInput             bool
 	ConversationID              string `json:"conversationId,omitempty"`
 	contextInput
-	Preferences       *chatPreferences `json:"preferences,omitempty"`
-	Messages          []message        `json:"messages"`
-	Images            []streamImage    `json:"images,omitempty"`
+	DesktopTools      *desktopModelTools `json:"desktopTools,omitempty"`
+	Preferences       *chatPreferences   `json:"preferences,omitempty"`
+	Messages          []message          `json:"messages"`
+	Images            []streamImage      `json:"images,omitempty"`
 	createSkill       bool
 	SkillInstructions string `json:"skillInstructions,omitempty"`
 	ThinkingMode      string `json:"thinkingMode,omitempty"`
@@ -404,6 +405,9 @@ func (s *Service) llmRoutes(handle func(string, string, endpoint)) {
 		return r.json(200, object{"models": visible, "webAvailable": configured && s.models != nil})
 	})
 	handle("POST", "/v1/chat/stream", s.streamChat)
+	handle("GET", "/v1/desktop/capabilities", s.desktopCapabilities)
+	handle("POST", "/v1/desktop/model", s.desktopModel)
+	handle("POST", "/v1/desktop/tool", s.desktopTool)
 }
 
 func (s *Service) streamChat(r *request) error {

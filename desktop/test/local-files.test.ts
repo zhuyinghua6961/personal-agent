@@ -206,6 +206,7 @@ test('version 1 histories remain readable and cannot grant implicit access to an
   const { inside, scope, file } = fixture(t);
   const legacyDb = new DatabaseSync(file);
   legacyDb.exec(`
+    DROP TABLE local_model_runs;
     DROP TABLE local_executions;
     ALTER TABLE turns DROP COLUMN cancelled;
     ALTER TABLE turns DROP COLUMN workspace_identity;

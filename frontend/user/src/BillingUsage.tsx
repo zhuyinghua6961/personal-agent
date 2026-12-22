@@ -10,7 +10,7 @@ type BillDetail = Bill & { upstreamModel: string; price: Record<typeof keys[numb
 type Usage = { items: Bill[]; nextCursor: string | null; currency: string; from: string; to: string;
   summary: { requests: number; charged: string; reversed: string };
   series: { key: string; requests: number; charged: string; reversed: string }[] };
-const channels: Record<string, string> = { web: '网页', qq: 'QQ', scheduled: '定时任务' };
+const channels: Record<string, string> = { web: '网页', qq: 'QQ', scheduled: '定时任务', desktop: '桌面本地' };
 const states: Record<string, string> = { pending: '待处理', reserved: '已预留', waiting: '待结算', charged: '已结算', waived: '免单' };
 const keys = ['input', 'cacheRead', 'cacheWrite', 'output'] as const;
 const labels = ['普通输入', '缓存读取', '缓存写入', '输出'];
