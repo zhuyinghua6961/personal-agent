@@ -62,6 +62,7 @@ import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
@@ -102,6 +103,8 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -117,6 +120,7 @@ import com.personalagent.core.designsystem.components.PaPrimaryButton
 import com.personalagent.core.designsystem.components.PaSecondaryButton
 import com.personalagent.core.designsystem.theme.PaShapeTokens
 import com.personalagent.core.designsystem.theme.PaTheme
+import com.personalagent.core.model.AgentThreadTarget
 import com.personalagent.core.model.AppChangelogRelease
 import com.personalagent.core.model.AppDeepLink
 import com.personalagent.core.model.Artifact
@@ -138,6 +142,7 @@ import com.personalagent.core.ui.MarkdownContent
 import com.personalagent.core.ui.filePresentation
 import com.personalagent.core.ui.fileSizeLabel
 import com.personalagent.feature.billing.AnswerBillSheet
+import com.personalagent.feature.billing.TurnBillingScope
 import com.personalagent.feature.billing.WalletSheet
 import com.personalagent.feature.composer.ComposerBar
 import com.personalagent.feature.composer.MAX_DRAFT_ATTACHMENTS
@@ -145,6 +150,7 @@ import com.personalagent.feature.composer.SpeechPhase
 import com.personalagent.feature.conversations.ConversationDrawerContent
 import com.personalagent.feature.conversations.ConversationPermanentSidebar
 import com.personalagent.feature.documents.ConversationDetailsSheet
+import com.personalagent.feature.documents.ConversationDetailsTab
 import com.personalagent.feature.documents.FileLibraryScreen
 import com.personalagent.feature.documents.InAppFileReaderDialog
 import com.personalagent.feature.documents.TransformDraftCard
@@ -164,6 +170,10 @@ import com.personalagent.feature.tasks.ScheduledTaskFormSheet
 import com.personalagent.feature.tasks.ScheduledTasksScreen
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 private data class StarterPrompt(
     val icon: ImageVector,
@@ -239,12 +249,15 @@ fun ChatWorkspaceScreen(
     var mcpConfirmationReloadKey by remember { mutableIntStateOf(0) }
     var lastBackExitPromptAtMs by remember { mutableLongStateOf(0L) }
     var detailsSheetOpen by remember { mutableStateOf(false) }
+    var detailsSheetTab by remember { mutableStateOf(ConversationDetailsTab.FILES) }
     var detailsTarget by remember { mutableStateOf<DocumentLocation?>(null) }
+    var detailsAgentTarget by remember { mutableStateOf<AgentThreadTarget?>(null) }
     var readerTarget by remember { mutableStateOf<FileReaderTarget?>(null) }
     var snapshotTarget by remember { mutableStateOf<WebSnapshotTarget?>(null) }
     var shareSheetOpen by remember { mutableStateOf(false) }
     var createTaskInConversation by remember { mutableStateOf(false) }
     var inspectingBillId by remember { mutableStateOf<String?>(null) }
+    var inspectingTurnBilling by remember { mutableStateOf<TurnBillingScope?>(null) }
     var profileSheetOpen by remember { mutableStateOf(false) }
     var preferencesSheetOpen by remember { mutableStateOf(false) }
     var qqSettingsSheetOpen by remember { mutableStateOf(false) }
@@ -300,11 +313,16 @@ fun ChatWorkspaceScreen(
             is AppDeepLink.Conversation -> {
                 detailsSheetOpen = false
                 detailsTarget = null
+                detailsAgentTarget = null
+                inspectingBillId = null
+                inspectingTurnBilling = null
                 viewModel.selectConversation(link.conversationId)
             }
             is AppDeepLink.DocumentTarget -> {
                 viewModel.selectConversation(link.location.conversationId)
                 detailsTarget = link.location
+                detailsAgentTarget = null
+                detailsSheetTab = ConversationDetailsTab.FILES
                 detailsSheetOpen = true
             }
         }
@@ -333,6 +351,8 @@ fun ChatWorkspaceScreen(
             viewModel.selectConversation(parsed.conversationId)
         }
         detailsTarget = parsed
+        detailsAgentTarget = null
+        detailsSheetTab = ConversationDetailsTab.FILES
         detailsSheetOpen = true
     }
 
@@ -359,6 +379,9 @@ fun ChatWorkspaceScreen(
         workspacePage = WorkspacePage.CHAT
         detailsSheetOpen = false
         detailsTarget = null
+        detailsAgentTarget = null
+        inspectingBillId = null
+        inspectingTurnBilling = null
         snapshotTarget = null
         shareSheetOpen = false
         createTaskInConversation = false
@@ -368,6 +391,9 @@ fun ChatWorkspaceScreen(
         workspacePage = WorkspacePage.CHAT
         detailsSheetOpen = false
         detailsTarget = null
+        detailsAgentTarget = null
+        inspectingBillId = null
+        inspectingTurnBilling = null
         snapshotTarget = null
         shareSheetOpen = false
         createTaskInConversation = false
@@ -397,12 +423,27 @@ fun ChatWorkspaceScreen(
                                 preferredMimeType = file.contentType,
                             )
                         },
-                        onOpenConversation = { convId, msgId ->
+                        onOpenConversation = { convId, msgId, agentSource ->
                             workspacePage = WorkspacePage.CHAT
                             viewModel.selectConversation(convId)
-                            if (!msgId.isNullOrBlank()) {
-                                locateRequestId = msgId
-                                highlightedMessageId = msgId
+                            val sourceSessionId = agentSource?.sessionId?.takeIf { it.isNotBlank() }
+                            if (sourceSessionId != null) {
+                                detailsTarget = null
+                                detailsAgentTarget = AgentThreadTarget(
+                                    sessionId = sourceSessionId,
+                                    activityId = agentSource.activityId,
+                                )
+                                detailsSheetTab = ConversationDetailsTab.AGENTS
+                                detailsSheetOpen = true
+                            } else {
+                                detailsSheetOpen = false
+                                detailsAgentTarget = null
+                                val targetMsgId = msgId?.takeIf { it.isNotBlank() }
+                                    ?: agentSource?.messageId?.takeIf { it.isNotBlank() }
+                                if (targetMsgId != null) {
+                                    locateRequestId = targetMsgId
+                                    highlightedMessageId = targetMsgId
+                                }
                             }
                         },
                         onToast = viewModel::notifyMessage,
@@ -522,6 +563,7 @@ fun ChatWorkspaceScreen(
                         showScheduleButton = state.scheduledTasksEnabled &&
                             state.detail != null &&
                             state.detail?.conversation?.archived != true,
+                        activeAgentCount = state.activeAgents.size,
                         connectionState = state.connectionState,
                         hasUnreadAnnouncements = state.hasUnreadAnnouncements,
                         onOpenDrawer = { scope.launch { drawerState.open() } },
@@ -530,10 +572,18 @@ fun ChatWorkspaceScreen(
                                 viewModel.requestResync()
                             }
                         },
+                        onOpenAgents = {
+                            detailsTarget = null
+                            detailsAgentTarget = null
+                            detailsSheetTab = ConversationDetailsTab.AGENTS
+                            detailsSheetOpen = true
+                        },
                         onOpenShare = { shareSheetOpen = true },
                         onCreateSchedule = { createTaskInConversation = true },
                         onOpenDetails = {
                             detailsTarget = null
+                            detailsAgentTarget = null
+                            detailsSheetTab = ConversationDetailsTab.FILES
                             detailsSheetOpen = true
                         },
                         onOpenAnnouncements = { workspacePage = WorkspacePage.ANNOUNCEMENTS },
@@ -624,7 +674,8 @@ fun ChatWorkspaceScreen(
                                         readerTarget != null ||
                                         snapshotTarget != null ||
                                         shareSheetOpen ||
-                                        inspectingBillId != null,
+                                        inspectingBillId != null ||
+                                        inspectingTurnBilling != null,
                                     canRetry = state.canRetry,
                                     exportFormats = state.activeExportFormats,
                                     followUpMessageId = state.followUpMessage?.id,
@@ -698,7 +749,23 @@ fun ChatWorkspaceScreen(
                                             artifact.contentType,
                                         )
                                     },
-                                    onOpenBill = { billId -> inspectingBillId = billId },
+                                    onOpenBill = { billId ->
+                                        inspectingTurnBilling = null
+                                        inspectingBillId = billId
+                                    },
+                                    onOpenTurnBill = { turnId ->
+                                        inspectingBillId = null
+                                        inspectingTurnBilling = TurnBillingScope(
+                                            conversationId = state.selectedConversationId,
+                                            turnId = turnId,
+                                        )
+                                    },
+                                    onOpenAgentThread = { sessionId ->
+                                        detailsTarget = null
+                                        detailsAgentTarget = AgentThreadTarget(sessionId = sessionId)
+                                        detailsSheetTab = ConversationDetailsTab.AGENTS
+                                        detailsSheetOpen = true
+                                    },
                                     onToast = viewModel::notifyMessage,
                                 )
                             }
@@ -749,7 +816,22 @@ fun ChatWorkspaceScreen(
                         )
                     }
 
+                    val instructionTurnId = state.instructionTurnId
+                    if (!instructionTurnId.isNullOrBlank() && state.selectedConversationId.isNotBlank()) {
+                        AgentMcpConfirmationsPanel(
+                            conversationId = state.selectedConversationId,
+                            turnId = instructionTurnId,
+                            revision = state.agentConfirmationRevision,
+                            mcpRepository = viewModel.mcpRepository,
+                            onDecide = { callId, decision ->
+                                viewModel.decideAgentMcpConfirmation(instructionTurnId, callId, decision)
+                            },
+                            modifier = contentModifier,
+                        )
+                    }
+
                     if (state.detail?.scheduledExecution != true) {
+                        val inInstructionMode = !instructionTurnId.isNullOrBlank()
                         ComposerBar(
                             prompt = state.prompt,
                             onPromptChange = viewModel::updatePrompt,
@@ -762,10 +844,11 @@ fun ChatWorkspaceScreen(
                             draftAttachments = state.draftAttachments,
                             speechState = state.speechState,
                             sending = state.sending,
-                            canSend = state.canSend,
+                            canSend = if (inInstructionMode) state.canSendInstruction else state.canSend,
                             stopping = state.activeTurn != null && state.stoppingTurnId == state.activeTurn?.turnId,
                             replyingToClarification = activeClarification != null &&
                                 state.replyToClarificationTurnId == activeClarification.turnId,
+                            instructionMode = inInstructionMode,
                             mcpAvailable = state.mcpAvailable,
                             mcpSelection = state.mcpSelection,
                             mcpConnections = state.mcpConnections,
@@ -942,7 +1025,37 @@ fun ChatWorkspaceScreen(
             conversationId = state.selectedConversationId,
             messages = messages,
             messageRevision = messageRevision,
+            fileRevision = state.fileRevision,
+            agentRevision = state.agentRevision,
+            agentLastUpdatedSessionId = state.agentLastUpdatedSessionId,
+            initialTab = detailsSheetTab,
             initialTarget = detailsTarget?.takeIf { it.conversationId == state.selectedConversationId },
+            initialAgentTarget = detailsAgentTarget,
+            liveAgentPage = state.agentListPage,
+            liveAgentLoading = state.agentListLoading,
+            liveAgentError = state.agentListError,
+            onRetryAgents = viewModel::refreshAgentSessions,
+            onLoadAgentPage = { before -> viewModel.loadAgentSessionsPage(before) },
+            onLoadAgentDetail = { sessionId, before, at -> viewModel.loadAgentThread(sessionId, before, at) },
+            onOpenAgentArtifact = { artifact ->
+                detailsSheetOpen = false
+                detailsAgentTarget = null
+                if (resolveFileReaderFormat(artifact.name, artifact.format) != null) {
+                    readerTarget = FileReaderTarget(
+                        conversationId = state.selectedConversationId,
+                        fileId = artifact.id,
+                        fileName = artifact.name,
+                        format = artifact.format,
+                    )
+                } else {
+                    handleDownloadFile(
+                        state.selectedConversationId,
+                        artifact.id,
+                        artifact.name,
+                    )
+                }
+            },
+            onOpenExternalUrl = onOpenExternalUrl,
             documentRepository = viewModel.documentRepository,
             onLocateMessage = { msgId ->
                 locateRequestId = msgId
@@ -964,6 +1077,7 @@ fun ChatWorkspaceScreen(
             onDismiss = {
                 detailsSheetOpen = false
                 detailsTarget = null
+                detailsAgentTarget = null
             },
         )
     }
@@ -1027,17 +1141,22 @@ fun ChatWorkspaceScreen(
         )
     }
 
-    inspectingBillId?.let { billId ->
+    if (inspectingBillId != null || inspectingTurnBilling != null) {
         AnswerBillSheet(
-            billId = billId,
+            billId = inspectingBillId,
+            turnScope = inspectingTurnBilling,
             currentConversationId = state.selectedConversationId,
             billingRepository = viewModel.billingRepository,
             billingUpdates = viewModel.billingUpdates,
+            billingResyncs = viewModel.billingResyncs,
             onOpenConversation = { id ->
                 workspacePage = WorkspacePage.CHAT
                 viewModel.selectConversation(id)
             },
-            onDismiss = { inspectingBillId = null },
+            onDismiss = {
+                inspectingBillId = null
+                inspectingTurnBilling = null
+            },
         )
     }
 
@@ -1080,6 +1199,17 @@ fun ChatWorkspaceScreen(
     }
 }
 
+private val INSTRUCTION_TIME_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault())
+
+private fun formatInstructionTime(iso: String): String? {
+    if (iso.isBlank()) return null
+    val instant = runCatching { Instant.parse(iso) }
+        .recoverCatching { OffsetDateTime.parse(iso).toInstant() }
+        .getOrNull() ?: return null
+    return INSTRUCTION_TIME_FORMATTER.format(instant)
+}
+
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
@@ -1103,16 +1233,19 @@ private fun WorkspaceTopBar(
     showDetailsButton: Boolean,
     showShareButton: Boolean,
     showScheduleButton: Boolean,
+    activeAgentCount: Int = 0,
     connectionState: SyncConnectionState,
     hasUnreadAnnouncements: Boolean,
     onOpenDrawer: () -> Unit,
     onClickConnection: () -> Unit,
+    onOpenAgents: () -> Unit = {},
     onOpenShare: () -> Unit,
     onCreateSchedule: () -> Unit,
     onOpenDetails: () -> Unit,
     onOpenAnnouncements: () -> Unit,
 ) {
     val colors = PaTheme.colors
+    val iconButtonSize = if (showDrawerButton) 34.dp else 38.dp
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1121,7 +1254,7 @@ private fun WorkspaceTopBar(
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         if (showDrawerButton) {
-            IconButton(onClick = onOpenDrawer) {
+            IconButton(onClick = onOpenDrawer, modifier = Modifier.size(40.dp)) {
                 Icon(
                     imageVector = Icons.Outlined.Menu,
                     contentDescription = "打开会话列表",
@@ -1161,17 +1294,64 @@ private fun WorkspaceTopBar(
             }
         }
 
-        ConnectionDot(
-            label = connectionState.label,
-            connected = connectionState == SyncConnectionState.CONNECTED,
-            modifier = Modifier
-                .clip(PaShapeTokens.xs)
-                .clickable(onClick = onClickConnection)
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-        )
+        if (activeAgentCount > 0) {
+            Row(
+                modifier = Modifier
+                    .clip(PaShapeTokens.pill)
+                    .background(colors.accentSoft)
+                    .border(1.dp, colors.controlBorder, PaShapeTokens.pill)
+                    .clickable(onClick = onOpenAgents)
+                    .semantics { contentDescription = "查看 $activeAgentCount 个运行中的子 Agent" }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.SmartToy,
+                    contentDescription = null,
+                    tint = colors.ink,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = activeAgentCount.toString(),
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = colors.ink,
+                )
+            }
+        }
+
+        if (showDrawerButton && connectionState == SyncConnectionState.CONNECTED) {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onClickConnection)
+                    .semantics { contentDescription = connectionState.label },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(colors.success),
+                )
+            }
+        } else {
+            ConnectionDot(
+                label = connectionState.label,
+                connected = connectionState == SyncConnectionState.CONNECTED,
+                modifier = Modifier
+                    .clip(PaShapeTokens.xs)
+                    .clickable(onClick = onClickConnection)
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+            )
+        }
 
         if (showScheduleButton) {
-            IconButton(onClick = onCreateSchedule, modifier = Modifier.size(38.dp)) {
+            IconButton(onClick = onCreateSchedule, modifier = Modifier.size(iconButtonSize)) {
                 Icon(
                     imageVector = Icons.Outlined.Schedule,
                     contentDescription = "在此对话创建定时任务",
@@ -1182,7 +1362,7 @@ private fun WorkspaceTopBar(
         }
 
         if (showShareButton) {
-            IconButton(onClick = onOpenShare, modifier = Modifier.size(38.dp)) {
+            IconButton(onClick = onOpenShare, modifier = Modifier.size(iconButtonSize)) {
                 Icon(
                     imageVector = Icons.Outlined.Share,
                     contentDescription = "分享会话",
@@ -1193,7 +1373,7 @@ private fun WorkspaceTopBar(
         }
 
         if (showDetailsButton) {
-            IconButton(onClick = onOpenDetails, modifier = Modifier.size(38.dp)) {
+            IconButton(onClick = onOpenDetails, modifier = Modifier.size(iconButtonSize)) {
                 Icon(
                     imageVector = Icons.Outlined.FolderOpen,
                     contentDescription = "对话详情与文件",
@@ -1204,7 +1384,7 @@ private fun WorkspaceTopBar(
         }
 
         Box {
-            IconButton(onClick = onOpenAnnouncements, modifier = Modifier.size(38.dp)) {
+            IconButton(onClick = onOpenAnnouncements, modifier = Modifier.size(iconButtonSize)) {
                 Icon(
                     imageVector = Icons.Outlined.Campaign,
                     contentDescription = "站内公告",
@@ -1330,6 +1510,8 @@ private fun MessageStreamList(
     onOpenArtifact: (Artifact) -> Unit,
     onDownloadArtifact: (Artifact) -> Unit,
     onOpenBill: (String) -> Unit,
+    onOpenTurnBill: (String) -> Unit,
+    onOpenAgentThread: (String) -> Unit,
     onToast: (String) -> Unit,
 ) {
     val colors = PaTheme.colors
@@ -1484,6 +1666,8 @@ private fun MessageStreamList(
                             onOpenArtifact = onOpenArtifact,
                             onDownloadArtifact = onDownloadArtifact,
                             onOpenBill = onOpenBill,
+                            onOpenTurnBill = { onOpenTurnBill(message.turnId) },
+                            onOpenAgentThread = onOpenAgentThread,
                             onToast = onToast,
                         )
                     }
@@ -1626,6 +1810,8 @@ private fun AssistantMessageBlock(
     onOpenArtifact: (Artifact) -> Unit,
     onDownloadArtifact: (Artifact) -> Unit,
     onOpenBill: (String) -> Unit,
+    onOpenTurnBill: () -> Unit,
+    onOpenAgentThread: (String) -> Unit,
     onToast: (String) -> Unit,
 ) {
     val colors = PaTheme.colors
@@ -1656,7 +1842,9 @@ private fun AssistantMessageBlock(
         message.scheduledRunId.isNullOrBlank() &&
         !hasClarificationReply
     val showCopy = status == "completed" && message.content.isNotBlank()
-    val hasActions = showCopy || showRetryExport || showExportMenu || !message.billingId.isNullOrBlank() || showRetryTurn
+    val turnBilling = message.agentTurnBilling && message.sourceConversationId.isNullOrBlank()
+    val showBill = turnBilling || !message.billingId.isNullOrBlank()
+    val hasActions = showCopy || showRetryExport || showExportMenu || showBill || showRetryTurn
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1680,7 +1868,66 @@ private fun AssistantMessageBlock(
             onOpenExternalUrl = onOpenExternalUrl,
             onOpenMcpSettings = onOpenMcpSettings,
             onRetryMcp = if (canRetry) onRetryMcp else null,
+            onOpenAgentThread = onOpenAgentThread,
         )
+
+        val agentInstructions = message.agentInstructions.orEmpty()
+        if (agentInstructions.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(PaShapeTokens.panel)
+                    .background(colors.rail)
+                    .border(1.dp, colors.divider, PaShapeTokens.panel)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "本轮补充指令 (${agentInstructions.size})",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.secondary,
+                )
+                agentInstructions.forEachIndexed { idx, instruction ->
+                    if (idx > 0) {
+                        HorizontalDivider(color = colors.divider)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Text(
+                            text = "${idx + 1}.",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = colors.secondary,
+                        )
+                        SelectionContainer(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = instruction.content,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.ink,
+                            )
+                        }
+                        formatInstructionTime(instruction.at)?.let { ts ->
+                            Text(
+                                text = ts,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = colors.secondary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (message.answerReplaced && status == "generating") {
+            Text(
+                text = "正在重新生成回答，已替换上一版草稿。",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.secondary,
+            )
+        }
 
         if (message.content.isNotBlank()) {
             MarkdownContent(
@@ -1833,11 +2080,17 @@ private fun AssistantMessageBlock(
                     }
                 }
 
-                message.billingId?.takeIf { it.isNotBlank() }?.let { billId ->
+                if (showBill) {
                     ActionPill(
                         icon = Icons.AutoMirrored.Outlined.ReceiptLong,
                         label = "账单",
-                        onClick = { onOpenBill(billId) },
+                        onClick = {
+                            if (turnBilling) {
+                                onOpenTurnBill()
+                            } else {
+                                message.billingId?.takeIf { it.isNotBlank() }?.let(onOpenBill)
+                            }
+                        },
                     )
                 }
 

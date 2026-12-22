@@ -56,6 +56,11 @@ import com.personalagent.core.designsystem.components.PaConfirmDialog
 import com.personalagent.core.designsystem.components.PaSecondaryButton
 import com.personalagent.core.designsystem.theme.PaShapeTokens
 import com.personalagent.core.designsystem.theme.PaTheme
+import com.personalagent.core.model.AgentActivityPage
+import com.personalagent.core.model.AgentArtifact
+import com.personalagent.core.model.AgentFileSource
+import com.personalagent.core.model.AgentListPage
+import com.personalagent.core.model.AgentThreadTarget
 import com.personalagent.core.model.ConversationFile
 import com.personalagent.core.model.DocumentLocation
 import com.personalagent.core.model.Message
@@ -67,7 +72,7 @@ import com.personalagent.core.ui.fileSizeLabel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class DetailsTab { FILES, QUESTIONS }
+enum class ConversationDetailsTab { FILES, QUESTIONS, AGENTS }
 
 private val IMAGE_MIME_TYPES = setOf("image/png", "image/jpeg", "image/gif", "image/webp")
 
@@ -86,7 +91,20 @@ fun ConversationDetailsSheet(
     conversationId: String,
     messages: List<Message>,
     messageRevision: String,
+    fileRevision: Int = 0,
+    agentRevision: Int = 0,
+    agentLastUpdatedSessionId: String? = null,
+    initialTab: ConversationDetailsTab = ConversationDetailsTab.FILES,
     initialTarget: DocumentLocation?,
+    initialAgentTarget: AgentThreadTarget? = null,
+    liveAgentPage: AgentListPage? = null,
+    liveAgentLoading: Boolean = false,
+    liveAgentError: String? = null,
+    onRetryAgents: () -> Unit = {},
+    onLoadAgentPage: suspend (before: String?) -> Result<AgentListPage> = { Result.failure(IllegalStateException("未配置子 Agent 接口")) },
+    onLoadAgentDetail: suspend (sessionId: String, before: String?, at: String?) -> Result<AgentActivityPage> = { _, _, _ -> Result.failure(IllegalStateException("未配置子线程接口")) },
+    onOpenAgentArtifact: (AgentArtifact) -> Unit = {},
+    onOpenExternalUrl: (String) -> Unit = {},
     documentRepository: DocumentRepository,
     onLocateMessage: (String) -> Unit,
     onOpenInReader: (ConversationFile) -> Unit = {},
@@ -98,7 +116,21 @@ fun ConversationDetailsSheet(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var activeTab by remember(conversationId, initialTarget) { mutableStateOf(DetailsTab.FILES) }
+    var activeTab by remember(conversationId, initialTarget, initialTab, initialAgentTarget) {
+        mutableStateOf(
+            when {
+                initialAgentTarget != null -> ConversationDetailsTab.AGENTS
+                initialTarget != null -> ConversationDetailsTab.FILES
+                else -> initialTab
+            },
+        )
+    }
+    val agentsNavState = remember(conversationId) { AgentsTabNavState(initialAgentTarget) }
+    LaunchedEffect(initialAgentTarget) {
+        if (initialAgentTarget != null) {
+            agentsNavState.openTarget(initialAgentTarget)
+        }
+    }
     var files by remember(conversationId) { mutableStateOf<List<ConversationFile>>(emptyList()) }
     var loading by remember(conversationId) { mutableStateOf(true) }
     var busy by remember(conversationId) { mutableStateOf(false) }
@@ -135,7 +167,7 @@ fun ConversationDetailsSheet(
         loadFiles(manual = true)
     }
 
-    LaunchedEffect(conversationId, messageRevision) {
+    LaunchedEffect(conversationId, messageRevision, fileRevision) {
         if (!loading) {
             loadFiles(manual = false)
         }
@@ -143,7 +175,7 @@ fun ConversationDetailsSheet(
 
     val hasParsingFiles = files.any { it.document?.status == "queued" || it.document?.status == "parsing" }
     LaunchedEffect(conversationId, activeTab, hasParsingFiles, busy, loading) {
-        if (activeTab != DetailsTab.FILES || !hasParsingFiles || busy || loading) return@LaunchedEffect
+        if (activeTab != ConversationDetailsTab.FILES || !hasParsingFiles || busy || loading) return@LaunchedEffect
         while (true) {
             delay(1_500L)
             loadFiles(manual = false)
@@ -153,6 +185,7 @@ fun ConversationDetailsSheet(
     val uploads = remember(files) { files.filter { !it.generated } }
     val generated = remember(files) { files.filter { it.generated } }
     val questions = remember(messages) { messages.filter { it.role == "user" } }
+    val activeAgentCount = liveAgentPage?.active?.size ?: 0
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -178,7 +211,7 @@ fun ConversationDetailsSheet(
                     color = colors.ink,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (activeTab == DetailsTab.FILES) {
+                    if (activeTab == ConversationDetailsTab.FILES) {
                         IconButton(
                             onClick = { scope.launch { loadFiles(manual = true) } },
                             enabled = !loading && !busy,
@@ -186,6 +219,18 @@ fun ConversationDetailsSheet(
                             Icon(
                                 imageVector = Icons.Outlined.Refresh,
                                 contentDescription = "刷新文件列表",
+                                tint = colors.secondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    } else if (activeTab == ConversationDetailsTab.AGENTS) {
+                        IconButton(
+                            onClick = onRetryAgents,
+                            enabled = !liveAgentLoading,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = "刷新子 Agent 列表",
                                 tint = colors.secondary,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -213,21 +258,33 @@ fun ConversationDetailsSheet(
             ) {
                 TabChip(
                     label = "文件 (${files.size})",
-                    selected = activeTab == DetailsTab.FILES,
-                    onClick = { activeTab = DetailsTab.FILES },
+                    selected = activeTab == ConversationDetailsTab.FILES,
+                    onClick = { activeTab = ConversationDetailsTab.FILES },
                     modifier = Modifier.weight(1f),
                 )
                 TabChip(
                     label = "问题 (${questions.size})",
-                    selected = activeTab == DetailsTab.QUESTIONS,
-                    onClick = { activeTab = DetailsTab.QUESTIONS },
+                    selected = activeTab == ConversationDetailsTab.QUESTIONS,
+                    onClick = { activeTab = ConversationDetailsTab.QUESTIONS },
+                    modifier = Modifier.weight(1f),
+                )
+                TabChip(
+                    label = if (activeAgentCount > 0) "子 Agent ($activeAgentCount)" else "子 Agent",
+                    selected = activeTab == ConversationDetailsTab.AGENTS,
+                    onClick = {
+                        if (activeTab == ConversationDetailsTab.AGENTS && agentsNavState.openedSessionId != null) {
+                            agentsNavState.backToList()
+                        }
+                        activeTab = ConversationDetailsTab.AGENTS
+                    },
                     modifier = Modifier.weight(1f),
                 )
             }
 
             HorizontalDivider(color = colors.divider)
 
-            if (activeTab == DetailsTab.FILES) {
+            when (activeTab) {
+                ConversationDetailsTab.FILES -> {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -304,6 +361,11 @@ fun ConversationDetailsSheet(
                                         onDismiss()
                                         onLocateMessage(msgId)
                                     },
+                                    onLocateAgent = { source ->
+                                        val sid = source.sessionId?.takeIf { it.isNotBlank() } ?: return@FileItemBlock
+                                        agentsNavState.openTarget(AgentThreadTarget(sessionId = sid, activityId = source.activityId))
+                                        activeTab = ConversationDetailsTab.AGENTS
+                                    },
                                     onOpenInReader = {
                                         onDismiss()
                                         onOpenInReader(file)
@@ -368,6 +430,11 @@ fun ConversationDetailsSheet(
                                         onDismiss()
                                         onLocateMessage(msgId)
                                     },
+                                    onLocateAgent = { source ->
+                                        val sid = source.sessionId?.takeIf { it.isNotBlank() } ?: return@FileItemBlock
+                                        agentsNavState.openTarget(AgentThreadTarget(sessionId = sid, activityId = source.activityId))
+                                        activeTab = ConversationDetailsTab.AGENTS
+                                    },
                                     onOpenInReader = {
                                         onDismiss()
                                         onOpenInReader(file)
@@ -395,7 +462,8 @@ fun ConversationDetailsSheet(
                         item(key = "files-bottom-spacer") { Spacer(modifier = Modifier.height(12.dp)) }
                     }
                 }
-            } else {
+                }
+                ConversationDetailsTab.QUESTIONS -> {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -443,6 +511,23 @@ fun ConversationDetailsSheet(
                         item(key = "questions-bottom-spacer") { Spacer(modifier = Modifier.height(12.dp)) }
                     }
                 }
+                }
+                ConversationDetailsTab.AGENTS -> {
+                    ConversationAgentsTab(
+                        conversationId = conversationId,
+                        agentRevision = agentRevision,
+                        lastUpdatedSessionId = agentLastUpdatedSessionId,
+                        livePage = liveAgentPage,
+                        liveLoading = liveAgentLoading,
+                        liveError = liveAgentError,
+                        navState = agentsNavState,
+                        onRetryLive = onRetryAgents,
+                        onLoadAgentPage = onLoadAgentPage,
+                        onLoadAgentDetail = onLoadAgentDetail,
+                        onOpenArtifact = onOpenAgentArtifact,
+                        onOpenExternalUrl = onOpenExternalUrl,
+                    )
+                }
             }
         }
     }
@@ -489,6 +574,7 @@ private fun FileItemBlock(
     documentRepository: DocumentRepository,
     onTogglePreview: () -> Unit,
     onLocate: (String) -> Unit,
+    onLocateAgent: (AgentFileSource) -> Unit,
     onOpenInReader: () -> Unit,
     onDownload: () -> Unit,
     onRequestDelete: () -> Unit,
@@ -548,11 +634,20 @@ private fun FileItemBlock(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (!file.messageId.isNullOrBlank()) {
+            val agentSource = file.agentSource
+            val fallbackMessageId = file.messageId?.takeIf { it.isNotBlank() }
+                ?: agentSource?.messageId?.takeIf { it.isNotBlank() }
+            if (agentSource != null && !agentSource.sessionId.isNullOrBlank()) {
+                SmallActionChip(
+                    icon = Icons.Outlined.MyLocation,
+                    label = "定位来源",
+                    onClick = { onLocateAgent(agentSource) },
+                )
+            } else if (fallbackMessageId != null) {
                 SmallActionChip(
                     icon = Icons.Outlined.MyLocation,
                     label = "定位",
-                    onClick = { onLocate(file.messageId!!) },
+                    onClick = { onLocate(fallbackMessageId) },
                 )
             }
             if (resolveFileReaderFormat(file.name) != null) {
@@ -688,6 +783,8 @@ private fun TabChip(
             style = MaterialTheme.typography.labelMedium,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             color = if (selected) colors.ink else colors.secondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

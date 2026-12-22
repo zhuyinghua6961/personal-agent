@@ -69,15 +69,18 @@ class RealtimeSyncEngine @Inject constructor(
 
     private var snapshotLoader: (suspend () -> String)? = null
     private var frameHandler: (suspend (SyncedEventFrame) -> Unit)? = null
+    private var cursorExpiredHandler: (suspend () -> Unit)? = null
 
     fun start(
         scope: CoroutineScope,
         loadSnapshotAndCursor: suspend () -> String,
         onEvent: suspend (SyncedEventFrame) -> Unit,
+        onCursorExpired: (suspend () -> Unit)? = null,
     ) {
         this.scope = scope
         this.snapshotLoader = loadSnapshotAndCursor
         this.frameHandler = onEvent
+        this.cursorExpiredHandler = onCursorExpired
         this.started = true
         this.pausedForBackground = false
         this.cursor = null
@@ -159,18 +162,24 @@ class RealtimeSyncEngine @Inject constructor(
 
     private suspend fun runSyncLoop() {
         var backoffMs = INITIAL_BACKOFF_MS
+        var pendingCursorExpired = false
         while (scope?.isActive == true && started && !pausedForBackground && online) {
             _connectionState.value = SyncConnectionState.SYNCING
             try {
                 if (cursor == null) {
                     val loader = snapshotLoader ?: return
                     cursor = loader()
+                    if (pendingCursorExpired) {
+                        pendingCursorExpired = false
+                        cursorExpiredHandler?.invoke()
+                    }
                 }
                 val activeCursor = cursor ?: "0"
                 val outcome = openStream(activeCursor)
                 when (outcome) {
                     StreamOutcome.CursorExpired -> {
                         cursor = null
+                        pendingCursorExpired = true
                         backoffMs = INITIAL_BACKOFF_MS
                     }
                     is StreamOutcome.Fatal -> {
@@ -192,6 +201,7 @@ class RealtimeSyncEngine @Inject constructor(
                 when {
                     apiErr.status == 410 -> {
                         cursor = null
+                        pendingCursorExpired = true
                         backoffMs = INITIAL_BACKOFF_MS
                     }
                     apiErr.status in setOf(401, 403, 404) -> {
@@ -342,7 +352,8 @@ class RealtimeSyncEngine @Inject constructor(
                 val existing = pendingDelta
                 if (existing != null &&
                     existing.conversationId == incoming.conversationId &&
-                    existing.assistantMessageId == incoming.assistantMessageId
+                    existing.assistantMessageId == incoming.assistantMessageId &&
+                    existing.answerCallId == incoming.answerCallId
                 ) {
                     pendingDelta = existing.copy(text = existing.text + incoming.text)
                     pendingId = frame.id

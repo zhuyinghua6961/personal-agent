@@ -23,18 +23,24 @@ class AppConfigAndThemeTest {
     }
 
     @Test
-    fun recognizesAll16BusinessSseEventsPlusError() {
+    fun recognizesAllBusinessSseEventsPlusError() {
         val expected = listOf(
             "conversation.created",
             "conversation.updated",
             "conversation.task_result_added",
             "conversation.result_read",
+            "conversation.files.changed",
             "turn.queued",
             "turn.started",
             "turn.skill",
             "turn.context",
             "turn.step",
+            "turn.agent",
+            "turn.agent.confirmation",
+            "turn.agent.inputs",
+            "turn.agent.instruction",
             "message.delta",
+            "message.answer_replaced",
             "message.web",
             "message.attachment_removed",
             "message.follow_up_questions",
@@ -43,7 +49,7 @@ class AppConfigAndThemeTest {
             "billing.updated",
             "error",
         )
-        assertEquals(17, SseEventType.entries.size)
+        assertEquals(23, SseEventType.entries.size)
         for (wire in expected) {
             assertEquals(wire, SseEventType.fromWireName(wire)?.wireName)
         }

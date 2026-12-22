@@ -83,6 +83,7 @@ data class ContextBudget(
 
 @Serializable
 data class TurnStepActivity(
+    val agent: TurnStepAgent? = null,
     val mcp: McpStepActivity? = null,
     val skillStage: String? = null,
     val tool: String? = null,
@@ -307,6 +308,9 @@ data class Message(
     val turnId: String,
     val role: String,
     val billingId: String? = null,
+    val agentTurnBilling: Boolean = false,
+    val answerCallId: String? = null,
+    val answerReplaced: Boolean = false,
     val content: String = "",
     val modelId: String? = null,
     val status: String? = null,
@@ -324,6 +328,7 @@ data class Message(
     val clarification: Clarification? = null,
     val clarificationReplyTo: String? = null,
     val followUpQuestions: List<String>? = null,
+    val agentInstructions: List<AgentInstruction>? = null,
 )
 
 @Serializable
@@ -332,6 +337,7 @@ data class ConversationDetail(
     val messages: List<Message> = emptyList(),
     val lastEventId: String = "0",
     val scheduledExecution: Boolean? = null,
+    val agentInputTurnId: String? = null,
 )
 
 @Serializable
@@ -428,6 +434,9 @@ data class AnnouncementPage(
 data class BillingUpdateEvent(
     val id: String,
     val turnId: String? = null,
+    val answerCallId: String? = null,
+    val agentTurn: Boolean? = null,
+    val agentReport: Boolean? = null,
 )
 
 @Serializable
@@ -448,12 +457,18 @@ enum class SseEventType(val wireName: String) {
     CONVERSATION_UPDATED("conversation.updated"),
     CONVERSATION_TASK_RESULT_ADDED("conversation.task_result_added"),
     CONVERSATION_RESULT_READ("conversation.result_read"),
+    CONVERSATION_FILES_CHANGED("conversation.files.changed"),
     TURN_QUEUED("turn.queued"),
     TURN_STARTED("turn.started"),
     TURN_SKILL("turn.skill"),
     TURN_CONTEXT("turn.context"),
     TURN_STEP("turn.step"),
+    TURN_AGENT("turn.agent"),
+    TURN_AGENT_CONFIRMATION("turn.agent.confirmation"),
+    TURN_AGENT_INPUTS("turn.agent.inputs"),
+    TURN_AGENT_INSTRUCTION("turn.agent.instruction"),
     MESSAGE_DELTA("message.delta"),
+    MESSAGE_ANSWER_REPLACED("message.answer_replaced"),
     MESSAGE_WEB("message.web"),
     MESSAGE_ATTACHMENT_REMOVED("message.attachment_removed"),
     MESSAGE_FOLLOW_UP_QUESTIONS("message.follow_up_questions"),

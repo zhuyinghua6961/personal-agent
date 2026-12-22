@@ -28,6 +28,7 @@ import com.personalagent.core.model.ShareRecord
 import com.personalagent.core.model.SkillActionRequest
 import com.personalagent.core.model.SkillMarketCatalog
 import com.personalagent.core.model.TaskSchedule
+import com.personalagent.core.model.TurnBillingReport
 import com.personalagent.core.model.UpdateNicknameRequest
 import com.personalagent.core.model.UsageReport
 import com.personalagent.core.model.UserPreferences
@@ -110,6 +111,10 @@ class BillingRepository @Inject constructor(
 
     suspend fun getBillDetail(id: String): Result<BillDetail> = runCatching {
         api.getBillDetail(id)
+    }.recoverCatching { throw ApiErrorParser.fromThrowable(it, fallbackMessage = "账单读取失败。") }
+
+    suspend fun getTurnBilling(conversationId: String, turnId: String): Result<TurnBillingReport> = runCatching {
+        api.getTurnBilling(conversationId, turnId)
     }.recoverCatching { throw ApiErrorParser.fromThrowable(it, fallbackMessage = "账单读取失败。") }
 }
 

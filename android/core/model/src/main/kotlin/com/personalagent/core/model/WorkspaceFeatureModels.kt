@@ -113,6 +113,31 @@ data class BillDetail(
     val reversedAt: String? = null,
 )
 
+@Serializable
+data class TurnBillingItem(
+    val id: String,
+    val modelId: String = "",
+    val state: String = "",
+    val currency: String = "",
+    val charged: String = "0",
+    val reversed: String = "0",
+    val agent: String? = null,
+)
+
+@Serializable
+data class TurnBillingTotal(
+    val currency: String = "",
+    val charged: String = "0",
+    val reversed: String = "0",
+    val pending: Int = 0,
+)
+
+@Serializable
+data class TurnBillingReport(
+    val items: List<TurnBillingItem> = emptyList(),
+    val totals: List<TurnBillingTotal> = emptyList(),
+)
+
 // --- Conversation Sharing ---
 
 @Serializable
