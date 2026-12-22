@@ -252,6 +252,8 @@ fun ChatWorkspaceScreen(
     var detailsSheetTab by remember { mutableStateOf(ConversationDetailsTab.FILES) }
     var detailsTarget by remember { mutableStateOf<DocumentLocation?>(null) }
     var detailsAgentTarget by remember { mutableStateOf<AgentThreadTarget?>(null) }
+    var pendingAgentMcpCount by remember(state.selectedConversationId, state.instructionTurnId) { mutableIntStateOf(0) }
+    var agentMcpOpenNonce by remember(state.selectedConversationId, state.instructionTurnId) { mutableIntStateOf(0) }
     var readerTarget by remember { mutableStateOf<FileReaderTarget?>(null) }
     var snapshotTarget by remember { mutableStateOf<WebSnapshotTarget?>(null) }
     var shareSheetOpen by remember { mutableStateOf(false) }
@@ -823,6 +825,16 @@ fun ChatWorkspaceScreen(
                             turnId = instructionTurnId,
                             revision = state.agentConfirmationRevision,
                             mcpRepository = viewModel.mcpRepository,
+                            autoOpen = (isWide || !drawerState.isOpen) &&
+                                activeClarification == null &&
+                                pendingMcpConfirmation == null &&
+                                !detailsSheetOpen &&
+                                readerTarget == null &&
+                                snapshotTarget == null &&
+                                !shareSheetOpen &&
+                                !createTaskInConversation,
+                            openRequestNonce = agentMcpOpenNonce,
+                            onPendingCountChanged = { pendingAgentMcpCount = it },
                             onDecide = { callId, decision ->
                                 viewModel.decideAgentMcpConfirmation(instructionTurnId, callId, decision)
                             },
@@ -1026,8 +1038,19 @@ fun ChatWorkspaceScreen(
             messages = messages,
             messageRevision = messageRevision,
             fileRevision = state.fileRevision,
-            agentRevision = state.agentRevision,
-            agentLastUpdatedSessionId = state.agentLastUpdatedSessionId,
+            agentGlobalRevision = state.agentGlobalRevision,
+            agentSessionRevisions = state.agentSessionRevisions,
+            pendingAgentMcpCount = pendingAgentMcpCount,
+            onOpenAgentMcpConfirmations = if (!state.instructionTurnId.isNullOrBlank()) {
+                {
+                    detailsSheetOpen = false
+                    detailsTarget = null
+                    detailsAgentTarget = null
+                    agentMcpOpenNonce++
+                }
+            } else {
+                null
+            },
             initialTab = detailsSheetTab,
             initialTarget = detailsTarget?.takeIf { it.conversationId == state.selectedConversationId },
             initialAgentTarget = detailsAgentTarget,

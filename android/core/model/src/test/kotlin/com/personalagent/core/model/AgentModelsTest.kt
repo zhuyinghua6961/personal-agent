@@ -83,4 +83,27 @@ class AgentModelsTest {
         assertEquals("waiting_confirmation", step.activity?.agent?.status)
         assertEquals(2, step.activity?.agent?.version)
     }
+
+    @Test
+    fun isolatesPerSessionRevisionsAndAutoOpensOnlyUnseenConfirmations() {
+        val revisions = mapOf("s-a" to 2, "s-b" to 5)
+        assertEquals(3, agentThreadRevision("s-a", globalRevision = 1, sessionRevisions = revisions))
+        assertEquals(6, agentThreadRevision("s-b", globalRevision = 1, sessionRevisions = revisions))
+        assertEquals(1, agentThreadRevision("s-c", globalRevision = 1, sessionRevisions = revisions))
+
+        // Concurrent sibling update to s-b leaves s-a revision untouched and never overwrites it.
+        val nextRevisions = revisions + ("s-b" to 6)
+        assertEquals(3, agentThreadRevision("s-a", globalRevision = 1, sessionRevisions = nextRevisions))
+        assertEquals(7, agentThreadRevision("s-b", globalRevision = 1, sessionRevisions = nextRevisions))
+
+        // Global revision bump advances every session.
+        assertEquals(4, agentThreadRevision("s-a", globalRevision = 2, sessionRevisions = nextRevisions))
+        assertEquals(8, agentThreadRevision("s-b", globalRevision = 2, sessionRevisions = nextRevisions))
+
+        assertTrue(shouldAutoOpenAgentConfirmations(listOf("c1"), emptySet(), autoOpen = true))
+        assertEquals(false, shouldAutoOpenAgentConfirmations(listOf("c1"), emptySet(), autoOpen = false))
+        assertEquals(false, shouldAutoOpenAgentConfirmations(listOf("c1"), setOf("c1"), autoOpen = true))
+        assertTrue(shouldAutoOpenAgentConfirmations(listOf("c1", "c2"), setOf("c1"), autoOpen = true))
+        assertEquals(false, shouldAutoOpenAgentConfirmations(emptyList(), emptySet(), autoOpen = true))
+    }
 }

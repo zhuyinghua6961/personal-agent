@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Cable
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
@@ -92,8 +93,10 @@ fun ConversationDetailsSheet(
     messages: List<Message>,
     messageRevision: String,
     fileRevision: Int = 0,
-    agentRevision: Int = 0,
-    agentLastUpdatedSessionId: String? = null,
+    agentGlobalRevision: Int = 0,
+    agentSessionRevisions: Map<String, Int> = emptyMap(),
+    pendingAgentMcpCount: Int = 0,
+    onOpenAgentMcpConfirmations: (() -> Unit)? = null,
     initialTab: ConversationDetailsTab = ConversationDetailsTab.FILES,
     initialTarget: DocumentLocation?,
     initialAgentTarget: AgentThreadTarget? = null,
@@ -282,6 +285,55 @@ fun ConversationDetailsSheet(
             }
 
             HorizontalDivider(color = colors.divider)
+
+            val waitingAgentConfirmations = pendingAgentMcpCount > 0 ||
+                liveAgentPage?.active?.any { it.status == "waiting_confirmation" } == true
+            if (waitingAgentConfirmations && onOpenAgentMcpConfirmations != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(PaShapeTokens.panel)
+                        .background(colors.accent.copy(alpha = 0.08f))
+                        .border(1.dp, colors.accent.copy(alpha = 0.28f), PaShapeTokens.panel)
+                        .clickable { onOpenAgentMcpConfirmations() }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Cable,
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = if (pendingAgentMcpCount > 0) {
+                            "有 $pendingAgentMcpCount 项待确认 MCP 调用"
+                        } else {
+                            "子 Agent 正在等待确认 MCP 调用"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(PaShapeTokens.pill)
+                            .background(colors.accent)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "前往确认",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onAccent,
+                        )
+                    }
+                }
+            }
 
             when (activeTab) {
                 ConversationDetailsTab.FILES -> {
@@ -515,8 +567,8 @@ fun ConversationDetailsSheet(
                 ConversationDetailsTab.AGENTS -> {
                     ConversationAgentsTab(
                         conversationId = conversationId,
-                        agentRevision = agentRevision,
-                        lastUpdatedSessionId = agentLastUpdatedSessionId,
+                        agentGlobalRevision = agentGlobalRevision,
+                        agentSessionRevisions = agentSessionRevisions,
                         livePage = liveAgentPage,
                         liveLoading = liveAgentLoading,
                         liveError = liveAgentError,
