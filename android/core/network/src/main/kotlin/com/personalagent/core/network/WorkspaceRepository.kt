@@ -20,6 +20,7 @@ import com.personalagent.core.model.SubmitAgentInstructionRequest
 import com.personalagent.core.model.SubmitAgentInstructionResponse
 import com.personalagent.core.model.TransformConfirm
 import com.personalagent.core.model.UpdateConversationRequest
+import com.personalagent.core.model.shouldRefreshAgentConfirmations
 import com.personalagent.core.storage.ConversationCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -108,6 +109,8 @@ class WorkspaceRepository @Inject constructor(
 
     private var pendingSubmissionBody: String? = null
     private var pendingSubmissionKey: String? = null
+    private val detailBufferLock = Any()
+    private val inFlightDetailBuffers = mutableMapOf<String, MutableList<SyncedEventFrame>>()
 
     fun startSync() {
         repoScope.launch {
@@ -156,6 +159,9 @@ class WorkspaceRepository @Inject constructor(
         _fileRevision.value = 0
         pendingSubmissionBody = null
         pendingSubmissionKey = null
+        synchronized(detailBufferLock) {
+            inFlightDetailBuffers.clear()
+        }
         repoScope.launch { conversationCache.clear() }
     }
 
@@ -197,6 +203,9 @@ class WorkspaceRepository @Inject constructor(
             pendingSubmissionBody = null
             pendingSubmissionKey = null
             _agentSessionRevisions.value = emptyMap()
+            synchronized(detailBufferLock) {
+                inFlightDetailBuffers.clear()
+            }
         }
         if (id.isBlank()) {
             _detail.value = null
@@ -232,21 +241,57 @@ class WorkspaceRepository @Inject constructor(
 
     private suspend fun reloadSelectedDetail(conversationId: String) {
         _detailLoading.value = true
-        runCatching { workspaceApi.conversationDetail(conversationId) }
-            .onSuccess { loaded ->
-                if (_selectedConversationId.value == conversationId) {
-                    _detail.value = loaded
-                    _detailError.value = null
+        val buffer = mutableListOf<SyncedEventFrame>()
+        synchronized(detailBufferLock) {
+            inFlightDetailBuffers[conversationId] = buffer
+        }
+        try {
+            runCatching { workspaceApi.conversationDetail(conversationId) }
+                .onSuccess { loaded ->
+                    var mergedDetail: ConversationDetail? = null
+                    var replayedAgentSignal = false
+                    synchronized(detailBufferLock) {
+                        val isCurrentBuffer = inFlightDetailBuffers[conversationId] === buffer
+                        val buffered = if (isCurrentBuffer) {
+                            inFlightDetailBuffers.remove(conversationId)
+                            buffer.toList()
+                        } else {
+                            emptyList()
+                        }
+                        if (_selectedConversationId.value == conversationId) {
+                            val merged = ConversationSyncReducer.replayPendingFrames(
+                                snapshot = loaded,
+                                frames = buffered.map { it.id to it.event },
+                            )
+                            mergedDetail = merged
+                            replayedAgentSignal = buffered.any { frame ->
+                                frame.event is ParsedSyncEvent.TurnAgent ||
+                                    frame.event is ParsedSyncEvent.TurnAgentConfirmation ||
+                                    frame.event is ParsedSyncEvent.TurnAgentInputs
+                            }
+                            _detail.value = merged
+                            _detailError.value = null
+                        }
+                    }
+                    if (replayedAgentSignal || !mergedDetail?.agentInputTurnId.isNullOrBlank()) {
+                        _agentConfirmationRevision.update { it + 1 }
+                    }
+                }
+                .onFailure { throwable ->
+                    if (_selectedConversationId.value == conversationId) {
+                        val err = ApiErrorParser.fromThrowable(throwable, fallbackMessage = "无法加载对话，请重试。")
+                        _detailError.value = err.message
+                    }
+                }
+        } finally {
+            synchronized(detailBufferLock) {
+                if (inFlightDetailBuffers[conversationId] === buffer) {
+                    inFlightDetailBuffers.remove(conversationId)
                 }
             }
-            .onFailure { throwable ->
-                if (_selectedConversationId.value == conversationId) {
-                    val err = ApiErrorParser.fromThrowable(throwable, fallbackMessage = "无法加载对话，请重试。")
-                    _detailError.value = err.message
-                }
+            if (_selectedConversationId.value == conversationId) {
+                _detailLoading.value = false
             }
-        if (_selectedConversationId.value == conversationId) {
-            _detailLoading.value = false
         }
     }
 
@@ -254,7 +299,13 @@ class WorkspaceRepository @Inject constructor(
         val event = frame.event
         if (event is ParsedSyncEvent.BillingUpdated) {
             _billingUpdates.tryEmit(event.data)
-            _detail.update { current -> ConversationSyncReducer.applyBillingUpdate(current, event.data) }
+            synchronized(detailBufferLock) {
+                val selected = _selectedConversationId.value
+                if (selected.isNotBlank()) {
+                    inFlightDetailBuffers[selected]?.add(frame)
+                }
+                _detail.update { current -> ConversationSyncReducer.applyBillingUpdate(current, event.data) }
+            }
             return
         }
         var updatedList: List<ConversationSummary>? = null
@@ -281,6 +332,9 @@ class WorkspaceRepository @Inject constructor(
                         _agentGlobalRevision.update { it + 1 }
                     }
                     _agentRevision.update { it + 1 }
+                    if (shouldRefreshAgentConfirmations(event.data.activity, event.data.agent?.status)) {
+                        _agentConfirmationRevision.update { it + 1 }
+                    }
                 }
             }
             is ParsedSyncEvent.TurnAgentConfirmation -> {
@@ -304,7 +358,12 @@ class WorkspaceRepository @Inject constructor(
             }
             else -> Unit
         }
-        _detail.update { current -> ConversationSyncReducer.applyToDetail(current, frame.id, event) }
+        synchronized(detailBufferLock) {
+            if (selectedId.isNotBlank()) {
+                inFlightDetailBuffers[selectedId]?.add(frame)
+            }
+            _detail.update { current -> ConversationSyncReducer.applyToDetail(current, frame.id, event) }
+        }
     }
 
     suspend fun refreshModels(): Result<List<ChatModel>> = runCatching {

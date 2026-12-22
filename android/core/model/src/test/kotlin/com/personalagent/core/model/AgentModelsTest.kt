@@ -105,5 +105,15 @@ class AgentModelsTest {
         assertEquals(false, shouldAutoOpenAgentConfirmations(listOf("c1"), setOf("c1"), autoOpen = true))
         assertTrue(shouldAutoOpenAgentConfirmations(listOf("c1", "c2"), setOf("c1"), autoOpen = true))
         assertEquals(false, shouldAutoOpenAgentConfirmations(emptyList(), emptySet(), autoOpen = true))
+
+        assertTrue(shouldRefreshAgentConfirmations(activity = "tool.confirmation", agentStatus = "waiting_confirmation"))
+        assertTrue(shouldRefreshAgentConfirmations(activity = "tool.confirmation", agentStatus = "running"))
+        assertTrue(shouldRefreshAgentConfirmations(activity = "custom", agentStatus = "waiting_confirmation"))
+        assertTrue(shouldRefreshAgentConfirmations(activity = "interrupted", agentStatus = "interrupted"))
+        assertTrue(shouldRefreshAgentConfirmations(activity = "tool.started", agentStatus = "running"))
+        assertTrue(shouldRefreshAgentConfirmations(activity = "", agentStatus = null))
+        assertEquals(false, shouldRefreshAgentConfirmations(activity = "reasoning", agentStatus = "running"))
+        assertEquals(false, shouldRefreshAgentConfirmations(activity = "tool.completed", agentStatus = "running"))
+        assertEquals(false, shouldRefreshAgentConfirmations(activity = "model.started", agentStatus = "running"))
     }
 }

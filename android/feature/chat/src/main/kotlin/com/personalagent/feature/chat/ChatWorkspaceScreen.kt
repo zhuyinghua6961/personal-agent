@@ -825,15 +825,7 @@ fun ChatWorkspaceScreen(
                             turnId = instructionTurnId,
                             revision = state.agentConfirmationRevision,
                             mcpRepository = viewModel.mcpRepository,
-                            autoOpen = (isWide || !drawerState.isOpen) &&
-                                activeClarification == null &&
-                                pendingMcpConfirmation == null &&
-                                !detailsSheetOpen &&
-                                readerTarget == null &&
-                                snapshotTarget == null &&
-                                !shareSheetOpen &&
-                                !createTaskInConversation,
-                            openRequestNonce = agentMcpOpenNonce,
+                            expandRequestNonce = agentMcpOpenNonce,
                             onPendingCountChanged = { pendingAgentMcpCount = it },
                             onDecide = { callId, decision ->
                                 viewModel.decideAgentMcpConfirmation(instructionTurnId, callId, decision)

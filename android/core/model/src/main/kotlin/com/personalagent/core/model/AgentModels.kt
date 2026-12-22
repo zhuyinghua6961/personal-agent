@@ -308,7 +308,7 @@ fun agentThreadRevision(
 ): Int = globalRevision + (sessionRevisions[sessionId] ?: 0)
 
 /**
- * Returns true when the subagent MCP confirmation sheet should auto-open for newly
+ * Returns true when the subagent MCP confirmation UI should auto-expand/open for newly
  * arrived pending calls that have not already been presented to the user.
  */
 fun shouldAutoOpenAgentConfirmations(
@@ -316,3 +316,31 @@ fun shouldAutoOpenAgentConfirmations(
     autoOpenedCallIds: Set<String>,
     autoOpen: Boolean,
 ): Boolean = autoOpen && pendingCallIds.any { it !in autoOpenedCallIds }
+
+private val AGENT_CONFIRMATION_AFFECTING_ACTIVITIES = setOf(
+    "tool.confirmation",
+    "tool.started",
+    "update",
+    "superseded",
+    "interrupt",
+    "interrupted",
+    "failed",
+    "completed",
+    "attempt.failed",
+    "attempt.interrupted",
+    "attempt.superseded",
+)
+
+/**
+ * Backend emits `turn.agent` (not `turn.agent.confirmation`) when a child subagent requests
+ * MCP confirmation (`tool.confirmation` / `waiting_confirmation`) or exits that state via
+ * update/interruption/termination. Returns true when a `turn.agent` event should trigger a
+ * confirmation list refresh.
+ */
+fun shouldRefreshAgentConfirmations(
+    activity: String,
+    agentStatus: String?,
+): Boolean {
+    if (agentStatus == "waiting_confirmation") return true
+    return activity.isBlank() || activity in AGENT_CONFIRMATION_AFFECTING_ACTIVITIES
+}

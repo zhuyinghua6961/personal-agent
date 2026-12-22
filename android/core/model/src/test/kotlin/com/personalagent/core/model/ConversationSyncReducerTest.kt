@@ -366,4 +366,47 @@ class ConversationSyncReducerTest {
         assertEquals("新回答完成", next.messages[1].content)
         assertEquals("call-new", next.messages[1].answerCallId)
     }
+
+    @Test
+    fun replaysBufferedEventsOntoStaleDetailSnapshotAndBackfillsConfirmationTurn() {
+        val staleSnapshot = ConversationDetail(
+            conversation = ConversationSummary(id = "conv-1", title = "多 Agent", updatedAt = "2026-12-23T00:00:00.000Z"),
+            messages = listOf(
+                Message(id = "u-1", turnId = "t-1", role = "user", content = "查一下", status = "completed"),
+                Message(id = "a-1", turnId = "t-1", role = "assistant", content = "", status = "generating"),
+            ),
+            lastEventId = "100",
+            agentInputTurnId = null,
+        )
+
+        val oldInputs = ConversationSyncReducer.parse(
+            SseEventType.TURN_AGENT_INPUTS,
+            """{"conversationId":"conv-1","turnId":"t-old","assistantMessageId":"a-0","accepting":true}""",
+        )!!
+        val newerInputs = ConversationSyncReducer.parse(
+            SseEventType.TURN_AGENT_INPUTS,
+            """{"conversationId":"conv-1","turnId":"t-1","assistantMessageId":"a-1","accepting":true}""",
+        )!!
+        val replayed = ConversationSyncReducer.replayPendingFrames(
+            staleSnapshot,
+            listOf("99" to oldInputs, "101" to newerInputs),
+        )
+        assertEquals("101", replayed.lastEventId)
+        assertEquals("t-1", replayed.agentInputTurnId)
+
+        // Even if turn.agent.inputs was absent, a subagent waiting_confirmation event for an active turn backfills agentInputTurnId.
+        val subagentConfirm = ConversationSyncReducer.parse(
+            SseEventType.TURN_AGENT,
+            """{"conversationId":"conv-1","turnId":"t-1","assistantMessageId":"a-1","activity":"tool.confirmation","agent":{"sessionId":"s-1","taskId":"task-1","name":"helper","status":"waiting_confirmation","version":1}}""",
+        )!!
+        val backfilled = ConversationSyncReducer.applyToDetail(staleSnapshot, "102", subagentConfirm)!!
+        assertEquals("t-1", backfilled.agentInputTurnId)
+
+        // Completed turns must not be backfilled.
+        val completedSnapshot = staleSnapshot.copy(
+            messages = staleSnapshot.messages.map { it.copy(status = "completed") },
+        )
+        val untouched = ConversationSyncReducer.applyToDetail(completedSnapshot, "103", subagentConfirm)!!
+        assertNull(untouched.agentInputTurnId)
+    }
 }
