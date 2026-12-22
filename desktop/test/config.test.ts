@@ -89,12 +89,14 @@ test('loadConfig and saveConfig persist safely and drop invalid origin', () => {
   try {
     const file = join(dir, 'config.json');
     saveConfig(file, {
+      localMode: true,
       serverOrigin: 'https://agent.example.com/',
       allowInsecureLoopbackTls: true,
       windowBounds: { x: 10, y: 20, width: 1000, height: 700 },
     });
     const loaded = loadConfig(file);
     assert.equal(loaded.serverOrigin, 'https://agent.example.com');
+    assert.equal(loaded.localMode, true);
     // Remote host must never retain insecure TLS flag.
     assert.equal(loaded.allowInsecureLoopbackTls, false);
     assert.deepEqual(loaded.windowBounds, { x: 10, y: 20, width: 1000, height: 700 });

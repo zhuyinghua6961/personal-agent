@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
-import { Archive, Cloud, FolderOpen, Laptop, PanelLeft, Plus, SquarePen } from 'lucide-react';
+import { Cloud, FolderOpen, Laptop, PanelLeft, Plus, SquarePen } from 'lucide-react';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { keepDrawerFocus } from '../drawerFocus';
 import { SidebarResize, useSidebarWidths } from '../SidebarResize';
