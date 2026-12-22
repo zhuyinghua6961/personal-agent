@@ -1,6 +1,6 @@
 # Personal Agent 桌面端（Electron）
 
-基于 Electron 复用 `frontend/user` 构建产物的跨平台桌面客户端（macOS / Windows / Linux）。当前版本仅聚焦云端能力，不接入本地文件系统或本地 MCP 子进程。
+基于 Electron 复用 `frontend/user` 构建产物的跨平台桌面客户端（macOS / Windows / Linux）。桌面端提供云端对话和保存在当前设备的本地项目。
 
 ## 架构概览
 
@@ -21,6 +21,15 @@
   - 默认检查 `${serverOrigin}/download/desktop?platform=<os>&arch=<arch>&versionName=<ver>&versionCode=<code>`，同时支持在窗口内配置自定义 HTTPS 更新源；同时兼容**动态接口响应**（`{ updateAvailable, versionName, versionCode, notes, downloadUrl, sha256?, fileName?, releaseDate? }`）和**静态 JSON 清单**（`{ versionName, versionCode, releaseDate?, notes?, artifacts: { "darwin-arm64": { url, sha256?, fileName? }, "win32-x64": ..., "linux-x64": ... } }`）。
   - 启动 5 秒后静默检查一次；服务端未实现该接口（404）或网络不可用时不弹窗打扰。
 
+## 本地模式
+
+首次启动可直接创建本地项目。顶部「云端对话」进入原有服务器设置或云端登录；云端侧栏、登录页和服务器设置页均提供本地入口。应用启动时会恢复上次打开的模式和本地项目、会话。
+
+- 侧栏按「项目 → 会话」展开。项目设置可修改名称和项目指令，会话设置可重命名或归档。从「已归档」恢复项目或单条会话。归档保留历史、目录绑定和源文件。
+- 项目可绑定一个系统目录。顶部显示当前路径和检查状态。目录无法访问时可重新定位，取消选择保留原路径。解绑后的纯文本消息仍可保存，目录相关能力接入后需绑定可访问的工作区。
+- 项目、会话、消息和轮次存储在 Electron `userData/local/workspace.sqlite` 中。每轮保存发起时的工作区目录和项目指令。更换目录和编辑指令只影响新轮次。后续执行器可以通过主进程的 `LocalStore.readContext(sessionId, turnId)` 读取该会话截至该轮的历史和原始快照，并在使用快照路径前重新验证访问状态。
+- 本批支持输入、保存及恢复纯文本消息。模型回复、文件工具、命令执行及审批由后续批次接入。
+
 ## 开发与验证
 
 需要 Node.js `>= 24`。
@@ -34,7 +43,7 @@ npm test           # 配置 / 会话 / 代理 / 静态资源单测与集成测�
 npm start          # 启动桌面客户端
 ```
 
-首次启动会显示「连接服务器」界面：
+从「云端对话」打开「连接服务器」界面：
 - 远程服务器必须使用 `https://` 根地址（例如 `https://agent.example.com`）。
 - 本地开发支持 `http://127.0.0.1:<port>` 或 `https://127.0.0.1:16481`（可按需勾选「允许本地回环自签名证书」，该选项仅对 `127.0.0.1` / `localhost` / `::1` 生效）。
 
