@@ -1,6 +1,6 @@
 # 桌面本地模式命令沙箱验证
 
-需求 19「命令沙箱与子进程约束」和需求 20「平台沙箱验证与可用性提示」的前置验证。工作区内的新建和直接覆盖可以与删除分开限制。macOS 实验策略会同时拦截工作区内的删除、重命名和原子替换，因此无法在通用命令层兑现「覆盖直接允许、删除前询问」的完整语义。已知目标的区外新建、区外覆盖和区内外删除可以交由主进程逐项审批。建议下一批先实现结构化文件操作，通用命令维持关闭。
+需求 19「命令沙箱与子进程约束」和需求 20「平台沙箱验证与可用性提示」的前置验证。工作区内的新建和直接覆盖可以与删除分开限制。macOS 实验策略会同时拦截工作区内的删除、重命名和原子替换，因此无法在通用命令层兑现「覆盖直接允许、删除前询问」的完整语义。已知目标的区外新建、区外覆盖和区内外删除可以交由主进程逐项审批。补充实验验证了由主进程完成工作区内原子保存的路径，可以用于结构化文件编辑和能够独立输出结果的工具。
 
 ## 实验基线和边界
 
@@ -68,6 +68,21 @@ Electron 以独立进程组启动固定夹具。取消时向该组发送 `SIGTER
 
 单靠 CLI 的非零退出码、`EPERM` 或 stderr 无法区分沙箱拦截、普通文件权限、系统隐私权限和程序自身错误。正式 UI 只将 broker 或可信探测明确确认的原因显示为权限拦截。读取输出和事件时使用执行 ID、阶段和耗时，文件内容及原始命令参数不作为常规诊断字段。
 
+## 区内原子保存优化
+
+补充实验基于已带本地工作区的 `desktop-dev` 提交 `37efa38831531fc7274e86b121db44f67fbad05f`，从真实的 `app://personal-agent/desktop/local` 页面入口启动。主进程先解析已有文件的实际目标并记录版本，再让受限夹具读取目标、生成新内容。夹具产出的内容只作为字节使用，目标和操作类型由主进程先行确定。夹具正常退出后，主进程在同目录下准备自己的临时文件，再核对原文件版本，原子替换指定文件。整个过程沿用原来的严格命令策略。
+
+| 场景 | 父命令和子进程的实测结果 |
+| --- | --- |
+| 工作区内格式化并保存已有文件 | 无审批，原文件在产出阶段保持不变。主进程一次提交，内容变为 `INSIDE`，inode 更换，普通权限位保持 |
+| 夹具输出新内容后以非零码退出 | 停止提交，原文件保持 `inside` |
+| 准备提交时用户已修改原文件 | 返回 `conflict`，保留用户的 `user edit` |
+| 临时文件已生成、提交前注入失败 | 原文件保持 `inside`，主进程清理自己的临时文件 |
+| 直接指定区外文件，或经区内链接指向区外 | 均返回 `approval_required`，未启动生产命令，区外文件和链接保持原状 |
+| 通用命令直接删除文件，或自行执行临时文件 + rename | 原矩阵仍分别阻断；区内原文件保持原状 |
+
+下一批可以把这一模式用于内置编辑、按文件应用补丁、能把内容独立输出的格式化器。对于会自行重命名、删除或批量改写的任意编辑器和脚本，仍需按各个操作的真实意图设计可用能力。实验目标是受控临时目录中的普通文件，版本检查覆盖了已知的并发修改；真实目录需要句柄级目标校验和并发提交验证。权限位以外的 ACL、扩展属性、文件所有者、硬链接，以及断电持久性均待验。 [保存优化实测记录](../../../docs/evidence/desktop-command-atomic-save-macos.jsonl)
+
 ## 正式执行和审批接口
 
 - `getLocalCapabilities(workspaceId)` 返回具体动作的可用状态与原因。建议分别描述结构化读、新建/覆盖、删除、命令和命令树取消。工作区必须由主进程登记，命令 cwd 先限定在工作区内。
@@ -113,7 +128,7 @@ probe_repo=$(git rev-parse --show-toplevel)
 probe_code="$probe_repo/desktop/experiments/command-sandbox"
 probe_root=$(mktemp -d /private/tmp/pa-command-sandbox.XXXXXX)
 probe_node=$(command -v node)
-git -C "$probe_repo" worktree add --detach "$probe_root/source" e552b8e9f1f23a547f2daddc26c29b1d28812c63
+git -C "$probe_repo" worktree add --detach "$probe_root/source" 37efa38831531fc7274e86b121db44f67fbad05f
 npm --prefix "$probe_root/source/frontend/user" ci
 cd "$probe_root/source/desktop"
 npm ci --ignore-scripts
@@ -148,6 +163,6 @@ PA_PROBE=1 PA_PROBE_NODE="$probe_node" PA_PROBE_OUTPUT="$probe_root/visible" \
   > "$probe_root/visible/run.log" 2> "$probe_root/visible/stderr.log"
 ```
 
-两套完整矩阵的最后一条为 `probe.passed`。每套覆盖两种调用方式各 19 项严格策略用例和 7 项 unlink 对照，6 种审批场景各拒绝和允许一次，另有一次三层进程取消。可见模式自动点击两次，改用新的输出目录和 `PA_PROBE_APPROVAL_MODE=manual` 可手动点拒绝与允许。证据里的 `case.result`、`approval.*` 记录文件快照，`fixture.operation.error` 与 `execution.exited` 记录阻断阶段和退出状态。 [证据](../../../docs/evidence/desktop-command-sandbox-macos.jsonl)
+两套完整矩阵的最后一条为 `probe.passed`。每套覆盖两种调用方式各 19 项严格策略用例和 7 项 unlink 对照，6 种审批场景各拒绝和允许一次，另有一次三层进程取消。补充实验在每种调用方式增加 6 项原子保存验证，输出 `atomic-save.result`。可见模式自动点击两次，改用新的输出目录和 `PA_PROBE_APPROVAL_MODE=manual` 可手动点拒绝与允许。证据里的 `case.result`、`approval.*` 记录文件快照，`fixture.operation.error` 与 `execution.exited` 记录阻断阶段和退出状态。 [第 1 批记录](../../../docs/evidence/desktop-command-sandbox-macos.jsonl) · [保存优化实测记录](../../../docs/evidence/desktop-command-atomic-save-macos.jsonl)
 
 原始 DMG 复核用 `hdiutil attach -readonly -nobrowse -mountpoint <临时挂载点> <原始.dmg>`，ZIP 用 `ditto -x -k <原始.zip> <临时目录>`。执行对应 `.app/Contents/MacOS/Personal Agent --user-data-dir=<独立路径>`，确认出现「连接服务器 — Personal Agent」。本次用仅绑定回环的临时调试端口核实了实际页面 URL，并从临时目录的 `DevToolsActivePort` 验证 profile 隔离。用 `codesign -dv --verbose=4`、`codesign --verify --deep --strict`、`spctl --assess --type execute` 和 `xcrun stapler validate` 检查签名及公证。

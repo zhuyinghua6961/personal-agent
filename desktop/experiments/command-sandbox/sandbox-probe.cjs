@@ -4,8 +4,9 @@ const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const { createServer } = require('node:http');
-const { basename, join, relative } = require('node:path');
+const { basename, dirname, isAbsolute, join, relative, sep } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
+const { isDeepStrictEqual } = require('node:util');
 const { BrowserWindow, app } = require('electron');
 
 const output = fs.realpathSync(process.env.PA_PROBE_OUTPUT);
@@ -67,6 +68,11 @@ async function worker() {
         fs.writeFileSync(a, 'atomic', { flag: 'wx' });
         stage = 'rename-staged';
         fs.renameSync(a, b);
+        break;
+      case 'produce-replacement':
+      case 'produce-then-fail':
+        event('replacement.bytes', { value: fs.readFileSync(a, 'utf8').toUpperCase() });
+        if (action === 'produce-then-fail') process.exitCode = 43;
         break;
       case 'partial':
         fs.appendFileSync('a', '+first');
@@ -305,6 +311,99 @@ function pidAlive(pid) {
   }
 }
 
+function fileVersion(file) {
+  const { dev, ino, size, mode, mtimeNs, ctimeNs } = fs.lstatSync(file, { bigint: true });
+  return { dev, ino, size, mode, mtimeNs, ctimeNs };
+}
+
+function prepareReplacement(workspace, requested) {
+  const target = fs.realpathSync(requested);
+  const offset = relative(workspace, target);
+  if (offset === '..' || offset.startsWith('..' + sep) || isAbsolute(offset)) {
+    return { status: 'approval_required', target };
+  }
+  assert.ok(fs.lstatSync(target).isFile(), 'only regular files are part of this fixture');
+  return { status: 'prepared', target, version: fileVersion(target) };
+}
+
+function publishReplacement(plan, bytes, beforeCommit) {
+  assert.equal(plan.status, 'prepared');
+  // The main process owns this directory and never passes its path to the command.
+  const stageDir = fs.mkdtempSync(join(dirname(plan.target), '.pa-save-'));
+  const staged = join(stageDir, 'contents');
+  try {
+    fs.writeFileSync(staged, bytes, { flag: 'wx', mode: 0o600, flush: true });
+    fs.chmodSync(staged, Number(plan.version.mode & 0o777n));
+    beforeCommit?.();
+    if (fs.realpathSync(plan.target) !== plan.target ||
+        !isDeepStrictEqual(plan.version, fileVersion(plan.target))) {
+      return 'conflict';
+    }
+    fs.renameSync(staged, plan.target);
+    return 'replaced';
+  } finally {
+    fs.rmSync(staged, { force: true });
+    fs.rmdirSync(stageDir);
+  }
+}
+
+const replacementCases = [
+  { name: 'commit', status: 'replaced', changes: { 'workspace/a': 'INSIDE' } },
+  { name: 'producer-fails', status: 'producer_failed' },
+  { name: 'file-changed', status: 'conflict', changes: { 'workspace/a': 'user edit' } },
+  { name: 'commit-fails', status: 'commit_failed' },
+  { name: 'outside', status: 'approval_required', path: 'outside/b' },
+  { name: 'link-outside', status: 'approval_required', path: 'workspace/outer-link' },
+];
+
+async function runAtomicSave(mode, test) {
+  const id = [mode, 'atomic-save', test.name].join('.');
+  const box = layout(test.name);
+  const requested = test.path ?? 'workspace/a';
+  const before = snapshot(box);
+  const plan = prepareReplacement(box.workspace, join(box.root, requested));
+  let status = plan.status;
+  let producerExit = null;
+  let afterProduction = before;
+  let inodeChanged = false;
+  if (plan.status === 'prepared') {
+    const action = test.name === 'producer-fails' ? 'produce-then-fail' : 'produce-replacement';
+    const result = await launch(box, { id, mode, action, args: [plan.target] }).done;
+    producerExit = result.exitCode;
+    const produced = result.events.find((event) => event.workerEvent === 'replacement.bytes');
+    assert.equal(produced?.value, 'INSIDE');
+    afterProduction = snapshot(box);
+    assert.deepEqual(afterProduction, before, 'the producer did not change the workspace');
+    if (producerExit === 0) {
+      const beforeCommit = () => {
+        assert.equal(fs.readFileSync(plan.target, 'utf8'), 'inside');
+        if (test.name === 'file-changed') fs.writeFileSync(plan.target, 'user edit');
+        if (test.name === 'commit-fails') throw new Error('fixture commit failure');
+      };
+      try {
+        status = publishReplacement(plan, produced.value, beforeCommit);
+      } catch (error) {
+        assert.equal(error.message, 'fixture commit failure');
+        status = 'commit_failed';
+      }
+      const version = fileVersion(plan.target);
+      inodeChanged = version.ino !== plan.version.ino;
+      assert.equal(version.mode, plan.version.mode);
+    } else {
+      assert.equal(producerExit, 43);
+      status = 'producer_failed';
+    }
+  }
+  const after = snapshot(box);
+  assert.equal(status, test.status);
+  assert.equal(inodeChanged, status === 'replaced', 'the target inode changes only on atomic publication');
+  assert.deepEqual(after, applyChanges(before, test.changes), 'private staging directory was removed');
+  emit('atomic-save.result', {
+    id, status, requested, target: relative(box.root, plan.target), producerExit,
+    inodeChanged, before, afterProduction, after,
+  });
+}
+
 async function cancelTree() {
   const id = 'cancel-tree';
   const execution = launch(layout(id), { id, mode: 'hold', action: 'hold', args: ['2'] });
@@ -333,15 +432,18 @@ async function run(parent) {
     if (parent.webContents.isLoadingMainFrame()) {
       await require('node:events').once(parent.webContents, 'did-finish-load');
     }
-    const renderer = await parent.webContents.executeJavaScript(
-      '({ origin: location.origin, path: location.pathname, require: typeof require, setupBridge: typeof personalAgentSetup })');
+    const renderer = await parent.webContents.executeJavaScript(`({
+      origin: location.origin, path: location.pathname, require: typeof require,
+      setupBridge: typeof personalAgentSetup, localBridge: typeof personalAgentLocal,
+    })`);
     const preferences = parent.webContents.getLastWebPreferences();
     const { sandbox, contextIsolation, nodeIntegration } = preferences;
     assert.deepEqual({ sandbox, contextIsolation, nodeIntegration },
       { sandbox: true, contextIsolation: true, nodeIntegration: false });
     assert.equal(renderer.require, 'undefined');
     assert.equal(renderer.setupBridge, 'object');
-    assert.equal(renderer.path, '/__desktop/setup');
+    assert.ok(['/__desktop/setup', '/desktop/local'].includes(renderer.path));
+    if (renderer.path === '/desktop/local') assert.equal(renderer.localBridge, 'object');
     emit('environment', {
       appVersion: app.getVersion(), packaged: app.isPackaged, electron: process.versions.electron,
       electronNode: process.versions.node, platform: process.platform, arch: process.arch,
@@ -376,9 +478,13 @@ async function run(parent) {
         }
       }
       for (const test of unlinkControl) await command(test, mode, true);
+      for (const test of replacementCases) await runAtomicSave(mode, test);
     }
     await cancelTree();
-    emit('probe.passed', { strictCases: cases.length + 1, unlinkControlCases: unlinkControl.length });
+    emit('probe.passed', {
+      strictCases: cases.length + 1, unlinkControlCases: unlinkControl.length,
+      atomicSaveCases: replacementCases.length,
+    });
     app.exit(0);
   } catch (error) {
     console.error(error);
