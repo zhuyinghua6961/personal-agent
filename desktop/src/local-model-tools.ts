@@ -125,7 +125,7 @@ export class DesktopModelTools {
       },
       { attemptId: run.id, stepId: id });
     const execution = await this.files.settled(response.execution, signal);
-    if (signal.aborted) this.files.interruptPending(id);
+    if (signal.aborted) this.files.interruptPending(id, '本轮已停止，待审批操作已失效。');
     return fileResult(execution, response.output);
   }
 

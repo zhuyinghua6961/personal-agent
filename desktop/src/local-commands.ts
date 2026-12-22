@@ -136,7 +136,7 @@ export class LocalCommands {
     this.active.set(id, active);
     const signal = link ? AbortSignal.any([controller.signal, link.signal]) : controller.signal;
     const stopWaiting = () => {
-      for (const id of Object.values(execution.command.steps)) this.files.interruptPending(id);
+      for (const id of Object.values(execution.command.steps)) this.files.interruptPending(id, '本轮已停止，待审批操作已失效。');
     };
     link?.signal.addEventListener('abort', stopWaiting, { once: true });
     active.finished = this.execute(execution, workspace, signal, previous).finally(() => {

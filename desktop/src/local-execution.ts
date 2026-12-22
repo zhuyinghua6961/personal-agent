@@ -133,9 +133,9 @@ export class LocalExecutions {
     return this.execute(execution, attempt, workspace, true);
   }
 
-  interruptPending(id: string) {
+  interruptPending(id: string, message = '应用正在退出，请在重新打开后发起新审批。') {
     const record = this.store.execution(id);
-    if (record?.state === 'pending') this.expire(record, '应用正在退出，请在重新打开后发起新审批。');
+    if (record?.state === 'pending') this.expire(record, message);
   }
 
   async settled(execution: LocalExecution, signal: AbortSignal): Promise<LocalExecution> {
