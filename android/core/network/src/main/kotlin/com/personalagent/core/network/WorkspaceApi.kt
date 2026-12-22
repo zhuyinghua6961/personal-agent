@@ -1,5 +1,7 @@
 package com.personalagent.core.network
 
+import com.personalagent.core.model.AgentActivityPage
+import com.personalagent.core.model.AgentListPage
 import com.personalagent.core.model.AnnouncementPage
 import com.personalagent.core.model.ConversationDetail
 import com.personalagent.core.model.ConversationListSnapshot
@@ -7,6 +9,8 @@ import com.personalagent.core.model.EnqueueTurnRequest
 import com.personalagent.core.model.EnqueueTurnResponse
 import com.personalagent.core.model.ModelsResponse
 import com.personalagent.core.model.SkillsResponse
+import com.personalagent.core.model.SubmitAgentInstructionRequest
+import com.personalagent.core.model.SubmitAgentInstructionResponse
 import com.personalagent.core.model.TitleSuggestionResponse
 import com.personalagent.core.model.UpdateConversationRequest
 import retrofit2.Response
@@ -24,6 +28,29 @@ interface WorkspaceApi {
 
     @GET("v1/conversations/{id}")
     suspend fun conversationDetail(@Path("id") id: String): ConversationDetail
+
+    @GET("v1/conversations/{id}/agents")
+    suspend fun listAgentSessions(
+        @Path("id") id: String,
+        @Query("limit") limit: Int? = null,
+        @Query("before") before: String? = null,
+    ): AgentListPage
+
+    @GET("v1/conversations/{id}/agents/{agentId}")
+    suspend fun getAgentSession(
+        @Path("id") id: String,
+        @Path("agentId") agentId: String,
+        @Query("limit") limit: Int? = null,
+        @Query("before") before: String? = null,
+        @Query("at") at: String? = null,
+    ): AgentActivityPage
+
+    @POST("v1/conversations/{id}/turns/{turnId}/instructions")
+    suspend fun submitAgentInstruction(
+        @Path("id") conversationId: String,
+        @Path("turnId") turnId: String,
+        @Body body: SubmitAgentInstructionRequest,
+    ): SubmitAgentInstructionResponse
 
     @POST("v1/conversations")
     suspend fun createConversation(

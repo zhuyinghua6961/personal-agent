@@ -1,5 +1,7 @@
 package com.personalagent.core.network
 
+import com.personalagent.core.model.AgentActivityPage
+import com.personalagent.core.model.AgentListPage
 import com.personalagent.core.model.ApiException
 import com.personalagent.core.model.BillingUpdateEvent
 import com.personalagent.core.model.ChatModel
@@ -14,6 +16,8 @@ import com.personalagent.core.model.McpMode
 import com.personalagent.core.model.McpSettings
 import com.personalagent.core.model.ParsedSyncEvent
 import com.personalagent.core.model.Skill
+import com.personalagent.core.model.SubmitAgentInstructionRequest
+import com.personalagent.core.model.SubmitAgentInstructionResponse
 import com.personalagent.core.model.TransformConfirm
 import com.personalagent.core.model.UpdateConversationRequest
 import com.personalagent.core.storage.ConversationCache
@@ -81,6 +85,21 @@ class WorkspaceRepository @Inject constructor(
     private val _billingUpdates = MutableSharedFlow<BillingUpdateEvent>(extraBufferCapacity = 16)
     val billingUpdates: SharedFlow<BillingUpdateEvent> = _billingUpdates.asSharedFlow()
 
+    private val _agentRevision = MutableStateFlow(0)
+    val agentRevision: StateFlow<Int> = _agentRevision.asStateFlow()
+
+    private val _agentConfirmationRevision = MutableStateFlow(0)
+    val agentConfirmationRevision: StateFlow<Int> = _agentConfirmationRevision.asStateFlow()
+
+    private val _agentLastUpdatedSessionId = MutableStateFlow<String?>(null)
+    val agentLastUpdatedSessionId: StateFlow<String?> = _agentLastUpdatedSessionId.asStateFlow()
+
+    private val _fileRevision = MutableStateFlow(0)
+    val fileRevision: StateFlow<Int> = _fileRevision.asStateFlow()
+
+    private val _billingResyncs = MutableSharedFlow<Int>(extraBufferCapacity = 4)
+    val billingResyncs: SharedFlow<Int> = _billingResyncs.asSharedFlow()
+
     val connectionState: StateFlow<SyncConnectionState> = syncEngine.connectionState
     val syncError: StateFlow<String?> = syncEngine.fatalError
 
@@ -98,6 +117,14 @@ class WorkspaceRepository @Inject constructor(
             scope = repoScope,
             loadSnapshotAndCursor = { loadFullSnapshot() },
             onEvent = { frame -> handleSyncFrame(frame) },
+            onCursorExpired = {
+                if (_selectedConversationId.value.isNotBlank()) {
+                    _fileRevision.update { it + 1 }
+                    _agentLastUpdatedSessionId.value = null
+                    _agentConfirmationRevision.update { it + 1 }
+                }
+                _billingResyncs.tryEmit(1)
+            },
         )
         repoScope.launch { refreshModels() }
         repoScope.launch { refreshSkills() }
@@ -118,6 +145,10 @@ class WorkspaceRepository @Inject constructor(
         _exportFormats.value = emptyList()
         _hasUnreadAnnouncements.value = false
         _mcpSettings.value = null
+        _agentRevision.value = 0
+        _agentConfirmationRevision.value = 0
+        _agentLastUpdatedSessionId.value = null
+        _fileRevision.value = 0
         pendingSubmissionBody = null
         pendingSubmissionKey = null
         repoScope.launch { conversationCache.clear() }
@@ -138,6 +169,10 @@ class WorkspaceRepository @Inject constructor(
 
     fun requestResync() {
         syncEngine.requestResync()
+    }
+
+    fun bumpAgentConfirmationRevision() {
+        _agentConfirmationRevision.update { it + 1 }
     }
 
     fun retryDetail() {
@@ -182,6 +217,9 @@ class WorkspaceRepository @Inject constructor(
         val selected = _selectedConversationId.value
         if (selected.isNotBlank()) {
             reloadSelectedDetail(selected)
+            _agentLastUpdatedSessionId.value = null
+            _agentRevision.update { it + 1 }
+            _agentConfirmationRevision.update { it + 1 }
         }
         return snapshot.lastEventId
     }
@@ -223,6 +261,35 @@ class WorkspaceRepository @Inject constructor(
         if (event is ParsedSyncEvent.TaskResultAdded && event.data.conversationId == _selectedConversationId.value) {
             reloadSelectedDetail(event.data.conversationId)
             return
+        }
+        val selectedId = _selectedConversationId.value
+        when (event) {
+            is ParsedSyncEvent.TurnAgent -> {
+                if (event.data.conversationId == selectedId) {
+                    _agentLastUpdatedSessionId.value = event.data.agent?.sessionId?.takeIf { it.isNotBlank() }
+                    _agentRevision.update { it + 1 }
+                }
+            }
+            is ParsedSyncEvent.TurnAgentConfirmation -> {
+                if (event.data.conversationId == selectedId) {
+                    _agentLastUpdatedSessionId.value = null
+                    _agentRevision.update { it + 1 }
+                    _agentConfirmationRevision.update { it + 1 }
+                }
+            }
+            is ParsedSyncEvent.TurnAgentInputs -> {
+                if (event.data.conversationId == selectedId) {
+                    _agentConfirmationRevision.update { it + 1 }
+                }
+            }
+            is ParsedSyncEvent.ConversationFilesChanged -> {
+                if (event.data.conversationId == selectedId) {
+                    _fileRevision.update { it + 1 }
+                    _agentLastUpdatedSessionId.value = null
+                    _agentRevision.update { it + 1 }
+                }
+            }
+            else -> Unit
         }
         _detail.update { current -> ConversationSyncReducer.applyToDetail(current, frame.id, event) }
     }
@@ -405,4 +472,45 @@ class WorkspaceRepository @Inject constructor(
         refreshSkills()
         Unit
     }.recoverCatching { throw ApiErrorParser.fromThrowable(it, fallbackMessage = "保存技能失败，请重试。") }
+
+    suspend fun listAgentSessions(
+        conversationId: String,
+        limit: Int? = null,
+        before: String? = null,
+    ): Result<AgentListPage> = runCatching {
+        workspaceApi.listAgentSessions(
+            id = conversationId,
+            limit = limit,
+            before = before?.takeIf { it.isNotBlank() },
+        )
+    }.recoverCatching { throw ApiErrorParser.fromThrowable(it, fallbackMessage = "无法加载子 Agent。") }
+
+    suspend fun getAgentSession(
+        conversationId: String,
+        agentId: String,
+        limit: Int? = null,
+        before: String? = null,
+        at: String? = null,
+    ): Result<AgentActivityPage> = runCatching {
+        workspaceApi.getAgentSession(
+            id = conversationId,
+            agentId = agentId,
+            limit = limit,
+            before = before?.takeIf { it.isNotBlank() },
+            at = at?.takeIf { it.isNotBlank() },
+        )
+    }.recoverCatching { throw ApiErrorParser.fromThrowable(it, fallbackMessage = "无法加载子线程。") }
+
+    suspend fun submitAgentInstruction(
+        conversationId: String,
+        turnId: String,
+        operationId: String,
+        content: String,
+    ): Result<SubmitAgentInstructionResponse> = runCatching {
+        workspaceApi.submitAgentInstruction(
+            conversationId = conversationId,
+            turnId = turnId,
+            body = SubmitAgentInstructionRequest(operationId = operationId, content = content),
+        )
+    }.recoverCatching { throw ApiErrorParser.fromThrowable(it, fallbackMessage = "指令未获确认，请重试。") }
 }

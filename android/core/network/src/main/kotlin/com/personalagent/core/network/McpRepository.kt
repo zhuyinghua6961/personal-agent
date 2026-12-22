@@ -1,5 +1,8 @@
 package com.personalagent.core.network
 
+import com.personalagent.core.model.AgentMcpConfirmationDecisionRequest
+import com.personalagent.core.model.AgentMcpConfirmationDecisionResponse
+import com.personalagent.core.model.AgentMcpConfirmationsResponse
 import com.personalagent.core.model.CreateMcpConnectionResponse
 import com.personalagent.core.model.DeleteMcpConnectionResponse
 import com.personalagent.core.model.McpConfirmationResponse
@@ -49,6 +52,20 @@ interface McpApi {
         @Path("conversationId") conversationId: String,
         @Path("turnId") turnId: String,
     ): McpConfirmationResponse
+
+    @GET("v1/conversations/{conversationId}/turns/{turnId}/agent-confirmations")
+    suspend fun listAgentConfirmations(
+        @Path("conversationId") conversationId: String,
+        @Path("turnId") turnId: String,
+    ): AgentMcpConfirmationsResponse
+
+    @POST("v1/conversations/{conversationId}/turns/{turnId}/agent-confirmations/{callId}")
+    suspend fun decideAgentConfirmation(
+        @Path("conversationId") conversationId: String,
+        @Path("turnId") turnId: String,
+        @Path("callId") callId: String,
+        @Body body: AgentMcpConfirmationDecisionRequest,
+    ): AgentMcpConfirmationDecisionResponse
 }
 
 @Singleton
@@ -88,4 +105,25 @@ class McpRepository @Inject constructor(
     ): Result<McpConfirmationResponse> = runCatching {
         api.getConfirmation(conversationId, turnId)
     }.recoverCatching { throw ApiErrorParser.fromThrowable(it, fallbackMessage = "无法读取 MCP 调用确认信息。") }
+
+    suspend fun listAgentConfirmations(
+        conversationId: String,
+        turnId: String,
+    ): Result<AgentMcpConfirmationsResponse> = runCatching {
+        api.listAgentConfirmations(conversationId, turnId)
+    }.recoverCatching { throw ApiErrorParser.fromThrowable(it, fallbackMessage = "无法读取本轮 MCP 确认信息。") }
+
+    suspend fun decideAgentConfirmation(
+        conversationId: String,
+        turnId: String,
+        callId: String,
+        decision: String,
+    ): Result<AgentMcpConfirmationDecisionResponse> = runCatching {
+        api.decideAgentConfirmation(
+            conversationId = conversationId,
+            turnId = turnId,
+            callId = callId,
+            body = AgentMcpConfirmationDecisionRequest(decision = decision),
+        )
+    }.recoverCatching { throw ApiErrorParser.fromThrowable(it, fallbackMessage = "提交 MCP 确认失败，请重试。") }
 }

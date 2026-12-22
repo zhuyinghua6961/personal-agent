@@ -60,9 +60,12 @@ import com.personalagent.core.designsystem.components.PaSecondaryButton
 import com.personalagent.core.designsystem.components.PaTextField
 import com.personalagent.core.designsystem.theme.PaShapeTokens
 import com.personalagent.core.designsystem.theme.PaTheme
+import com.personalagent.core.model.ApiException
 import com.personalagent.core.model.BillDetail
 import com.personalagent.core.model.BillingUpdateEvent
 import com.personalagent.core.model.LedgerPage
+import com.personalagent.core.model.TurnBillingItem
+import com.personalagent.core.model.TurnBillingReport
 import com.personalagent.core.model.UsageReport
 import com.personalagent.core.model.WalletSnapshot
 import com.personalagent.core.network.BillingRepository
@@ -129,13 +132,20 @@ private fun dateToExclusiveEndIso(dateStr: String): String? = runCatching {
     LocalDate.parse(dateStr.trim()).plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toString()
 }.getOrNull()
 
+data class TurnBillingScope(
+    val conversationId: String,
+    val turnId: String,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AnswerBillSheet(
-    billId: String,
+    billId: String? = null,
+    turnScope: TurnBillingScope? = null,
     currentConversationId: String,
     billingRepository: BillingRepository,
     billingUpdates: SharedFlow<BillingUpdateEvent>,
+    billingResyncs: SharedFlow<Int>? = null,
     onOpenConversation: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -178,20 +188,231 @@ fun AnswerBillSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 460.dp)
+                    .heightIn(max = 480.dp)
                     .verticalScroll(rememberScrollState())
                     .padding(bottom = 16.dp),
             ) {
-                BillDetailCard(
-                    billId = billId,
-                    currentConversationId = currentConversationId,
-                    billingRepository = billingRepository,
-                    billingUpdates = billingUpdates,
-                    onOpenConversation = { id ->
-                        onDismiss()
-                        onOpenConversation(id)
-                    },
+                when {
+                    turnScope != null -> TurnBillingCard(
+                        scope = turnScope,
+                        currentConversationId = currentConversationId,
+                        billingRepository = billingRepository,
+                        billingUpdates = billingUpdates,
+                        billingResyncs = billingResyncs,
+                        onOpenConversation = { id ->
+                            onDismiss()
+                            onOpenConversation(id)
+                        },
+                    )
+                    !billId.isNullOrBlank() -> BillDetailCard(
+                        billId = billId,
+                        currentConversationId = currentConversationId,
+                        billingRepository = billingRepository,
+                        billingUpdates = billingUpdates,
+                        billingResyncs = billingResyncs,
+                        onOpenConversation = { id ->
+                            onDismiss()
+                            onOpenConversation(id)
+                        },
+                    )
+                    else -> Text(
+                        text = "本轮暂无账单。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.secondary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TurnBillingCard(
+    scope: TurnBillingScope,
+    currentConversationId: String,
+    billingRepository: BillingRepository,
+    billingUpdates: SharedFlow<BillingUpdateEvent>,
+    billingResyncs: SharedFlow<Int>?,
+    onOpenConversation: (String) -> Unit,
+) {
+    val colors = PaTheme.colors
+    var report by remember(scope.conversationId, scope.turnId) { mutableStateOf<TurnBillingReport?>(null) }
+    var empty by remember(scope.conversationId, scope.turnId) { mutableStateOf(false) }
+    var error by remember(scope.conversationId, scope.turnId) { mutableStateOf<String?>(null) }
+    var selectedBillId by remember(scope.conversationId, scope.turnId) { mutableStateOf("") }
+    var refresh by remember(scope.conversationId, scope.turnId) { mutableIntStateOf(0) }
+
+    LaunchedEffect(scope.turnId, billingUpdates) {
+        billingUpdates.collect { event ->
+            if (event.turnId == scope.turnId) refresh++
+        }
+    }
+
+    LaunchedEffect(scope.turnId, billingResyncs) {
+        billingResyncs?.collect {
+            refresh++
+        }
+    }
+
+    LaunchedEffect(scope.conversationId, scope.turnId, refresh) {
+        error = null
+        billingRepository.getTurnBilling(scope.conversationId, scope.turnId)
+            .onSuccess { loaded ->
+                report = loaded
+                empty = false
+            }
+            .onFailure { err ->
+                if (err is ApiException && err.status == 404) {
+                    report = null
+                    empty = true
+                } else {
+                    error = err.message ?: "账单读取失败。"
+                }
+            }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (error != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(text = error!!, style = MaterialTheme.typography.bodySmall, color = colors.danger)
+                PaSecondaryButton(text = "重试", onClick = { refresh++ })
+            }
+        }
+        when {
+            empty -> Text(
+                text = "本轮暂无账单。",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.secondary,
+            )
+            report == null && error == null -> Text(
+                text = "正在读取账单…",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.secondary,
+            )
+            report != null -> {
+                val loaded = report!!
+                loaded.totals.forEach { total ->
+                    val summary = buildString {
+                        append("实扣 ")
+                        append(total.currency)
+                        append(' ')
+                        append(total.charged)
+                        append(" · 冲正 ")
+                        append(total.currency)
+                        append(' ')
+                        append(total.reversed)
+                        if (total.pending > 0) {
+                            append(" · ")
+                            append(total.pending)
+                            append(" 笔待结算")
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(PaShapeTokens.panel)
+                            .background(colors.rail)
+                            .border(1.dp, colors.divider, PaShapeTokens.panel)
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                    ) {
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontWeight = FontWeight.Medium,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = colors.ink,
+                        )
+                    }
+                }
+
+                loaded.items.forEach { item ->
+                    val expanded = selectedBillId == item.id
+                    TurnBillingItemCard(
+                        item = item,
+                        expanded = expanded,
+                        onToggle = {
+                            selectedBillId = if (expanded) "" else item.id
+                        },
+                        expandedContent = {
+                            BillDetailCard(
+                                billId = item.id,
+                                currentConversationId = currentConversationId,
+                                billingRepository = billingRepository,
+                                billingUpdates = billingUpdates,
+                                billingResyncs = billingResyncs,
+                                onOpenConversation = onOpenConversation,
+                            )
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TurnBillingItemCard(
+    item: TurnBillingItem,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    expandedContent: @Composable () -> Unit,
+) {
+    val colors = PaTheme.colors
+    val label = if (!item.agent.isNullOrBlank()) "子报告 · ${item.agent}" else "主回答"
+    val status = STATE_LABELS[item.state] ?: item.state
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(PaShapeTokens.panel)
+            .background(colors.rail)
+            .border(1.dp, colors.divider, PaShapeTokens.panel),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.ink,
                 )
+                Text(
+                    text = "${item.modelId} · $status",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.secondary,
+                )
+            }
+            Text(
+                text = "${item.currency} ${item.charged}",
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = colors.ink,
+            )
+            Icon(
+                imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                contentDescription = if (expanded) "收起明细" else "展开明细",
+                tint = colors.secondary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+            ) {
+                HorizontalDivider(color = colors.divider, modifier = Modifier.padding(bottom = 10.dp))
+                expandedContent()
             }
         }
     }
@@ -898,6 +1119,7 @@ fun BillDetailCard(
     currentConversationId: String,
     billingRepository: BillingRepository,
     billingUpdates: SharedFlow<BillingUpdateEvent>,
+    billingResyncs: SharedFlow<Int>? = null,
     onOpenConversation: (String) -> Unit,
 ) {
     val colors = PaTheme.colors
@@ -908,6 +1130,12 @@ fun BillDetailCard(
     LaunchedEffect(billId) {
         billingUpdates.collect { event ->
             if (event.id == billId) refresh++
+        }
+    }
+
+    LaunchedEffect(billId, billingResyncs) {
+        billingResyncs?.collect {
+            refresh++
         }
     }
 

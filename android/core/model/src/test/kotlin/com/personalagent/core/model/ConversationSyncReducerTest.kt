@@ -243,4 +243,127 @@ class ConversationSyncReducerTest {
         assertEquals("2026-12-18T18:01:00.000Z", steps[0].activity?.mcp?.retryAt)
         assertEquals("pending", steps[1].activity?.mcp?.confirmation)
     }
+
+    @Test
+    fun handlesAgentInputsInstructionsAnswerReplacementAndTurnBilling() {
+        val initial = ConversationDetail(
+            conversation = ConversationSummary("conv-1", "多 Agent", "2026-12-21T10:00:00.000Z"),
+            messages = listOf(
+                Message(id = "u-1", turnId = "t-1", role = "user", content = "汇总两份报告"),
+                Message(
+                    id = "a-1",
+                    turnId = "t-1",
+                    role = "assistant",
+                    status = "generating",
+                    content = "旧草稿内容",
+                    answerCallId = "call-old",
+                    billingId = "bill-old",
+                ),
+            ),
+            lastEventId = "100",
+        )
+
+        val openInputs = ConversationSyncReducer.parse(
+            SseEventType.TURN_AGENT_INPUTS,
+            """{"conversationId":"conv-1","turnId":"t-1","assistantMessageId":"a-1","accepting":true}""",
+        )!!
+        var next = ConversationSyncReducer.applyToDetail(initial, "101", openInputs)!!
+        assertEquals("t-1", next.agentInputTurnId)
+
+        val instruction = ConversationSyncReducer.parse(
+            SseEventType.TURN_AGENT_INSTRUCTION,
+            """{"conversationId":"conv-1","turnId":"t-1","assistantMessageId":"a-1","instruction":{"id":"1","content":"优先对比 Q4 数据","at":"2026-12-21T10:01:00.000Z"}}""",
+        )!!
+        next = ConversationSyncReducer.applyToDetail(next, "102", instruction)!!
+        // Duplicate instruction id must not be appended twice
+        next = ConversationSyncReducer.applyToDetail(next, "103", instruction)!!
+        assertEquals(1, next.messages[1].agentInstructions?.size)
+        assertEquals("优先对比 Q4 数据", next.messages[1].agentInstructions?.single()?.content)
+
+        val agentEvent = ConversationSyncReducer.parse(
+            SseEventType.TURN_AGENT,
+            """{"conversationId":"conv-1","turnId":"t-1","assistantMessageId":"a-1"}""",
+        )!!
+        next = ConversationSyncReducer.applyToDetail(next, "104", agentEvent)!!
+        assertEquals("104", next.lastEventId)
+
+        val confirmEvent = ConversationSyncReducer.parse(
+            SseEventType.TURN_AGENT_CONFIRMATION,
+            """{"conversationId":"conv-1","turnId":"t-1","assistantMessageId":"a-1"}""",
+        )!!
+        next = ConversationSyncReducer.applyToDetail(next, "105", confirmEvent)!!
+        assertEquals("105", next.lastEventId)
+
+        val filesEvent = ConversationSyncReducer.parse(
+            SseEventType.CONVERSATION_FILES_CHANGED,
+            """{"conversationId":"conv-1","turnId":"t-1","assistantMessageId":"a-1"}""",
+        )!!
+        next = ConversationSyncReducer.applyToDetail(next, "106", filesEvent)!!
+        assertEquals("106", next.lastEventId)
+
+        val replaced = ConversationSyncReducer.parse(
+            SseEventType.MESSAGE_ANSWER_REPLACED,
+            """{"conversationId":"conv-1","turnId":"t-1","assistantMessageId":"a-1","content":"","answerCallId":"call-new","replacedCallId":"call-old"}""",
+        )!!
+        next = ConversationSyncReducer.applyToDetail(next, "107", replaced)!!
+        assertEquals("", next.messages[1].content)
+        assertEquals("call-new", next.messages[1].answerCallId)
+        assertTrue(next.messages[1].answerReplaced)
+        assertNull(next.messages[1].billingId)
+
+        val staleDelta = ConversationSyncReducer.parse(
+            SseEventType.MESSAGE_DELTA,
+            """{"conversationId":"conv-1","turnId":"t-1","assistantMessageId":"a-1","answerCallId":"call-old","text":"旧分片"}""",
+        )!!
+        next = ConversationSyncReducer.applyToDetail(next, "108", staleDelta)!!
+        assertEquals("", next.messages[1].content)
+
+        val newDelta = ConversationSyncReducer.parse(
+            SseEventType.MESSAGE_DELTA,
+            """{"conversationId":"conv-1","turnId":"t-1","assistantMessageId":"a-1","answerCallId":"call-new","text":"新回答"}""",
+        )!!
+        next = ConversationSyncReducer.applyToDetail(next, "109", newDelta)!!
+        assertEquals("新回答", next.messages[1].content)
+
+        // Delivered child report enables turn billing without overwriting main answer billingId
+        val reportBill = ConversationSyncReducer.parse(
+            SseEventType.BILLING_UPDATED,
+            """{"id":"bill-report","turnId":"t-1","agentTurn":true,"agentReport":true}""",
+        )!!
+        next = ConversationSyncReducer.applyToDetail(next, "110", reportBill)!!
+        assertTrue(next.messages[1].agentTurnBilling)
+        assertNull(next.messages[1].billingId)
+
+        // Stale answer call bill must not overwrite billingId
+        val staleAnswerBill = ConversationSyncReducer.parse(
+            SseEventType.BILLING_UPDATED,
+            """{"id":"bill-old","turnId":"t-1","answerCallId":"call-old","agentTurn":true,"agentReport":false}""",
+        )!!
+        next = ConversationSyncReducer.applyToDetail(next, "111", staleAnswerBill)!!
+        assertNull(next.messages[1].billingId)
+
+        val currentAnswerBill = ConversationSyncReducer.parse(
+            SseEventType.BILLING_UPDATED,
+            """{"id":"bill-new","turnId":"t-1","answerCallId":"call-new","agentTurn":true,"agentReport":false}""",
+        )!!
+        next = ConversationSyncReducer.applyToDetail(next, "112", currentAnswerBill)!!
+        assertEquals("bill-new", next.messages[1].billingId)
+        assertTrue(next.messages[1].agentTurnBilling)
+
+        val closeOtherTurn = ConversationSyncReducer.parse(
+            SseEventType.TURN_AGENT_INPUTS,
+            """{"conversationId":"conv-1","turnId":"t-other","assistantMessageId":"a-x","accepting":false}""",
+        )!!
+        next = ConversationSyncReducer.applyToDetail(next, "113", closeOtherTurn)!!
+        assertEquals("t-1", next.agentInputTurnId)
+
+        val completed = ConversationSyncReducer.parse(
+            SseEventType.TURN_COMPLETED,
+            """{"conversationId":"conv-1","turnId":"t-1","assistantMessageId":"a-1","answerCallId":"call-new","updatedAt":"2026-12-21T10:02:00.000Z","content":"新回答完成"}""",
+        )!!
+        next = ConversationSyncReducer.applyToDetail(next, "114", completed)!!
+        assertNull(next.agentInputTurnId)
+        assertEquals("新回答完成", next.messages[1].content)
+        assertEquals("call-new", next.messages[1].answerCallId)
+    }
 }

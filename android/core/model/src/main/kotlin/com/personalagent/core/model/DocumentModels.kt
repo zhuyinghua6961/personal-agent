@@ -33,6 +33,7 @@ data class ConversationFile(
     val document: AttachmentDocument? = null,
     val generated: Boolean = false,
     val messageId: String? = null,
+    val agentSource: AgentFileSource? = null,
 )
 
 @Serializable
@@ -48,6 +49,7 @@ data class LibraryFileItem(
     val size: Long = 0L,
     val generated: Boolean = false,
     val messageId: String? = null,
+    val agentSource: AgentFileSource? = null,
     val createdAt: String = "",
     val conversationId: String,
     val conversationTitle: String = "",

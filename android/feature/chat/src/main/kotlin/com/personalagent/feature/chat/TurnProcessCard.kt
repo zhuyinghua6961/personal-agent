@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,12 +17,14 @@ import androidx.compose.material.icons.automirrored.outlined.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Cable
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,12 +42,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.personalagent.core.designsystem.theme.PaShapeTokens
 import com.personalagent.core.designsystem.theme.PaTheme
 import com.personalagent.core.model.Message
 import com.personalagent.core.model.TurnStep
+import com.personalagent.core.model.TurnStepAgent
 import com.personalagent.core.model.WebSource
+import com.personalagent.core.model.agentErrorMessage
+import com.personalagent.core.model.agentStatusLabel
 import com.personalagent.core.model.mcpErrorMessage
 import com.personalagent.core.ui.MarkdownLinks
 import kotlinx.coroutines.delay
@@ -64,6 +71,7 @@ private data class StepPresentation(
 private fun stepPresentation(kind: String): StepPresentation = when (kind) {
     "retry" -> StepPresentation("重试", "正在重试…", Icons.Outlined.Schedule)
     "queue" -> StepPresentation("排队", "排队中…", Icons.Outlined.Schedule)
+    "agent" -> StepPresentation("子 Agent", "子 Agent 执行中…", Icons.Outlined.SmartToy)
     "skill" -> StepPresentation("运行技能", "正在运行技能…", Icons.Outlined.AccountTree)
     "harness" -> StepPresentation("准备资料", "正在准备资料…", Icons.Outlined.AccountTree)
     "intent" -> StepPresentation("识别请求", "正在识别请求…", Icons.Outlined.AccountTree)
@@ -182,6 +190,7 @@ fun TurnProcessCard(
     onOpenExternalUrl: (String) -> Unit,
     onOpenMcpSettings: ((String?) -> Unit)? = null,
     onRetryMcp: (() -> Unit)? = null,
+    onOpenAgentThread: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = PaTheme.colors
@@ -209,6 +218,7 @@ fun TurnProcessCard(
     }
 
     val runningStep = remember(steps) { steps.lastOrNull { it.status == "running" } }
+    val runningAgentCount = remember(steps) { steps.count { it.kind == "agent" && it.status == "running" } }
     val completedState = when {
         message.clarification != null -> "待补充信息"
         message.skill?.status == "needs_input" -> "待补充资料"
@@ -221,6 +231,7 @@ fun TurnProcessCard(
         message.error?.code == "TURN_CANCELLED" -> "已取消"
         status == "failed" -> "生成失败"
         message.content.isNotEmpty() -> "正在回答"
+        runningAgentCount > 1 -> "$runningAgentCount 个子 Agent 执行中…"
         runningStep != null -> stepPresentation(runningStep.kind).activeLabel
         else -> "准备回答…"
     }
@@ -347,6 +358,7 @@ fun TurnProcessCard(
                                 onOpenExternalUrl = onOpenExternalUrl,
                                 onOpenMcpSettings = onOpenMcpSettings,
                                 onRetryMcp = onRetryMcp,
+                                onOpenAgentThread = onOpenAgentThread,
                             )
                         }
                     }
@@ -393,7 +405,27 @@ private fun TurnStepRow(
     onOpenExternalUrl: (String) -> Unit,
     onOpenMcpSettings: ((String?) -> Unit)? = null,
     onRetryMcp: (() -> Unit)? = null,
+    onOpenAgentThread: ((String) -> Unit)? = null,
 ) {
+    val stepAgent = step.activity?.agent
+    if (step.kind == "agent" && stepAgent != null) {
+        val elapsedMs = step.durationMs ?: if (step.status == "running") {
+            parseEpochMs(step.startedAt)?.let { (nowMs - it).coerceAtLeast(0L) }
+        } else {
+            null
+        }
+        SubagentStepCard(
+            agent = stepAgent,
+            errorCode = step.errorCode,
+            elapsedMs = elapsedMs,
+            onClick = if (stepAgent.sessionId.isNotBlank() && onOpenAgentThread != null) {
+                { onOpenAgentThread(stepAgent.sessionId) }
+            } else {
+                null
+            },
+        )
+        return
+    }
     val colors = PaTheme.colors
     val presentation = stepPresentation(step.kind)
     val activity = step.activity
@@ -597,6 +629,108 @@ private fun TurnStepRow(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SubagentStepCard(
+    agent: TurnStepAgent,
+    errorCode: String?,
+    elapsedMs: Long?,
+    onClick: (() -> Unit)?,
+) {
+    val colors = PaTheme.colors
+    val (pillBg, pillFg) = when (agent.status) {
+        "running", "queued" -> colors.accentSoft to colors.ink
+        "waiting_confirmation", "stopping" -> colors.warning.copy(alpha = 0.14f) to colors.warning
+        "failed" -> colors.dangerSurface to colors.danger
+        else -> colors.surface to colors.secondary
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(PaShapeTokens.control)
+            .background(colors.surface)
+            .border(1.dp, colors.divider, PaShapeTokens.control)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.SmartToy,
+                contentDescription = null,
+                tint = if (agent.status == "failed") colors.danger else colors.ink,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = agent.name.ifBlank { "子 Agent" },
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (agent.version > 1) {
+                Text(
+                    text = "v${agent.version}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = colors.secondary,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(PaShapeTokens.pill)
+                    .background(pillBg)
+                    .border(1.dp, colors.divider, PaShapeTokens.pill)
+                    .padding(horizontal = 6.dp, vertical = 1.dp),
+            ) {
+                Text(
+                    text = agentStatusLabel(agent.status),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = pillFg,
+                    maxLines = 1,
+                )
+            }
+            if (elapsedMs != null) {
+                Text(
+                    text = formatDurationMs(elapsedMs),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = colors.secondary,
+                    maxLines = 1,
+                )
+            }
+            if (onClick != null) {
+                Icon(
+                    imageVector = Icons.Outlined.ChevronRight,
+                    contentDescription = "查看子 Agent 详情",
+                    tint = colors.secondary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+        if (agent.goal.isNotBlank()) {
+            Text(
+                text = agent.goal,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.secondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (!errorCode.isNullOrBlank() && agent.status == "failed") {
+            Text(
+                text = agentErrorMessage(errorCode),
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.danger,
+            )
         }
     }
 }

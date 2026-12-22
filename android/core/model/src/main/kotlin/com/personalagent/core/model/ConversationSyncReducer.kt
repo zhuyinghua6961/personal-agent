@@ -74,11 +74,54 @@ data class TurnStepEvent(
 )
 
 @Serializable
+data class TurnAgentEvent(
+    val conversationId: String,
+    val turnId: String = "",
+    val assistantMessageId: String = "",
+    val agent: AgentSessionSummary? = null,
+    val activity: String = "",
+)
+
+@Serializable
+data class TurnAgentInputsEvent(
+    val conversationId: String,
+    val turnId: String,
+    val assistantMessageId: String = "",
+    val accepting: Boolean = false,
+)
+
+@Serializable
+data class TurnAgentInstructionEvent(
+    val conversationId: String,
+    val turnId: String,
+    val assistantMessageId: String,
+    val instruction: AgentInstruction,
+)
+
+@Serializable
+data class ConversationFilesChangedEvent(
+    val conversationId: String,
+    val turnId: String = "",
+    val assistantMessageId: String = "",
+)
+
+@Serializable
 data class MessageDeltaEvent(
     val conversationId: String,
     val turnId: String,
     val assistantMessageId: String,
     val text: String,
+    val answerCallId: String? = null,
+)
+
+@Serializable
+data class MessageAnswerReplacedEvent(
+    val conversationId: String,
+    val turnId: String,
+    val assistantMessageId: String,
+    val content: String = "",
+    val answerCallId: String,
+    val replacedCallId: String = "",
 )
 
 @Serializable
@@ -103,6 +146,7 @@ data class TurnCompletedEvent(
     val turnId: String,
     val assistantMessageId: String,
     val updatedAt: String,
+    val answerCallId: String? = null,
     val content: String? = null,
     val clarification: Clarification? = null,
     val skill: SkillRun? = null,
@@ -119,6 +163,7 @@ data class TurnFailedEvent(
     val turnId: String,
     val assistantMessageId: String,
     val updatedAt: String,
+    val answerCallId: String? = null,
     val content: String? = null,
     val skill: SkillRun? = null,
     val export: ExportResult? = null,
@@ -139,7 +184,13 @@ sealed interface ParsedSyncEvent {
     data class TurnSkill(val data: TurnSkillEvent) : ParsedSyncEvent
     data class TurnContext(val data: TurnContextEvent) : ParsedSyncEvent
     data class TurnStepUpdated(val data: TurnStepEvent) : ParsedSyncEvent
+    data class TurnAgent(val data: TurnAgentEvent) : ParsedSyncEvent
+    data class TurnAgentConfirmation(val data: TurnAgentEvent) : ParsedSyncEvent
+    data class TurnAgentInputs(val data: TurnAgentInputsEvent) : ParsedSyncEvent
+    data class TurnAgentInstruction(val data: TurnAgentInstructionEvent) : ParsedSyncEvent
+    data class ConversationFilesChanged(val data: ConversationFilesChangedEvent) : ParsedSyncEvent
     data class MessageDelta(val data: MessageDeltaEvent) : ParsedSyncEvent
+    data class MessageAnswerReplaced(val data: MessageAnswerReplacedEvent) : ParsedSyncEvent
     data class MessageWeb(val data: MessageWebEvent) : ParsedSyncEvent
     data class MessageFollowUpQuestions(val data: MessageFollowUpQuestionsEvent) : ParsedSyncEvent
     data class TurnCompleted(val data: TurnCompletedEvent) : ParsedSyncEvent
@@ -168,7 +219,13 @@ object ConversationSyncReducer {
             SseEventType.TURN_SKILL -> ParsedSyncEvent.TurnSkill(json.decodeFromString(rawData))
             SseEventType.TURN_CONTEXT -> ParsedSyncEvent.TurnContext(json.decodeFromString(rawData))
             SseEventType.TURN_STEP -> ParsedSyncEvent.TurnStepUpdated(json.decodeFromString(rawData))
+            SseEventType.TURN_AGENT -> ParsedSyncEvent.TurnAgent(json.decodeFromString(rawData))
+            SseEventType.TURN_AGENT_CONFIRMATION -> ParsedSyncEvent.TurnAgentConfirmation(json.decodeFromString(rawData))
+            SseEventType.TURN_AGENT_INPUTS -> ParsedSyncEvent.TurnAgentInputs(json.decodeFromString(rawData))
+            SseEventType.TURN_AGENT_INSTRUCTION -> ParsedSyncEvent.TurnAgentInstruction(json.decodeFromString(rawData))
+            SseEventType.CONVERSATION_FILES_CHANGED -> ParsedSyncEvent.ConversationFilesChanged(json.decodeFromString(rawData))
             SseEventType.MESSAGE_DELTA -> ParsedSyncEvent.MessageDelta(json.decodeFromString(rawData))
+            SseEventType.MESSAGE_ANSWER_REPLACED -> ParsedSyncEvent.MessageAnswerReplaced(json.decodeFromString(rawData))
             SseEventType.MESSAGE_WEB -> ParsedSyncEvent.MessageWeb(json.decodeFromString(rawData))
             SseEventType.MESSAGE_FOLLOW_UP_QUESTIONS -> ParsedSyncEvent.MessageFollowUpQuestions(json.decodeFromString(rawData))
             SseEventType.TURN_COMPLETED -> ParsedSyncEvent.TurnCompleted(json.decodeFromString(rawData))
@@ -273,7 +330,19 @@ object ConversationSyncReducer {
         return detail.copy(
             messages = detail.messages.map { msg ->
                 if (msg.role == "assistant" && msg.turnId == update.turnId) {
-                    msg.copy(billingId = update.id)
+                    val nextAgentTurnBilling = msg.agentTurnBilling || (update.agentTurn == true)
+                    val nextBillingId = if (
+                        update.agentReport != true &&
+                        (msg.answerCallId.isNullOrBlank() || update.answerCallId == msg.answerCallId)
+                    ) {
+                        update.id
+                    } else {
+                        msg.billingId
+                    }
+                    msg.copy(
+                        agentTurnBilling = nextAgentTurnBilling,
+                        billingId = nextBillingId,
+                    )
                 } else {
                     msg
                 }
@@ -356,12 +425,86 @@ object ConversationSyncReducer {
                 )
             }
 
-            is ParsedSyncEvent.MessageDelta -> {
-                if (event.data.conversationId != detail.conversation.id) return detail
+            is ParsedSyncEvent.TurnAgent,
+            is ParsedSyncEvent.TurnAgentConfirmation,
+            is ParsedSyncEvent.ConversationFilesChanged,
+            -> {
+                val eventConversationId = when (event) {
+                    is ParsedSyncEvent.TurnAgent -> event.data.conversationId
+                    is ParsedSyncEvent.TurnAgentConfirmation -> event.data.conversationId
+                    is ParsedSyncEvent.ConversationFilesChanged -> event.data.conversationId
+                    else -> return detail
+                }
+                if (eventConversationId == detail.conversation.id) {
+                    detail.copy(lastEventId = eventId)
+                } else {
+                    detail
+                }
+            }
+
+            is ParsedSyncEvent.TurnAgentInputs -> {
+                val d = event.data
+                if (d.conversationId != detail.conversation.id) return detail
+                val nextInputTurnId = when {
+                    d.accepting -> d.turnId
+                    detail.agentInputTurnId == d.turnId -> null
+                    else -> detail.agentInputTurnId
+                }
+                detail.copy(
+                    lastEventId = eventId,
+                    agentInputTurnId = nextInputTurnId,
+                )
+            }
+
+            is ParsedSyncEvent.TurnAgentInstruction -> {
+                val d = event.data
+                if (d.conversationId != detail.conversation.id) return detail
                 detail.copy(
                     lastEventId = eventId,
                     messages = detail.messages.map { msg ->
-                        if (msg.id == event.data.assistantMessageId) msg.copy(content = msg.content + event.data.text) else msg
+                        if (msg.id != d.assistantMessageId) return@map msg
+                        val existing = msg.agentInstructions.orEmpty()
+                        if (existing.any { it.id == d.instruction.id }) {
+                            msg
+                        } else {
+                            msg.copy(agentInstructions = existing + d.instruction)
+                        }
+                    },
+                )
+            }
+
+            is ParsedSyncEvent.MessageAnswerReplaced -> {
+                val d = event.data
+                if (d.conversationId != detail.conversation.id) return detail
+                detail.copy(
+                    lastEventId = eventId,
+                    messages = detail.messages.map { msg ->
+                        if (msg.id != d.assistantMessageId) return@map msg
+                        msg.copy(
+                            content = d.content,
+                            answerCallId = d.answerCallId,
+                            answerReplaced = true,
+                            billingId = null,
+                        )
+                    },
+                )
+            }
+
+            is ParsedSyncEvent.MessageDelta -> {
+                val d = event.data
+                if (d.conversationId != detail.conversation.id) return detail
+                detail.copy(
+                    lastEventId = eventId,
+                    messages = detail.messages.map { msg ->
+                        if (msg.id != d.assistantMessageId) return@map msg
+                        if (!msg.answerCallId.isNullOrBlank() && d.answerCallId != msg.answerCallId) {
+                            msg
+                        } else {
+                            msg.copy(
+                                answerCallId = d.answerCallId,
+                                content = msg.content + d.text,
+                            )
+                        }
                     },
                 )
             }
@@ -432,8 +575,10 @@ object ConversationSyncReducer {
             is ParsedSyncEvent.TurnCompleted -> {
                 val d = event.data
                 if (d.conversationId != detail.conversation.id) return detail
+                val nextInputTurnId = if (detail.agentInputTurnId == d.turnId) null else detail.agentInputTurnId
                 detail.copy(
                     lastEventId = eventId,
+                    agentInputTurnId = nextInputTurnId,
                     conversation = detail.conversation.copy(updatedAt = d.updatedAt),
                     messages = detail.messages.map { msg ->
                         if (msg.id != d.assistantMessageId) {
@@ -448,6 +593,7 @@ object ConversationSyncReducer {
                         }
                         msg.copy(
                             status = "completed",
+                            answerCallId = d.answerCallId ?: msg.answerCallId,
                             content = d.content ?: msg.content,
                             clarification = d.clarification ?: msg.clarification,
                             artifacts = d.artifacts ?: msg.artifacts,
@@ -463,8 +609,10 @@ object ConversationSyncReducer {
             is ParsedSyncEvent.TurnFailed -> {
                 val d = event.data
                 if (d.conversationId != detail.conversation.id) return detail
+                val nextInputTurnId = if (detail.agentInputTurnId == d.turnId) null else detail.agentInputTurnId
                 detail.copy(
                     lastEventId = eventId,
+                    agentInputTurnId = nextInputTurnId,
                     conversation = detail.conversation.copy(updatedAt = d.updatedAt),
                     messages = detail.messages.map { msg ->
                         if (msg.id != d.assistantMessageId) {
@@ -476,6 +624,7 @@ object ConversationSyncReducer {
                         }
                         msg.copy(
                             status = "failed",
+                            answerCallId = d.answerCallId ?: msg.answerCallId,
                             content = d.content ?: msg.content,
                             artifacts = msg.artifacts,
                             export = d.export ?: msg.export,

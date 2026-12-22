@@ -106,6 +106,7 @@ fun ComposerBar(
     canSend: Boolean,
     stopping: Boolean,
     replyingToClarification: Boolean,
+    instructionMode: Boolean = false,
     mcpAvailable: Boolean = false,
     mcpSelection: McpSelection = McpSelection(),
     mcpConnections: List<McpConnection> = emptyList(),
@@ -143,7 +144,18 @@ fun ComposerBar(
         }
     }
 
-    val activeCommand = remember(prompt, skills) { readSkillCommand(prompt, skills) }
+    LaunchedEffect(instructionMode) {
+        if (instructionMode) {
+            addMenuExpanded = false
+            skillPopupMode = SkillPopupMode.NONE
+            showModelSheet = false
+            showMcpSheet = false
+        }
+    }
+
+    val activeCommand = remember(prompt, skills, instructionMode) {
+        if (instructionMode) null else readSkillCommand(prompt, skills)
+    }
     val activeSkill = activeCommand?.skill
     val effectiveMode = resolveThinkingMode(currentModel, thinkingMode)
     val availableEfforts = resolveAvailableEfforts(currentModel, effectiveMode)
@@ -159,7 +171,7 @@ fun ComposerBar(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         AnimatedVisibility(
-            visible = skillPopupMode != SkillPopupMode.NONE && !sending,
+            visible = !instructionMode && skillPopupMode != SkillPopupMode.NONE && !sending,
             enter = fadeIn(),
             exit = fadeOut(),
         ) {
@@ -201,6 +213,13 @@ fun ComposerBar(
                         onRetry = onRetryAttachment,
                         onRemove = onRemoveAttachment,
                     )
+                    if (instructionMode) {
+                        Text(
+                            text = "补充指令不支持附件，请先移除待发送附件。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.warning,
+                        )
+                    }
                 }
 
                 if (activeSkill != null) {
@@ -275,10 +294,10 @@ fun ComposerBar(
                 ) {
                     if (prompt.isEmpty()) {
                         Text(
-                            text = if (replyingToClarification) {
-                                "直接输入补充回答…"
-                            } else {
-                                "向 Personal Agent 提问，输入 / 调用技能…"
+                            text = when {
+                                instructionMode -> "向主 Agent 补充本轮指令…"
+                                replyingToClarification -> "直接输入补充回答…"
+                                else -> "向 Personal Agent 提问，输入 / 调用技能…"
                             },
                             style = MaterialTheme.typography.bodyLarge,
                             color = colors.secondary,
@@ -288,6 +307,7 @@ fun ComposerBar(
                         value = prompt,
                         onValueChange = { next ->
                             onPromptChange(next)
+                            if (instructionMode) return@BasicTextField
                             val (shouldOpen, query) = shouldOpenSlashSkillPicker(next, skills)
                             if (shouldOpen) {
                                 skillPopupMode = SkillPopupMode.SLASH
@@ -317,6 +337,23 @@ fun ComposerBar(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.weight(1f),
                     ) {
+                        if (instructionMode) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(PaShapeTokens.pill)
+                                    .background(colors.accentSoft)
+                                    .border(1.dp, colors.controlBorder, PaShapeTokens.pill)
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                            ) {
+                                Text(
+                                    text = "本轮补充指令",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                )
+                            }
+                        } else {
                         Box {
                             Box(
                                 modifier = Modifier
@@ -324,13 +361,13 @@ fun ComposerBar(
                                     .clip(CircleShape)
                                     .background(colors.rail)
                                     .border(1.dp, colors.divider, CircleShape)
-                                    .clickable(enabled = !sending) { addMenuExpanded = true },
+                                    .clickable(enabled = !sending && !instructionMode) { addMenuExpanded = true },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Add,
                                     contentDescription = "添加内容",
-                                    tint = colors.ink,
+                                    tint = if (sending || instructionMode) colors.secondary.copy(alpha = 0.45f) else colors.ink,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
@@ -414,7 +451,7 @@ fun ComposerBar(
                                     .clip(PaShapeTokens.pill)
                                     .background(mcpBg)
                                     .border(1.dp, mcpBorder, PaShapeTokens.pill)
-                                    .clickable(enabled = !sending) { showMcpSheet = true }
+                                    .clickable(enabled = !sending && !instructionMode) { showMcpSheet = true }
                                     .semantics { contentDescription = mcpDesc }
                                     .padding(
                                         horizontal = if (mcpSelection.mode == McpMode.MANUAL) 9.dp else 8.dp,
@@ -454,7 +491,7 @@ fun ComposerBar(
                                 .clip(PaShapeTokens.pill)
                                 .background(colors.rail)
                                 .border(1.dp, colors.divider, PaShapeTokens.pill)
-                                .clickable(enabled = !sending) { showModelSheet = true }
+                                .clickable(enabled = !sending && !instructionMode) { showModelSheet = true }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -479,6 +516,7 @@ fun ComposerBar(
                                 tint = colors.secondary,
                                 modifier = Modifier.size(15.dp),
                             )
+                        }
                         }
                     }
 
@@ -511,9 +549,16 @@ fun ComposerBar(
                         if (onStop != null) {
                             Box(
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .size(if (instructionMode) 34.dp else 36.dp)
                                     .clip(CircleShape)
-                                    .background(colors.accent)
+                                    .background(if (instructionMode) colors.rail else colors.accent)
+                                    .then(
+                                        if (instructionMode) {
+                                            Modifier.border(1.dp, colors.divider, CircleShape)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
                                     .clickable(enabled = !stopping, onClick = onStop)
                                     .semantics { contentDescription = "停止生成" },
                                 contentAlignment = Alignment.Center,
@@ -522,18 +567,19 @@ fun ComposerBar(
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(15.dp),
                                         strokeWidth = 2.dp,
-                                        color = colors.onAccent,
+                                        color = if (instructionMode) colors.ink else colors.onAccent,
                                     )
                                 } else {
                                     Icon(
                                         imageVector = Icons.Filled.Stop,
                                         contentDescription = null,
-                                        tint = colors.onAccent,
+                                        tint = if (instructionMode) colors.ink else colors.onAccent,
                                         modifier = Modifier.size(16.dp),
                                     )
                                 }
                             }
-                        } else {
+                        }
+                        if (onStop == null || instructionMode) {
                             val activeSend = canSend && !sending && !voiceBusy
                             Box(
                                 modifier = Modifier
@@ -544,7 +590,7 @@ fun ComposerBar(
                                         skillPopupMode = SkillPopupMode.NONE
                                         onSend()
                                     })
-                                    .semantics { contentDescription = "发送消息" },
+                                    .semantics { contentDescription = if (instructionMode) "发送本轮指令" else "发送消息" },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (sending) {

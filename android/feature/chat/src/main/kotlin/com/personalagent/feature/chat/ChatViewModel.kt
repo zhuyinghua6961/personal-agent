@@ -5,6 +5,9 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.personalagent.core.model.AgentActivityPage
+import com.personalagent.core.model.AgentListPage
+import com.personalagent.core.model.AgentSessionSummary
 import com.personalagent.core.model.ApiException
 import com.personalagent.core.model.BillingCapabilities
 import com.personalagent.core.model.BillingUpdateEvent
@@ -50,13 +53,17 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -110,6 +117,27 @@ private data class SyncSnapshot(
     val connectionState: SyncConnectionState,
     val syncError: String?,
     val defaultModelId: String?,
+)
+
+private data class AgentSnapshot(
+    val revision: Int,
+    val confirmationRevision: Int,
+    val lastUpdatedSessionId: String?,
+    val fileRevision: Int,
+    val page: AgentListPage?,
+    val loading: Boolean,
+    val error: String?,
+)
+
+private data class RuntimeSnapshot(
+    val mcpSettings: McpSettings?,
+    val agents: AgentSnapshot,
+)
+
+private data class PendingAgentInstruction(
+    val turnId: String,
+    val content: String,
+    val operationId: String,
 )
 
 private data class LocalChatState(
@@ -170,7 +198,16 @@ data class ChatUiState(
     val mcpSettings: McpSettings? = null,
     val mcpSelection: McpSelection = McpSelection(),
     val composerFocusNonce: Int = 0,
+    val agentRevision: Int = 0,
+    val agentConfirmationRevision: Int = 0,
+    val agentLastUpdatedSessionId: String? = null,
+    val fileRevision: Int = 0,
+    val agentListPage: AgentListPage? = null,
+    val agentListLoading: Boolean = false,
+    val agentListError: String? = null,
+    val instructionTurnId: String? = null,
 ) {
+    val activeAgents: List<AgentSessionSummary> get() = agentListPage?.active.orEmpty()
     val mcpAvailable: Boolean get() = mcpSettings?.available == true
     val mcpConnections: List<McpConnection> get() = mcpSettings?.items.orEmpty()
     val mcpEnabledCount: Int get() = mcpConnections.count { it.enabled && it.isConfigured }
@@ -182,6 +219,12 @@ data class ChatUiState(
             mcpSelection.connectionIds.isEmpty() &&
             !replyingToClarification
     val generating: Boolean get() = activeTurn != null
+    val canSendInstruction: Boolean
+        get() = !instructionTurnId.isNullOrBlank() &&
+            prompt.trim().isNotEmpty() &&
+            !sending &&
+            speechState.phase == SpeechPhase.IDLE &&
+            draftAttachments.isEmpty()
     val canSend: Boolean
         get() = prompt.trim().isNotEmpty() &&
             currentModel != null &&
@@ -220,8 +263,14 @@ class ChatViewModel @Inject constructor(
 ) : ViewModel() {
 
     val billingUpdates: SharedFlow<BillingUpdateEvent> = workspaceRepository.billingUpdates
+    val billingResyncs: SharedFlow<Int> = workspaceRepository.billingResyncs
 
     private val localState = MutableStateFlow(LocalChatState())
+    private val agentListPage = MutableStateFlow<AgentListPage?>(null)
+    private val agentListLoading = MutableStateFlow(false)
+    private val agentListError = MutableStateFlow<String?>(null)
+    private val agentManualRetry = MutableStateFlow(0)
+    private var pendingInstruction: PendingAgentInstruction? = null
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
 
@@ -234,6 +283,56 @@ class ChatViewModel @Inject constructor(
         viewModelScope.launch {
             billingRepository.getCapabilities().onSuccess { caps ->
                 localState.update { it.copy(billingCapabilities = caps) }
+            }
+        }
+        viewModelScope.launch {
+            workspaceRepository.selectedConversationId.collectLatest { conversationId ->
+                agentListPage.value = null
+                agentListError.value = null
+                if (conversationId.isBlank()) {
+                    agentListLoading.value = false
+                    return@collectLatest
+                }
+                val triggers = Channel<Unit>(Channel.CONFLATED)
+                triggers.trySend(Unit)
+                val observerJob = launch {
+                    merge(workspaceRepository.agentRevision, agentManualRetry).collect {
+                        triggers.trySend(Unit)
+                    }
+                }
+                try {
+                    var firstFetch = true
+                    for (signal in triggers) {
+                        if (!firstFetch) {
+                            delay(250L)
+                            while (triggers.tryReceive().isSuccess) {
+                                // Coalesce rapid SSE bursts without cancelling in-flight HTTP calls.
+                            }
+                        }
+                        firstFetch = false
+                        if (agentListPage.value == null) {
+                            agentListLoading.value = true
+                        }
+                        workspaceRepository.listAgentSessions(conversationId)
+                            .onSuccess { page ->
+                                if (workspaceRepository.selectedConversationId.value == conversationId) {
+                                    agentListPage.value = page
+                                    agentListError.value = null
+                                }
+                            }
+                            .onFailure { err ->
+                                if (workspaceRepository.selectedConversationId.value == conversationId) {
+                                    agentListError.value = err.message ?: "无法加载子 Agent。"
+                                }
+                            }
+                        if (workspaceRepository.selectedConversationId.value == conversationId) {
+                            agentListLoading.value = false
+                        }
+                    }
+                } finally {
+                    observerJob.cancel()
+                    triggers.close()
+                }
             }
         }
     }
@@ -271,13 +370,48 @@ class ChatViewModel @Inject constructor(
         SyncSnapshot(connectionState, syncError, defaultModelId)
     }
 
+    private val agentMetaFlow = combine(
+        workspaceRepository.agentRevision,
+        workspaceRepository.agentConfirmationRevision,
+        workspaceRepository.agentLastUpdatedSessionId,
+        workspaceRepository.fileRevision,
+    ) { revision, confirmationRevision, lastSessionId, fileRevision ->
+        listOf(revision, confirmationRevision, lastSessionId, fileRevision)
+    }
+
+    private val agentSnapshotFlow = combine(
+        agentMetaFlow,
+        agentListPage,
+        agentListLoading,
+        agentListError,
+    ) { meta, page, loading, error ->
+        AgentSnapshot(
+            revision = meta[0] as Int,
+            confirmationRevision = meta[1] as Int,
+            lastUpdatedSessionId = meta[2] as String?,
+            fileRevision = meta[3] as Int,
+            page = page,
+            loading = loading,
+            error = error,
+        )
+    }
+
+    private val runtimeFlow = combine(
+        workspaceRepository.mcpSettings,
+        agentSnapshotFlow,
+    ) { mcpSettings, agents ->
+        RuntimeSnapshot(mcpSettings, agents)
+    }
+
     val uiState: StateFlow<ChatUiState> = combine(
         repoSnapshotFlow,
         catalogFlow,
         syncFlow,
-        workspaceRepository.mcpSettings,
+        runtimeFlow,
         localState,
-    ) { repo, catalog, sync, mcpSettings, local ->
+    ) { repo, catalog, sync, runtime, local ->
+        val mcpSettings = runtime.mcpSettings
+        val agents = runtime.agents
         val previousModelId = repo.detail?.messages
             ?.lastOrNull { it.scheduledRunId.isNullOrBlank() && it.role == "assistant" && !it.modelId.isNullOrBlank() }
             ?.modelId
@@ -306,6 +440,10 @@ class ChatViewModel @Inject constructor(
         } else {
             local.mcpSelection
         }
+        val instructionTurnId = repo.detail
+            ?.takeIf { !it.conversation.archived }
+            ?.agentInputTurnId
+            ?.takeIf { it.isNotBlank() }
 
         ChatUiState(
             conversations = repo.conversations,
@@ -344,6 +482,14 @@ class ChatViewModel @Inject constructor(
             mcpSettings = mcpSettings,
             mcpSelection = effectiveMcpSelection,
             composerFocusNonce = local.composerFocusNonce,
+            agentRevision = agents.revision,
+            agentConfirmationRevision = agents.confirmationRevision,
+            agentLastUpdatedSessionId = agents.lastUpdatedSessionId,
+            fileRevision = agents.fileRevision,
+            agentListPage = agents.page,
+            agentListLoading = agents.loading,
+            agentListError = agents.error,
+            instructionTurnId = instructionTurnId,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -363,6 +509,7 @@ class ChatViewModel @Inject constructor(
         if (localState.value.sending) return
         clearDraftAttachments(discardRemote = true)
         cancelVoiceInput(silent = true)
+        pendingInstruction = null
         workspaceRepository.selectConversation("")
         localState.update {
             it.copy(
@@ -380,6 +527,7 @@ class ChatViewModel @Inject constructor(
         if (changing) {
             clearDraftAttachments(discardRemote = true)
             cancelVoiceInput(silent = true)
+            pendingInstruction = null
         }
         workspaceRepository.selectConversation(conversationId)
         localState.update {
@@ -727,6 +875,13 @@ class ChatViewModel @Inject constructor(
 
     fun sendPrompt() {
         val state = uiState.value
+        val instructionTurnId = state.instructionTurnId
+        if (!instructionTurnId.isNullOrBlank()) {
+            if (state.canSendInstruction) {
+                viewModelScope.launch { sendAgentInstruction(instructionTurnId) }
+            }
+            return
+        }
         if (state.mcpManualSelectionInvalid) {
             localState.update { it.copy(workspaceFailure = "请为本轮选择一个 MCP 连接。") }
             return
@@ -955,6 +1110,85 @@ class ChatViewModel @Inject constructor(
             clearPromptOnSuccess = false,
             reportWorkspaceFailure = false,
         )
+    }
+
+    suspend fun decideAgentMcpConfirmation(turnId: String, callId: String, decision: String): String? {
+        val conversationId = uiState.value.selectedConversationId
+        if (conversationId.isBlank()) return "当前对话不可用。"
+        return mcpRepository.decideAgentConfirmation(conversationId, turnId, callId, decision)
+            .fold(
+                onSuccess = {
+                    refreshAgentSessions()
+                    workspaceRepository.bumpAgentConfirmationRevision()
+                    null
+                },
+                onFailure = { err ->
+                    if (err is ApiException && err.code == "MCP_CONFIRMATION_STALE") {
+                        refreshAgentSessions()
+                        workspaceRepository.bumpAgentConfirmationRevision()
+                    }
+                    err.message ?: "提交 MCP 确认失败，请重试。"
+                },
+            )
+    }
+
+    fun refreshAgentSessions() {
+        agentManualRetry.update { it + 1 }
+    }
+
+    suspend fun loadAgentSessionsPage(before: String?): Result<AgentListPage> {
+        val conversationId = uiState.value.selectedConversationId
+        if (conversationId.isBlank()) return Result.failure(IllegalStateException("当前对话不可用。"))
+        return workspaceRepository.listAgentSessions(conversationId, before = before)
+    }
+
+    suspend fun loadAgentThread(sessionId: String, before: String?, at: String?): Result<AgentActivityPage> {
+        val conversationId = uiState.value.selectedConversationId
+        if (conversationId.isBlank()) return Result.failure(IllegalStateException("当前对话不可用。"))
+        return workspaceRepository.getAgentSession(conversationId, sessionId, before = before, at = at)
+    }
+
+    private suspend fun sendAgentInstruction(turnId: String) {
+        val state = uiState.value
+        val conversationId = state.selectedConversationId
+        if (conversationId.isBlank() || localState.value.sending) return
+        val content = state.prompt.trim()
+        if (content.isEmpty()) return
+        val previous = pendingInstruction
+        val operationId = if (previous?.turnId == turnId && previous.content == content) {
+            previous.operationId
+        } else {
+            idempotencyKeyGenerator.next()
+        }
+        pendingInstruction = PendingAgentInstruction(turnId, content, operationId)
+        cancelVoiceInput(silent = true)
+        localState.update { it.copy(sending = true, workspaceFailure = null) }
+        workspaceRepository.submitAgentInstruction(conversationId, turnId, operationId, content)
+            .onSuccess {
+                if (pendingInstruction?.operationId == operationId) {
+                    pendingInstruction = null
+                    localState.update { current ->
+                        current.copy(
+                            sending = false,
+                            prompt = if (current.prompt.trim() == content) "" else current.prompt,
+                            workspaceFailure = null,
+                        )
+                    }
+                } else {
+                    localState.update { it.copy(sending = false, workspaceFailure = null) }
+                }
+            }
+            .onFailure { err ->
+                localState.update {
+                    it.copy(
+                        sending = false,
+                        workspaceFailure = err.message ?: "指令未获确认，请重试。",
+                    )
+                }
+                if (err is ApiException && err.code == "AGENT_INPUT_CLOSED") {
+                    workspaceRepository.requestResync()
+                }
+            }
     }
 
     fun retryMcpTurn(turnId: String) {

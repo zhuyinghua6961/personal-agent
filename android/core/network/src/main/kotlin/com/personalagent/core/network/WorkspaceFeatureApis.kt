@@ -28,6 +28,7 @@ import com.personalagent.core.model.ShareRecord
 import com.personalagent.core.model.SkillActionRequest
 import com.personalagent.core.model.SkillMarketCatalog
 import com.personalagent.core.model.TaskSchedule
+import com.personalagent.core.model.TurnBillingReport
 import com.personalagent.core.model.UpdateNicknameRequest
 import com.personalagent.core.model.UsageReport
 import com.personalagent.core.model.UserPreferences
@@ -71,6 +72,12 @@ interface BillingApi {
 
     @GET("v1/billing/usage/{id}")
     suspend fun getBillDetail(@Path("id") id: String): BillDetail
+
+    @GET("v1/conversations/{conversationId}/turns/{turnId}/billing")
+    suspend fun getTurnBilling(
+        @Path("conversationId") conversationId: String,
+        @Path("turnId") turnId: String,
+    ): TurnBillingReport
 }
 
 interface SharingApi {

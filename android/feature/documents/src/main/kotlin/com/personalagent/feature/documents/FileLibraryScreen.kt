@@ -61,6 +61,7 @@ import com.personalagent.core.designsystem.components.PaSecondaryButton
 import com.personalagent.core.designsystem.components.PaTextField
 import com.personalagent.core.designsystem.theme.PaShapeTokens
 import com.personalagent.core.designsystem.theme.PaTheme
+import com.personalagent.core.model.AgentFileSource
 import com.personalagent.core.model.FileReaderTarget
 import com.personalagent.core.model.LibraryFileItem
 import com.personalagent.core.model.resolveFileReaderFormat
@@ -103,7 +104,7 @@ fun FileLibraryScreen(
     documentRepository: DocumentRepository,
     onOpenReader: (FileReaderTarget) -> Unit,
     onDownloadFile: (LibraryFileItem) -> Unit,
-    onOpenConversation: (String, String?) -> Unit,
+    onOpenConversation: (String, String?, AgentFileSource?) -> Unit,
     onToast: (String) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -420,7 +421,13 @@ fun FileLibraryScreen(
                         modifier = Modifier
                             .clip(PaShapeTokens.control)
                             .background(colors.rail)
-                            .clickable { onOpenConversation(item.conversationId, item.messageId) }
+                            .clickable {
+                                onOpenConversation(
+                                    item.conversationId,
+                                    item.messageId ?: item.agentSource?.messageId,
+                                    item.agentSource,
+                                )
+                            }
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
