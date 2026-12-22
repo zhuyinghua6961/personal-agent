@@ -35,6 +35,7 @@ import {
   UPDATES_PATH,
   type DesktopConfig,
 } from './config';
+import { LOCAL_PATH, registerLocalIpc } from './local-ipc';
 import { buildAppMenu } from './menu';
 import { ApiProxy, probeServer, type ProxyTarget } from './proxy';
 import { SessionStore, type SecretVault } from './session';
@@ -107,6 +108,7 @@ const desktopVersion = loadDesktopVersion();
 const bundledChangelog = loadBundledChangelog();
 
 let configPath = '';
+let closeLocalStore: (() => void) | undefined;
 let config: DesktopConfig = {};
 let mainWindow: BrowserWindow | null = null;
 let updatesWindow: BrowserWindow | null = null;
@@ -275,7 +277,13 @@ function registerAppProtocol(): void {
     const result = serveStaticAsset(webDistDir, url.pathname, true);
     return new Response(new Uint8Array(result.body), {
       status: result.status,
-      headers: { 'content-type': result.contentType, 'cache-control': result.cacheControl },
+      headers: {
+        'content-type': result.contentType,
+        'cache-control': result.cacheControl,
+        ...(url.pathname === LOCAL_PATH && {
+          'content-security-policy': "default-src 'self'; connect-src 'none'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        }),
+      },
     });
   });
 }
@@ -344,8 +352,8 @@ function toggleMainWindow(): void {
 
 function loadAppEntry(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  const target = config.serverOrigin ? `${APP_ORIGIN}/` : `${APP_ORIGIN}${SETUP_PATH}`;
-  void mainWindow.loadURL(target);
+  const target = config.localMode || !config.serverOrigin ? LOCAL_PATH : '/';
+  void mainWindow.loadURL(APP_ORIGIN + target);
 }
 
 function openSetupPage(): void {
@@ -498,6 +506,11 @@ function createMainWindow(): void {
     try {
       const parsed = new URL(targetUrl);
       if (isAppUrl(parsed)) {
+        if (parsed.pathname === '/' && !config.serverOrigin) {
+          event.preventDefault();
+          openSetupPage();
+          return;
+        }
         if (parsed.pathname === '/download') {
           event.preventDefault();
           openExternalServerPath('/download');
@@ -512,6 +525,15 @@ function createMainWindow(): void {
     } catch {
       event.preventDefault();
     }
+  });
+
+  mainWindow.webContents.on('did-navigate', (_event, targetUrl) => {
+    const url = new URL(targetUrl);
+    if (!isAppUrl(url) || (url.pathname !== LOCAL_PATH && url.pathname !== '/')) return;
+    const localMode = url.pathname === LOCAL_PATH;
+    if (config.localMode === localMode) return;
+    config.localMode = localMode;
+    persistConfig();
   });
 
   loadAppEntry();
@@ -587,7 +609,7 @@ function registerSetupIpc(): void {
       }
     }
 
-    loadAppEntry();
+    if (mainWindow && !mainWindow.isDestroyed()) void mainWindow.loadURL(APP_ORIGIN + '/');
     return { ok: true };
   });
 
@@ -761,6 +783,7 @@ if (hasSingleInstanceLock) {
   });
 
   app.on('will-quit', () => {
+    closeLocalStore?.();
     globalShortcut.unregisterAll();
   });
 
@@ -781,6 +804,7 @@ if (hasSingleInstanceLock) {
     registerAppProtocol();
     configurePermissionsAndDownloads();
     registerSetupIpc();
+    closeLocalStore = registerLocalIpc(join(app.getPath('userData'), 'local', 'workspace.sqlite'), () => mainWindow);
     registerUpdatesIpc();
     refreshMenu();
 

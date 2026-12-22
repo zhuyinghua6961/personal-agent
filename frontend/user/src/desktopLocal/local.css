@@ -1,0 +1,57 @@
+.desktop-local-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--secondary);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.top .desktop-local-link {
+  min-height: 34px;
+  padding-inline: 9px;
+  border-radius: var(--control-radius);
+}
+.desktop-local-link:hover { color: var(--ink); background: var(--surface-hover); }
+.local-project-list { flex: 1; }
+.local-project-row { grid-template-columns: 28px minmax(0, 1fr) 30px; }
+.local-project-list .icon-button { width: 28px; min-height: 30px; height: 30px; padding: 0; }
+.local-project-row .local-chevron, .local-project-list .local-row-settings { justify-content: center; }
+.local-chevron[aria-expanded="true"] svg { transform: rotate(90deg); }
+.local-session-list { margin-inline-start: 17px; padding-inline-start: 7px; border-inline-start: 1px solid var(--divider); }
+.local-session-list .local-add-session { color: var(--secondary); }
+.local-archive { margin-block: 12px; color: var(--secondary); }
+.local-archive > summary, .local-turn-workspace > summary { cursor: pointer; }
+.local-archive > summary { padding: 6px; }
+.local-archive > summary svg { margin-inline: 5px; vertical-align: text-bottom; }
+.local-archive-group { padding-inline-start: 12px; }
+.local-archive-group p { padding: 4px 0; overflow-wrap: anywhere; font-size: 13px; }
+
+.local-workspace-bar {
+  flex: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 11px 18px;
+  border-bottom: 1px solid var(--divider);
+}
+.local-workspace-info { flex: 1 1 220px; min-width: 0; }
+.local-workspace-info [role="status"], .local-workspace-actions { display: flex; align-items: center; gap: 6px; }
+.local-workspace-info [role="status"], .local-path { font-size: 12.5px; }
+.local-path { overflow-wrap: anywhere; color: var(--secondary); }
+.local-path-warning { color: var(--danger-ink); }
+.local-workspace-actions button { min-height: 32px; padding: 4px 9px; font-size: 12.5px; }
+.local-empty { display: grid; align-content: center; justify-items: center; gap: 12px; }
+.local-turn { display: grid; gap: 8px; min-width: 0; }
+.local-turn .user { justify-self: end; margin: 0; }
+.local-turn-workspace { justify-self: end; max-width: 100%; color: var(--secondary); font-size: 12px; text-align: end; }
+.local-turn-workspace[open] p { padding: 4px 0; }
+.local-composer-status { padding-inline-start: 7px; font-size: 12px; }
+
+.local-editor form { display: grid; gap: 14px; }
+.local-editor label { display: grid; gap: 5px; font-size: 13px; }
+.local-editor textarea { resize: vertical; min-height: 80px; }
+.local-editor .confirm-actions { flex-wrap: wrap; }
+.local-archive-button { margin-inline-end: auto; }
+.desktop-local .confirm-dialog { max-height: 90dvh; }
