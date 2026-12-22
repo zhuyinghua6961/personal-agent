@@ -1,0 +1,220 @@
+import type {
+  ExecutionKind, ExecutionState, ExecutionTarget, FileDecision, FileResponse, LocalArtifact, LocalExecution, TargetResult, TurnScope,
+} from '../../frontend/user/src/desktopLocal/contract';
+import { defaultPermission, type LocalEffect, type WorkspaceSnapshot } from './local-permissions';
+import { LocalStore } from './local-store';
+import { LocalInputError } from './local-workspace';
+
+export const APPROVAL_LIFETIME_MS = 5 * 60 * 1000;
+
+type Outcome = { results?: TargetResult[]; artifacts?: LocalArtifact[]; output?: FileResponse['output'] };
+
+// A trusted adapter binds effects and display details to a single prepared attempt.
+// validate must check the original plan, including target identity and version.
+export type ExecutionPlan = {
+  effects: LocalEffect[];
+  targets: ExecutionTarget[];
+  validate: () => void;
+  execute: (signal: AbortSignal) => Outcome | Promise<Outcome>;
+};
+
+type Attempt = {
+  controller: AbortController;
+  plan?: ExecutionPlan;
+  timer?: ReturnType<typeof setTimeout>;
+};
+
+export class LocalExecutionError extends LocalInputError {
+  constructor(readonly code: string, message: string) { super(message); }
+}
+
+export function localFailure(error: unknown): { code: string; message: string } {
+  if (error instanceof LocalExecutionError) return { code: error.code, message: error.message };
+  if (error instanceof LocalInputError) return { code: 'INVALID', message: error.message };
+  if (error instanceof Error && error.name === 'AbortError') return { code: 'CANCELLED', message: '操作已取消。' };
+  const code = (error as NodeJS.ErrnoException)?.code ?? 'IO_ERROR';
+  switch (code) {
+    case 'ENOENT': return { code, message: '路径不存在或文件已移动。' };
+    case 'EACCES':
+    case 'EPERM': return { code, message: `系统拒绝访问（${code}）。` };
+    case 'ENOTDIR': return { code, message: '路径中的某一项已不再是目录。' };
+    case 'ENOSPC': return { code, message: '设备空间不足（ENOSPC）。' };
+    case 'EROFS': return { code, message: '文件系统为只读（EROFS）。' };
+    case 'EBUSY': return { code, message: '文件或目录正在使用（EBUSY）。' };
+    case 'EEXIST': return { code, message: '目标已存在（EEXIST）。' };
+    default: return { code, message: `无法完成本地文件操作（${code}）。` };
+  }
+}
+
+export class LocalExecutions {
+  private readonly active = new Map<string, Attempt>();
+  private readonly outputs = new Map<string, NonNullable<FileResponse['output']>>();
+  private closed = false;
+
+  constructor(private readonly store: LocalStore, private readonly notify: (execution: LocalExecution) => void,
+    private readonly approvalLifetime = APPROVAL_LIFETIME_MS) {
+    for (const record of store.executions()) {
+      if (record.state === 'allowed') {
+        record.results = record.targets.map(({ path }) => ({ path, effect: 'unknown', message: '应用上次在执行时退出。请核对实际文件。' }));
+        this.record(record, 'failed', '应用上次在执行时退出，结果待核对。');
+      } else this.record(record, 'expired', '应用已重启，请重新发起操作。');
+    }
+  }
+
+  close() {
+    this.closed = true;
+    for (const attempt of this.active.values()) {
+      clearTimeout(attempt.timer);
+      attempt.controller.abort();
+    }
+    this.active.clear();
+    this.outputs.clear();
+  }
+
+  async submit(scope: TurnScope, id: string, kind: ExecutionKind, requested: ExecutionTarget[],
+    prepare: (workspace: WorkspaceSnapshot, signal: AbortSignal) => Promise<ExecutionPlan>): Promise<FileResponse> {
+    const previous = this.lookup(scope, id);
+    if (previous) return { execution: previous, output: this.outputs.get(id), repeated: true };
+    if (this.active.size >= 32) throw new LocalExecutionError('BUSY', '当前本地操作过多，请先处理待审批或运行中的操作。');
+    const workspace = this.store.executionScope(scope);
+    const execution: LocalExecution = { sessionId: scope.sessionId, turnId: scope.turnId, id, kind, state: 'started',
+      targets: requested, events: [], results: [], artifacts: [] };
+    this.record(execution, 'started');
+    const attempt: Attempt = { controller: new AbortController() };
+    this.active.set(id, attempt);
+    try {
+      const plan = await prepare(workspace, attempt.controller.signal);
+      if (!this.active.has(id)) return { execution: this.closed ? execution : this.lookup(scope, id)! };
+      execution.targets = plan.targets;
+      attempt.plan = plan;
+      this.store.executionScope(scope);
+      const decisions = plan.effects.map((effect) => defaultPermission(workspace, effect));
+      if (decisions.includes('undecided')) throw new LocalExecutionError('POLICY_UNDECIDED', '该命令工作目录的默认权限尚未定义。');
+      if (decisions.includes('ask')) {
+        execution.expiresAt = Date.now() + this.approvalLifetime;
+        this.record(execution, 'pending');
+        attempt.timer = setTimeout(() => this.expire(execution, '审批已过期，请重新发起操作。'), this.approvalLifetime);
+      } else {
+        return this.execute(execution, attempt, workspace, false);
+      }
+    } catch (error) {
+      if (!this.active.has(id)) return { execution: this.closed ? execution : this.lookup(scope, id)! };
+      this.failBeforeExecution(execution, error);
+    }
+    return { execution };
+  }
+
+  decide({ id, sessionId, turnId, decision }: FileDecision): Promise<FileResponse> | FileResponse {
+    const execution = this.lookup({ sessionId, turnId }, id);
+    if (!execution) throw new LocalInputError('找不到该操作。');
+    if (execution.state !== 'pending') return { execution, repeated: true };
+    const attempt = this.active.get(id);
+    if (!attempt || Date.now() >= execution.expiresAt!) {
+      this.expire(execution, '审批已过期，请重新发起操作。');
+      return { execution };
+    }
+    let workspace: WorkspaceSnapshot;
+    try {
+      workspace = this.store.executionScope(execution);
+    } catch (error) {
+      this.expire(execution, localFailure(error).message);
+      return { execution };
+    }
+    if (decision === 'deny') {
+      this.release(id);
+      execution.results = execution.targets.map(({ path }) => ({ path, effect: 'unchanged' }));
+      this.record(execution, 'denied', '已按你的决定跳过此操作，可继续本轮的其他步骤。');
+      return { execution };
+    }
+    return this.execute(execution, attempt, workspace, true);
+  }
+
+  cancelTurn(scope: TurnScope): void {
+    this.store.cancelExecution(scope);
+    this.invalidateInactive();
+  }
+
+  invalidateInactive(): void {
+    for (const id of this.active.keys()) {
+      const execution = this.store.execution(id)!;
+      try {
+        this.store.executionScope(execution);
+      } catch (error) {
+        if (execution.state === 'allowed') this.active.get(id)?.controller.abort();
+        else this.expire(execution, localFailure(error).message);
+      }
+    }
+  }
+
+  private async execute(execution: LocalExecution, attempt: Attempt, workspace: WorkspaceSnapshot, approved: boolean): Promise<FileResponse> {
+    const plan = attempt.plan!;
+    try {
+      plan.validate();
+      if (!approved && plan.effects.some((effect) => defaultPermission(workspace, effect) !== 'allow')) {
+        throw new LocalExecutionError('TARGET_CHANGED', '原工作区状态已变化，请重新发起操作。');
+      }
+    } catch (error) {
+      this.expire(execution, localFailure(error).message);
+      return { execution };
+    }
+    clearTimeout(attempt.timer);
+    this.record(execution, 'allowed', approved ? '仅允许本次。' : '默认权限直接允许。');
+    try {
+      const outcome = await plan.execute(attempt.controller.signal);
+      if (this.closed) return { execution };
+      execution.results = outcome.results ?? [];
+      execution.artifacts = outcome.artifacts ?? [];
+      const failed = execution.results.some(({ message }) => Boolean(message));
+      this.record(execution, failed ? 'failed' : 'succeeded');
+      if (outcome.output) {
+        this.outputs.set(execution.id, outcome.output);
+        if (this.outputs.size > 16) this.outputs.delete(this.outputs.keys().next().value!);
+      }
+      return { execution, output: outcome.output };
+    } catch (error) {
+      if (!this.closed) {
+        const failure = localFailure(error);
+        execution.results = execution.targets.map(({ path }) => ({ path, effect: 'unknown', ...failure }));
+        this.record(execution, 'failed', failure.message);
+      }
+      return { execution };
+    } finally {
+      this.release(execution.id);
+    }
+  }
+
+  private lookup(scope: TurnScope, id: string): LocalExecution | undefined {
+    const record = this.store.execution(id);
+    if (record && (record.sessionId !== scope.sessionId || record.turnId !== scope.turnId)) {
+      throw new LocalInputError('该操作不属于当前会话轮次。');
+    }
+    return record;
+  }
+
+  private failBeforeExecution(execution: LocalExecution, error: unknown) {
+    const failure = localFailure(error);
+    execution.results = execution.targets.map(({ path }) => ({ path, effect: 'unchanged', ...failure }));
+    this.release(execution.id);
+    this.record(execution, 'failed', failure.message);
+  }
+
+  private expire(execution: LocalExecution, message: string) {
+    this.active.get(execution.id)?.controller.abort();
+    this.release(execution.id);
+    execution.results = execution.targets.map(({ path }) => ({ path, effect: 'unchanged' }));
+    this.record(execution, 'expired', message);
+  }
+
+  private release(id: string) {
+    clearTimeout(this.active.get(id)?.timer);
+    this.active.delete(id);
+  }
+
+  private record(execution: LocalExecution, state: ExecutionState, message?: string) {
+    const events = [...execution.events, { state, at: new Date().toISOString(), message }];
+    this.store.saveExecution({ ...execution, state, events });
+    execution.state = state;
+    execution.events = events;
+    this.notify(execution);
+  }
+}

@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { LocalProject, LocalSession, LocalTurn, LocalView } from '../../frontend/user/src/desktopLocal/contract';
+import type { LocalExecution, LocalProject, LocalSession, LocalTurn, LocalView, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
+import { workspaceIdentity, type WorkspaceSnapshot } from './local-permissions';
 import { LocalInputError } from './local-workspace';
 
 type ProjectRow = Omit<LocalProject, 'sessions' | 'archived'> & { archived: number };
 type SessionRow = Omit<LocalSession, 'archived'> & { archived: number };
-type TurnRow = Omit<LocalTurn, 'messages'> & { seq: number };
+type TurnRow = Omit<LocalTurn, 'messages' | 'cancelled'> & { seq: number; cancelled: number };
 type MessageRow = LocalTurn['messages'][number] & { turnId: string };
 
 function text(value: unknown, label: string, limit: number, required = true): string {
@@ -63,8 +64,19 @@ export class LocalStore {
           INSERT INTO selection (singleton) VALUES (1);
           PRAGMA user_version = 1;
         `));
-      } else if (version !== 1) {
+      } else if (version !== 1 && version !== 2) {
         throw new LocalInputError('本地记录版本不受支持。请使用创建这些记录的版本打开。');
+      }
+      if (version !== 2) {
+        this.transaction(() => this.db.exec(`
+          ALTER TABLE turns ADD COLUMN workspace_identity TEXT;
+          ALTER TABLE turns ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0;
+          CREATE TABLE local_executions (
+            id TEXT PRIMARY KEY, turn_id TEXT NOT NULL REFERENCES turns(id), record TEXT NOT NULL
+          ) STRICT;
+          CREATE INDEX local_executions_turn ON local_executions(turn_id);
+          PRAGMA user_version = 2;
+        `));
       }
     } catch (error) {
       this.db.close();
@@ -108,15 +120,15 @@ export class LocalStore {
 
     const through = turn?.seq ?? Number.MAX_SAFE_INTEGER;
     const turns = this.db.prepare(`
-      SELECT id, workspace_path AS workspacePath, instructions, created_at AS createdAt
+      SELECT id, workspace_path AS workspacePath, instructions, created_at AS createdAt, cancelled
       FROM turns WHERE session_id = ? AND seq <= ? ORDER BY seq
-    `).all(session.id, through) as Omit<LocalTurn, 'messages'>[];
+    `).all(session.id, through) as Omit<TurnRow, 'seq'>[];
     const messages = this.db.prepare(`
       SELECT m.id, m.turn_id AS turnId, m.role, m.content
       FROM messages m JOIN turns t ON t.id = m.turn_id
       WHERE t.session_id = ? AND t.seq <= ? ORDER BY t.seq, m.seq
     `).all(session.id, through) as MessageRow[];
-    const byTurn = new Map(turns.map((row): [string, LocalTurn] => [row.id, { ...row, messages: [] }]));
+    const byTurn = new Map(turns.map((row): [string, LocalTurn] => [row.id, { ...row, cancelled: Boolean(row.cancelled), messages: [] }]));
     for (const { turnId: key, ...message } of messages) byTurn.get(key)?.messages.push(message);
     return {
       projectId: project.id, sessionId: session.id,
@@ -124,6 +136,45 @@ export class LocalStore {
       instructions: turn ? turn.instructions : project.instructions,
       turns: [...byTurn.values()],
     };
+  }
+
+  executionScope(scope: TurnScope, requireActive = true): WorkspaceSnapshot {
+    const session = this.session(scope.sessionId);
+    const turn = this.db.prepare(`
+      SELECT workspace_path AS path, workspace_identity AS identity, cancelled FROM turns WHERE id = ? AND session_id = ?
+    `).get(id(scope.turnId), session.id) as (WorkspaceSnapshot & { cancelled: number }) | undefined;
+    if (!turn) throw new LocalInputError('该轮次不属于当前会话。');
+    if (requireActive) {
+      this.activeProject(session.projectId);
+      if (session.archived) throw new LocalInputError('请先恢复会话。');
+      if (turn.cancelled) throw new LocalInputError('本轮已取消。请在新轮次继续。');
+    }
+    return { path: turn.path, identity: turn.identity };
+  }
+
+  cancelExecution(scope: TurnScope): void {
+    this.executionScope(scope, false);
+    this.db.prepare('UPDATE turns SET cancelled = 1 WHERE id = ?').run(scope.turnId);
+  }
+
+  execution(key: unknown): LocalExecution | undefined {
+    const row = this.db.prepare('SELECT record FROM local_executions WHERE id = ?').get(id(key));
+    return row && JSON.parse(String(row.record));
+  }
+
+  executions(sessionId?: string): LocalExecution[] {
+    const rows = sessionId === undefined
+      ? this.db.prepare("SELECT record FROM local_executions WHERE json_extract(record, '$.state') IN ('started','pending','allowed')").all()
+      : this.db.prepare(`
+        SELECT e.record FROM local_executions e JOIN turns t ON t.id = e.turn_id WHERE t.session_id = ? ORDER BY e.rowid
+      `).all(this.session(sessionId).id);
+    return rows.map(({ record }) => JSON.parse(String(record)));
+  }
+
+  saveExecution(record: LocalExecution): void {
+    this.db.prepare(`
+      INSERT INTO local_executions(id, turn_id, record) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET record = excluded.record
+    `).run(record.id, record.turnId, JSON.stringify(record));
   }
 
   workspacePath(projectId: unknown): string | null {
@@ -233,8 +284,8 @@ export class LocalStore {
     }
     const project = this.activeProject(session.projectId);
     if (session.archived) throw new LocalInputError('请先恢复会话。');
-    this.db.prepare('INSERT INTO turns(id, session_id, workspace_path, instructions, created_at) VALUES (?, ?, ?, ?, ?)')
-      .run(turnId, session.id, project.workspacePath, project.instructions, new Date().toISOString());
+    this.db.prepare('INSERT INTO turns(id, session_id, workspace_path, instructions, created_at, workspace_identity) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(turnId, session.id, project.workspacePath, project.instructions, new Date().toISOString(), workspaceIdentity(project.workspacePath));
     this.db.prepare("INSERT INTO messages(id, turn_id, role, content) VALUES (?, ?, 'user', ?)").run(randomUUID(), turnId, content);
   }
 

@@ -9,8 +9,8 @@ import { readerError } from './fileReaderTypes';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 
-export default function PDFFileReader({ url, loading, request, onError }: {
-  url: string; loading: string; request: Request; onError: (message: string) => void;
+export default function PDFFileReader({ url, data, loading, request, onError }: {
+  url?: string; data?: Uint8Array; loading: string; request?: Request; onError: (message: string) => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const pages = useRef<HTMLDivElement>(null);
@@ -40,7 +40,7 @@ export default function PDFFileReader({ url, loading, request, onError }: {
       failed = true;
       if (error instanceof Error && error.name === 'ResponseException' && 'status' in error && typeof error.status === 'number') {
         if (error.status === 401 || error.status === 403) {
-          void request(url, { method: 'HEAD', signal: abort.signal }).catch(() => undefined);
+          if (url && request) void request(url, { method: 'HEAD', signal: abort.signal }).catch(() => undefined);
         }
         onError(readerError(new ApiError(error.status, '', '')));
       } else {
@@ -84,7 +84,7 @@ export default function PDFFileReader({ url, loading, request, onError }: {
 
       const assets = new URL(import.meta.env.BASE_URL + 'assets/pdfjs-' + version + '/', window.location.origin).href;
       task = getDocument({
-        url, cMapUrl: assets + 'cmaps/', standardFontDataUrl: assets + 'standard_fonts/',
+        ...(data ? { data: data.slice() } : { url }), cMapUrl: assets + 'cmaps/', standardFontDataUrl: assets + 'standard_fonts/',
         wasmUrl: assets + 'wasm/', iccUrl: assets + 'iccs/',
         useWasm: true, disableStream: true, disableAutoFetch: true, enableXfa: false,
       });
@@ -105,7 +105,7 @@ export default function PDFFileReader({ url, loading, request, onError }: {
       events.current = undefined;
       if (task) void task.destroy().catch(() => undefined);
     };
-  }, [url, request, onError]);
+  }, [url, data, request, onError]);
 
   useEffect(() => {
     if (search) searchBox.current?.focus();

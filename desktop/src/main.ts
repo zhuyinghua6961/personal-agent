@@ -281,7 +281,7 @@ function registerAppProtocol(): void {
         'content-type': result.contentType,
         'cache-control': result.cacheControl,
         ...(url.pathname === LOCAL_PATH && {
-          'content-security-policy': "default-src 'self'; connect-src 'none'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+          'content-security-policy': "default-src 'self'; connect-src app://personal-agent/assets/; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         }),
       },
     });

@@ -1,11 +1,11 @@
-import { useLayoutEffect, useId, useRef } from 'react';
+import { useLayoutEffect, useId, useRef, type ReactNode } from 'react';
 import { AlertTriangle, Sparkles, X } from 'lucide-react';
 import { bindDialogLightDismiss } from '../../dialog';
 
-export function ConfirmDialog({ open, title, message, confirmLabel, cancelLabel = '取消', danger = false, busy = false, error, onConfirm, onCancel }: {
+export function ConfirmDialog({ open, title, message, confirmLabel, cancelLabel = '取消', danger = false, busy = false, error, onConfirm, onCancel, onDismiss = onCancel }: {
   open: boolean;
   title: string;
-  message: string;
+  message: ReactNode;
   confirmLabel: string;
   cancelLabel?: string;
   danger?: boolean;
@@ -13,6 +13,7 @@ export function ConfirmDialog({ open, title, message, confirmLabel, cancelLabel 
   error?: string;
   onConfirm: () => void;
   onCancel: () => void;
+  onDismiss?: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -31,8 +32,8 @@ export function ConfirmDialog({ open, title, message, confirmLabel, cancelLabel 
   useLayoutEffect(() => {
     const el = dialog.current;
     if (!el || !open) return;
-    return bindDialogLightDismiss(el, () => { if (!busy) onCancel(); }, () => !busy);
-  }, [open, busy, onCancel]);
+    return bindDialogLightDismiss(el, () => { if (!busy) onDismiss(); }, () => !busy);
+  }, [open, busy, onDismiss]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -41,16 +42,16 @@ export function ConfirmDialog({ open, title, message, confirmLabel, cancelLabel 
   }, [open, busy, danger]);
 
   return <dialog ref={dialog} className="profile-dialog confirm-dialog" aria-labelledby={titleId} aria-describedby={titleId + '-message'}
-    onCancel={(event) => { event.preventDefault(); if (!busy) onCancel(); }}
+    onCancel={(event) => { event.preventDefault(); if (!busy) onDismiss(); }}
     onKeyDown={(event) => event.stopPropagation()}>
     <div className="profile-heading">
       <h2 ref={heading} id={titleId} tabIndex={-1} className="dialog-title-with-icon">
         {danger ? <AlertTriangle size={18} className="danger-icon" aria-hidden="true" /> : <Sparkles size={18} aria-hidden="true" />}
         <span>{title}</span>
       </h2>
-      <button type="button" className="icon-button" aria-label="关闭" disabled={busy} onClick={onCancel}><X size={18} /></button>
+      <button type="button" className="icon-button" aria-label="关闭" disabled={busy} onClick={onDismiss}><X size={18} /></button>
     </div>
-    <p id={titleId + '-message'} className="confirm-message">{message}</p>
+    <div id={titleId + '-message'} className="confirm-message">{message}</div>
     {error && <p className="error" role="alert">{error}</p>}
     <div className="confirm-actions">
       <button ref={cancelButton} type="button" disabled={busy} onClick={onCancel}>{cancelLabel}</button>
