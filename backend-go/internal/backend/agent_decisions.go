@@ -614,6 +614,53 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 			WHERE model_call_id=$1 AND action_result IS NULL RETURNING action_result`, decision.CallID, result).Scan(&committed)
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = tx.QueryRow(ctx, "SELECT action_result FROM agent_decisions WHERE model_call_id=$1", decision.CallID).Scan(&committed)
+		} else if err == nil && e.attempt == nil {
+			stepStatus := "completed"
+			if result.Error != "" {
+				stepStatus = "failed"
+			}
+			switch action.Kind {
+			case "tool":
+				if result.Tool != nil && action.Tool.Name != agentVisionTool && !isAgentWebTool(action.Tool.Name) {
+					summary := result.Tool.Error
+					if summary == "" {
+						summary = summarizeToolResult(result.Tool.Name, result.Tool.Result)
+					}
+					activity := object{"tool": action.Tool.Name}
+					if summary != "" {
+						activity["resultSummary"] = summary
+					}
+					err = writeStep(ctx, tx, e.turn, executionStep{key: "agent-tool:" + decision.CallID, kind: "tool"},
+						stepStatus, "", result.Error, activity)
+				}
+			case "mcp":
+				name, toolTitle := "", action.Tool.Name
+				if result.MCP != nil {
+					name = textValue(result.MCP["source"])
+					if title := textValue(result.MCP["tool"]); title != "" {
+						toolTitle = title
+					}
+				} else if call, ok := e.turn.mcpCatalog[action.Tool.Name]; ok {
+					name, toolTitle = call.Name, call.Tool.Title
+				}
+				mcpMeta := object{"tool": toolTitle}
+				if name != "" {
+					mcpMeta["name"] = name
+				}
+				err = writeStep(ctx, tx, e.turn, executionStep{key: "agent-mcp:" + decision.CallID, kind: "mcp_tool"},
+					stepStatus, "", result.Error, object{"mcp": mcpMeta})
+			case "skill":
+				stage := action.Skill.ID
+				if result.Skill != nil && result.Skill.Name != "" {
+					stage = result.Skill.Name
+				} else if staged != nil && staged.skill.Name != "" {
+					stage = staged.skill.Name
+				} else if result.SkillReview != nil && result.SkillReview.Name != "" {
+					stage = result.SkillReview.Name
+				}
+				err = writeStep(ctx, tx, e.turn, executionStep{key: "agent-skill:" + decision.CallID, kind: "skill"},
+					stepStatus, "", result.Error, object{"skillStage": stage})
+			}
 		} else if err == nil && e.attempt != nil && oneOf(action.Kind, "tool", "mcp") {
 			tool, summary := action.Tool.Name, ""
 			if result.Tool != nil {

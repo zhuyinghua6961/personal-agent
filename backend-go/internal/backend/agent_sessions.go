@@ -16,6 +16,7 @@ type agentSessionSummary struct {
 	TurnID  string `json:"turnId"`
 	Status  string `json:"status"`
 	Version int    `json:"version"`
+	Goal    string `json:"goal,omitempty"`
 }
 
 const agentSessionStatus = `CASE WHEN a.status IN ('running','queued') AND EXISTS (
@@ -25,15 +26,18 @@ const agentSessionStatus = `CASE WHEN a.status IN ('running','queued') AND EXIST
 	AND c.decision IS NULL AND c.expires_at>clock_timestamp()
 ) THEN 'waiting_confirmation' ELSE a.status END`
 
-const agentSessionSummarySQL = `SELECT s.id,s.name,a.id,a.turn_id,` + agentSessionStatus + `,a.version FROM agent_sessions s
+const agentSessionSummarySQL = `SELECT s.id,s.name,a.id,a.turn_id,` + agentSessionStatus + `,a.version,COALESCE(v.spec->>'goal','') FROM agent_sessions s
 	JOIN LATERAL (
 		SELECT id,turn_id,status,version,queued_at FROM agent_tasks WHERE session_id=s.id
 		ORDER BY queued_at DESC,id DESC LIMIT 1
-	) a ON true WHERE s.conversation_id=$1`
+	) a ON true
+	LEFT JOIN agent_task_versions v ON v.task_id=a.id AND v.version=a.version
+	WHERE s.conversation_id=$1`
 
 func scanAgentSession(row rowScanner) (agentSessionSummary, error) {
 	var item agentSessionSummary
-	err := row.Scan(&item.ID, &item.Name, &item.TaskID, &item.TurnID, &item.Status, &item.Version)
+	err := row.Scan(&item.ID, &item.Name, &item.TaskID, &item.TurnID, &item.Status, &item.Version, &item.Goal)
+	item.Goal = trimAgentGoalSummary(item.Goal)
 	return item, err
 }
 
@@ -126,8 +130,9 @@ func (s *Service) listAgentSessions(r *request) error {
 			return nil, err
 		}
 		// Active sessions remain visible even when their IDs fall beyond this page.
-		out["active"], err = queryRows(ctx, tx, `SELECT s.id,s.name,a.id,a.turn_id,`+agentSessionStatus+`,a.version
+		out["active"], err = queryRows(ctx, tx, `SELECT s.id,s.name,a.id,a.turn_id,`+agentSessionStatus+`,a.version,COALESCE(v.spec->>'goal','')
 			FROM agent_tasks a JOIN agent_sessions s ON a.session_id=s.id
+			LEFT JOIN agent_task_versions v ON v.task_id=a.id AND v.version=a.version
 			WHERE a.conversation_id=$1 AND a.status IN (`+activeAgentTasks+`) ORDER BY s.id DESC`,
 			scanAgentSession, conversationID)
 		return out, err

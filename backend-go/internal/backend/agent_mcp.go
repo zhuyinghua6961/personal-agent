@@ -122,7 +122,14 @@ func (e agentDecisionRun) executeAgentMCP(ctx context.Context, callID string, re
 			if call.Revision.Template == 0 {
 				approval = &call
 			}
-			return empty, e.markAgentActionDispatch(ctx, tx, callID, "tool.started", call.Tool.Title, call.Name, approval)
+			if err := e.markAgentActionDispatch(ctx, tx, callID, "tool.started", call.Tool.Title, call.Name, approval); err != nil {
+				return empty, err
+			}
+			if e.attempt == nil {
+				return empty, writeStep(ctx, tx, e.turn, executionStep{key: "agent-mcp:" + callID, kind: "mcp_tool"},
+					"running", "", "", object{"mcp": object{"name": call.Name, "tool": call.Tool.Title}})
+			}
+			return empty, nil
 		})
 		return err
 	}, func(err error) string {

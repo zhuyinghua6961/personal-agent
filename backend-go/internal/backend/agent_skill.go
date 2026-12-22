@@ -218,6 +218,12 @@ func (e agentDecisionRun) executeAgentSkill(ctx context.Context, callID string, 
 		if err := e.markAgentActionDispatch(ctx, tx, callID, "skill.started", definition.Name, strings.ToUpper(request.Format), nil); err != nil {
 			return 0, err
 		}
+		if e.attempt == nil {
+			if err := writeStep(ctx, tx, e.turn, executionStep{key: "agent-skill:" + callID, kind: "skill"},
+				"running", "", "", object{"skillStage": definition.Name}); err != nil {
+				return 0, err
+			}
+		}
 		_, err := tx.Exec(ctx, "UPDATE agent_decisions SET action_provider_call_id=$2 WHERE model_call_id=$1",
 			callID, providerCallID)
 		return revision, err

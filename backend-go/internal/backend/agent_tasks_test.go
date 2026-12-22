@@ -378,3 +378,14 @@ func TestAgentSessionReadAfterArchive(t *testing.T) {
 		t.Fatalf("cross-account read: %v", err)
 	}
 }
+
+func TestTrimAgentGoalSummary(t *testing.T) {
+	if got := trimAgentGoalSummary("  check\n  revenue \t numbers "); got != "check revenue numbers" {
+		t.Fatalf("unexpected trimmed goal: %q", got)
+	}
+	long := strings.Repeat("测", 260)
+	got := trimAgentGoalSummary(long)
+	if len([]rune(got)) != 241 || !strings.HasSuffix(got, "…") {
+		t.Fatalf("expected 240 runes plus ellipsis, got %d runes: %q", len([]rune(got)), got)
+	}
+}

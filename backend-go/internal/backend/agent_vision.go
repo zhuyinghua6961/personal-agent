@@ -96,7 +96,18 @@ func (e agentDecisionRun) executeAgentVision(ctx context.Context, callID string,
 				if current != *revision {
 					return empty, skillEvidenceChanged
 				}
-				return empty, writeStep(ctx, tx, e.turn, step, status, "", code, activity)
+				stepActivity := object{}
+				for k, v := range activity {
+					stepActivity[k] = v
+				}
+				if e.attempt != nil {
+					stepActivity["childAgent"] = true
+					stepActivity["agentSessionId"] = e.attempt.Task.SessionID
+				}
+				if len(stepActivity) == 0 {
+					return empty, writeStep(ctx, tx, e.turn, step, status, "", code)
+				}
+				return empty, writeStep(ctx, tx, e.turn, step, status, "", code, stepActivity)
 			})
 			return err
 		}}

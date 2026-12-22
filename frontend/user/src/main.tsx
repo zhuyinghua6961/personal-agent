@@ -411,6 +411,14 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
       }
     });
   }
+  function openAgentThread(sessionId: string, trigger: HTMLButtonElement) {
+    if (!sessionId) return;
+    setAgentTarget({ sessionId });
+    sidebarOpener.current = trigger;
+    setSidebarTab('agents');
+    if (!detailsOpen) toggleDetails();
+    requestAnimationFrame(() => document.getElementById('sidebar-tab-agents')?.focus());
+  }
   function showAgentSidebar(trigger: HTMLButtonElement) {
     sidebarOpener.current = trigger;
     setSidebarTab('agents');
@@ -780,7 +788,7 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
             unreadMessageId={list.find(({ id }) => id === selected)?.unreadResult?.messageId} canRead={!modalDrawer && !activeReader} openFileReader={openFileReader} activeFileId={activeReader?.file.id}
             canRetry={!!currentModel && !generating && !sending} retryTurn={retryTurn}
             exportFormats={detail?.scheduledExecution || detail?.conversation.archived ? [] : exportFormats} exportReply={exportReply}
-            onConfirmTransform={confirmTransform} openMCP={openMCPSettings}
+            onConfirmTransform={confirmTransform} openMCP={openMCPSettings} openAgent={openAgentThread}
             retryMCP={(turnId) => {
               const original = chatMessages.find((message) => message.role === 'user' && message.turnId === turnId);
               if (!original) return;

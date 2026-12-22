@@ -18,7 +18,8 @@ const publicStep = `(CASE WHEN item->'activity'='null'::jsonb THEN item-'activit
     CASE WHEN item->>'kind' IN ('reasoning','retry') THEN jsonb_build_object('summary',item->'summary') ELSE '{}'::jsonb END ||
     CASE WHEN item->>'providerId'='builtin-deepseek' THEN jsonb_build_object('providerId','builtin-deepseek') ELSE '{}'::jsonb END)`
 const publicTurnStepsJSON = `(SELECT COALESCE(jsonb_agg(` + publicStep + ` ORDER BY ord),'[]'::jsonb)
-    FROM jsonb_array_elements(` + turnStepsJSON + `) WITH ORDINALITY AS steps(item,ord))`
+    FROM jsonb_array_elements(` + turnStepsJSON + `) WITH ORDINALITY AS steps(item,ord)
+    WHERE NOT COALESCE((item#>>'{activity,childAgent}')::boolean,false))`
 const turnStepsJSON = `(SELECT COALESCE(jsonb_agg(` + stepJSON + ` ORDER BY s.id),'[]'::jsonb) FROM conversation_turn_steps s WHERE s.turn_id=t.id)`
 
 type executionStep struct {
@@ -39,13 +40,17 @@ func writeStep(ctx context.Context, tx pgx.Tx, t *turn, step executionStep, stat
         ON CONFLICT (turn_id,step_key) DO UPDATE SET status=EXCLUDED.status,summary=EXCLUDED.summary,
           error_code=EXCLUDED.error_code,finished_at=EXCLUDED.finished_at,activity=EXCLUDED.activity
         WHERE (s.status='running' AND s.status!=EXCLUDED.status) OR
-          (s.status=EXCLUDED.status AND s.summary IS DISTINCT FROM EXCLUDED.summary AND s.status='running')
+          (s.status=EXCLUDED.status AND s.summary IS DISTINCT FROM EXCLUDED.summary AND s.status='running') OR
+          (s.kind='agent' AND (s.status IS DISTINCT FROM EXCLUDED.status OR s.activity IS DISTINCT FROM EXCLUDED.activity OR s.error_code IS DISTINCT FROM EXCLUDED.error_code))
         RETURNING `+stepJSON, t.TurnID, step.key, step.kind, step.provider, step.model, status, summary, code, detail).Scan(&item)
 	if err == pgx.ErrNoRows {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if child, _ := detail["childAgent"].(bool); child {
+		return nil
 	}
 	payload := t.event()
 	var visible object
