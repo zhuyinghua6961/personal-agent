@@ -101,3 +101,26 @@
 .desktop-local .confirm-message .local-execution-targets { max-height: 48dvh; overflow-y: auto; }
 .local-preview-text { margin: 0; padding: 16px; overflow: auto; }
 .local-preview-image { max-width: 100%; min-height: 0; object-fit: contain; }
+
+.local-model-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+  min-width: 0;
+}
+.local-model-options label {
+  display: flex;
+  align-items: center;
+  gap: .375rem;
+  min-width: 0;
+}
+.local-model-options select {
+  max-width: min(15rem, 55vw);
+}
+.local-model-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+}

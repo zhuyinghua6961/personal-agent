@@ -30,7 +30,7 @@ const liveControlPath = '/v1/admin/billing/live-control';
 const requestPath = '/v1/admin/billing/requests/';
 const enabled = computed(() => account.value?.billing?.wallet === true);
 const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-const channels: Record<string, string> = { web: '网页', qq: 'QQ', scheduled: '定时任务' };
+const channels: Record<string, string> = { web: '网页', qq: 'QQ', scheduled: '定时任务', desktop: '桌面本地' };
 const phases: Record<string, string> = { off: '已暂停', shadow: '试算', live: '实扣' };
 const states: Record<string, string> = { pending: '待处理', reserved: '已预留', waiting: '待结算', charged: '已结算', waived: '免单' };
 const actions = { retry: '重试结算', waive: '人工免单', reverse: '全额冲正' };

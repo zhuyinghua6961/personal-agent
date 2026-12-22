@@ -200,6 +200,8 @@ func markBillingDelivery(ctx context.Context, tx pgx.Tx, keyKind, key string, ou
 	condition := "turn_id=$1"
 	if keyKind == "qq" {
 		condition = "channel='qq' AND source_id=$1"
+	} else if keyKind == "desktop" {
+		condition = "channel='desktop' AND source_id=$1"
 	}
 	var id, state string
 	err := tx.QueryRow(ctx, "SELECT id,state FROM billing_requests WHERE "+condition+" FOR UPDATE", key).Scan(&id, &state)

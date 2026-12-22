@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { ArtifactRequest, CommandInvocation, CommandRetry, DesktopLocalBridge, FileDecision, FileInvocation, LocalAction, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
+import type { ArtifactRequest, CommandInvocation, CommandRetry, DesktopLocalBridge, FileDecision, FileInvocation, LocalAction, LocalModelInvocation, LocalModelProgress, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
 
 export interface SetupState {
   serverOrigin: string;
@@ -57,6 +57,18 @@ contextBridge.exposeInMainWorld('personalAgentUpdates', {
 // Keep the local store bridge out of cloud routes and secondary windows.
 if (process.isMainFrame && location.protocol === 'app:' && location.host === 'personal-agent' && location.pathname === '/desktop/local') {
   contextBridge.exposeInMainWorld('personalAgentLocal', {
+    modelCatalog: () => ipcRenderer.invoke('desktop:local-model-catalog'),
+    startModel: (input: LocalModelInvocation) => ipcRenderer.invoke('desktop:local-start-model', input),
+    onModelProgress: (listener: (progress: LocalModelProgress) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, progress: LocalModelProgress) => listener(progress);
+      ipcRenderer.on('desktop:local-model-progress', wrapped);
+      return () => ipcRenderer.removeListener('desktop:local-model-progress', wrapped);
+    },
+    onModelChange: (listener: (scope: TurnScope) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, scope: TurnScope) => listener(scope);
+      ipcRenderer.on('desktop:local-model-changed', wrapped);
+      return () => ipcRenderer.removeListener('desktop:local-model-changed', wrapped);
+    },
     load: () => ipcRenderer.invoke('desktop:local-load'),
     update: (action: LocalAction) => ipcRenderer.invoke('desktop:local-update', action),
     pickWorkspace: (projectId: string) => ipcRenderer.invoke('desktop:local-pick-workspace', projectId),

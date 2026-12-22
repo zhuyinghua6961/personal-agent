@@ -1,0 +1,35 @@
+import type { ExecutionKind, LocalModelStatus, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
+
+export type ModelCall = { id: string; name: string; arguments: string };
+export type ModelDefinition = { name: string; description: string; schema: Record<string, unknown> };
+export type RemoteTool = { connectionId: string; revision: number; tool: string; label: string };
+export type ToolResult = {
+  status: 'succeeded' | 'failed' | 'denied' | 'cancelled' | 'expired' | 'interrupted';
+  code?: string;
+  message?: string;
+  result?: unknown;
+  sources?: { url: string; title: string }[];
+};
+export type ToolStep = {
+  id: string;
+  call: ModelCall;
+  started?: boolean;
+  result?: ToolResult;
+};
+export type ModelRound = { text: string; steps: ToolStep[] };
+export type ModelRun = TurnScope & LocalModelStatus & {
+  accountId?: string;
+  origin: string;
+  skillId?: string;
+  mcpConnectionId?: string;
+  selectedSkill?: { name: string; version: string; instructions: string };
+  definitions?: ModelDefinition[];
+  remote?: Record<string, RemoteTool>;
+  rounds: ModelRound[];
+};
+export type ToolDispatch = {
+  kind: ExecutionKind;
+  label: string;
+  args: Record<string, unknown>;
+  remote?: RemoteTool;
+};

@@ -4,11 +4,12 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { LocalExecution, LocalProject, LocalSession, LocalTurn, LocalView, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
 import { workspaceIdentity, type WorkspaceSnapshot } from './local-permissions';
+import type { ModelRun } from './local-model-contract';
 import { LocalInputError } from './local-workspace';
 
 type ProjectRow = Omit<LocalProject, 'sessions' | 'archived'> & { archived: number };
 type SessionRow = Omit<LocalSession, 'archived'> & { archived: number };
-type TurnRow = Omit<LocalTurn, 'messages' | 'cancelled'> & { seq: number; cancelled: number };
+type TurnRow = Omit<LocalTurn, 'messages' | 'cancelled' | 'modelRun'> & { seq: number; cancelled: number };
 type MessageRow = LocalTurn['messages'][number] & { turnId: string };
 
 function text(value: unknown, label: string, limit: number, required = true): string {
@@ -64,10 +65,10 @@ export class LocalStore {
           INSERT INTO selection (singleton) VALUES (1);
           PRAGMA user_version = 1;
         `));
-      } else if (version !== 1 && version !== 2) {
+      } else if (version !== 1 && version !== 2 && version !== 3) {
         throw new LocalInputError('本地记录版本不受支持。请使用创建这些记录的版本打开。');
       }
-      if (version !== 2) {
+      if (version === 0 || version === 1) {
         this.transaction(() => this.db.exec(`
           ALTER TABLE turns ADD COLUMN workspace_identity TEXT;
           ALTER TABLE turns ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0;
@@ -76,6 +77,19 @@ export class LocalStore {
           ) STRICT;
           CREATE INDEX local_executions_turn ON local_executions(turn_id);
           PRAGMA user_version = 2;
+        `));
+      }
+      if (version !== 3) {
+        this.transaction(() => this.db.exec(`
+          CREATE TABLE local_model_runs (
+            seq INTEGER PRIMARY KEY,
+            id TEXT NOT NULL UNIQUE,
+            turn_id TEXT NOT NULL REFERENCES turns(id),
+            status TEXT NOT NULL,
+            record TEXT NOT NULL
+          ) STRICT;
+          CREATE INDEX local_model_runs_turn ON local_model_runs(turn_id, seq);
+          PRAGMA user_version = 3;
         `));
       }
     } catch (error) {
@@ -130,6 +144,15 @@ export class LocalStore {
     `).all(session.id, through) as MessageRow[];
     const byTurn = new Map(turns.map((row): [string, LocalTurn] => [row.id, { ...row, cancelled: Boolean(row.cancelled), messages: [] }]));
     for (const { turnId: key, ...message } of messages) byTurn.get(key)?.messages.push(message);
+    const modelRuns = this.db.prepare(`
+      SELECT r.id, r.turn_id AS turnId, r.status, json_extract(r.record, '$.modelId') AS modelId,
+        json_extract(r.record, '$.previousId') AS previousId, json_extract(r.record, '$.message') AS message
+      FROM local_model_runs r JOIN turns t ON t.id = r.turn_id
+      WHERE t.session_id = ? AND t.seq <= ? AND r.seq = (
+        SELECT MAX(prior.seq) FROM local_model_runs prior WHERE prior.turn_id = t.id
+      )
+    `).all(session.id, through) as (NonNullable<LocalTurn['modelRun']> & { turnId: string })[];
+    for (const { turnId: key, ...modelRun } of modelRuns) byTurn.get(key)!.modelRun = modelRun;
     return {
       projectId: project.id, sessionId: session.id,
       workspacePath: turn ? turn.workspacePath : project.workspacePath,
@@ -175,6 +198,50 @@ export class LocalStore {
     this.db.prepare(`
       INSERT INTO local_executions(id, turn_id, record) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET record = excluded.record
     `).run(record.id, record.turnId, JSON.stringify(record));
+  }
+
+  modelRun(key: string): ModelRun | undefined {
+    const row = this.db.prepare('SELECT record FROM local_model_runs WHERE id = ?').get(id(key));
+    return row && JSON.parse(String(row.record));
+  }
+
+  latestModelRun(scope: TurnScope): ModelRun | undefined {
+    this.executionScope(scope, false);
+    const row = this.db.prepare('SELECT record FROM local_model_runs WHERE turn_id = ? ORDER BY seq DESC LIMIT 1').get(scope.turnId);
+    return row && JSON.parse(String(row.record));
+  }
+
+  unfinishedModelRuns(): ModelRun[] {
+    return this.db.prepare("SELECT record FROM local_model_runs WHERE status = 'running'").all()
+      .map(({ record }) => JSON.parse(String(record)));
+  }
+
+  saveModelRun(run: ModelRun): void {
+    this.db.prepare(`
+      INSERT INTO local_model_runs(id,turn_id,status,record) VALUES (?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET status=excluded.status,record=excluded.record
+    `).run(run.id, run.turnId, run.status, JSON.stringify(run));
+  }
+
+  beginModelRun(run: ModelRun, content?: string): void {
+    this.transaction(() => {
+      if (content !== undefined) this.appendTurn(id(run.turnId), this.session(run.sessionId), text(content, '消息', 100000));
+      this.executionScope(run);
+      if (content !== undefined && this.latestModelRun(run)) throw new LocalInputError('该轮次已开始模型执行。');
+      this.saveModelRun(run);
+    });
+  }
+
+  commitModelStep(run: ModelRun, event: LocalExecution, answer?: string): void {
+    this.transaction(() => {
+      this.executionScope(run);
+      if (answer !== undefined) {
+        this.db.prepare("INSERT INTO messages (id,turn_id,role,content) VALUES (?,?,'assistant',?)")
+          .run(randomUUID(), run.turnId, answer);
+      }
+      this.saveExecution(event);
+      this.saveModelRun(run);
+    });
   }
 
   workspacePath(projectId: unknown): string | null {

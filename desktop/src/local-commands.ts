@@ -86,7 +86,8 @@ export class LocalCommands {
     return reason ? { available: false, code: 'PLATFORM_UNAVAILABLE', message: reason } : { available: true, cwd: workspace.path };
   }
 
-  async start(input: CommandInvocation | CommandRetry): Promise<LocalExecution> {
+  async start(input: CommandInvocation | CommandRetry,
+    link?: { attemptId: string; stepId: string; callId: string; signal: AbortSignal }): Promise<LocalExecution> {
     const { sessionId, turnId, id } = input;
     const scope = { sessionId, turnId };
     const existing = this.store.execution(id);
@@ -96,7 +97,9 @@ export class LocalCommands {
       }
       return existing;
     }
+    link?.signal.throwIfAborted();
     const capability = await this.capability(scope);
+    link?.signal.throwIfAborted();
     if (!capability.available) throw new LocalExecutionError(capability.code, capability.message);
     // IPC calls may have overlapped during the platform and directory checks.
     const repeated = this.store.execution(id);
@@ -125,14 +128,28 @@ export class LocalCommands {
     const spec = previous?.command.spec ?? parseCommandSpec((input as CommandInvocation).spec);
     const execution: CommandAttempt = { ...scope, id, attemptId: id, stepId: 'command', kind: 'command', targets: [],
       results: [], events: [], artifacts: [], state: 'started',
+      ...(link && { attemptId: link.attemptId, stepId: link.stepId, call: { name: spec.tool, id: link.callId } }),
       command: { spec, previousId: previous?.id, process: describeCommand(spec, capability.cwd), steps: {} } };
     this.save(execution, 'started');
     const controller = new AbortController();
     const active = { execution, controller, finished: Promise.resolve() };
     this.active.set(id, active);
-    active.finished = this.execute(execution, workspace, controller.signal, previous).finally(() => this.active.delete(id));
+    const signal = link ? AbortSignal.any([controller.signal, link.signal]) : controller.signal;
+    const stopWaiting = () => {
+      for (const id of Object.values(execution.command.steps)) this.files.interruptPending(id, '本轮已停止，待审批操作已失效。');
+    };
+    link?.signal.addEventListener('abort', stopWaiting, { once: true });
+    active.finished = this.execute(execution, workspace, signal, previous).finally(() => {
+      link?.signal.removeEventListener('abort', stopWaiting);
+      this.active.delete(id);
+    });
     void active.finished.catch((error) => console.error('Desktop command record failed:', (error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN'));
     return execution;
+  }
+
+  async settled(record: LocalExecution): Promise<LocalExecution> {
+    await this.active.get(record.id)?.finished;
+    return this.store.execution(record.id) ?? record;
   }
 
   invalidateInactive() {
@@ -222,7 +239,7 @@ export class LocalCommands {
     execution.command.steps[stepId] = id;
     this.save(execution);
     const response = await this.files.submit(execution, id, kind, plan.targets, async () => plan,
-      { attemptId: execution.id, stepId });
+      { attemptId: execution.attemptId ?? execution.id, stepId });
     if (response.execution.state === 'pending' && !signal.aborted) this.save(execution, 'pending', '请查看本轮文件操作的审批。');
     const result = await this.files.settled(response.execution, signal);
     execution.results.push(...result.results);

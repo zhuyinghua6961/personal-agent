@@ -161,7 +161,7 @@ export function LocalTurnFiles({ bridge, sessionId, turn, executions, refresh }:
     {!stopped && <button ref={cancelTrigger} type="button"
       onClick={() => { setCancelError(''); setConfirmCancel(true); }}>取消本轮执行</button>}
     {executions.map((execution) => <ExecutionCard key={execution.id} execution={execution} bridge={bridge} refresh={refresh} />)}
-    <ConfirmDialog open={confirmCancel} title="取消本轮执行" message="运行中的命令和文件操作将停止，待审批操作将失效。已完成的文件操作仍保留。"
+    <ConfirmDialog open={confirmCancel} title="取消本轮执行" message="本轮的模型、联网和本机操作将停止，待审批操作将失效。已完成的文件操作仍保留。"
       confirmLabel="取消本轮" cancelLabel="返回" danger busy={cancelling} error={cancelError}
       onCancel={() => { setConfirmCancel(false); requestAnimationFrame(() => cancelTrigger.current?.focus()); }}
       onConfirm={() => void cancel()} />
@@ -228,6 +228,13 @@ function ExecutionCard({ execution, bridge, refresh }: {
       <strong ref={heading} tabIndex={-1}>{labels[execution.kind]} · {states[execution.state]}</strong>
       {pending && <button type="button" ref={trigger} onClick={() => { setApproving(true); setError(''); }}>查看审批</button>}
     </div>
+    {execution.call && <div className="local-file-output">
+      <p className="local-path">{execution.call.name}{execution.call.durationMs !== undefined && ` · ${execution.call.durationMs} ms`}
+        {execution.call.code && ` · ${execution.call.code}`}</p>
+      {execution.call.sources?.length ? <ul>{execution.call.sources.map(({ url, title }, index) =>
+        <li key={url + index}><a href={url} target="_blank" rel="noreferrer">{title || url}</a></li>)}</ul> : null}
+      {execution.call.result && <details><summary>结果</summary><pre tabIndex={0}>{execution.call.result}</pre></details>}
+    </div>}
     {execution.targets.length > 0 && targetList}
     {command && <div className="local-file-output">
       <p className="local-path">{[command.executable, ...command.args].join(' ')}{command.inputPath && ` · ${command.inputPath}`}</p>

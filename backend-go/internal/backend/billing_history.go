@@ -123,7 +123,7 @@ func (s *Service) billingHistory(admin bool) endpoint {
 		group, format := q.Get("group"), q.Get("format")
 		phase, account := q.Get("phase"), strings.TrimSpace(q.Get("accountId"))
 		if !to.After(*from) || to.After(from.In(location).AddDate(0, 0, 90)) ||
-			!oneOf(channel, "", "web", "qq", "scheduled") || !oneOf(state, "", "pending", "reserved", "waiting", "charged", "waived") ||
+			!oneOf(channel, "", "web", "qq", "scheduled", "desktop") || !oneOf(state, "", "pending", "reserved", "waiting", "charged", "waived") ||
 			len(model) > 257 || len(search) > 200 || len(account) > 200 || !oneOf(phase, "", "shadow", "live") || !oneOf(format, "", "csv") || !oneOf(group, "", "day", "model") ||
 			!admin && (phase != "" || account != "" || search != "" || format != "" || group == "model" || q.Get("anomaly") != "") {
 			return invalid("计费查询条件无效")

@@ -20,6 +20,7 @@ export type LocalTurn = {
   instructions: string;
   createdAt: string;
   cancelled: boolean;
+  modelRun?: LocalModelStatus;
   messages: { id: string; role: 'user' | 'assistant'; content: string }[];
 };
 
@@ -44,6 +45,10 @@ export type LocalAction =
 export type LocalResult<T> = { ok: true; value: T } | { ok: false; message: string; code?: string };
 
 export interface DesktopLocalBridge {
+  modelCatalog(): Promise<LocalResult<LocalModelCatalog>>;
+  startModel(input: LocalModelInvocation): Promise<LocalResult<LocalView>>;
+  onModelChange(listener: (scope: TurnScope) => void): () => void;
+  onModelProgress(listener: (progress: LocalModelProgress) => void): () => void;
   load(): Promise<LocalResult<LocalView>>;
   update(action: LocalAction): Promise<LocalResult<LocalView>>;
   pickWorkspace(projectId: string): Promise<LocalResult<LocalView | null>>;
@@ -59,6 +64,28 @@ export interface DesktopLocalBridge {
   executions(sessionId: string): Promise<LocalResult<LocalExecution[]>>;
 }
 
+export type LocalModelCatalog = {
+  models: { id: string; name: string; providerName: string }[];
+  skills: { id: string; version: string; name: string; description: string; inputHint: string }[];
+  mcp: { id: string; name: string; enabled: boolean }[];
+};
+export type LocalModelState = 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
+export type LocalModelStatus = {
+  id: string;
+  modelId: string;
+  status: LocalModelState;
+  previousId?: string;
+  message?: string;
+};
+export type LocalModelInvocation = TurnScope & {
+  id: string;
+  modelId: string;
+  content?: string;
+  skillId?: string;
+  mcpConnectionId?: string;
+  previousId?: string;
+};
+export type LocalModelProgress = TurnScope & { attemptId: string; text: string };
 export type TurnScope = { sessionId: string; turnId: string };
 
 export type LocalFileAction =
@@ -96,7 +123,18 @@ export type LocalExecution = TurnScope & {
   artifacts: LocalArtifact[];
   expiresAt?: number;
   attemptId?: string;
-  stepId?: 'command' | 'save' | 'delete';
+  stepId?: string;
+  call?: {
+    name: string;
+    id?: string;
+    executionId?: string;
+    durationMs?: number;
+    code?: string;
+    result?: string;
+    sources?: { url: string; title: string }[];
+    usage?: Record<string, number>;
+    shortenedToolResults?: string[];
+  };
   checkpoint?: FileCheckpoint;
   command?: CommandRecord;
 };

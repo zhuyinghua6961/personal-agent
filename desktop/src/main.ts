@@ -822,7 +822,8 @@ if (hasSingleInstanceLock) {
     registerAppProtocol();
     configurePermissionsAndDownloads();
     registerSetupIpc();
-    localIpc = registerLocalIpc(join(app.getPath('userData'), 'local', 'workspace.sqlite'), () => mainWindow);
+    localIpc = registerLocalIpc(join(app.getPath('userData'), 'local', 'workspace.sqlite'), () => mainWindow,
+      () => currentTarget()?.origin, (request, origin) => apiProxy.handle(request, origin));
     registerUpdatesIpc();
     refreshMenu();
 

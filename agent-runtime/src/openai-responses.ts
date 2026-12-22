@@ -1,7 +1,8 @@
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { z } from 'zod';
+import { desktopCall } from './contracts.js';
 import type { ConfiguredModel } from './config.js';
-import type { ChatMessage, StreamImage, Usage } from './contracts.js';
+import type { ChatMessage, DesktopTools, StreamImage, Usage } from './contracts.js';
 import { completeUsage, mergeUsage, providerUsage, type ModelMeasurement } from './model-usage.js';
 import { safeSource } from './public-web.js';
 import type { OutboundPolicy } from './outbound.js';
@@ -62,7 +63,7 @@ function responseText(response: z.infer<typeof responseSchema>) {
 }
 
 async function request(model: ConfiguredModel, policy: OutboundPolicy, input: ResponsesInput[], instructions: string | undefined,
-  maxOutputTokens: number, signal: AbortSignal, stream: boolean, reasoning?: Reasoning, webEnabled = false, cache = {}) {
+  maxOutputTokens: number, signal: AbortSignal, stream: boolean, reasoning?: Reasoning, webEnabled = false, cache = {}, desktop?: DesktopTools) {
   const { baseUrl, apiKey } = model.provider;
   const response = await policy.fetchFor(baseUrl)(baseUrl + '/responses', {
     method: 'POST',
@@ -72,7 +73,7 @@ async function request(model: ConfiguredModel, policy: OutboundPolicy, input: Re
     body: JSON.stringify({
       model: model.upstreamModel,
       instructions,
-      input: input.map(({ role, content }) => ({
+      input: [...input.map(({ role, content }) => ({
         role,
         content: typeof content === 'string'
           ? content
@@ -88,13 +89,20 @@ async function request(model: ConfiguredModel, policy: OutboundPolicy, input: Re
                 ...(content.question ? [{ type: 'input_text', text: content.question }] : []),
                 { type: 'input_image', image_url: `data:${content.mediaType};base64,${content.image}`, detail: 'auto' },
               ],
-      })),
+      })), ...(desktop?.rounds.flatMap(({ text, calls, results }) => [
+        ...(text ? [{ role: 'assistant', content: text }] : []),
+        ...calls.map(({ id, name, arguments: args }) => ({ type: 'function_call', call_id: id, name, arguments: args })),
+        ...calls.map(({ id }, index) => ({ type: 'function_call_output', call_id: id, output: results[index] })),
+      ]) ?? [])],
       stream,
       store: false,
       max_output_tokens: maxOutputTokens,
       reasoning,
       ...cache,
       ...(webEnabled ? { tools: [{ type: 'web_search' }] } : {}),
+      ...(desktop?.definitions.length ? { tools: desktop.definitions.map(({ name, description, schema }) => ({
+        type: 'function', name, description, parameters: schema, strict: false,
+      })) } : {}),
     }),
   });
   if (response.ok) return response;
@@ -162,18 +170,19 @@ function webActivity(output: unknown[]) {
 export type ResponsesStreamPart =
   | { type: 'text-delta'; delta: string }
   | { type: 'reasoning-summary'; summary: string }
+  | { type: 'tool-call'; toolCallId: string; toolName: string; input: string }
   | { type: 'web'; activity: ReturnType<typeof webActivity> }
   | { type: 'responses-completed'; usage: Usage | null; billingUsage?: Usage | null };
 
 export async function streamResponses(model: ConfiguredModel, policy: OutboundPolicy, messages: ChatMessage[],
   system: string | undefined, signal: AbortSignal, webEnabled: boolean, reasoning?: Reasoning, cache = {}, measurement?: ModelMeasurement,
-  images?: StreamImage[]) {
+  images?: StreamImage[], desktop?: DesktopTools) {
   const input: ResponsesInput[] = images?.length
     ? messages.map((message, index) => (index === messages.length - 1 && message.role === 'user'
       ? { role: 'user' as const, content: { text: message.content, images } }
       : message))
     : messages;
-  const response = await request(model, policy, input, system, model.budget.outputReserve, signal, true, reasoning, webEnabled, cache);
+  const response = await request(model, policy, input, system, model.budget.outputReserve, signal, true, reasoning, webEnabled, cache, desktop);
   if (!response.body || response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'text/event-stream') {
     void response.body?.cancel().catch(() => {});
     throw new ResponsesError();
@@ -212,10 +221,19 @@ export async function streamResponses(model: ConfiguredModel, policy: OutboundPo
           const result = completedResponse(event.response);
           const billingUsage = providerUsage(result.usage);
           if (measurement) measurement.finalBillingUsage = billingUsage;
+          const calls = desktop ? (result.output ?? []).flatMap((item) => {
+            if (!item || typeof item !== 'object' || Reflect.get(item, 'type') !== 'function_call') return [];
+            return [desktopCall.parse({
+              id: Reflect.get(item, 'call_id'), name: Reflect.get(item, 'name'), arguments: Reflect.get(item, 'arguments'),
+            })];
+          }) : [];
+          for (const { id, name, arguments: args } of calls) {
+            controller.enqueue({ type: 'tool-call', toolCallId: id, toolName: name, input: args });
+          }
           if (!sentText) {
             const text = responseText(result);
-            if (!text.trim()) throw new ResponsesError();
-            controller.enqueue({ type: 'text-delta', delta: text });
+            if (!text.trim() && !calls.length) throw new ResponsesError();
+            if (text) controller.enqueue({ type: 'text-delta', delta: text });
           }
           if (webEnabled) {
             const activity = webActivity(result.output ?? []);
