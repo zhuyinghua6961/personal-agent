@@ -104,15 +104,78 @@ func TestAgentMCPUsesMainCatalogAndConsent(t *testing.T) {
 
 }
 
+func TestAgentMCPConversationApproval(t *testing.T) {
+	db := integrationDB(t)
+	ctx := t.Context()
+	conversation := insertAgentTestConversation(t, db)
+	parent := startAgentTestTurn(t, db, conversation)
+	addCall := func(parent *turn, position int) (string, mcpInvocation) {
+		t.Helper()
+		id, connection := uuid.NewString(), uuid.NewString()
+		call := mcpInvocation{Revision: mcpRevision{ID: connection, Version: 1}, Name: "Orders",
+			Tool: mcpTool{Name: "lookup", Title: "Lookup order"}, Args: json.RawMessage(`{}`)}
+		if _, err := db.Exec(ctx, `INSERT INTO mcp_connections(id,account_id,name,endpoint,enabled)
+			VALUES($1,$2,'Orders','https://example.com/mcp',true)`, connection, parent.accountID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(ctx, `INSERT INTO agent_decisions(turn_id,position,model_call_id,instruction_cursor,action,mcp_invocation)
+			VALUES($1,$2,$3,0,'{"kind":"mcp","tool":{"name":"mcp_1","args":{}}}',$4)`, parent.TurnID, position, id, call); err != nil {
+			t.Fatal(err)
+		}
+		return id, call
+	}
+	first, _ := addCall(parent, 1)
+	second, secondCall := addCall(parent, 2)
+	skipped, _ := addCall(parent, 3)
+	if _, err := db.Exec(ctx, `INSERT INTO agent_mcp_confirmations(call_id,invocation,target,expires_at,decision)
+		SELECT model_call_id,mcp_invocation,'example.com',$2,CASE WHEN model_call_id=$3 THEN 'skip' END
+		FROM agent_decisions WHERE turn_id=$1`, parent.TurnID, parent.agentDeadline, skipped); err != nil {
+		t.Fatal(err)
+	}
+	store := agentTaskStore{db}
+	if err := store.decideAgentMCP(ctx, parent.accountID, conversation, parent.TurnID, first, mcpAllowConversation); err != nil {
+		t.Fatal(err)
+	}
+	run := agentDecisionRun{turnExecution: turnExecution{db: db, turn: parent}}
+	if decision, err := run.waitAgentMCPConfirmation(ctx, second, secondCall, "https://example.com/mcp", *parent.agentDeadline); err != nil || decision != "allow" {
+		t.Fatalf("concurrent call to another connection: %q %v", decision, err)
+	}
+	var prior string
+	if err := db.QueryRow(ctx, `SELECT decision FROM agent_mcp_confirmations WHERE call_id=$1`, skipped).Scan(&prior); err != nil || prior != "skip" {
+		t.Fatalf("earlier skip was overwritten: %q %v", prior, err)
+	}
+	if err := cancelConversationTurn(ctx, db, parent.accountID, conversation, parent.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	for _, sameConversation := range []bool{true, false} {
+		id := conversation
+		if !sameConversation {
+			id = insertAgentTestConversation(t, db)
+		}
+		next := startAgentTestTurn(t, db, id)
+		callID, call := addCall(next, 1)
+		wait, cancel := context.WithCancel(ctx)
+		run := agentDecisionRun{turnExecution: turnExecution{db: db, turn: next}, park: func() func(context.Context) error {
+			cancel() // Reaching the wait loop means the call requested confirmation.
+			return func(ctx context.Context) error { return ctx.Err() }
+		}}
+		decision, err := run.waitAgentMCPConfirmation(wait, callID, call, "https://example.com/mcp", *next.agentDeadline)
+		cancel()
+		if sameConversation && (decision != "allow" || err != nil) || !sameConversation && !errors.Is(err, context.Canceled) {
+			t.Fatalf("MCP on later turn (same conversation=%v): %q %v", sameConversation, decision, err)
+		}
+	}
+}
+
 func TestAgentMCPConfirmationResumesChildWithSharedWorkerSlot(t *testing.T) {
-	for _, format := range []string{"markdown", "xlsx"} {
-		t.Run(format, func(t *testing.T) {
-			checkAgentMCPConfirmationAndFile(t, format)
+	for _, tc := range []struct{ format, decision string }{{"markdown", mcpAllowConversation}, {"xlsx", "allow"}} {
+		t.Run(tc.format, func(t *testing.T) {
+			checkAgentMCPConfirmationAndFile(t, tc.format, tc.decision)
 		})
 	}
 }
 
-func checkAgentMCPConfirmationAndFile(t *testing.T, format string) {
+func checkAgentMCPConfirmationAndFile(t *testing.T, format, approvalDecision string) {
 	t.Helper()
 	t.Setenv("DOCUMENT_EXPORTS_ENABLED", "true")
 	db := integrationDB(t)
@@ -281,9 +344,15 @@ func checkAgentMCPConfirmationAndFile(t *testing.T, format string) {
 			account: account{ID: agentTestAccount}}); err != nil {
 			t.Fatal(err)
 		}
-		var data struct{ Calls []agentMCPConfirmation }
+		var data struct {
+			Calls             []agentMCPConfirmation
+			AllowConversation bool
+		}
 		if err := json.Unmarshal(response.Body.Bytes(), &data); err != nil {
 			t.Fatal(err)
+		}
+		if !data.AllowConversation {
+			t.Fatal("confirmation endpoint did not advertise conversation approval")
 		}
 		return data.Calls
 	}
@@ -304,7 +373,7 @@ func checkAgentMCPConfirmationAndFile(t *testing.T, format string) {
 		t.Fatalf("cross-account confirmation: %v", err)
 	}
 	for range 2 {
-		req := httptest.NewRequestWithContext(reqCtx, "POST", "/", strings.NewReader(`{"decision":"allow"}`))
+		req := httptest.NewRequestWithContext(reqCtx, "POST", "/", strings.NewReader(fmt.Sprintf(`{"decision":%q}`, approvalDecision)))
 		req.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
 		if err := service.submitAgentMCPConfirmation(&request{Request: req, ResponseWriter: response,
