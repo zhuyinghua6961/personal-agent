@@ -123,6 +123,7 @@ data class Skill(
     val name: String,
     val description: String = "",
     val inputHint: String = "",
+    val locked: Boolean = false,
 )
 
 @Serializable
@@ -140,6 +141,10 @@ data class SkillCoverage(
     val segmentsRead: Int? = null,
     val segmentsPlanned: Int? = null,
     val webSourcesUsed: Int? = null,
+    val totalMatch: Int? = null,
+    val readCount: Int? = null,
+    val batchesCompleted: Int? = null,
+    val totalBatches: Int? = null,
 )
 
 @Serializable
@@ -231,6 +236,8 @@ data class SkillRun(
     val draft: SkillDraft? = null,
     val draftSaved: Boolean? = null,
     val transformDraft: TransformDraft? = null,
+    val emailDraft: EmailActionDraft? = null,
+    val savedAttachments: List<EmailAttachmentFile>? = null,
     val citationUrls: List<String>? = null,
     val coverage: SkillCoverage? = null,
 )
@@ -262,6 +269,8 @@ data class Attachment(
     val id: String,
     val name: String,
     val previewable: Boolean? = null,
+    val sourceKind: String? = null,
+    val sourceMeta: EmailAttachmentSourceMeta? = null,
 )
 
 @Serializable
@@ -317,6 +326,7 @@ data class Message(
     val error: TurnError? = null,
     val web: WebActivity? = null,
     val attachments: List<Attachment>? = null,
+    val emailAttachments: List<EmailAttachmentFile>? = null,
     val artifacts: List<Artifact>? = null,
     val export: ExportResult? = null,
     val steps: List<TurnStep>? = null,
@@ -471,6 +481,7 @@ enum class SseEventType(val wireName: String) {
     MESSAGE_ANSWER_REPLACED("message.answer_replaced"),
     MESSAGE_WEB("message.web"),
     MESSAGE_ATTACHMENT_REMOVED("message.attachment_removed"),
+    EMAIL_DRAFT_UPDATED("email.draft.updated"),
     MESSAGE_FOLLOW_UP_QUESTIONS("message.follow_up_questions"),
     TURN_COMPLETED("turn.completed"),
     TURN_FAILED("turn.failed"),

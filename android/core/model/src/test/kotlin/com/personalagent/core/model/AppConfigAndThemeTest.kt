@@ -44,12 +44,13 @@ class AppConfigAndThemeTest {
             "message.web",
             "message.attachment_removed",
             "message.follow_up_questions",
+            "email.draft.updated",
             "turn.completed",
             "turn.failed",
             "billing.updated",
             "error",
         )
-        assertEquals(23, SseEventType.entries.size)
+        assertEquals(24, SseEventType.entries.size)
         for (wire in expected) {
             assertEquals(wire, SseEventType.fromWireName(wire)?.wireName)
         }

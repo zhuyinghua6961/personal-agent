@@ -9,6 +9,7 @@ import com.personalagent.core.model.ClarificationReply
 import com.personalagent.core.model.ConversationDetail
 import com.personalagent.core.model.ConversationSummary
 import com.personalagent.core.model.ConversationSyncReducer
+import com.personalagent.core.model.EmailActionDraft
 import com.personalagent.core.model.EnqueueTurnRequest
 import com.personalagent.core.model.ExportRequest
 import com.personalagent.core.model.McpConfirmationReply
@@ -111,6 +112,21 @@ class WorkspaceRepository @Inject constructor(
     private var pendingSubmissionKey: String? = null
     private val detailBufferLock = Any()
     private val inFlightDetailBuffers = mutableMapOf<String, MutableList<SyncedEventFrame>>()
+
+    fun applyEmailDraftUpdate(draft: EmailActionDraft) {
+        _detail.update { current ->
+            current?.copy(
+                messages = current.messages.map { msg ->
+                    val skill = msg.skill
+                    if (msg.role == "assistant" && skill?.emailDraft?.draftId == draft.draftId) {
+                        msg.copy(skill = skill.copy(emailDraft = draft))
+                    } else {
+                        msg
+                    }
+                },
+            )
+        }
+    }
 
     fun startSync() {
         repoScope.launch {
@@ -354,6 +370,11 @@ class WorkspaceRepository @Inject constructor(
                     _fileRevision.update { it + 1 }
                     _agentGlobalRevision.update { it + 1 }
                     _agentRevision.update { it + 1 }
+                }
+            }
+            is ParsedSyncEvent.TurnCompleted -> {
+                if (event.data.conversationId == selectedId && !event.data.skill?.savedAttachments.isNullOrEmpty()) {
+                    _fileRevision.update { it + 1 }
                 }
             }
             else -> Unit

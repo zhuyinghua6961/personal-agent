@@ -179,6 +179,7 @@ sealed interface ParsedSyncEvent {
     data class TaskResultAdded(val data: TaskResultAddedEvent) : ParsedSyncEvent
     data class ResultRead(val data: ResultReadEvent) : ParsedSyncEvent
     data class AttachmentRemoved(val data: AttachmentRemovedEvent) : ParsedSyncEvent
+    data class EmailDraftUpdated(val data: EmailDraftUpdatedEvent) : ParsedSyncEvent
     data class TurnQueued(val data: TurnQueuedEvent) : ParsedSyncEvent
     data class TurnStarted(val data: TurnStartedEvent) : ParsedSyncEvent
     data class TurnSkill(val data: TurnSkillEvent) : ParsedSyncEvent
@@ -214,6 +215,7 @@ object ConversationSyncReducer {
             SseEventType.CONVERSATION_TASK_RESULT_ADDED -> ParsedSyncEvent.TaskResultAdded(json.decodeFromString(rawData))
             SseEventType.CONVERSATION_RESULT_READ -> ParsedSyncEvent.ResultRead(json.decodeFromString(rawData))
             SseEventType.MESSAGE_ATTACHMENT_REMOVED -> ParsedSyncEvent.AttachmentRemoved(json.decodeFromString(rawData))
+            SseEventType.EMAIL_DRAFT_UPDATED -> ParsedSyncEvent.EmailDraftUpdated(json.decodeFromString(rawData))
             SseEventType.TURN_QUEUED -> ParsedSyncEvent.TurnQueued(json.decodeFromString(rawData))
             SseEventType.TURN_STARTED -> ParsedSyncEvent.TurnStarted(json.decodeFromString(rawData))
             SseEventType.TURN_SKILL -> ParsedSyncEvent.TurnSkill(json.decodeFromString(rawData))
@@ -380,6 +382,21 @@ object ConversationSyncReducer {
                             attachments = msg.attachments?.filterNot { it.id == event.data.attachmentId },
                             artifacts = msg.artifacts?.filterNot { it.id == event.data.attachmentId },
                         )
+                    },
+                )
+            }
+
+            is ParsedSyncEvent.EmailDraftUpdated -> {
+                if (event.data.conversationId != detail.conversation.id) return detail
+                val updatedDraft = event.data.draft
+                detail.copy(
+                    lastEventId = eventId,
+                    messages = detail.messages.map { msg ->
+                        if (msg.role == "assistant" && msg.skill?.emailDraft?.draftId == updatedDraft.draftId) {
+                            msg.copy(skill = msg.skill.copy(emailDraft = updatedDraft))
+                        } else {
+                            msg
+                        }
                     },
                 )
             }
