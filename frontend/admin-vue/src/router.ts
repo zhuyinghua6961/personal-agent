@@ -27,6 +27,7 @@ import Models from './pages/Models.vue';
 import BuiltinTools from './pages/BuiltinTools.vue';
 import MCPTemplates from './pages/MCPTemplates.vue';
 import AgentCapacitySettings from './pages/AgentCapacitySettings.vue';
+import EmailSkillSettings from './pages/EmailSkillSettings.vue';
 import ModelMonitoring from './pages/ModelMonitoring.vue';
 import ScheduledWork from './pages/ScheduledWork.vue';
 import MailSettings from './pages/MailSettings.vue';
@@ -55,6 +56,7 @@ export const pages = [
   { path: '/models', label: '模型配置', icon: Layers3, group: 'ai' as NavGroupId, component: Models, ownerOnly: false },
   { path: '/builtin-tools', label: '内置能力', icon: Wrench, group: 'ai' as NavGroupId, component: BuiltinTools, ownerOnly: false },
   { path: '/agent-capacity', label: '子 Agent 上限', icon: Bot, group: 'ai' as NavGroupId, component: AgentCapacitySettings, ownerOnly: true },
+  { path: '/email-skill-settings', label: '邮箱技能上限', icon: Mail, group: 'ai' as NavGroupId, component: EmailSkillSettings, ownerOnly: true },
   { path: '/mcp-templates', label: 'MCP 模板', icon: Wrench, group: 'ai' as NavGroupId, component: MCPTemplates, ownerOnly: true },
   { path: '/model-cache', label: '模型监测', icon: Gauge, group: 'ai' as NavGroupId, component: ModelMonitoring, ownerOnly: true },
   { path: '/redemption-codes', label: '兑换码', icon: Ticket, group: 'billing' as NavGroupId, component: RedemptionCodes, ownerOnly: true },

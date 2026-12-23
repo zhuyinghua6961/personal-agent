@@ -217,7 +217,7 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
   const [defaultModel, setDefaultModel] = useState('');
   const [conversationModels, setConversationModels] = useState<Record<string, string>>({});
   const { list, projects, projectRevision, scheduledTasksEnabled, hasScheduledTasks, exportFormats, detail, detailError, detailNotice, connection, error, resync,
-    windowLoading, windowError, loadOlder, loadNewer, retryWindow, agentRevision, fileRevision } = useConversations(api, request, selected, targetMessage);
+    windowLoading, windowError, loadOlder, loadNewer, retryWindow, agentRevision, fileRevision, applyEmailDraftUpdate } = useConversations(api, request, selected, targetMessage);
   const currentProjectId = selected ? (list.find(({ id }) => id === selected) ?? detail?.conversation)?.projectId : draftProjectId;
   const currentProject = projects.find(({ id }) => id === currentProjectId);
   const agents = useConversationAgents(api, selected, agentRevision);
@@ -826,7 +826,7 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
             unreadMessageId={list.find(({ id }) => id === selected)?.unreadResult?.messageId} canRead={!modalDrawer && !activeReader} openFileReader={openFileReader} activeFileId={activeReader?.file.id}
             canRetry={!!currentModel && !generating && !sending} retryTurn={retryTurn}
             exportFormats={detail?.scheduledExecution || detail?.conversation.archived ? [] : exportFormats} exportReply={exportReply}
-            onConfirmTransform={confirmTransform} openMCP={openMCPSettings} openAgent={openAgentThread}
+            onConfirmTransform={confirmTransform} onEmailDraftUpdated={applyEmailDraftUpdate} openMCP={openMCPSettings} openAgent={openAgentThread}
             retryMCP={(turnId) => {
               const original = chatMessages.find((message) => message.role === 'user' && message.turnId === turnId);
               if (!original) return;

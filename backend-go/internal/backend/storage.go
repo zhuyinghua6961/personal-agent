@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -103,6 +104,8 @@ type storedFile struct {
 	Document    *attachmentDocument `json:"document,omitempty"`
 	MessageID   *string             `json:"messageId,omitempty"`
 	Generated   bool                `json:"generated,omitempty"`
+	SourceKind  string              `json:"sourceKind,omitempty"`
+	SourceMeta  json.RawMessage     `json:"sourceMeta,omitempty"`
 	AgentSource *agentFileSource    `json:"agentSource,omitempty"`
 	key         string
 }

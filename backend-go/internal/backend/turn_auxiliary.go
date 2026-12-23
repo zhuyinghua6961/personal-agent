@@ -8,15 +8,18 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"personal-agent/backend-go/internal/mailclient"
 	"personal-agent/backend-go/internal/timeouts"
 )
 
 type turnExecution struct {
-	db         *pgxpool.Pool
-	client     *runtimeClient
-	turn       *turn
-	storage    *objectStorage
-	connectMCP func(context.Context, string, string) (*mcpSession, error)
+	db           *pgxpool.Pool
+	client       *runtimeClient
+	turn         *turn
+	storage      *objectStorage
+	connectMCP   func(context.Context, string, string) (*mcpSession, error)
+	mailCreds    *credentialStore
+	mailDialOpts mailclient.DialOptions
 }
 
 func orderedCandidates(models []modelSummary, priority func(modelSummary) int) []modelSummary {

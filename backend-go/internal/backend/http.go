@@ -334,6 +334,8 @@ func (s *Service) Handler() http.Handler {
 	s.storageRoutes(handle)
 	s.qqRoutes(handle)
 	s.mcpRoutes(handle)
+	s.mailboxRoutes(handle)
+	s.emailDraftRoutes(handle)
 	handle("POST", "/v1/speech/transcriptions", s.transcribeSpeech)
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		r := &request{ResponseWriter: w, Request: req, id: uuid.NewString()}

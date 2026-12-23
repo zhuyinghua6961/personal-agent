@@ -49,7 +49,7 @@ export type TurnStep = { id: string; stepKey?: string; kind: string; status: 'ru
   providerId?: string | null; modelId?: string | null; summary?: string | null; errorCode?: string | null;
   activity?: { agent?: TurnStepAgent; mcp?: MCPStep; skillStage?: string; tool?: string; inputSummary?: string; sourceRange?: string; resultSummary?: string; visualModel?: string; returnedCount?: number; usedCount?: number; sources?: WebSource[]; result?: string; retryOf?: string; beforeTokens?: number; afterTokens?: number } | null;
   startedAt: string; finishedAt?: string | null; durationMs?: number | null };
-export type Skill = { id: string; version: string; name: string; description: string; inputHint: string };
+export type Skill = { id: string; version: string; name: string; description: string; inputHint: string; locked?: boolean };
 export type SkillDraft = Pick<Skill, 'name' | 'description' | 'inputHint'> & { instructions: string };
 export type TransformDraftSource = {
   alias: string;
@@ -95,14 +95,77 @@ export type TransformDraft = {
   warnings?: { code?: string; message: string }[];
   preflightChecks?: TransformDraftCheck[];
 };
+export type EmailAttachmentSourceMeta = {
+  mailboxId?: string;
+  mailboxLabel?: string;
+  mailboxEmail?: string;
+  folder?: string;
+  emailUid?: number;
+  emailSubject?: string;
+  emailFrom?: string;
+  emailDate?: string;
+};
+export type EmailDraftAttachment = { id: string; name: string; size: number; sourceKind?: string };
+export type EmailDraftMailboxOption = { id: string; label: string; email: string };
+export type EmailComposeDraft = {
+  mode: 'compose' | 'reply' | 'forward';
+  mailboxId: string;
+  mailboxLabel?: string;
+  fromEmail?: string;
+  to: string[];
+  cc?: string[];
+  bcc?: string[];
+  subject: string;
+  body: string;
+  sourceSubject?: string;
+  sourceFrom?: string;
+  attachments?: EmailDraftAttachment[];
+  availableAttachments?: EmailDraftAttachment[];
+  availableMailboxes?: EmailDraftMailboxOption[];
+  maxAttachmentMB?: number;
+};
+export type EmailOrganizeItem = { uid: number; subject: string; from: string; date: string; seen?: boolean };
+export type EmailOrganizeDraft = {
+  action: 'mark_read' | 'mark_unread' | 'archive' | 'delete';
+  mailboxId: string;
+  mailboxLabel?: string;
+  mailboxEmail?: string;
+  folder: string;
+  targetFolder?: string;
+  permanent?: boolean;
+  items: EmailOrganizeItem[];
+  selectedUids?: number[];
+};
+export type EmailActionDraft = {
+  draftId: string;
+  conversationId?: string;
+  kind: 'compose' | 'organize';
+  status: 'pending' | 'executing' | 'executed' | 'cancelled' | 'superseded' | 'failed' | 'expired';
+  mailboxId?: string;
+  draft: EmailComposeDraft | EmailOrganizeDraft;
+  final?: EmailComposeDraft | EmailOrganizeDraft;
+  result?: Record<string, unknown>;
+  errorCode?: string;
+  errorMessage?: string;
+  executedAt?: string;
+};
+export type EmailAttachmentFile = {
+  id: string;
+  name: string;
+  size: number;
+  contentType?: string;
+  previewable?: boolean;
+  sourceKind?: string;
+  sourceMeta?: EmailAttachmentSourceMeta;
+};
 export type TransformConfirm = { draftId: string };
-export type SkillRun = Pick<Skill, "id" | "version" | "name"> & { status: string; activation: string; draft?: SkillDraft; draftSaved?: boolean; transformDraft?: TransformDraft; citationUrls?: string[]; coverage?: { sourcesRead?: number; sourcesPlanned?: number; segmentsRead?: number; segmentsPlanned?: number; webSourcesUsed?: number } };
+export type SkillRun = Pick<Skill, "id" | "version" | "name"> & { status: string; activation: string; draft?: SkillDraft; draftSaved?: boolean; transformDraft?: TransformDraft; emailDraft?: EmailActionDraft; savedAttachments?: EmailAttachmentFile[]; citationUrls?: string[]; coverage?: { sourcesRead?: number; sourcesPlanned?: number; segmentsRead?: number; segmentsPlanned?: number; webSourcesUsed?: number; totalMatch?: number; readCount?: number; batchesCompleted?: number; totalBatches?: number } };
 export type ExportFormat = 'markdown' | 'docx' | 'pdf' | 'xlsx';
 export const exportLabels: Record<ExportFormat, string> = { markdown: 'Markdown', docx: 'Word', pdf: 'PDF', xlsx: 'Excel' };
 export type ExportRequest = { format: ExportFormat; sourceMessageId?: string };
 type ExportResult = { format: ExportFormat; status: 'completed' | 'failed' | 'needs_input'; error?: TurnError };
 type Artifact = { id: string; name: string; format: ExportFormat; contentType: string; size: number };
-type Attachment = { id: string; name: string; previewable?: boolean };
+type Attachment = { id: string; name: string; previewable?: boolean; sourceKind?: string; sourceMeta?: EmailAttachmentSourceMeta };
 export type ClarificationQuestion = {
   id: string;
   prompt: string;
@@ -115,7 +178,7 @@ export type Clarification = { rootTurnId: string; round: number; questions: Clar
 export type ClarificationAnswer = { questionId: string; optionId?: string; text?: string; skipped?: boolean };
 export type ClarificationReply = { turnId: string; answers?: ClarificationAnswer[] };
 type AgentInstruction = { id: string; content: string; at: string };
-export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; projectSources?: ProjectSource[]; billingId?: string; agentTurnBilling?: boolean; answerCallId?: string; answerReplaced?: boolean; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; artifacts?: Artifact[]; export?: ExportResult; steps?: readonly TurnStep[]; contextBudget?: ContextBudget; queuedAt?: string; skill?: SkillRun; scheduledRunId?: string; sourceConversationId?: string; clarification?: Clarification; clarificationReplyTo?: string; followUpQuestions?: string[]; agentInstructions?: AgentInstruction[] };
+export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; projectSources?: ProjectSource[]; billingId?: string; agentTurnBilling?: boolean; answerCallId?: string; answerReplaced?: boolean; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; emailAttachments?: EmailAttachmentFile[]; artifacts?: Artifact[]; export?: ExportResult; steps?: readonly TurnStep[]; contextBudget?: ContextBudget; queuedAt?: string; skill?: SkillRun; scheduledRunId?: string; sourceConversationId?: string; clarification?: Clarification; clarificationReplyTo?: string; followUpQuestions?: string[]; agentInstructions?: AgentInstruction[] };
 type WindowMessage = Message & { snapshotEventId?: string };
 type Detail = { conversation: Summary; messages: WindowMessage[]; lastEventId: string; scheduledExecution?: boolean;
   agentInputTurnId?: string; hasOlder?: boolean; hasNewer?: boolean; oldestPosition?: number; newestPosition?: number; latestModelId?: string;
@@ -139,6 +202,7 @@ type Event =
   | { type: 'message.answer_replaced'; data: TurnEvent & { content: string; answerCallId: string; replacedCallId: string } }
   | { type: 'message.follow_up_questions'; data: TurnEvent & { followUpQuestions: string[] } }
   | { type: 'message.web'; data: TurnEvent & { web: WebActivity } }
+  | { type: 'email.draft.updated'; data: { conversationId: string; turnId: string; draft: EmailActionDraft } }
   | { type: 'turn.completed'; data: TurnEvent & { answerCallId?: string; clarification?: Clarification; updatedAt: string; content?: string; skill?: SkillRun; artifacts?: Artifact[]; export?: ExportResult; steps?: TurnStep[]; executedDraftId?: string; supersededDraftId?: string } }
   | { type: 'turn.failed'; data: TurnEvent & { answerCallId?: string; updatedAt: string; content?: string; skill?: SkillRun; export?: ExportResult; steps?: TurnStep[]; error?: TurnError; resultUnread?: boolean; failedDraftId?: string } };
 
@@ -194,6 +258,17 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
         !message.agentInstructions?.some(({ id }) => id === event.data.instruction.id)
         ? { ...message, agentInstructions: [...(message.agentInstructions ?? []), event.data.instruction] }
         : message) };
+  }
+  if (event.type === 'email.draft.updated') {
+    const nextDraft = event.data.draft;
+    return {
+      ...detail,
+      lastEventId: id,
+      messages: detail.messages.map((message) => {
+        if (inSnapshot(message) || message.role !== 'assistant' || message.skill?.emailDraft?.draftId !== nextDraft.draftId) return message;
+        return { ...message, skill: { ...message.skill, emailDraft: nextDraft } };
+      }),
+    };
   }
   if (event.type === 'message.attachment_removed') {
     return { ...detail, lastEventId: id, messages: detail.messages.map((message) => inSnapshot(message) ? message : ({
@@ -266,7 +341,7 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
   }) };
 }
 
-const knownEvents = new Set(['conversation.created', 'conversation.updated', 'conversation.task_result_added', 'conversation.result_read', 'turn.queued', 'turn.started', 'turn.step', 'turn.skill', 'turn.context', 'turn.agent.inputs', 'turn.agent.instruction', 'message.delta', 'message.answer_replaced', 'message.web', 'message.follow_up_questions', 'message.attachment_removed', 'turn.completed', 'turn.failed']);
+const knownEvents = new Set(['conversation.created', 'conversation.updated', 'conversation.task_result_added', 'conversation.result_read', 'turn.queued', 'turn.started', 'turn.step', 'turn.skill', 'turn.context', 'turn.agent.inputs', 'turn.agent.instruction', 'message.delta', 'message.answer_replaced', 'message.web', 'message.follow_up_questions', 'message.attachment_removed', 'email.draft.updated', 'turn.completed', 'turn.failed']);
 
 export function useConversations(api: Api, request: Request, selected: string, targetMessage = '') {
   const [exportFormats, setExportFormats] = useState<ExportFormat[]>([]);
@@ -406,6 +481,9 @@ export function useConversations(api: Api, request: Request, selected: string, t
                 return { ...next, messages: [...current.messages, delivered] };
               });
             }
+            if (event.type === 'turn.completed' && event.data.conversationId === selected && event.data.skill?.savedAttachments?.length) {
+              setFileRevision((revision) => revision + 1);
+            }
             setDetail((current) => updateDetail(current, eventId, event));
           }
           cursor = frame.id;
@@ -489,9 +567,22 @@ export function useConversations(api: Api, request: Request, selected: string, t
     if (windowErrorAction) void loadMessageWindow(windowErrorAction);
   }
 
+  function applyEmailDraftUpdate(nextDraft: EmailActionDraft) {
+    setDetail((current) => {
+      if (!current) return current;
+      return {
+        ...current,
+        messages: current.messages.map((message) => {
+          if (message.role !== 'assistant' || message.skill?.emailDraft?.draftId !== nextDraft.draftId) return message;
+          return { ...message, skill: { ...message.skill, emailDraft: nextDraft } };
+        }),
+      };
+    });
+  }
+
   return {
     list, projects, projectRevision: syncRevision, scheduledTasksEnabled, hasScheduledTasks, exportFormats, detail: detail?.conversation.id === selected ? detail : null,
-    detailError, detailNotice, connection, error, resync, agentRevision, fileRevision,
+    detailError, detailNotice, connection, error, resync, agentRevision, fileRevision, applyEmailDraftUpdate,
     windowLoading, windowError, loadOlder: () => loadMessageWindow('older'), loadNewer: () => loadMessageWindow('newer'), retryWindow,
   };
 }

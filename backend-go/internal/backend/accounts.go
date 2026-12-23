@@ -158,6 +158,8 @@ func (s *Service) accountRoutes(handle func(string, string, endpoint)) {
 	handle("GET", "/v1/admin/conversation-trace-events", ownerOnly(s.streamTurnAgentTrace))
 	handle("GET", "/v1/admin/agent-capacity", ownerOnly(s.getAgentCapacitySettings))
 	handle("PUT", "/v1/admin/agent-capacity", ownerOnly(s.updateAgentCapacitySettings))
+	handle("GET", "/v1/admin/email-skill-settings", ownerOnly(s.getEmailSkillSettings))
+	handle("PUT", "/v1/admin/email-skill-settings", ownerOnly(s.updateEmailSkillSettings))
 }
 
 func accountsBody(r *request) (object, error) {

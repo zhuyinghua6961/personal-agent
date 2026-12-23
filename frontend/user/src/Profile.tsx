@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
-import { ChevronUp, KeyRound, LogOut, Monitor, Moon, Pencil, Plug, Radio, Save, SlidersHorizontal, Sun, Upload, UserRound, Wallet, X } from 'lucide-react';
+import { ChevronUp, KeyRound, LogOut, Mail, Monitor, Moon, Pencil, Plug, Radio, Save, SlidersHorizontal, Sun, Upload, UserRound, Wallet, X } from 'lucide-react';
 import type { Api } from './conversations';
 import { PreferencesDialog } from './Preferences';
 import { QQSettings } from './QQSettings';
 import { WalletDialog } from './WalletDialog';
+import { MailboxSettings } from './MailboxSettings';
 import { getThemePreference, setThemePreference, subscribeTheme, type ThemePreference } from '../../theme';
 import { bindDialogLightDismiss } from '../../dialog';
 import { showToast } from '../../toast';
@@ -137,12 +138,16 @@ export function AccountMenu({ api, selfServiceEnabled, changePassword, signOut, 
       <ChevronUp size={15} aria-hidden="true" />
     </button>
     <WalletDialog api={api} redemption={billing?.redemption === true} onClose={() => toggle.current?.focus()} trigger={(showWallet) =>
+    <MailboxSettings api={api} onClose={() => toggle.current?.focus()} trigger={(showMailboxes) =>
     <QQSettings api={api} onClose={() => toggle.current?.focus()} trigger={(showQQ) =>
     <PreferencesDialog api={api} onClose={() => toggle.current?.focus()} trigger={(showPreferences) =>
       open && <div className="account-menu" id="account-menu">
         <button type="button" onClick={() => void edit()}><Pencil size={15} aria-hidden="true" /> 编辑资料</button>
         <button type="button" onClick={() => { showPreferences(); setOpen(false); }}>
           <SlidersHorizontal size={15} aria-hidden="true" /> 个人偏好
+        </button>
+        <button type="button" onClick={() => { showMailboxes(); setOpen(false); }}>
+          <Mail size={15} aria-hidden="true" /> 邮箱管理
         </button>
         <button type="button" onClick={() => { showQQ(); setOpen(false); }}>
           <Radio size={15} aria-hidden="true" /> IM 接入
@@ -155,7 +160,7 @@ export function AccountMenu({ api, selfServiceEnabled, changePassword, signOut, 
         <button type="button" className="menu-danger" onClick={() => void signOut().catch(() => setLoadError('退出失败，请重试。'))}>
           <LogOut size={15} aria-hidden="true" /> 退出登录
         </button>
-      </div>} />} />} />
+      </div>} />} />} />} />
     <dialog ref={dialog} className="profile-dialog" aria-labelledby="profile-title" onClose={() => toggle.current?.focus()}
       onCancel={(event) => { event.stopPropagation(); if (busy) event.preventDefault(); }}
       onKeyDown={(event) => event.stopPropagation()}>
