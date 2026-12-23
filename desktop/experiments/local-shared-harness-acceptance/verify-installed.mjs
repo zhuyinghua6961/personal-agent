@@ -72,7 +72,7 @@ async function stop(signal='SIGTERM') {
 async function runs() {return page.evaluate(()=>window.personalAgentLocal.load().then(x=>x.value));}
 async function executions() {return page.evaluate(session=>window.personalAgentLocal.executions(session).then(x=>x.value),sessionId);}
 async function send(actions,prefix='') {
-  await page.getByRole('dialog').waitFor({state:'hidden'});
+  await page.locator('dialog[open]').last().waitFor({state:'hidden'});
   const composer=page.getByRole('textbox',{name:'本地会话消息'});
   await composer.fill(prefix+'desktop-local-fixture '+JSON.stringify({actions}));
   await page.getByRole('button',{name:'发送',exact:true}).click();
@@ -207,7 +207,7 @@ try {
   const cancel=async()=>{
     await page.locator('.local-turn').last().getByRole('button',{name:'取消本轮执行',exact:true}).click();
     await page.getByRole('dialog').getByRole('button',{name:'取消本轮',exact:true}).click();
-    await page.getByRole('dialog').waitFor({state:'hidden'});
+    await page.locator('dialog[open]').last().waitFor({state:'hidden'});
   };
   await cancel();
   await turn(2,'cancelled');
@@ -264,7 +264,7 @@ try {
     await page.getByRole('dialog').getByText('# Brief',{exact:false}).waitFor();
     await page.screenshot({path:join(dir,'artifact-preview.png')});
     await page.keyboard.press('Escape');
-    await page.getByRole('dialog').waitFor({state:'hidden'});
+    await page.locator('dialog[open]').last().waitFor({state:'hidden'});
     log('artifact preview from installed renderer',{dir});
     const secret='sk-fixtureOnlyFalseCredential012345';
     writeFileSync(join(workspace,'long-output.txt'), 'API_KEY='+secret+'\n'+('bounded process output line\n'.repeat(4500)));
@@ -320,6 +320,59 @@ try {
     assert.equal(readFileSync(recoveryTarget,'utf8'),'retained after interruption');
     log('partial command restart and retry',{previousCommandId:retry.command.previousId,retryCommandId:retry.id,
       originalApproval:oldRecord.state,originalWriteRetained:true});
+  }
+  if (process.env.PA_QA_PROJECT_FLOW) {
+    const target=join(outside,'active-project.txt');
+    writeFileSync(target,'old');
+    for (const kind of ['file','command']) {
+      for (const decision of ['允许','拒绝']) {
+        const contents=kind==='file'?'new file content':'source record\n';
+        const request=kind==='file'?action('local_overwrite',{path:target,content:contents})
+          :action('local_command',{tool:'read',input:source,save:{kind:'overwrite',path:target}});
+        writeFileSync(target,'old');
+        await send([request]);
+        await decide(decision,()=>assert.equal(readFileSync(target,'utf8'),'old'));
+        await turn(expectedTurns++);
+        assert.equal(readFileSync(target,'utf8'),decision==='允许'?contents:'old');
+        log('outside overwrite decision',{kind,decision});
+      }
+    }
+    writeFileSync(target,'unchanged while archived');
+    await send([action('local_overwrite',{path:target,content:'must require approval'})]);
+    const activeTurn=expectedTurns++;
+    const pending=await poll(async()=>(await executions()).find(e=>e.state==='pending'&&!e.command),'pending turn approval');
+    const panel=page.locator('.local-turn').last().locator('.local-turn-process > summary');
+    await panel.click();
+    if (!await page.getByRole('button',{name:'第二会话',exact:true}).isVisible()) {
+      await page.getByRole('button',{name:'项目与会话',exact:true}).click();
+    }
+    await page.getByRole('button',{name:'第二会话',exact:true}).click();
+    await page.getByRole('heading',{name:'第二会话',exact:true}).waitFor();
+    if (!await page.getByRole('button',{name:'第一会话',exact:true}).isVisible()) {
+      await page.getByRole('button',{name:'项目与会话',exact:true}).click();
+    }
+    await page.getByRole('button',{name:'第一会话',exact:true}).click();
+    await page.getByRole('heading',{name:'第一会话',exact:true}).waitFor();
+    assert.equal((await executions()).find(e=>e.id===pending.id).state,'pending');
+    log('return to session with pending approval',{processExpanded:await panel.evaluate(node=>node.parentElement.open)});
+    if (!await page.getByRole('button',{name:'项目设置 全链路验收',exact:true}).isVisible()) {
+      await page.getByRole('button',{name:'项目与会话',exact:true}).click();
+    }
+    await page.getByRole('button',{name:'项目设置 全链路验收',exact:true}).click();
+    await page.getByRole('dialog').getByRole('button',{name:'归档项目',exact:true}).click();
+    await page.getByRole('dialog').last().getByRole('button',{name:'归档',exact:true}).click();
+    await page.locator('dialog[open]').last().waitFor({state:'hidden'});
+    const navigation=page.getByRole('navigation',{name:'项目列表'});
+    if (!await navigation.getByText('已归档',{exact:true}).isVisible()) {
+      await page.getByRole('button',{name:'项目与会话',exact:true}).click();
+    }
+    await navigation.getByText('已归档',{exact:true}).click();
+    await navigation.getByRole('button',{name:'恢复项目',exact:true}).click();
+    await navigation.getByRole('button',{name:'第一会话',exact:true}).click();
+    await turn(activeTurn,'cancelled');
+    assert.equal((await executions()).find(e=>e.id===pending.id).state,'expired');
+    assert.equal(readFileSync(target,'utf8'),'unchanged while archived');
+    log('archived active project invalidated approval and restored session');
   }
   await page.goto('app://personal-agent/');
   const cloudList=await page.evaluate(()=>fetch('/v1/conversations').then(r=>r.json()));
