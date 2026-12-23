@@ -1,3 +1,4 @@
+import type { ProjectSource } from './CloudProjects';
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { ArrowDown, CalendarClock, Check, ChevronDown, Copy, Download, FileSpreadsheet, Globe, LoaderCircle, RotateCw, Save, Sparkles } from 'lucide-react';
 import { exportLabels, type Api, type ExportFormat, type Message, type SkillDraft, type WebSource } from './conversations';
@@ -20,7 +21,7 @@ const starterPrompts = [
 ] as const;
 
 export function ConversationMessages({ api, selected, messages, highlighted, canRetry, retryTurn, scrollRegion: messageList, following, onSkillSaved, exportFormats, exportReply, onConfirmTransform, openMCP, retryMCP, unreadMessageId, canRead, onSelectStarter, followUp, openFileReader, activeFileId,
-  hasOlder, hasNewer, loadingOlder, loadingNewer, windowError, retryWindow, loadOlder, loadNewer }: {
+  hasOlder, hasNewer, loadingOlder, loadingNewer, windowError, retryWindow, loadOlder, loadNewer, saveProjectMemory, openProjectSource }: {
   api: Api;
   openFileReader: OpenFileReader;
   activeFileId?: string;
@@ -49,6 +50,8 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
   retryWindow: () => void;
   loadOlder: () => Promise<boolean>;
   loadNewer: () => Promise<boolean>;
+  saveProjectMemory?: (message: Message) => void;
+  openProjectSource?: (source: ProjectSource) => void;
 }) {
   const [preview, setPreview] = useState<{ selected: string; conversation: string; turn: string; source: WebSource; trigger: HTMLButtonElement }>();
   const [copiedId, setCopiedId] = useState('');
@@ -192,6 +195,16 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
               </ul>}
               {content && (role === 'assistant' ? <AnswerMarkdown content={content} highlightCode={status !== 'queued' && status !== 'generating'} webSources={web?.sources} openSource={openSource}
                 citationUrls={message.skill?.citationUrls} /> : <p>{content}</p>)}
+              {!!message.projectSources?.length && <details className="cloud-project-sources">
+                <summary>本轮项目参考</summary>
+                <ul>{message.projectSources.map((source, index) => <li key={source.memoryId ?? source.messageId}>
+                  <button type="button" onClick={() => openProjectSource?.(source)}>
+                    {source.memoryId ? '已保存记忆' : '历史消息'} {index + 1}
+                  </button>
+                </li>)}</ul>
+              </details>}
+              {saveProjectMemory && content.trim() && !message.scheduledRunId && (role === 'user' || status === 'completed') &&
+                <button type="button" className="cloud-memory-save" onClick={() => saveProjectMemory(message)}>保存为项目记忆</button>}
               {role === 'assistant' && message.skill?.draft && <SkillDraftCard api={api} turnId={message.turnId}
                 draft={message.skill.draft} alreadySaved={message.skill.draftSaved === true} onSaved={onSkillSaved} />}
               {role === 'assistant' && message.skill?.transformDraft && <TransformDraftCard
