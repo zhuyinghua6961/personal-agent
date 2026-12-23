@@ -10,9 +10,10 @@ import { describeCommand, type CommandRunner } from '../src/local-command-proces
 import { LocalCommands } from '../src/local-commands';
 import { LocalExecutions } from '../src/local-execution';
 import { prepareCommandSave } from '../src/local-files';
+import { COMMAND_OUTPUT_LIMIT, visibleExecution } from '../src/local-history';
 import { LocalStore } from '../src/local-store';
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, run?: CommandRunner['run'], notify: (record: LocalExecution) => void = () => {}) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'pa-command-test-')));
   const file = join(root, 'workspace.sqlite');
   const projectId = randomUUID();
@@ -22,14 +23,15 @@ function fixture(t: TestContext) {
   let runs = 0;
   const fakeRunner: Pick<CommandRunner, 'run' | 'unavailable'> = {
     unavailable: async () => undefined,
-    async run(workspace, spec, _signal, update) {
+    async run(workspace, spec, signal, update, deadline) {
       runs++;
+      if (run) return run(workspace, spec, signal, update, deadline);
       const record = { ...describeCommand(spec, workspace.path!), stdout: 'output', startedAt: new Date().toISOString() };
       update(record);
       return { ...record, exitCode: 0, end: 'exited' };
     },
   };
-  let commands = new LocalCommands(store, files, fakeRunner, () => {});
+  let commands = new LocalCommands(store, files, fakeRunner, notify);
   store.update({ type: 'create-project', id: projectId, name: '项目', instructions: '' });
   store.setWorkspace(projectId, root);
   store.update({ type: 'create-session', id: scope.sessionId, title: '会话', projectId });
@@ -49,7 +51,7 @@ function fixture(t: TestContext) {
       store.close();
       store = new LocalStore(file);
       files = new LocalExecutions(store, () => {});
-      commands = new LocalCommands(store, files, fakeRunner, () => {});
+      commands = new LocalCommands(store, files, fakeRunner, notify);
     },
     stop() {
       files.cancelTurn(scope);
@@ -126,3 +128,48 @@ for (const externalChange of [false, true]) {
     else assert.equal(settled.results[0].effect, 'written');
   });
 }
+
+test('live command snapshots and persisted history mask split secrets and retain terminal state at the output limit', async (t) => {
+  const token = 'sk-fixtureTerminalCredential012345';
+  const password = 'fixtureSecret123';
+  const updates: LocalExecution[] = [];
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => { release = resolve; });
+  const f = fixture(t, async (workspace, spec, _signal, update) => {
+    let process = { ...describeCommand(spec, workspace.path!), startedAt: new Date().toISOString(),
+      stdout: 'ready\nAPI_KEY=sk-fixture', stderr: 'stderr\nAuthorization: Bearer sk-fixture' };
+    update(process);
+    await wait;
+    process = { ...process, stdout: 'ready\nAPI_KEY=' + token + '\n' + 'a'.repeat(COMMAND_OUTPUT_LIMIT),
+      stderr: 'stderr\nAuthorization: Bearer ' + token + '\n', stdoutTruncated: true };
+    update(process);
+    return { ...process, end: 'nonzero', exitCode: 1, finishedAt: new Date().toISOString(), durationMs: 10 };
+  }, ({ id }) => {
+    const record = f.store.execution(id);
+    if (record) updates.push(visibleExecution(record));
+  });
+  try {
+    const command = await f.start({ tool: 'match', input: 'source', query: '--password ' + password });
+    const running = await f.state(command.id, 'running');
+    assert.equal(running.command!.process.stdout, 'ready\n');
+    assert.equal(running.command!.process.stderr, 'stderr\n');
+    release();
+    const failed = await f.state(command.id, 'failed');
+    assert.equal(failed.command!.process.exitCode, 1);
+    assert.equal(failed.command!.process.durationMs, 10);
+    assert.equal(failed.command!.process.stdoutTruncated, true);
+    assert.ok(Buffer.byteLength(failed.command!.process.stdout) <= COMMAND_OUTPUT_LIMIT);
+    assert.match(failed.command!.process.stderr, /脱敏/);
+    assert.ok(updates.some(({ state }) => state === 'running'));
+    assert.doesNotMatch(JSON.stringify(updates), /sk-fixture|fixtureSecret123/);
+    f.reopen();
+    const reopened = f.store.execution(command.id)!;
+    assert.deepEqual(reopened.command?.process, failed.command?.process);
+    assert.equal(reopened.command!.specRedacted, true);
+    await assert.rejects(f.retry(command.id), /已脱敏/);
+    const disk = readFileSync(join(f.root, 'workspace.sqlite'));
+    assert.ok(!disk.includes(token) && !disk.includes(password));
+  } finally {
+    release();
+  }
+});

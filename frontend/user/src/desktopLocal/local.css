@@ -124,3 +124,33 @@
   align-items: center;
   gap: .5rem;
 }
+
+.local-turn-process { min-width: 0; }
+.local-process-attempt { margin: 4px 10px 8px; border: 1px solid var(--divider); border-radius: 8px; }
+.local-process-attempt > summary, .local-process-step summary {
+  display: flex; align-items: baseline; gap: 4px 8px; flex-wrap: wrap; padding: 5px 8px;
+  border-radius: 6px; cursor: pointer; list-style: none; overflow-wrap: anywhere;
+}
+.local-process-attempt[data-single="true"] { margin: 0; border: 0; }
+.local-process-attempt > summary[hidden] { display: none; }
+.local-process-attempt > summary::-webkit-details-marker, .local-process-step summary::-webkit-details-marker { display: none; }
+.local-process-attempt > summary:hover, .local-process-step summary:hover { background: var(--surface-hover); }
+.local-process-attempt > summary:focus-visible, .local-process-step summary:focus-visible {
+  outline: 2px solid var(--focus-ring); outline-offset: 1px;
+}
+.local-process-step summary strong { color: var(--ink); min-width: 0; }
+.local-process-step summary .turn-time, .local-step-state { white-space: nowrap; }
+.local-step-state { color: var(--ink); }
+.local-process-step[data-state="失败"] .local-step-state { color: var(--danger-ink); }
+.local-step-target { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.local-step-details { padding: 3px 8px 5px; min-width: 0; overflow-wrap: anywhere; }
+.local-command-title, .local-step-details pre { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.local-step-details pre {
+  padding: 8px; margin: 3px 0 7px; max-height: 220px; overflow: auto; overscroll-behavior: contain;
+  border: 1px solid var(--divider); border-radius: 6px; color: var(--ink); background: var(--paper);
+  white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
+}
+.local-process-targets, .local-process-results { margin: 5px 0; padding-inline-start: 18px; }
+.local-process-targets .local-path, .local-process-results span, .local-process-results code { display: block; }
+.local-process-current { overflow-wrap: anywhere; }
+.local-reference { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: start; }

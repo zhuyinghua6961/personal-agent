@@ -1,5 +1,5 @@
 import type {
-  ExecutionEvent, ExecutionKind, ExecutionState, ExecutionTarget, FileCheckpoint, FileDecision, FileResponse, LocalArtifact, LocalExecution, TargetResult, TurnScope,
+  ExecutionEvent, ExecutionKind, ExecutionState, ExecutionTarget, FileChange, FileCheckpoint, FileDecision, FileResponse, LocalArtifact, LocalExecution, TargetResult, TurnScope,
 } from '../../frontend/user/src/desktopLocal/contract';
 import { defaultPermission, type LocalEffect, type WorkspaceSnapshot } from './local-permissions';
 import { LocalStore } from './local-store';
@@ -7,7 +7,7 @@ import { LocalInputError } from './local-workspace';
 
 export const APPROVAL_LIFETIME_MS = 5 * 60 * 1000;
 
-type Outcome = { results?: TargetResult[]; artifacts?: LocalArtifact[]; output?: FileResponse['output'] };
+type Outcome = { change?: FileChange; results?: TargetResult[]; artifacts?: LocalArtifact[]; output?: FileResponse['output'] };
 
 // A trusted adapter binds effects and display details to a single prepared attempt.
 // validate must check the original plan, including target identity and version.
@@ -57,10 +57,11 @@ export class LocalExecutions {
     private readonly approvalLifetime = APPROVAL_LIFETIME_MS) {
     for (const record of store.executions()) {
       if (['command', 'model', 'network', 'skills', 'mcp'].includes(record.kind) || record.call) continue;
-      if (record.state === 'allowed') {
+      if (['allowed', 'running'].includes(record.state)) {
         record.results = record.targets.map(({ path }) => ({ path, effect: 'unknown', message: '应用上次在执行时退出。请核对实际文件。' }));
-        this.record(record, 'failed', '应用上次在执行时退出，结果待核对。');
-      } else this.record(record, 'expired', '应用已重启，请重新发起操作。', record.state === 'pending' ? 'expired' : undefined);
+        this.record(record, 'interrupted', '应用上次在执行时退出，结果待核对。');
+      } else if (record.state === 'pending') this.expire(record, '应用已重启，原审批已过期。');
+      else this.record(record, 'interrupted', '应用已重启，操作未启动。');
     }
   }
 
@@ -76,7 +77,7 @@ export class LocalExecutions {
 
   async submit(scope: TurnScope, id: string, kind: ExecutionKind, requested: ExecutionTarget[],
     prepare: (workspace: WorkspaceSnapshot, signal: AbortSignal) => Promise<ExecutionPlan>,
-    step?: { attemptId: string; stepId: string }): Promise<FileResponse> {
+    step?: { attemptId: string; stepId: string; modelCallId?: string }): Promise<FileResponse> {
     const previous = this.lookup(scope, id);
     if (previous) return { execution: previous, output: this.outputs.get(id), repeated: true };
     if (this.active.size >= 32) throw new LocalExecutionError('BUSY', '当前本地操作过多，请先处理待审批或运行中的操作。');
@@ -126,7 +127,7 @@ export class LocalExecutions {
     }
     if (decision === 'deny') {
       this.release(id);
-      execution.results = execution.targets.map(({ path }) => ({ path, effect: 'unchanged' }));
+      execution.results = execution.targets.map(({ path }) => ({ path, effect: 'skipped' }));
       this.record(execution, 'denied', '已按你的决定跳过此操作，可继续本轮的其他步骤。', 'deny');
       return { execution };
     }
@@ -140,7 +141,7 @@ export class LocalExecutions {
 
   async settled(execution: LocalExecution, signal: AbortSignal): Promise<LocalExecution> {
     const current = this.store.execution(execution.id)!;
-    if (!['started', 'pending', 'allowed'].includes(current.state) || signal.aborted) return current;
+    if (!['started', 'pending', 'allowed', 'running'].includes(current.state) || signal.aborted) return current;
     return new Promise((resolve) => {
       const abort = () => done(this.store.execution(current.id)!);
       const done = (terminal: LocalExecution) => {
@@ -164,7 +165,7 @@ export class LocalExecutions {
       try {
         this.store.executionScope(execution);
       } catch (error) {
-        if (execution.state === 'allowed') this.active.get(id)?.controller.abort();
+        if (['allowed', 'running'].includes(execution.state)) this.active.get(id)?.controller.abort();
         else this.expire(execution, localFailure(error).message);
       }
     }
@@ -172,18 +173,19 @@ export class LocalExecutions {
 
   private async execute(execution: LocalExecution, attempt: Attempt, workspace: WorkspaceSnapshot, approved: boolean): Promise<FileResponse> {
     const plan = attempt.plan!;
+    clearTimeout(attempt.timer);
+    if (approved) this.record(execution, 'allowed', '仅允许本次。', 'allow');
     try {
       plan.validate();
       if (!approved && plan.effects.some((effect) => defaultPermission(workspace, effect) !== 'allow')) {
         throw new LocalExecutionError('TARGET_CHANGED', '原工作区状态已变化，请重新发起操作。');
       }
     } catch (error) {
-      this.expire(execution, localFailure(error).message);
+      this.failBeforeExecution(execution, error);
       return { execution };
     }
-    clearTimeout(attempt.timer);
     if (execution.attemptId) execution.checkpoint = plan.checkpoint;
-    this.record(execution, 'allowed', approved ? '仅允许本次。' : '默认权限直接允许。', approved ? 'allow' : undefined);
+    this.record(execution, 'running', approved ? undefined : '默认权限直接允许。');
     try {
       const outcome = await plan.execute(attempt.controller.signal, (checkpoint) => {
         if (!execution.attemptId) return;
@@ -193,8 +195,9 @@ export class LocalExecutions {
       if (this.closed) return { execution };
       execution.results = outcome.results ?? [];
       execution.artifacts = outcome.artifacts ?? [];
+      execution.change = outcome.change;
       const failed = execution.results.some(({ message }) => Boolean(message));
-      this.record(execution, failed ? 'failed' : 'succeeded');
+      this.record(execution, failed ? attempt.controller.signal.aborted ? 'cancelled' : 'failed' : 'succeeded');
       if (outcome.output) {
         this.outputs.set(execution.id, outcome.output);
         if (this.outputs.size > 16) this.outputs.delete(this.outputs.keys().next().value!);
@@ -204,7 +207,7 @@ export class LocalExecutions {
       if (!this.closed) {
         const failure = localFailure(error);
         execution.results = execution.targets.map(({ path }) => ({ path, effect: 'unknown', ...failure }));
-        this.record(execution, 'failed', failure.message);
+        this.record(execution, attempt.controller.signal.aborted ? 'cancelled' : 'failed', failure.message);
       }
       return { execution };
     } finally {
@@ -230,7 +233,7 @@ export class LocalExecutions {
   private expire(execution: LocalExecution, message: string) {
     this.active.get(execution.id)?.controller.abort();
     this.release(execution.id);
-    execution.results = execution.targets.map(({ path }) => ({ path, effect: 'unchanged' }));
+    execution.results = execution.targets.map(({ path }) => ({ path, effect: 'skipped' }));
     this.record(execution, 'expired', message, execution.state === 'pending' ? 'expired' : undefined);
   }
 
@@ -245,6 +248,6 @@ export class LocalExecutions {
     execution.state = state;
     execution.events = events;
     this.notify(execution);
-    if (state !== 'started' && state !== 'pending' && state !== 'allowed') this.waiters.get(execution.id)?.(execution);
+    if (!['started', 'pending', 'allowed', 'running'].includes(state)) this.waiters.get(execution.id)?.(execution);
   }
 }

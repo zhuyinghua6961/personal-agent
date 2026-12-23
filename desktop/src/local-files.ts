@@ -1,3 +1,4 @@
+import { redact } from './local-history';
 import { randomUUID } from 'node:crypto';
 import {
   accessSync, closeSync, constants, fchmodSync, fsyncSync, fstatSync, linkSync, lstatSync, openSync,
@@ -158,7 +159,7 @@ async function readBytes(target: string, limit: number, signal?: AbortSignal, ar
     }
     signal?.throwIfAborted();
     if (stamp(current) !== stamp(await handle.stat({ bigint: true }))) changed();
-    return { bytes: bytes.subarray(0, offset), truncated: current.size > BigInt(limit) };
+    return { bytes: bytes.subarray(0, offset), truncated: current.size > BigInt(limit), identity: identity(current) };
   } finally {
     await handle.close();
   }
@@ -325,7 +326,13 @@ function prepareWrite(action: Extract<LocalFileAction, { content: string }>, req
           failure = { code: 'CLEANUP_FAILED', message: `${failure ? failure.message + ' ' : ''}无法确认暂存文件已清理。${localFailure(error).message}` };
         }
       }
-      return { results: [{ path: actual, effect: committed ? 'written' : unknown || failure?.code === 'CLEANUP_FAILED' ? 'unknown' : 'unchanged',
+      const change = committed && action.kind === 'modify' ? {
+        before: redact(action.find), after: redact(action.content),
+      } : undefined;
+      const changeLimit = 4096;
+      return { change: change && { before: change.before.slice(0, changeLimit), after: change.after.slice(0, changeLimit),
+        truncated: change.before.length > changeLimit || change.after.length > changeLimit },
+        results: [{ path: actual, effect: committed ? 'written' : unknown || failure?.code === 'CLEANUP_FAILED' ? 'unknown' : 'unchanged',
         ...failure }], artifacts: artifact ? [artifact] : [] };
     },
   };
@@ -417,7 +424,7 @@ function prepareDelete(requested: string[], recursive: boolean, signal: AbortSig
           }
           results.push({ path: actual, effect: 'deleted', completed });
         } catch (error) {
-          results.push({ path: actual, effect: completed ? 'partial' : 'unchanged', completed, ...localFailure(error) });
+          results.push({ path: actual, effect: completed ? 'partial' : executionSignal.aborted ? 'skipped' : 'unchanged', completed, ...localFailure(error) });
         }
       }
       return { results };
@@ -447,10 +454,13 @@ export async function prepareFile(workspace: WorkspaceSnapshot, action: LocalFil
     async execute(executionSignal) {
       try {
         if (action.kind !== 'read') {
-          return { output: await browse(actual, action.kind === 'search' ? action.query.toLowerCase() : '', executionSignal) };
+          return { output: await browse(actual, action.kind === 'search' ? action.query.toLowerCase() : '', executionSignal),
+            results: [{ path: actual, effect: 'read' }] };
         }
-        const { bytes, truncated } = await readBytes(actual, MAX_TEXT, executionSignal);
-        return { output: { path: actual, text: decodeText(bytes, truncated), truncated } };
+        const { bytes, truncated, identity } = await readBytes(actual, MAX_TEXT, executionSignal);
+        return { output: { path: actual, text: decodeText(bytes, truncated), truncated },
+          results: [{ path: actual, effect: 'read' }],
+          artifacts: [{ path: actual, name: path.basename(actual), identity }] };
       } catch (error) {
         return { results: [{ path: actual, effect: 'unchanged', ...localFailure(error) }] };
       }

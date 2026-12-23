@@ -5,6 +5,7 @@ import { readSkillCommand } from '../skillCommand';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { keepDrawerFocus } from '../drawerFocus';
 import { SidebarResize, useSidebarWidths } from '../SidebarResize';
+import { LocalTurnProcess } from './LocalTurnProcess';
 import { LocalTurnFiles } from './LocalTurnFiles';
 import { LocalEditorDialog } from './LocalEditorDialog';
 import { LocalProjectSidebar, type LocalEditor, type OpenEditor } from './LocalProjectSidebar';
@@ -49,7 +50,13 @@ export default function DesktopLocalWorkspace() {
   const project = view?.projects.find(({ id }) => id === view.projectId);
   const session = project?.sessions.find(({ id }) => id === view?.sessionId);
   const { executions, refresh: refreshExecutions, error: executionError } = useExecutions(bridge, session?.id);
-  const pendingApprovals = executions.filter(({ state }) => state === 'pending').length;
+  const byTurn = new Map<string, LocalExecution[]>();
+  for (const execution of executions) {
+    const list = byTurn.get(execution.turnId);
+    if (list) list.push(execution);
+    else byTurn.set(execution.turnId, [execution]);
+  }
+  const pendingApprovals = executions.filter(({ state, command }) => state === 'pending' && !command).length;
   const [narrow, setNarrow] = useState(narrowWindow.matches);
   const [sidebarOpen, setSidebarOpen] = useState(!narrowWindow.matches);
   const drawer = narrow && sidebarOpen;
@@ -57,6 +64,7 @@ export default function DesktopLocalWorkspace() {
   const sidebarClose = useRef<HTMLButtonElement>(null);
   const main = useRef<HTMLElement>(null);
   const messageScroll = useRef<HTMLDivElement>(null);
+  const followOutput = useRef(true);
   const composer = useRef<HTMLTextAreaElement>(null);
   const [focusTarget, setFocusTarget] = useState<(() => HTMLElement | null | undefined)>();
   const [pathRevision, setPathRevision] = useState(0);
@@ -73,6 +81,7 @@ export default function DesktopLocalWorkspace() {
   const active = view?.turns.some(({ modelRun }) => modelRun?.status === 'running');
   const chosenModel = catalog?.models.some(({ id }) => id === modelId) ? modelId : catalog?.models[0]?.id ?? '';
   const refreshPending = useRef(false);
+  const turnRequest = useRef(0);
   const widths = useSidebarWidths();
   const workspaceStatus = useWorkspaceStatus(bridge, project?.id, project?.workspacePath, pathRevision);
 
@@ -128,7 +137,9 @@ export default function DesktopLocalWorkspace() {
       return;
     }
     refreshPending.current = false;
+    const request = ++turnRequest.current;
     const result = await bridge.load();
+    if (request !== turnRequest.current) return;
     if (result.ok && !operationPending.current) {
       setView((current) => current && current.sessionId === result.value.sessionId
         ? { ...current, turns: result.value.turns } : current);
@@ -174,7 +185,15 @@ export default function DesktopLocalWorkspace() {
   useLayoutEffect(() => {
     const scroll = messageScroll.current;
     if (scroll) scroll.scrollTop = scroll.scrollHeight;
-  }, [session?.id, lastTurn, partial?.text]);
+    followOutput.current = true;
+  }, [session?.id, lastTurn]);
+  const partialText = partial?.sessionId === session?.id ? partial?.text : undefined;
+  useLayoutEffect(() => {
+    const scroll = messageScroll.current;
+    if (scroll && followOutput.current && !document.activeElement?.closest('.local-turn-process')) {
+      scroll.scrollTop = scroll.scrollHeight;
+    }
+  }, [partialText]);
 
   function update(action: LocalAction, modal = false) {
     if (!bridge) return Promise.resolve(false);
@@ -355,7 +374,9 @@ export default function DesktopLocalWorkspace() {
           <h2>{project.sessions.some((item) => !item.archived) ? '选择或新建会话' : '这个项目还没有活跃会话'}</h2>
           <button className="primary" type="button" disabled={busy} onClick={() => void createSession(project.id)}>新建会话</button>
         </div> : <>
-          <div className="message-scroll" ref={messageScroll} aria-label="本地会话历史" tabIndex={0}>
+          <div className="message-scroll" ref={messageScroll} aria-label="本地会话历史" tabIndex={0} onScroll={({ currentTarget }) => {
+            followOutput.current = currentTarget.scrollHeight - currentTarget.clientHeight - currentTarget.scrollTop < 32;
+          }}>
             <div className="messages">
               {!view.turns.length && <p className="muted">这个会话还没有消息</p>}
               {view.turns.map((turn) => <section key={turn.id} className="local-turn">
@@ -370,15 +391,15 @@ export default function DesktopLocalWorkspace() {
                   {partial?.attemptId === turn.modelRun.id && partial.text && <article className="assistant" aria-label="助手正在回复">
                     <p>{partial.text}</p>
                   </article>}
-                  <p className="muted" role="status">正在执行 · {turn.modelRun.modelId}</p>
                 </>}
                 {turn.modelRun?.message && <div className="local-model-result">
                   <p className="muted" role="status">{turn.modelRun.message}</p>
                   {!turn.cancelled && ['failed', 'interrupted'].includes(turn.modelRun.status) &&
                     <button type="button" disabled={busy || active} onClick={() => void retryModel(turn)}>继续本轮</button>}
                 </div>}
+                <LocalTurnProcess bridge={bridge} turn={turn} records={byTurn.get(turn.id) ?? []} />
                 <LocalTurnFiles bridge={bridge} sessionId={session.id} turn={turn}
-                  executions={executions.filter(({ turnId }) => turnId === turn.id)} refresh={refreshExecutions} />
+                  executions={byTurn.get(turn.id) ?? []} refresh={refreshExecutions} />
               </section>)}
             </div>
           </div>
@@ -473,19 +494,28 @@ function useExecutions(bridge: DesktopLocalBridge | undefined, sessionId: string
   useEffect(() => {
     if (!bridge || !sessionId) return;
     let alive = true;
-    let sequence = 0;
-    refreshRef.current = async () => {
-      const request = ++sequence;
+    let reading = false;
+    let dirty = false;
+    const read = async () => {
+      reading = true;
+      dirty = false;
       try {
         const result = await bridge.executions(sessionId);
-        if (!alive || request !== sequence) return;
+        if (!alive) return;
         if (result.ok) {
           setData({ sessionId, executions: result.value });
           setFailure(undefined);
         } else setFailure({ sessionId, message: result.message });
       } catch {
-        if (alive && request === sequence) setFailure({ sessionId, message: '无法读取本地执行记录。' });
+        if (alive) setFailure({ sessionId, message: '无法读取本地执行记录。' });
+      } finally {
+        reading = false;
+        if (alive && dirty) void read();
       }
+    };
+    refreshRef.current = () => {
+      if (reading) dirty = true;
+      else void read();
     };
     const unsubscribe = bridge.onExecutionChange((changed) => { if (changed === sessionId) refresh(); });
     refresh();

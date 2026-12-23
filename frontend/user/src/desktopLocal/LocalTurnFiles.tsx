@@ -20,7 +20,6 @@ const states: Record<ExecutionState, string> = {
   succeeded: '执行成功', failed: '执行失败', running: '运行中', stopping: '停止中',
   cancelled: '已取消', interrupted: '已中断',
 };
-const effects = { unchanged: '目标未更改', written: '已写入', deleted: '已删除', partial: '部分完成', unknown: '结果未知' };
 const connectionError = '无法连接桌面本地服务。可保留原操作并重试。';
 
 export function LocalTurnFiles({ bridge, sessionId, turn, executions, refresh }: {
@@ -160,7 +159,7 @@ export function LocalTurnFiles({ bridge, sessionId, turn, executions, refresh }:
     </details>
     {!stopped && <button ref={cancelTrigger} type="button"
       onClick={() => { setCancelError(''); setConfirmCancel(true); }}>取消本轮执行</button>}
-    {executions.map((execution) => <ExecutionCard key={execution.id} execution={execution} bridge={bridge} refresh={refresh} />)}
+    {executions.filter(({ events }) => events.some(({ approval }) => approval === 'requested')).map((execution) => <ApprovalCard key={execution.id} execution={execution} bridge={bridge} refresh={refresh} />)}
     <ConfirmDialog open={confirmCancel} title="取消本轮执行" message="本轮的模型、联网和本机操作将停止，待审批操作将失效。已完成的文件操作仍保留。"
       confirmLabel="取消本轮" cancelLabel="返回" danger busy={cancelling} error={cancelError}
       onCancel={() => { setConfirmCancel(false); requestAnimationFrame(() => cancelTrigger.current?.focus()); }}
@@ -168,7 +167,7 @@ export function LocalTurnFiles({ bridge, sessionId, turn, executions, refresh }:
   </>;
 }
 
-function ExecutionCard({ execution, bridge, refresh }: {
+function ApprovalCard({ execution, bridge, refresh }: {
   execution: LocalExecution; bridge: DesktopLocalBridge; refresh: () => void;
 }) {
   const [approving, setApproving] = useState(false);
@@ -176,20 +175,19 @@ function ExecutionCard({ execution, bridge, refresh }: {
   const sending = useRef(false);
   const [error, setError] = useState('');
   const [decisionNotice, setDecisionNotice] = useState('');
-  const heading = useRef<HTMLElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const pending = execution.state === 'pending' && !execution.command;
-  const command = execution.command?.process;
+  const timeline = () => document.getElementById('local-step-' + execution.id);
 
   function closeApproval() {
     setApproving(false);
-    requestAnimationFrame(() => (trigger.current ?? heading.current)?.focus());
+    requestAnimationFrame(() => (trigger.current ?? timeline())?.focus());
   }
 
   useLayoutEffect(() => {
     if (approving && !pending) {
       setApproving(false);
-      requestAnimationFrame(() => heading.current?.focus());
+      requestAnimationFrame(() => timeline()?.focus());
     }
   }, [pending, approving]);
 
@@ -214,7 +212,7 @@ function ExecutionCard({ execution, bridge, refresh }: {
     }
   }
 
-  const state = execution.events.at(-1);
+  if (!pending) return null;
   const targetList = <ul className="local-execution-targets">
     {execution.targets.map((target, index) => <li key={index}>
       <strong>{labels[target.effect as ExecutionKind] ?? target.effect}</strong>
@@ -222,54 +220,22 @@ function ExecutionCard({ execution, bridge, refresh }: {
       {target.requested && <span className="local-path">请求路径：{target.requested}</span>}
     </li>)}
   </ul>;
-  return <section className="local-execution" aria-label={labels[execution.kind] + '执行记录'}>
-    <div className="local-execution-heading" aria-live="polite">
-      {pending && <ShieldAlert size={16} aria-hidden />}
-      <strong ref={heading} tabIndex={-1}>{labels[execution.kind]} · {states[execution.state]}</strong>
-      {pending && <button type="button" ref={trigger} onClick={() => { setApproving(true); setError(''); }}>查看审批</button>}
+  return <section className="local-execution" aria-label={labels[execution.kind] + '审批'}>
+    <div className="local-execution-heading">
+      <ShieldAlert size={16} aria-hidden />
+      <strong>{labels[execution.kind]} · 待审批</strong>
+      <button id={'local-approval-' + execution.id} type="button" ref={trigger}
+        onClick={() => { setApproving(true); setError(''); }}>查看审批</button>
     </div>
-    {execution.call && <div className="local-file-output">
-      <p className="local-path">{execution.call.name}{execution.call.durationMs !== undefined && ` · ${execution.call.durationMs} ms`}
-        {execution.call.code && ` · ${execution.call.code}`}</p>
-      {execution.call.sources?.length ? <ul>{execution.call.sources.map(({ url, title }, index) =>
-        <li key={url + index}><a href={url} target="_blank" rel="noreferrer">{title || url}</a></li>)}</ul> : null}
-      {execution.call.result && <details><summary>结果</summary><pre tabIndex={0}>{execution.call.result}</pre></details>}
-    </div>}
-    {execution.targets.length > 0 && targetList}
-    {command && <div className="local-file-output">
-      <p className="local-path">{[command.executable, ...command.args].join(' ')}{command.inputPath && ` · ${command.inputPath}`}</p>
-      <p className="local-path">{command.cwd}</p>
-      {execution.command?.processFromAttemptId && <p>沿用上次尝试的输出。</p>}
-      {!command.startedAt && <p>命令尚未启动。</p>}
-      {command.exitCode !== null && <p>退出码 {command.exitCode}</p>}
-      {command.stdout && <pre aria-label="标准输出" tabIndex={0}>{command.stdout}</pre>}
-      {command.stderr && <pre aria-label="标准错误" tabIndex={0}>{command.stderr}</pre>}
-      {(command.stdoutTruncated || command.stderrTruncated) && <p>输出达到记录上限，已截断。</p>}
-    </div>}
-    {state?.message && (command || !execution.results.some(({ message }) => message)) && <p>{state.message}</p>}
+    {targetList}
     {decisionNotice && <p role="status">{decisionNotice}</p>}
-    {execution.results.length > 0 && <ul className="local-execution-results">
-      {execution.results.map((result, index) => <li key={index} className={result.message ? 'error' : undefined}>
-        {execution.results.length > 1 && <span className="local-path">{result.path} · </span>}{effects[result.effect]}
-        {result.completed !== undefined && `（${result.completed} 项）`}{result.message && `。${result.message}`}
-      </li>)}
-    </ul>}
-    {execution.artifacts.map((artifact, index) => <ArtifactCard key={index} execution={execution} index={index} name={artifact.name} bridge={bridge} />)}
-    <details>
-      <summary>执行过程</summary>
-      <ol className="local-execution-events">
-        {execution.events.map((event, index) => <li key={index}>
-          <time dateTime={event.at}>{new Date(event.at).toLocaleTimeString()}</time> {states[event.state]}{event.message && ` · ${event.message}`}
-        </li>)}
-      </ol>
-    </details>
     {approving && pending && <ConfirmDialog open title="批准本次文件操作" message={targetList}
       confirmLabel="仅允许本次" cancelLabel="拒绝" danger busy={busy} error={error} onDismiss={closeApproval}
       onConfirm={() => void decide('allow')} onCancel={() => void decide('deny')} />}
   </section>;
 }
 
-function ArtifactCard({ execution, index, name, bridge }: {
+export function ArtifactCard({ execution, index, name, bridge }: {
   execution: LocalExecution; index: number; name: string; bridge: DesktopLocalBridge;
 }) {
   const [preview, setPreview] = useState(false);
@@ -301,7 +267,7 @@ function ArtifactCard({ execution, index, name, bridge }: {
   return <div className="local-artifact">
     <strong>{name}</strong>
     <div className="local-file-buttons">
-      <button type="button" ref={previewTrigger} disabled={busy} onClick={() => void access('preview')}>预览产物</button>
+      <button type="button" ref={previewTrigger} disabled={busy} onClick={() => void access('preview')}>{execution.kind === 'read' ? '预览文件' : '预览产物'}</button>
       <button type="button" disabled={busy} onClick={() => void access('open')}>系统打开</button>
       <button type="button" disabled={busy} onClick={() => void access('reveal')}>定位文件</button>
     </div>

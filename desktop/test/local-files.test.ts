@@ -53,10 +53,11 @@ test('workspace snapshots determine direct writes, and reads and service actions
   const create = { kind: 'create', path: 'example.txt', content: 'first' } as const;
   const first = await run(create, id);
   assert.equal(first.execution.state, 'succeeded');
-  assert.deepEqual(first.execution.events.map((event) => event.state), ['started', 'allowed', 'succeeded']);
+  assert.deepEqual(first.execution.events.map((event) => event.state), ['started', 'running', 'succeeded']);
   assert.equal((await run(create, id)).repeated, true);
   const changed = await run({ kind: 'modify', path: 'example.txt', find: 'first', content: 'second' });
   const artifact = changed.execution.artifacts[0];
+  assert.deepEqual(store.execution(changed.execution.id)?.change, { before: 'first', after: 'second', truncated: false });
   assert.equal(Buffer.from((await previewArtifact(artifact)).bytes).toString(), 'second');
   assert.equal((await run({ kind: 'overwrite', path: 'example.txt', content: 'third' })).execution.results[0].effect, 'written');
   await assert.rejects(previewArtifact(artifact), /已移动或原位置已被其他文件替换/);
@@ -64,6 +65,8 @@ test('workspace snapshots determine direct writes, and reads and service actions
     const result = await run({ kind: 'read', path });
     assert.equal(result.execution.state, 'succeeded');
     assert.ok(result.output && 'text' in result.output);
+    assert.equal(store.execution(result.execution.id)?.results[0].effect, 'read');
+    assert.equal(result.execution.artifacts[0].path, result.output.path);
   }
   const image = await run({ kind: 'create', path: 'image.png', content: 'iVBORw0KGgo=', encoding: 'base64' });
   const preview = await previewArtifact(image.execution.artifacts[0]);
@@ -82,7 +85,7 @@ test('workspace snapshots determine direct writes, and reads and service actions
   }
 });
 
-test('approval is one-shot, tied to the original targets, and expires on change, cancellation and deadline', async (t) => {
+test('approval is one-shot, fails safely on a changed target, and expires on cancellation and deadline', async (t) => {
   const { inside, outside, projectId, scope, store, executions, run, decide } = fixture(t, 100);
   const file = join(outside, 'created.txt');
   const create = await run({ kind: 'create', path: file, content: 'original' });
@@ -99,7 +102,10 @@ test('approval is one-shot, tied to the original targets, and expires on change,
   assert.equal(readFileSync(file, 'utf8'), 'original');
   const stale = await run({ kind: 'overwrite', path: file, content: 'new' });
   writeFileSync(file, 'external change');
-  assert.equal((await decide(stale.execution.id)).execution.state, 'expired');
+  const prevented = (await decide(stale.execution.id)).execution;
+  assert.equal(prevented.state, 'failed');
+  assert.deepEqual(prevented.events.map(({ state }) => state), ['started', 'pending', 'allowed', 'failed']);
+  assert.equal(prevented.results[0].effect, 'unchanged');
   assert.equal(readFileSync(file, 'utf8'), 'external change');
 
   const expiring = await run({ kind: 'delete', paths: [file], recursive: false });
@@ -162,7 +168,7 @@ test('deleting a changed tree invalidates approval; a partial batch preserves ea
   writeFileSync(child, 'child');
   const first = await run({ kind: 'delete', paths: [normal, folder], recursive: true });
   writeFileSync(join(folder, 'added'), 'other');
-  assert.equal((await decide(first.execution.id)).execution.state, 'expired');
+  assert.equal((await decide(first.execution.id)).execution.state, 'failed');
   assert.equal(existsSync(normal), true);
   chmodSync(blocked, 0o500);
   try {
@@ -245,7 +251,7 @@ test('an interrupted allowed write reports an unknown result on restart and neve
   try {
     const duplicate = await reopened.decide({ ...scope, id, decision: 'allow' });
     assert.equal(duplicate.repeated, true);
-    assert.equal(duplicate.execution.state, 'failed');
+    assert.equal(duplicate.execution.state, 'interrupted');
     assert.equal(duplicate.execution.results[0].effect, 'unknown');
     assert.equal(readFileSync(target, 'utf8'), 'some bytes are already visible');
   } finally {

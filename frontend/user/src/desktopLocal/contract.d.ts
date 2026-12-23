@@ -21,6 +21,7 @@ export type LocalTurn = {
   createdAt: string;
   cancelled: boolean;
   modelRun?: LocalModelStatus;
+  modelAttempts?: LocalModelStatus[];
   messages: { id: string; role: 'user' | 'assistant'; content: string }[];
 };
 
@@ -76,6 +77,8 @@ export type LocalModelStatus = {
   status: LocalModelState;
   previousId?: string;
   message?: string;
+  startedAt?: string;
+  finishedAt?: string;
 };
 export type LocalModelInvocation = TurnScope & {
   id: string;
@@ -107,11 +110,13 @@ export type ExecutionEvent = {
 };
 export type TargetResult = {
   path: string;
-  effect: 'unchanged' | 'written' | 'deleted' | 'partial' | 'unknown';
+  effect: 'unchanged' | 'read' | 'written' | 'deleted' | 'skipped' | 'partial' | 'unknown';
   message?: string;
   code?: string;
   completed?: number;
 };
+export type FileChange = { before?: string; after: string; truncated: boolean };
+export type ModelReference = { name: string; executionId?: string; clipped?: boolean };
 export type LocalArtifact = { path: string; name: string; identity: string };
 export type LocalExecution = TurnScope & {
   id: string;
@@ -122,8 +127,10 @@ export type LocalExecution = TurnScope & {
   results: TargetResult[];
   artifacts: LocalArtifact[];
   expiresAt?: number;
+  change?: FileChange;
   attemptId?: string;
   stepId?: string;
+  modelCallId?: string;
   call?: {
     name: string;
     id?: string;
@@ -131,6 +138,9 @@ export type LocalExecution = TurnScope & {
     durationMs?: number;
     code?: string;
     result?: string;
+    resultTruncated?: boolean;
+    reused?: boolean;
+    references?: ModelReference[];
     sources?: { url: string; title: string }[];
     usage?: Record<string, number>;
     shortenedToolResults?: string[];
@@ -159,7 +169,7 @@ export type CommandSpec = {
 export type CommandInvocation = TurnScope & { id: string; spec: CommandSpec };
 export type CommandRetry = TurnScope & { id: string; previousId: string };
 export type CommandCapability = { available: true; cwd: string } | { available: false; code: string; message: string };
-export type CommandEnd = 'exited' | 'nonzero' | 'launch-failed' | 'timeout' | 'cancelled' |
+export type CommandEnd = 'exited' | 'nonzero' | 'signalled' | 'launch-failed' | 'timeout' | 'cancelled' |
   'sandbox-blocked' | 'sandbox-unavailable' | 'workspace-invalid' | 'interrupted' | 'cleanup-unconfirmed';
 export type CommandProcess = {
   executable: string;
@@ -174,12 +184,14 @@ export type CommandProcess = {
   stdoutTruncated: boolean;
   stderrTruncated: boolean;
   stdoutUtf8: boolean;
+  stdoutRedacted?: boolean;
   exitCode: number | null;
   signal: number | null;
   end?: CommandEnd;
 };
 export type CommandRecord = {
   spec: CommandSpec;
+  specRedacted?: boolean;
   process: CommandProcess;
   previousId?: string;
   processFromAttemptId?: string;

@@ -120,11 +120,11 @@ export function LocalTurnCommands({ bridge, sessionId, turn, stopped, executions
         </fieldset>
       </form>
       {commands.filter(({ id, state, command }) =>
-        ['failed', 'interrupted', 'denied', 'expired'].includes(state) && command?.process.end !== 'cleanup-unconfirmed' &&
+        ['failed', 'interrupted', 'denied', 'expired'].includes(state) && !command?.specRedacted && command?.process?.end !== 'cleanup-unconfirmed' &&
         !commands.some(({ command }) => command?.previousId === id),
       ).map((execution) => <button key={execution.id} type="button" disabled={busy || active || checking || !capability?.available}
         onClick={() => void send(undefined, execution.id)}>
-        重试 {tools[execution.command!.spec.tool]} · {new Date(execution.events[0].at).toLocaleTimeString()}
+        重试 {tools[execution.command!.spec.tool]} · {execution.events[0]?.at && new Date(execution.events[0].at).toLocaleTimeString()}
       </button>)}
     </>}
     {error && <p className="error" role="alert">{error}</p>}

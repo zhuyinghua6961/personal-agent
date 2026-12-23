@@ -5,11 +5,12 @@ import { DatabaseSync } from 'node:sqlite';
 import type { LocalExecution, LocalProject, LocalSession, LocalTurn, LocalView, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
 import { workspaceIdentity, type WorkspaceSnapshot } from './local-permissions';
 import type { ModelRun } from './local-model-contract';
+import { historyExecution, historyModelRun } from './local-history';
 import { LocalInputError } from './local-workspace';
 
 type ProjectRow = Omit<LocalProject, 'sessions' | 'archived'> & { archived: number };
 type SessionRow = Omit<LocalSession, 'archived'> & { archived: number };
-type TurnRow = Omit<LocalTurn, 'messages' | 'cancelled' | 'modelRun'> & { seq: number; cancelled: number };
+type TurnRow = Omit<LocalTurn, 'messages' | 'cancelled' | 'modelRun' | 'modelAttempts'> & { seq: number; cancelled: number };
 type MessageRow = LocalTurn['messages'][number] & { turnId: string };
 
 function text(value: unknown, label: string, limit: number, required = true): string {
@@ -146,13 +147,16 @@ export class LocalStore {
     for (const { turnId: key, ...message } of messages) byTurn.get(key)?.messages.push(message);
     const modelRuns = this.db.prepare(`
       SELECT r.id, r.turn_id AS turnId, r.status, json_extract(r.record, '$.modelId') AS modelId,
-        json_extract(r.record, '$.previousId') AS previousId, json_extract(r.record, '$.message') AS message
+        json_extract(r.record, '$.previousId') AS previousId, json_extract(r.record, '$.message') AS message,
+        json_extract(r.record, '$.startedAt') AS startedAt, json_extract(r.record, '$.finishedAt') AS finishedAt
       FROM local_model_runs r JOIN turns t ON t.id = r.turn_id
-      WHERE t.session_id = ? AND t.seq <= ? AND r.seq = (
-        SELECT MAX(prior.seq) FROM local_model_runs prior WHERE prior.turn_id = t.id
-      )
+      WHERE t.session_id = ? AND t.seq <= ? ORDER BY r.seq
     `).all(session.id, through) as (NonNullable<LocalTurn['modelRun']> & { turnId: string })[];
-    for (const { turnId: key, ...modelRun } of modelRuns) byTurn.get(key)!.modelRun = modelRun;
+    for (const { turnId: key, ...modelRun } of modelRuns) {
+      const current = byTurn.get(key)!;
+      (current.modelAttempts ??= []).push(modelRun);
+      current.modelRun = modelRun;
+    }
     return {
       projectId: project.id, sessionId: session.id,
       workspacePath: turn ? turn.workspacePath : project.workspacePath,
@@ -197,7 +201,7 @@ export class LocalStore {
   saveExecution(record: LocalExecution): void {
     this.db.prepare(`
       INSERT INTO local_executions(id, turn_id, record) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET record = excluded.record
-    `).run(record.id, record.turnId, JSON.stringify(record));
+    `).run(record.id, record.turnId, JSON.stringify(historyExecution(record)));
   }
 
   modelRun(key: string): ModelRun | undefined {
@@ -220,7 +224,7 @@ export class LocalStore {
     this.db.prepare(`
       INSERT INTO local_model_runs(id,turn_id,status,record) VALUES (?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET status=excluded.status,record=excluded.record
-    `).run(run.id, run.turnId, run.status, JSON.stringify(run));
+    `).run(run.id, run.turnId, run.status, JSON.stringify(historyModelRun(run)));
   }
 
   beginModelRun(run: ModelRun, content?: string): void {

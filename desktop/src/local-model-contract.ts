@@ -1,4 +1,4 @@
-import type { ExecutionKind, LocalModelStatus, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
+import type { ExecutionKind, ModelReference, LocalModelStatus, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
 
 export type ModelCall = { id: string; name: string; arguments: string };
 export type ModelDefinition = { name: string; description: string; schema: Record<string, unknown> };
@@ -14,7 +14,10 @@ export type ToolStep = {
   id: string;
   call: ModelCall;
   started?: boolean;
+  reference?: ModelReference;
+  argumentsRedacted?: boolean;
   result?: ToolResult;
+  historyResult?: ToolResult;
 };
 export type ModelRound = { text: string; steps: ToolStep[] };
 export type ModelRun = TurnScope & LocalModelStatus & {

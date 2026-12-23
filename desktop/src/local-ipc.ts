@@ -1,11 +1,12 @@
 import { join } from 'node:path';
 import { app, dialog, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
-import type { ArtifactRequest, CommandInvocation, CommandRetry, FileDecision, FileInvocation, LocalModelCatalog, LocalModelInvocation, LocalModelProgress, LocalResult, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
+import type { ArtifactRequest, CommandInvocation, CommandRetry, FileDecision, FileInvocation, LocalModelCatalog, LocalModelInvocation, LocalModelProgress, FileResponse, LocalResult, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
 import { LocalCommands } from './local-commands';
 import { CommandRunner } from './local-command-process';
 import { isAppUrl } from './config';
 import { LocalExecutionError, LocalExecutions, localFailure } from './local-execution';
 import { checkArtifact, parseFileAction, prepareFile, previewArtifact, requestedTargets } from './local-files';
+import { visibleExecution, visibleFileOutput } from './local-history';
 import { LocalModels } from './local-model';
 import { LocalStore } from './local-store';
 import { inspectWorkspace, LocalInputError, resolveWorkspace } from './local-workspace';
@@ -86,9 +87,9 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
     return view;
   });
   handle('executions', (data, sessionId) => {
-    commands(data);
+    models(data);
     if (typeof sessionId !== 'string') throw new LocalInputError('会话标识无效。');
-    return data.executions(sessionId);
+    return data.executions(sessionId).map(visibleExecution);
   });
   handle('model-catalog', async (): Promise<LocalModelCatalog> => {
     const origin = serverOrigin();
@@ -108,25 +109,25 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
     return { models: models.models, skills: skills.skills, mcp: mcp.items.map(({ id, name, enabled }) => ({ id, name, enabled })) };
   });
   handle('start-model', (data, raw) => models(data).start(request<LocalModelInvocation>(raw), serverOrigin()));
-  handle('run-file', (data, raw) => {
+  handle('run-file', async (data, raw) => {
     const input = request<FileInvocation>(raw);
     const action = parseFileAction(input.action);
-    return executions(data).submit(input, input.id, action.kind, requestedTargets(action),
-      (workspace, signal) => prepareFile(workspace, action, signal));
+    return visibleFileResponse(await executions(data).submit(input, input.id, action.kind, requestedTargets(action),
+      (workspace, signal) => prepareFile(workspace, action, signal)));
   });
-  handle('decide-file', (data, raw) => {
+  handle('decide-file', async (data, raw) => {
     const input = request<FileDecision>(raw);
     if (input.decision !== 'allow' && input.decision !== 'deny') throw new LocalInputError('审批决定无效。');
-    return executions(data).decide(input);
+    return visibleFileResponse(await executions(data).decide(input));
   });
   handle('command-capability', (data, raw) => commands(data).capability(request<TurnScope>(raw)));
-  handle('run-command', (data, raw) => {
+  handle('run-command', async (data, raw) => {
     const { sessionId, turnId, id, spec } = request<CommandInvocation>(raw);
-    return commands(data).start({ sessionId, turnId, id, spec });
+    return visibleExecution(await commands(data).start({ sessionId, turnId, id, spec }));
   });
-  handle('retry-command', (data, raw) => {
+  handle('retry-command', async (data, raw) => {
     const { sessionId, turnId, id, previousId } = request<CommandRetry>(raw);
-    return commands(data).start({ sessionId, turnId, id, previousId });
+    return visibleExecution(await commands(data).start({ sessionId, turnId, id, previousId }));
   });
   handle('cancel-turn', (data, raw) => {
     executions(data).cancelTurn(request<TurnScope>(raw));
@@ -199,4 +200,8 @@ function request<T extends TurnScope>(value: unknown): T {
     throw new LocalInputError('会话轮次参数无效。');
   }
   return value as T;
+}
+
+function visibleFileResponse(response: FileResponse): FileResponse {
+  return { ...response, execution: visibleExecution(response.execution), output: visibleFileOutput(response.output) };
 }

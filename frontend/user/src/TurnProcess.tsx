@@ -1,6 +1,6 @@
 import { mcpError } from './MCP';
 import { cacheUsageLabel } from './ContextUsage';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type MouseEventHandler, type ReactNode } from 'react';
 import { AlignLeft, BookOpen, Brain, ChevronDown, Clock3, FileScan, ListTree, Search } from 'lucide-react';
 import type { Message, TurnStep, WebSource } from './conversations';
 import { safeExternalLink } from './links';
@@ -46,7 +46,7 @@ export function builtinFailure(code: string) {
 
 const number = new Intl.NumberFormat('zh-CN');
 const seconds = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
-const duration = (ms: number) => ms < 1000 ? number.format(Math.max(0, ms)) + ' 毫秒' : seconds.format(ms / 1000) + ' 秒';
+export const turnDuration = (ms: number) => ms < 1000 ? number.format(Math.max(0, ms)) + ' 毫秒' : seconds.format(ms / 1000) + ' 秒';
 const stepStyle = (step: TurnStep) => styles[step.kind as keyof typeof styles] ?? ['处理请求', '正在处理…', ListTree] as const;
 
 const toolLabels: Record<string, string> = {
@@ -75,7 +75,7 @@ function Step({ step, now, openSource, openMCP, retryMCP }: { step: TurnStep; no
     <span className="turn-stage-icon"><Icon size={15} aria-hidden="true" /></span>
     <div className="turn-stage-content">
       <div className="turn-stage-line"><strong>{activity?.retryOf ? label + "重试" : label}</strong><span>{state}</span>{count && <span>{count}</span>}
-        {elapsed != null && <span className="turn-time">{duration(elapsed)}</span>}
+        {elapsed != null && <span className="turn-time">{turnDuration(elapsed)}</span>}
       </div>
       {failure && <p>{failure}</p>}
       {mcp?.mode && <p>{mcp.mode === 'auto' ? '自动匹配' : '手动选择'}{mcp.resultCount != null ? ' · 返回 ' + mcp.resultCount + ' 条' : ''}</p>}
@@ -106,6 +106,22 @@ function Step({ step, now, openSource, openMCP, retryMCP }: { step: TurnStep; no
   </li>;
 }
 
+export function TurnProcessDisclosure({ label, state, status, elapsed, count, open, onSummaryClick, children, className = '' }: {
+  label: string; state: string; status?: string; elapsed?: string; count?: number; open: boolean;
+  onSummaryClick?: MouseEventHandler<HTMLElement>; children: ReactNode; className?: string;
+}) {
+  return <details className={`turn-process ${className}`} data-state={status} open={open}>
+    <summary onClick={onSummaryClick}>
+      <ListTree size={16} aria-hidden="true" /><span>{label}</span>
+      <span className="turn-overview message-status" data-status={status} role="status">{state}</span>
+      {count !== undefined && <span className="turn-time">{count} 步</span>}
+      {elapsed && <span className="turn-time">{elapsed}</span>}
+      <ChevronDown className="disclosure-chevron" size={15} aria-hidden="true" />
+    </summary>
+    {children}
+  </details>;
+}
+
 export function TurnProcess({ message, openSource, openMCP, retryMCP }: { message: Message; openSource: (source: WebSource, trigger: HTMLButtonElement) => void; openMCP?: (connectionId?: string) => void; retryMCP?: () => void }) {
   const { status, steps = [], error, web, skill } = message;
   const active = status === 'queued' || status === 'generating';
@@ -123,16 +139,10 @@ export function TurnProcess({ message, openSource, openMCP, retryMCP }: { messag
     : message.content ? '正在回答' : running ? stepStyle(running)[1] : '准备回答…';
   const start = Date.parse(steps[0]?.startedAt ?? message.queuedAt ?? '');
   const finish = active ? now : Math.max(...steps.map(({ finishedAt }) => finishedAt ? Date.parse(finishedAt) : 0));
-  const elapsed = Number.isFinite(start) && Number.isFinite(finish) ? duration(Math.round(Math.max(0, finish - start))) : '';
+  const elapsed = Number.isFinite(start) && Number.isFinite(finish) ? turnDuration(Math.round(Math.max(0, finish - start))) : '';
   const legacySources = !steps.some(({ kind }) => kind === 'web_evidence') ? web?.sources : undefined;
 
-  return <details className="turn-process" data-state={status} open={active}>
-    <summary>
-      <ListTree size={16} aria-hidden="true" /><span>{skill?.name ?? '执行过程'}</span>
-      <span className="turn-overview message-status" data-status={status} role="status" aria-live="polite">{state}</span>
-      {elapsed && <span className="turn-time">{elapsed}</span>}
-      <ChevronDown className="disclosure-chevron" size={15} aria-hidden="true" />
-    </summary>
+  return <TurnProcessDisclosure label={skill?.name ?? '执行过程'} status={status} state={state} elapsed={elapsed} open={active}>
     {skill?.status === 'partial' && <p className="turn-empty">已完成可用资料的分析，部分范围待补充。</p>}
     {skill?.coverage?.segmentsPlanned ? <p className="turn-empty">已读取 {skill.coverage.segmentsRead ?? 0} / {skill.coverage.segmentsPlanned} 个资料片段</p> : null}
     {message.contextBudget?.submitted && !active && <p className="turn-empty turn-cache-usage">本轮缓存命中 {cacheUsageLabel(message.contextBudget)}</p>}
@@ -145,5 +155,5 @@ export function TurnProcess({ message, openSource, openMCP, retryMCP }: { messag
         return href && <li key={href}><a href={href} target="_blank" rel="noopener noreferrer">{title || url}</a></li>;
       })}
     </ul>}
-  </details>;
+  </TurnProcessDisclosure>;
 }

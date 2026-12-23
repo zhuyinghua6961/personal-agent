@@ -123,7 +123,7 @@ export class DesktopModelTools {
         return { ...plan, execute: (executionSignal, checkpoint) =>
           plan.execute(AbortSignal.any([signal, executionSignal]), checkpoint) };
       },
-      { attemptId: run.id, stepId: id });
+      { attemptId: run.id, stepId: id, modelCallId: step.call.id });
     const execution = await this.files.settled(response.execution, signal);
     if (signal.aborted) this.files.interruptPending(id, '本轮已停止，待审批操作已失效。');
     return fileResult(execution, response.output);
@@ -159,9 +159,9 @@ function fileResult(record: LocalExecution, output?: FileResponse['output']): To
   };
 }
 function commandResult(record: LocalExecution): ToolResult {
-  const process = record.command!.process;
+  const process = record.command?.process;
   return {
-    status: resultStatus(record), code: process.end === 'exited' ? undefined : process.end,
+    status: resultStatus(record), code: process?.end === 'exited' ? undefined : process?.end,
     message: record.events.at(-1)?.message,
     result: { process, targets: record.results },
   };

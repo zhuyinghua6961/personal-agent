@@ -4,6 +4,7 @@ import type {
 } from '../../frontend/user/src/desktopLocal/contract';
 import { LocalExecutionError, LocalExecutions } from './local-execution';
 import { LocalCommands } from './local-commands';
+import { displayResult, historyModelRun, redact, redactValue, visibleArguments } from './local-history';
 import type { ModelCall, ModelRun, ToolResult, ToolStep } from './local-model-contract';
 import { DesktopModelTools, discoverModelTools, identifyTool, type ModelCatalog } from './local-model-tools';
 import { LocalInputError } from './local-workspace';
@@ -65,8 +66,10 @@ export class LocalModels {
           previous.origin !== origin || previous.modelId !== modelId) {
         throw new LocalExecutionError('RETRY_UNAVAILABLE', '请在原服务器使用原模型，从最近一次失败或中断处继续。');
       }
-      run = { ...previous, id, previousId, status: 'running', message: undefined };
+      run = { ...historyModelRun(previous), id, previousId, status: 'running', message: undefined };
     }
+    run.startedAt = new Date().toISOString();
+    run.finishedAt = undefined;
     this.store.beginModelRun(run, input.content);
     const controller = new AbortController();
     const finished = this.execute(run, controller.signal).finally(() => this.active.delete(sessionId));
@@ -168,7 +171,7 @@ export class LocalModels {
 
   private async model(run: ModelRun, messages: { role: string; content: string }[], instructions: string,
     signal: AbortSignal): Promise<boolean> {
-    const event = this.event(run, 'model', run.modelId);
+    const event = this.event(run, 'model', run.modelId, 'started');
     try {
       const rounds = run.rounds.map(({ text, steps }) => ({
         text, calls: steps.map(({ call }) => call),
@@ -177,6 +180,8 @@ export class LocalModels {
       if (Buffer.byteLength(JSON.stringify(rounds)) > maxRoundBytes || instructions.length > 20000) {
         throw new LocalExecutionError('CONTEXT_LIMIT', '本轮工具资料超出可提交的上下文上限。');
       }
+      this.check(run, signal);
+      this.startEvent(event);
       const response = await this.request(run, '/v1/desktop/model', signal, {
         ...scope(run, event.id), messages,
         tools: { definitions: run.rounds.length < maxRounds ? run.definitions : [], instructions, rounds },
@@ -189,12 +194,17 @@ export class LocalModels {
         throw new LocalExecutionError('TOOL_LIMIT', '本轮已达到工具调用上限。');
       }
       this.completeEvent(event, 'succeeded', undefined, {
-        result: answer.calls.length ? answer.calls.map(({ name }) => name).join(', ') : answer.text.slice(0, 3000),
+        result: answer.calls.length ? '计划调用：' + answer.calls.map(({ name }) => name).join('、') : '已返回回答',
         usage: answer.usage, shortenedToolResults: answer.shortenedToolResults,
+        references: run.rounds.flatMap(({ steps }) => steps.flatMap(({ reference, call }) => reference ? [{
+          ...reference, clipped: reference.clipped || answer.shortenedToolResults?.includes(call.id),
+        }] : [])),
       });
       const done = !answer.calls.length;
-      if (done) run.status = 'succeeded';
-      else run.rounds.push({ text: answer.text, steps: answer.calls.map((call) => ({ id: randomUUID(), call })) });
+      if (done) {
+        run.status = 'succeeded';
+        run.finishedAt = new Date().toISOString();
+      } else run.rounds.push({ text: answer.text, steps: answer.calls.map((call) => ({ id: randomUUID(), call })) });
       this.store.commitModelStep(run, event, done ? answer.text : undefined);
       this.notify(event);
       if (done) this.changed({ sessionId: run.sessionId, turnId: run.turnId });
@@ -208,14 +218,25 @@ export class LocalModels {
   private async dispatch(run: ModelRun, step: ToolStep, signal: AbortSignal, inherited: Set<ToolStep>) {
     this.check(run, signal);
     const tool = identifyTool(run, step);
-    const event = this.event(run, tool.kind, tool.label, step.call.id);
+    const event = this.event(run, tool.kind, tool.label, 'started', step.call.id);
     let result: ToolResult;
+    let reused = false;
+    let reusedExecutionId: string | undefined;
     try {
       // A retry resumes the original transcript. If the model repeats a previously completed
       // side-effecting call, return its existing outcome instead of doing the work again.
       const previous = [...inherited].find((candidate) => candidate !== step && candidate.result &&
-        candidate.call.name === step.call.name && comparable(candidate.call.arguments) === comparable(step.call.arguments));
+        candidate.call.name === step.call.name && comparable(candidate.call.arguments) ===
+          comparable(candidate.argumentsRedacted ? visibleArguments(step.call.arguments) : step.call.arguments));
+      if (step.argumentsRedacted) {
+        throw new LocalExecutionError('TOOL_ARGUMENTS_REDACTED', '原工具参数含已脱敏内容，本次未重新执行。');
+      }
       if (previous && !inherited.has(step) && ['command', 'create', 'overwrite', 'modify', 'delete', 'mcp'].includes(tool.kind)) {
+        if (previous.argumentsRedacted) {
+          throw new LocalExecutionError('TOOL_ARGUMENTS_REDACTED', '已有含脱敏参数的同类操作，请核对实际结果后重新发起。');
+        }
+        reused = true;
+        reusedExecutionId = this.store.execution(previous.id)?.id;
         result = previous.result!;
       } else if (tool.kind === 'command') {
         result = await this.tools.command(run, step, tool.args, signal);
@@ -226,7 +247,7 @@ export class LocalModels {
       } else {
         step.started = true;
         this.store.saveModelRun(run);
-        result = await this.remote(run, event.id, step.call.name, tool, signal);
+        result = await this.remote(run, event, step.call.name, tool, signal);
       }
     } catch (error) {
       const failure = modelFailure(error);
@@ -235,25 +256,38 @@ export class LocalModels {
     if (tool.kind === 'skills' && result.status === 'succeeded') {
       event.call!.name = (result.result as ModelRun['selectedSkill'])?.name ?? event.call!.name;
     }
+    const execution = this.store.execution(step.id);
+    reused ||= !!execution?.attemptId && execution.attemptId !== run.id;
     if (!signal.aborted || result.status === 'succeeded' || result.status === 'denied') {
       step.result = boundResult(result);
+      step.historyResult = boundResult(redactValue(result));
+      const path = execution?.results.find(({ effect }) => effect === 'read')?.path;
+      if (result.status === 'succeeded' && path) {
+        const output = (result.result as { output?: { truncated?: boolean } } | undefined)?.output;
+        step.reference = { name: path, executionId: execution!.id,
+          clipped: output?.truncated || (step.result.result as { truncated?: boolean } | undefined)?.truncated };
+      }
       this.store.saveModelRun(run);
     }
     this.endEvent(event, signal.aborted && this.closing && result.status === 'cancelled' ? 'interrupted' : result.status, result.message, {
-      code: result.code, result: displayResult(result.result), sources: result.sources,
-      executionId: this.store.execution(step.id)?.id,
+      code: result.code,
+      ...(tool.kind === 'skills' && result.status === 'succeeded' ? {
+        result: event.call!.name + ' · ' + (result.result as NonNullable<ModelRun['selectedSkill']>).version,
+      } : !execution || ['mcp', 'network'].includes(tool.kind) ? displayResult(result.result) : {}),
+      sources: result.sources?.slice(0, 30), executionId: execution?.id ?? reusedExecutionId, reused,
     });
     this.check(run, signal);
   }
 
-  private async remote(run: ModelRun, id: string, name: string, { kind, args, remote }: ReturnType<typeof identifyTool>,
+  private async remote(run: ModelRun, event: LocalExecution, name: string, { kind, args, remote }: ReturnType<typeof identifyTool>,
     signal: AbortSignal): Promise<ToolResult> {
     const value = kind === 'skills' ? args.id : name === 'web_search' ? args.query : args.url;
     if (!remote && kind === 'mcp') return {
       status: 'failed', code: name === 'mcp_stdio' ? 'LOCAL_MCP_UNAVAILABLE' : 'MCP_TOOL_UNAVAILABLE',
       message: name === 'mcp_stdio' ? '当前版本的受控命令助手没有通过 MCP 子进程验收。' : '当前账号没有可用的此 MCP 工具。',
     };
-    const response = await this.toolRequest(run, id, remote
+    this.startEvent(event);
+    const response = await this.toolRequest(run, event.id, remote
       ? { kind: 'mcp', ...remote, arguments: args }
       : { kind: kind === 'skills' ? 'skill' : name, value }, signal);
     if (response.code) return { status: 'failed', code: response.code, message: response.message ?? '联网工具调用失败。' };
@@ -275,19 +309,27 @@ export class LocalModels {
 
   private finish(run: ModelRun, status: ModelRun['status'], message: string) {
     run.status = status;
-    run.message = message;
+    run.message = redact(message);
+    run.finishedAt = new Date().toISOString();
     this.store.saveModelRun(run);
     this.changed({ sessionId: run.sessionId, turnId: run.turnId });
   }
 
-  private event(run: ModelRun, kind: ExecutionKind, name: string, callID?: string): LocalExecution {
+  private event(run: ModelRun, kind: ExecutionKind, name: string, state: 'started' | 'running' = 'running', callID?: string): LocalExecution {
     const id = randomUUID();
-    const record: LocalExecution = { sessionId: run.sessionId, turnId: run.turnId, id, kind, state: 'running',
+    const record: LocalExecution = { sessionId: run.sessionId, turnId: run.turnId, id, kind, state,
       attemptId: run.id, stepId: id, targets: [], results: [], artifacts: [],
-      call: { name, id: callID }, events: [{ state: 'running', at: new Date().toISOString() }] };
+      call: { name, id: callID }, events: [{ state, at: new Date().toISOString() }] };
     this.store.saveExecution(record);
     this.notify(record);
     return record;
+  }
+
+  private startEvent(record: LocalExecution) {
+    record.state = 'running';
+    record.events.push({ state: 'running', at: new Date().toISOString() });
+    this.store.saveExecution(record);
+    this.notify(record);
   }
 
   private endEvent(record: LocalExecution, state: ExecutionState, message?: string, details?: Partial<NonNullable<LocalExecution['call']>>) {
@@ -299,7 +341,7 @@ export class LocalModels {
   private completeEvent(record: LocalExecution, state: ExecutionState, message?: string, details?: Partial<NonNullable<LocalExecution['call']>>) {
     record.state = state;
     const now = new Date();
-    record.call = { ...record.call!, ...details, durationMs: Math.max(0, now.getTime() - Date.parse(record.events[0].at)) };
+    record.call = { ...record.call!, ...details, durationMs: Math.max(0, now.getTime() - Date.parse((record.events.find(({ state }) => state === 'running') ?? record.events[0]).at)) };
     record.events.push({ state, at: now.toISOString(), message });
   }
 
@@ -352,10 +394,6 @@ function modelFailure(error: unknown) {
   if (error instanceof LocalInputError) return { code: 'INVALID', message: error.message };
   if (error instanceof Error && error.name === 'AbortError') return { code: 'CANCELLED', message: '操作已取消。' };
   return { code: 'DESKTOP_STEP_FAILED', message: '未收到完整结果。请查看本轮记录后重试。' };
-}
-
-function displayResult(result: unknown): string | undefined {
-  return result === undefined ? undefined : JSON.stringify(result).slice(0, 6000);
 }
 
 function boundResult(result: ToolResult): ToolResult {
