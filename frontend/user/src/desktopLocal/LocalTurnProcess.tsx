@@ -89,7 +89,7 @@ function formatElapsed(ms?: number) {
 
 function stepState(step: LocalExecution) {
   const process = step.command?.process;
-  if (process?.end) return endLabels[process.end] ?? stateLabels[step.state];
+  if (process?.end && process.end !== 'exited') return endLabels[process.end] ?? stateLabels[step.state];
   if (step.call?.reused) return '沿用上次结果';
   if (step.kind === 'command' && !process?.startedAt && step.state === 'failed') return '未启动';
   if (step.results.some(({ code }) => code === 'POLICY_UNDECIDED')) return '权限拦截';
@@ -166,7 +166,7 @@ function StepList({ steps, now, bridge }: { steps: LocalExecution[]; now: number
 function Step({ step, now, bridge }: { step: LocalExecution; now: number; bridge: DesktopLocalBridge }) {
   const command = step.command?.process;
   const approval = step.events.filter(({ approval }) => approval).at(-1)?.approval;
-  const iconState = command?.end === 'exited' ? 'succeeded' : command?.end === 'sandbox-blocked' ? 'failed' : step.state;
+  const iconState = step.state;
   const Icon = step.kind === 'command' ? Terminal : step.kind === 'model' ? Brain : step.kind === 'network' ? Search
     : step.kind === 'mcp' || step.kind === 'skills' ? ListTree : File;
   const start = command?.startedAt ?? step.events.find(({ state }) => state === 'running')?.at ?? step.events[0]?.at;

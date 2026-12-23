@@ -83,7 +83,11 @@ static void worker(const char *tool, const char *input, const char *query, int r
     char *error = NULL;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    int sandboxed = sandbox_init("(version 1) (allow default) (deny file-write*)", 0, &error);
+    int project_tool = !strcmp(tool, "git_status") || !strcmp(tool, "git_diff") || !strcmp(tool, "rg");
+    const char *profile = project_tool
+        ? "(version 1) (allow default) (deny file-write*) (deny network*) (deny process-fork) (allow file-write-data (literal \"/dev/null\"))"
+        : "(version 1) (allow default) (deny file-write*) (deny network*)";
+    int sandboxed = sandbox_init(profile, 0, &error);
     if (error) sandbox_free_error(error);
 #pragma clang diagnostic pop
     if (sandboxed) {
@@ -121,6 +125,25 @@ static void worker(const char *tool, const char *input, const char *query, int r
         }
         dprintf(STDERR_FILENO, "sandbox probe: %s\n", strerror(errno));
         _exit(125);
+    }
+
+    if (project_tool) {
+        int null_fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+        if (null_fd < 0 || dup2(null_fd, STDIN_FILENO) < 0) _exit(125);
+        close(null_fd);
+        if (!strcmp(tool, "rg")) {
+            const char *binary = "/opt/homebrew/bin/rg";
+            const char *args[] = {binary, "--no-config", "--threads=1", "--fixed-strings", "--line-number", "--color=never", "-e", query, "--", input, NULL};
+            exec_command(binary, args, ready);
+        }
+        const char *binary = "/Library/Developer/CommandLineTools/usr/bin/git";
+        if (!strcmp(tool, "git_status")) {
+            const char *args[] = {binary, "--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--short", "--ignore-submodules=all", NULL};
+            exec_command(binary, args, ready);
+        }
+        const char *args[] = {binary, "--no-optional-locks", "-c", "core.fsmonitor=false", "diff", "--no-ext-diff",
+            "--no-textconv", "--no-color", "--ignore-submodules=all", "--", input, NULL};
+        exec_command(binary, args, ready);
     }
 
     const char *binary = "/bin/sleep";
@@ -174,7 +197,8 @@ static void launch_event(int fd) {
 
 int main(int argc, char **argv) {
     if (argc != 8 || (strcmp(argv[5], "read") && strcmp(argv[5], "count") &&
-        strcmp(argv[5], "uppercase") && strcmp(argv[5], "match") && strcmp(argv[5], "wait") && strcmp(argv[5], "probe"))) return 125;
+        strcmp(argv[5], "uppercase") && strcmp(argv[5], "match") && strcmp(argv[5], "wait") && strcmp(argv[5], "probe") &&
+        strcmp(argv[5], "git_status") && strcmp(argv[5], "git_diff") && strcmp(argv[5], "rg"))) return 125;
     int directory = open(argv[1], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     struct stat st;
     // Hold the original directory open while starting the command.

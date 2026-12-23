@@ -4,7 +4,8 @@ import type { CommandCapability, CommandInvocation, CommandRetry, CommandSpec, C
 
 const tools: Record<CommandTool, string> = {
   read: '读取文件（cat）', count: '统计字节（wc）', uppercase: '转换 ASCII 大写（tr）',
-  match: '搜索固定文本（grep）', wait: '等待（sleep）', probe: '检查沙箱写入阻断',
+  match: '搜索固定文本（grep）', git_status: '查看仓库状态（git status）',
+  git_diff: '查看未暂存变更（git diff）', rg: '搜索项目文本（rg）', wait: '等待（sleep）', probe: '检查沙箱写入阻断',
 };
 
 export function LocalTurnCommands({ bridge, sessionId, turn, stopped, executions, refresh }: {
@@ -78,10 +79,11 @@ export function LocalTurnCommands({ bridge, sessionId, turn, stopped, executions
   }
 
   const canSave = tool !== 'wait' && tool !== 'probe';
+  const needsQuery = tool === 'match' || tool === 'rg';
   function submit(event: FormEvent) {
     event.preventDefault();
     void send({
-      tool, input, query: tool === 'match' ? query : undefined,
+      tool, input: tool === 'git_status' ? '.' : input, query: needsQuery ? query : undefined,
       save: canSave && saveKind ? { kind: saveKind, path: savePath } : undefined,
       deletePath: tool !== 'probe' && deletePath.trim() ? deletePath : undefined,
     });
@@ -102,10 +104,10 @@ export function LocalTurnCommands({ bridge, sessionId, turn, stopped, executions
           <label>命令<select value={tool} onChange={(event) => setTool(event.target.value as CommandTool)}>
             {Object.entries(tools).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
           </select></label>
-          <label>{tool === 'wait' ? '等待秒数（1–60）' : '输入路径'}
+          {tool !== 'git_status' && <label>{tool === 'wait' ? '等待秒数（1–60）' : '输入路径'}
             <input required value={input} maxLength={4096} onChange={(event) => setInput(event.target.value)} />
-          </label>
-          {tool === 'match' && <label>匹配文本<input required value={query} maxLength={256}
+          </label>}
+          {needsQuery && <label>匹配文本<input required value={query} maxLength={256}
             onChange={(event) => setQuery(event.target.value)} /></label>}
           {canSave && <label>保存输出<select value={saveKind} onChange={(event) => setSaveKind(event.target.value as typeof saveKind)}>
             <option value="">保留在执行记录</option>

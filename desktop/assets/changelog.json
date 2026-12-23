@@ -1,6 +1,19 @@
 {
   "releases": [
     {
+      "versionName": "0.2.1",
+      "versionCode": 3,
+      "date": "2026-12-23",
+      "title": "桌面本地会话接入统一执行流程",
+      "summary": "桌面本地会话沿用同一服务器的模型、工具和执行流程。本机文件操作仍由桌面处理。",
+      "changes": [
+        {
+          "type": "improved",
+          "text": "通过现有会话服务继续本地轮次，在支持此版本的服务器上按 Session ID 查询执行轨迹。"
+        }
+      ]
+    },
+    {
       "versionName": "0.2.0",
       "versionCode": 2,
       "date": "2026-12-23",

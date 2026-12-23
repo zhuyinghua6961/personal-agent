@@ -7,7 +7,7 @@ import { isAppUrl } from './config';
 import { LocalExecutionError, LocalExecutions, localFailure } from './local-execution';
 import { checkArtifact, parseFileAction, prepareFile, previewArtifact, requestedTargets } from './local-files';
 import { visibleExecution, visibleFileOutput } from './local-history';
-import { LocalModels } from './local-model';
+import { LocalHarness } from './local-harness';
 import { LocalStore } from './local-store';
 import { inspectWorkspace, LocalInputError, resolveWorkspace } from './local-workspace';
 
@@ -19,7 +19,7 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
   let picking = false;
   let executionService: LocalExecutions | undefined;
   let commandService: LocalCommands | undefined;
-  let modelService: LocalModels | undefined;
+  let modelService: LocalHarness | undefined;
 
   function send(channel: string, value: unknown) {
     const win = mainWindow();
@@ -36,9 +36,9 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
   }
 
   function models(data: LocalStore) {
-    return modelService ??= new LocalModels(data, executions(data), commands(data), proxy, notify,
+    return modelService ??= new LocalHarness(data, executions(data), commands(data), proxy,
       (progress: LocalModelProgress) => send('desktop:local-model-progress', progress),
-      (scope) => send('desktop:local-model-changed', scope));
+      (scope) => { notify(scope); send('desktop:local-model-changed', scope); }, serverOrigin);
   }
 
   function executions(data: LocalStore) {
@@ -76,7 +76,7 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
   }
 
   handle('load', (data) => {
-    models(data);
+    models(data).restore();
     return data.view();
   });
   handle('update', (data, action) => {
@@ -129,10 +129,16 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
     const { sessionId, turnId, id, previousId } = request<CommandRetry>(raw);
     return visibleExecution(await commands(data).start({ sessionId, turnId, id, previousId }));
   });
-  handle('cancel-turn', (data, raw) => {
-    executions(data).cancelTurn(request<TurnScope>(raw));
+  handle('cancel-turn', async (data, raw) => {
+    const scope = request<TurnScope>(raw);
+    executions(data).cancelTurn(scope);
     commands(data).invalidateInactive();
-    models(data).invalidateInactive();
+    await models(data).cancel(scope);
+  });
+  handle('mcp-confirmations', (data, raw) => models(data).confirmations(request<TurnScope>(raw)));
+  handle('mcp-confirm', (data, raw) => {
+    const input = request<TurnScope & { callId: string; decision: 'allow' | 'allow_conversation' | 'skip' }>(raw);
+    return models(data).confirmMCP(input, input.callId, input.decision);
   });
   handle('artifact', async (data, raw, win, event) => {
     const input = request<ArtifactRequest>(raw);

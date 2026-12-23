@@ -12,6 +12,7 @@ export type LocalSession = {
   projectId: string;
   title: string;
   archived: boolean;
+  cloudSessionId?: string;
 };
 
 export type LocalTurn = {
@@ -60,13 +61,17 @@ export interface DesktopLocalBridge {
   runCommand(input: CommandInvocation): Promise<LocalResult<LocalExecution>>;
   retryCommand(input: CommandRetry): Promise<LocalResult<LocalExecution>>;
   cancelTurn(scope: TurnScope): Promise<LocalResult<void>>;
+  mcpConfirmations(scope: TurnScope): Promise<LocalResult<LocalMCPConfirmation[]>>;
+  confirmMCP(input: TurnScope & { callId: string; decision: 'allow' | 'allow_conversation' | 'skip' }): Promise<LocalResult<void>>;
   artifact(input: ArtifactRequest): Promise<LocalResult<ArtifactPreview | null>>;
   onExecutionChange(listener: (sessionId: string) => void): () => void;
   executions(sessionId: string): Promise<LocalResult<LocalExecution[]>>;
 }
 
+export type LocalMCPConfirmation = { id: string; source: string; tool: string; target: string; arguments?: unknown };
 export type LocalModelCatalog = {
-  models: { id: string; name: string; providerName: string }[];
+  models: { id: string; name: string; providerName: string; thinking?: { modes?: string[]; efforts: string[] };
+    billingQuote?: { version: string; currency: string; input: string; output: string } }[];
   skills: { id: string; version: string; name: string; description: string; inputHint: string }[];
   mcp: { id: string; name: string; enabled: boolean }[];
 };
@@ -77,6 +82,7 @@ export type LocalModelStatus = {
   status: LocalModelState;
   previousId?: string;
   message?: string;
+  code?: string;
   startedAt?: string;
   finishedAt?: string;
 };
@@ -86,6 +92,11 @@ export type LocalModelInvocation = TurnScope & {
   content?: string;
   skillId?: string;
   mcpConnectionId?: string;
+  mcpMode?: 'off' | 'manual' | 'auto';
+  mcpConnectionIds?: string[];
+  billingQuoteVersion?: string;
+  thinkingMode?: string;
+  thinkingEffort?: string;
   previousId?: string;
 };
 export type LocalModelProgress = TurnScope & { attemptId: string; text: string };
@@ -158,7 +169,7 @@ export type FileResponse = { execution: LocalExecution; output?: FileOutput; rep
 export type ArtifactRequest = TurnScope & { id: string; index: number; action: 'preview' | 'open' | 'reveal' };
 export type ArtifactPreview = { name: string; mime: string; bytes: Uint8Array };
 
-export type CommandTool = 'read' | 'count' | 'uppercase' | 'match' | 'wait' | 'probe';
+export type CommandTool = 'read' | 'count' | 'uppercase' | 'match' | 'wait' | 'git_status' | 'git_diff' | 'rg' | 'probe';
 export type CommandSpec = {
   tool: CommandTool;
   input: string;
