@@ -1482,3 +1482,18 @@ button.web-source-trigger:hover:enabled { background: transparent; opacity: 0.72
   .file-library-table tbody td[data-label="操作"]::before { display: none; }
   .file-library-conversation-link { max-width: 100%; padding-inline: 0; }
 }
+
+.cloud-project-heading, .cloud-project-location {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+.cloud-project-members { padding-inline-start: 14px; }
+.cloud-project-location { padding: 6px 16px; justify-content: center; flex-wrap: wrap; }
+.cloud-project-location span { overflow-wrap: anywhere; }
+.cloud-project-dialog textarea, .cloud-project-dialog select, .cloud-project-dialog input { max-width: 100%; }
+.cloud-project-dialog textarea { resize: vertical; }
+.cloud-memory-list { display: grid; gap: 10px; padding: 0; list-style: none; }
+.cloud-memory-list p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cloud-project-sources, .cloud-memory-save { font-size: .85rem; margin-block-start: 8px; }

@@ -235,6 +235,18 @@ function ApprovalCard({ execution, bridge, refresh }: {
   </section>;
 }
 
+export function LocalTurnArtifacts({ records, bridge }: { records: LocalExecution[]; bridge: DesktopLocalBridge }) {
+  const artifacts = new Map<string, { execution: LocalExecution; index: number; name: string }>();
+  for (const execution of records) {
+    if (execution.kind === 'create' || execution.kind === 'modify' || execution.kind === 'overwrite') {
+      execution.artifacts.forEach(({ path, name }, index) => artifacts.set(path, { execution, index, name }));
+    }
+  }
+  return artifacts.size > 0 ? <section aria-label="本轮产物">
+    {Array.from(artifacts, ([path, artifact]) => <ArtifactCard key={path} {...artifact} bridge={bridge} />)}
+  </section> : null;
+}
+
 export function ArtifactCard({ execution, index, name, bridge }: {
   execution: LocalExecution; index: number; name: string; bridge: DesktopLocalBridge;
 }) {

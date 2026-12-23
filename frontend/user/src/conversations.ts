@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { CloudProject, ProjectSource } from './CloudProjects';
 import type { MCPStep } from './MCP';
 import { readEvents } from './sse.mjs';
 
@@ -16,12 +17,13 @@ export type Request = (path: string, options?: RequestInit) => Promise<Response>
 export type Api = <T>(path: string, options?: RequestInit) => Promise<T>;
 type UnreadResult = { messageId: string; status: 'completed' | 'failed' };
 export type Summary = { id: string; title: string; updatedAt: string; pinned: boolean; archived: boolean;
-  activeStatus?: 'queued' | 'generating'; unreadResult?: UnreadResult };
+  projectId?: string; projectReferenceEnabled?: boolean; activeStatus?: 'queued' | 'generating'; unreadResult?: UnreadResult };
 export type SearchHit = {
   type: 'title' | 'message';
   conversationId: string;
   conversationTitle: string;
   conversationArchived: boolean;
+  projectName?: string;
   snippet: string;
   time: string;
   messageId?: string;
@@ -174,12 +176,12 @@ export type ClarificationQuestion = {
 export type Clarification = { rootTurnId: string; round: number; questions: ClarificationQuestion[]; deferred?: boolean };
 export type ClarificationAnswer = { questionId: string; optionId?: string; text?: string; skipped?: boolean };
 export type ClarificationReply = { turnId: string; answers?: ClarificationAnswer[] };
-export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; billingId?: string; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; emailAttachments?: EmailAttachmentFile[]; artifacts?: Artifact[]; export?: ExportResult; steps?: readonly TurnStep[]; contextBudget?: ContextBudget; queuedAt?: string; skill?: SkillRun; scheduledRunId?: string; sourceConversationId?: string; clarification?: Clarification; clarificationReplyTo?: string; followUpQuestions?: string[] };
+export type Message = { id: string; turnId: string; role: 'user' | 'assistant'; projectSources?: ProjectSource[]; billingId?: string; content: string; modelId?: string; status?: Status; error?: TurnError; web?: WebActivity; attachments?: Attachment[]; emailAttachments?: EmailAttachmentFile[]; artifacts?: Artifact[]; export?: ExportResult; steps?: readonly TurnStep[]; contextBudget?: ContextBudget; queuedAt?: string; skill?: SkillRun; scheduledRunId?: string; sourceConversationId?: string; clarification?: Clarification; clarificationReplyTo?: string; followUpQuestions?: string[] };
 type WindowMessage = Message & { snapshotEventId?: string };
 type Detail = { conversation: Summary; messages: WindowMessage[]; lastEventId: string; scheduledExecution?: boolean;
   hasOlder?: boolean; hasNewer?: boolean; oldestPosition?: number; newestPosition?: number; latestModelId?: string;
   newerEventId?: string };
-type List = { conversations: Summary[]; lastEventId: string; scheduledTasksEnabled?: boolean; hasScheduledTasks?: boolean; exportFormats?: ExportFormat[] };
+type List = { conversations: Summary[]; projects?: CloudProject[]; lastEventId: string; scheduledTasksEnabled?: boolean; hasScheduledTasks?: boolean; exportFormats?: ExportFormat[] };
 type TurnEvent = { conversationId: string; turnId: string; assistantMessageId: string };
 type Event =
   | { type: 'conversation.created'; data: { conversation: Summary } }
@@ -190,7 +192,7 @@ type Event =
   | { type: 'message.attachment_removed'; data: { conversationId: string; attachmentId: string } }
   | { type: 'turn.started'; data: TurnEvent }
   | { type: 'turn.skill'; data: TurnEvent & { skill: SkillRun } }
-  | { type: 'turn.context'; data: TurnEvent & { contextBudget: ContextBudget } }
+  | { type: 'turn.context'; data: TurnEvent & { contextBudget: ContextBudget; projectSources?: ProjectSource[] } }
   | { type: 'turn.step'; data: TurnEvent & { step: TurnStep } }
   | { type: 'message.delta'; data: TurnEvent & { text: string } }
   | { type: 'message.follow_up_questions'; data: TurnEvent & { followUpQuestions: string[] } }
@@ -297,7 +299,7 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
     }
     if (event.type === 'message.delta') return { ...message, content: message.content + event.data.text };
     if (event.type === 'turn.skill') return { ...message, skill: event.data.skill };
-    if (event.type === 'turn.context') return { ...message, contextBudget: event.data.contextBudget };
+    if (event.type === 'turn.context') return { ...message, contextBudget: event.data.contextBudget, projectSources: event.data.projectSources ?? message.projectSources };
     if (event.type === 'turn.step') {
       const { step } = event.data;
       const steps = message.steps ?? [];
@@ -321,6 +323,7 @@ export function useConversations(api: Api, request: Request, selected: string, t
   const [scheduledTasksEnabled, setScheduledTasksEnabled] = useState(false);
   const [hasScheduledTasks, setHasScheduledTasks] = useState(false);
   const [list, setList] = useState<Summary[]>([]);
+  const [projects, setProjects] = useState<CloudProject[]>([]);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [connection, setConnection] = useState('正在同步…');
   const [error, setError] = useState('');
@@ -379,6 +382,7 @@ export function useConversations(api: Api, request: Request, selected: string, t
           }
           signal.throwIfAborted();
           setList(snapshot.conversations);
+          setProjects(snapshot.projects ?? []);
           setScheduledTasksEnabled(snapshot.scheduledTasksEnabled === true);
           setHasScheduledTasks(snapshot.hasScheduledTasks === true);
           setExportFormats(snapshot.exportFormats ?? []);
@@ -404,6 +408,10 @@ export function useConversations(api: Api, request: Request, selected: string, t
             window.dispatchEvent(new CustomEvent('billing.updated', { detail: update }));
             if (update.turnId) setDetail((current) => current && ({ ...current, messages: current.messages.map((message) =>
               message.role === 'assistant' && message.turnId === update.turnId ? { ...message, billingId: update.id } : message) }));
+          }
+          if (frame.event === 'project.updated') {
+            setSyncRevision((revision) => revision + 1);
+            return;
           }
           if (knownEvents.has(frame.event)) {
             const event = { type: frame.event, data: JSON.parse(frame.data) } as Event;
@@ -522,7 +530,7 @@ export function useConversations(api: Api, request: Request, selected: string, t
   }
 
   return {
-    list, scheduledTasksEnabled, hasScheduledTasks, exportFormats, detail: detail?.conversation.id === selected ? detail : null,
+    list, projects, projectRevision: syncRevision, scheduledTasksEnabled, hasScheduledTasks, exportFormats, detail: detail?.conversation.id === selected ? detail : null,
     detailError, detailNotice, connection, error, resync, applyEmailDraftUpdate,
     windowLoading, windowError, loadOlder: () => loadMessageWindow('older'), loadNewer: () => loadMessageWindow('newer'), retryWindow,
   };
