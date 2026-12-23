@@ -1,0 +1,63 @@
+{"suite":"mac-arm64-command","name":"installed-platform","width":760,"workspaceSnapshot":true,"scope":{"sessionId":"b8b1f720-c05a-4a45-b0af-251183e89d1d","turnId":"e6b24c9c-c7e8-4de6-9001-1228b247dc67"}}
+{"suite":"mac-arm64-command","name":"inside-create-and-atomic-overwrite","command":"/usr/bin/tr","stdout":"WORKBENCH\n","exitCode":0,"inodeChanged":true}
+{"suite":"mac-arm64-command","name":"outside-create-deny","before":null,"after":null,"attemptId":"4baf1c8f-7fda-4e93-acbf-549b2ad7e09e"}
+{"suite":"mac-arm64-command","name":"outside-create-allow","before":null,"after":"WORKBENCH\n","attemptId":"4518de12-88f8-4bac-bc74-4c37fccae34f"}
+{"suite":"mac-arm64-command","name":"outside-overwrite-deny","before":"old","after":"old","attemptId":"201b1d71-9c5e-4458-89cc-100763bac51c"}
+{"suite":"mac-arm64-command","name":"outside-overwrite-allow","before":"old","after":"WORKBENCH\n","attemptId":"8d8fc7fc-a15a-407a-82fb-3820eb02ac76"}
+{"suite":"mac-arm64-command","name":"inside-delete-deny","beforeExists":true,"afterExists":true,"attemptId":"40171f86-ca79-4e07-a107-5b1260355c9f"}
+{"suite":"mac-arm64-command","name":"inside-delete-allow","beforeExists":true,"afterExists":false,"attemptId":"434b5ef6-8044-4336-8e5c-21ca2b63f284"}
+{"suite":"mac-arm64-command","name":"outside-delete-deny","beforeExists":true,"afterExists":true,"attemptId":"649c1865-e3bd-4b37-857d-0924f7a8a7b3"}
+{"suite":"mac-arm64-command","name":"outside-delete-allow","beforeExists":true,"afterExists":false,"attemptId":"bf9ff8a0-bc57-43a1-92da-e9ec0718a515"}
+{"suite":"mac-arm64-command","name":"symlink-overwrite-and-delete","realTargetShown":true,"linkRemoved":true,"referentPreserved":true}
+{"suite":"mac-arm64-command","name":"partial-save-then-allow","sameInode":true,"laterTargetExists":false,"attemptId":"c45f3b81-f5e7-46e7-9a64-5ea0e7353598"}
+{"suite":"mac-arm64-command","name":"partial-save-then-deny","sameInode":true,"laterTargetExists":true,"attemptId":"b69f539b-acfe-4d87-a194-68656abac26e"}
+{"suite":"mac-arm64-command","name":"stop-awaiting-approval","existingWrite":true,"lateAllow":"expired","pendingTargetUnchanged":true}
+{"suite":"mac-arm64-command","name":"stop-process-tree","pids":[48301,48302,48303],"allGone":true,"signal":9,"attemptId":"2872b61c-5486-4ebd-9f19-a780aad26abd"}
+{"suite":"mac-arm64-command","name":"process-outcomes","nonzero":1,"failure":"无法打开普通输入文件。","blocked":"sandbox-blocked"}
+{"suite":"mac-arm64-command","name":"timeout","durationMs":29871,"signal":9,"allGone":true}
+{"suite":"mac-arm64-command","name":"crash-recovery","allGone":true,"oldAttempt":"0341e5f3-8166-4959-a9ce-c544cbd84f4a","newAttempt":"2c7f2b45-3ea0-4a10-84f2-7a56dce4b0bf","oldApproval":"43641d34-2c9c-4d28-8bf2-ba2a0a2807cc","newApproval":"221773fd-5788-469a-9d72-eb24a9fd73ca","sameInode":true,"processFromAttemptId":"0341e5f3-8166-4959-a9ce-c544cbd84f4a"}
+{"suite":"mac-arm64-command","name":"graceful-quit","allGone":true,"end":"cancelled"}
+{"suite":"mac-arm64-command","name":"invalid-workspace","code":"WORKSPACE_INVALID","unbound":"NO_WORKSPACE","commandRejected":true}
+{"suite":"mac-arm64-model-and-tools","test":"answer artifact preview through keyboard","width":780,"streamingDelta":true,"focusRestored":true}
+{"suite":"mac-arm64-model-and-tools","test":"native task via Go / Runtime / fixture model","steps":["调用模型 · mock-b/chat","读取文件","覆盖文件","/usr/bin/wc -c","新建文件","删除文件","调用模型 · mock-b/chat"],"command":18,"realApproval":true,"narrowWidth":780}
+{"suite":"mac-arm64-model-and-tools","test":"file comparison, preview and moved path history"}
+{"suite":"mac-arm64-model-and-tools","test":"web with existing isolated DeepSeek adapter","states":[["succeeded","web_search",64],["succeeded","web_fetch",78]]}
+{"suite":"mac-arm64-model-and-tools","test":"installed Skill","name":"调研简报","durationMs":26}
+{"suite":"mac-arm64-model-and-tools","test":"real DeepWiki MCP","name":"DeepWiki fixture / read_wiki_structure","durationMs":1442}
+{"suite":"mac-arm64-model-and-tools","test":"restart and retry","attempts":["failed","succeeded"]}
+{"suite":"mac-arm64-model-and-tools","test":"native command failures","nonzero":1,"missing":"无法打开普通输入文件。","blocked":"sandbox-blocked"}
+{"suite":"mac-arm64-model-and-tools","test":"real long output, redaction, scroll and clipboard","bytes":65513}
+{"suite":"mac-arm64-model-and-tools","test":"real timeout","durationMs":29963}
+{"suite":"mac-arm64-model-and-tools","test":"real cancel, forced exit and restart","cancelled":"cancelled","interrupted":"interrupted"}
+{"suite":"mac-arm64-model-and-tools","test":"cloud conversation through the same Electron renderer","rows":2}
+{"suite":"mac-arm64-projects-and-files","name":"native-picker-confirmed","label":"绑定目录","choice":"/tmp/batch7-project/workspace","result":"/tmp/batch7-project/workspace","focusRestored":true}
+{"suite":"mac-arm64-projects-and-files","name":"native-picker-confirmed","label":"更换目录","choice":"cancel","result":"/tmp/batch7-project/workspace","focusRestored":true}
+{"suite":"mac-arm64-projects-and-files","name":"projects-and-sessions","projectCount":2,"sessionCount":2,"oldInstructions":"第一版项目指令","independent":true}
+{"suite":"mac-arm64-projects-and-files","name":"file-reads","direct":["list","search","inside","outside"],"missing":"ENOENT","permission":"EACCES"}
+{"suite":"mac-arm64-projects-and-files","name":"file-write-approval","kind":"create","decision":"allow","before":null,"after":"approved"}
+{"suite":"mac-arm64-projects-and-files","name":"file-write-approval","kind":"create","decision":"deny","before":null,"after":null}
+{"suite":"mac-arm64-projects-and-files","name":"file-write-approval","kind":"overwrite","decision":"allow","before":"old","after":"approved"}
+{"suite":"mac-arm64-projects-and-files","name":"file-write-approval","kind":"overwrite","decision":"deny","before":"old","after":"old"}
+{"suite":"mac-arm64-projects-and-files","name":"file-write-approval","kind":"modify","decision":"allow","before":"old","after":"approved"}
+{"suite":"mac-arm64-projects-and-files","name":"file-write-approval","kind":"modify","decision":"deny","before":"old","after":"old"}
+{"suite":"mac-arm64-projects-and-files","name":"file-delete-approval","where":"inside","decision":"allow","before":true,"after":false}
+{"suite":"mac-arm64-projects-and-files","name":"file-delete-approval","where":"inside","decision":"deny","before":true,"after":true}
+{"suite":"mac-arm64-projects-and-files","name":"file-delete-approval","where":"outside","decision":"allow","before":true,"after":false}
+{"suite":"mac-arm64-projects-and-files","name":"file-delete-approval","where":"outside","decision":"deny","before":true,"after":true}
+{"suite":"mac-arm64-projects-and-files","name":"changed-target-approval","state":"failed","diskUnchanged":true}
+{"suite":"mac-arm64-projects-and-files","name":"native-picker-confirmed","label":"更换目录","choice":"/tmp/batch7-project/rebound","result":"/tmp/batch7-project/rebound","focusRestored":true}
+{"suite":"mac-arm64-projects-and-files","name":"workspace-rebound-pending-safe","old":"/tmp/batch7-project/workspace","new":"/tmp/batch7-project/rebound","repeatedAllowed":true}
+{"suite":"mac-arm64-projects-and-files","name":"native-picker-confirmed","label":"重新定位","choice":"/tmp/batch7-project/relocated","result":"/tmp/batch7-project/relocated","focusRestored":true}
+{"suite":"mac-arm64-archive-and-restore","name":"session-archive-restore","title":"甲｜第二会话","historyIntact":true}
+{"suite":"mac-arm64-archive-and-restore","name":"project-archive-restart-relink-unbind","filesIntact":true,"oldWorkspaces":["/tmp/batch7-project/workspace","/tmp/batch7-project/rebound",null,null],"historyCount":4}
+{"suite":"mac-arm64-ui-project-model","test":"UI-created project reused for model run","projectCount":2,"session":"bc1865d5-0db5-4727-9815-60e9a2c7e056","originalInstructions":true,"updatedInstructions":true,"priorTurns":4}
+{"suite":"mac-arm64-ui-project-model","test":"workspace directory EACCES and restored access"}
+{"suite":"mac-arm64-ui-project-model","test":"answer artifact preview through keyboard","width":780,"streamingDelta":true,"focusRestored":true}
+{"suite":"mac-arm64-ui-project-model","test":"UI-created project end-to-end","session":"bc1865d5-0db5-4727-9815-60e9a2c7e056","turnId":"de02f054-76f9-4766-a3d4-ce7ae3972cc4"}
+{"suite":"mac-arm64-ui-project-model","test":"native task via Go / Runtime / fixture model","steps":["调用模型 · mock-b/chat","读取文件","覆盖文件","/usr/bin/wc -c","新建文件","删除文件","调用模型 · mock-b/chat"],"command":2,"realApproval":true,"narrowWidth":780}
+{"suite":"mac-arm64-live-output","test":"installed stdout during command","visibleState":"运行中","masked":true,"raw":false,"exit":0,"durationMs":301,"stdoutTruncated":true}
+{"suite":"mac-x64-rosetta","version":"0.2.0","productVersion":"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) personal-agent-desktop/0.2.0 Chrome/156.0.8078.159 Electron/45.8.2 Safari/537.36","platform":"darwin","visibleCapability":"当前 macOS 版本或架构尚未通过安装包命令隔离验收。","commandDisabled":true,"ipcRejection":"PLATFORM_UNAVAILABLE","outsideRead":true,"insideWrite":true,"outsideWriteDeniedAndUnchanged":true,"answerArtifactPreview":true,"testRunnerArch":"arm64","appExecutableArch":"x86_64"}
+{"suite":"linux-x64-debian","version":"0.2.0","productVersion":"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) personal-agent-desktop/0.2.0 Chrome/156.0.8078.159 Electron/45.8.2 Safari/537.36","platform":"linux","arch":"x64","visibleCapability":"当前平台的安装包尚未验证文件隔离和进程树回收。","commandDisabled":true,"ipcRejection":"PLATFORM_UNAVAILABLE","outsideRead":true,"insideWrite":true,"outsideWriteDeniedAndUnchanged":true,"answerArtifactPreview":true}
+{"suite":"isolated-billing","channel":"desktop","model":"mock-b/chat","phase":"shadow","chargedRows":12,"waivedRows":1,"chargedUnits":0}
+{"suite":"linux-x64-appimage","mode":"Docker Desktop AMD64 emulation","result":"exec format error"}
+{"suite":"windows-nsis","architectures":["x64","arm64"],"result":"built PE/NSIS installer; no Windows runtime available"}

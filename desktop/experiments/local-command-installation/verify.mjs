@@ -305,11 +305,15 @@ try {
   const stopping = await run(stopScope, { tool: 'wait', input: '60' });
   await state(stopping, 'running');
   const stoppedPids = await processTree();
-  await evaluate(`[...document.querySelectorAll('.local-turn')][2].querySelectorAll('button')
-    .forEach((button) => { if (button.textContent === '取消本轮执行') button.click(); }); true`);
-  await poll(() => evaluate('document.querySelector("dialog[open]")?.textContent.includes("运行中的命令")'), 'visible Stop dialog');
+  await poll(() => evaluate(`(() => {
+    const turn = [...document.querySelectorAll('.local-turn')].find((item) => item.textContent.includes('验收轮次 3'));
+    const button = [...(turn?.querySelectorAll('button') ?? [])].find((item) => item.textContent === '取消本轮执行');
+    if (!button) return false;
+    button.click();
+    return true;
+  })()`), 'visible Stop button');
+  await poll(() => evaluate('document.querySelector("dialog[open]")?.textContent.includes("待审批操作将失效")'), 'visible Stop dialog');
   await clickButton('取消本轮');
-  await result('cancelTurn', stopScope);
   const stopped = await state(stopping, 'cancelled');
   await allGone(stoppedPids);
   assert.equal(stopped.command.process.end, 'cancelled');

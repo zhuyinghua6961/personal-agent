@@ -6,7 +6,7 @@ import { ConfirmDialog } from '../ConfirmDialog';
 import { keepDrawerFocus } from '../drawerFocus';
 import { SidebarResize, useSidebarWidths } from '../SidebarResize';
 import { LocalTurnProcess } from './LocalTurnProcess';
-import { LocalTurnFiles } from './LocalTurnFiles';
+import { LocalTurnArtifacts, LocalTurnFiles } from './LocalTurnFiles';
 import { LocalEditorDialog } from './LocalEditorDialog';
 import { LocalProjectSidebar, type LocalEditor, type OpenEditor } from './LocalProjectSidebar';
 import type { DesktopLocalBridge, LocalAction, LocalExecution, LocalModelCatalog, LocalModelProgress, LocalResult, LocalTurn, LocalView, WorkspaceStatus } from './contract';
@@ -397,6 +397,7 @@ export default function DesktopLocalWorkspace() {
                   {!turn.cancelled && ['failed', 'interrupted'].includes(turn.modelRun.status) &&
                     <button type="button" disabled={busy || active} onClick={() => void retryModel(turn)}>继续本轮</button>}
                 </div>}
+                <LocalTurnArtifacts bridge={bridge} records={byTurn.get(turn.id) ?? []} />
                 <LocalTurnProcess bridge={bridge} turn={turn} records={byTurn.get(turn.id) ?? []} />
                 <LocalTurnFiles bridge={bridge} sessionId={session.id} turn={turn}
                   executions={byTurn.get(turn.id) ?? []} refresh={refreshExecutions} />
