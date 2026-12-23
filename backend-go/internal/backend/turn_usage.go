@@ -13,8 +13,8 @@ const publicContextBudgetSQL = `(SELECT jsonb_object_agg(key,value) FROM jsonb_e
 	'baseTokens','historyTokens','attachmentTokens','webTokens','compressionBeforeTokens','submitted','inputTokensActual','outputTokensActual','cacheHitTokens','cacheMissTokens','cacheWriteTokens'))`
 
 func exposeTurnBudget(ctx context.Context, tx pgx.Tx, t *turn) error {
-	var budget json.RawMessage
-	if err := tx.QueryRow(ctx, `SELECT `+publicContextBudgetSQL+` FROM conversation_turns t WHERE t.id=$1`, t.TurnID).Scan(&budget); err != nil {
+	var budget, projectSources json.RawMessage
+	if err := tx.QueryRow(ctx, `SELECT `+publicContextBudgetSQL+`,t.project_sources FROM conversation_turns t WHERE t.id=$1`, t.TurnID).Scan(&budget, &projectSources); err != nil {
 		return err
 	}
 	if len(budget) == 0 {
@@ -22,6 +22,9 @@ func exposeTurnBudget(ctx context.Context, tx pgx.Tx, t *turn) error {
 	}
 	payload := t.event()
 	payload["contextBudget"] = budget
+	if len(projectSources) > 0 {
+		payload["projectSources"] = projectSources
+	}
 	return appendEvent(ctx, tx, t.accountID, "turn.context", payload)
 }
 
@@ -43,8 +46,8 @@ func markSubmitted(ctx context.Context, db *pgxpool.Pool, t *turn, input chatInp
 				SELECT 1 FROM unnest(attachment_ids) a(id)
 				WHERE NOT EXISTS (SELECT 1 FROM conversation_files f WHERE f.conversation_id=$3 AND f.object_id=a.id)
 			) THEN NULL ELSE $2::jsonb END,
-			session_attachment_ids=COALESCE($4::text[]::uuid[],'{}')
-			WHERE id=$1 AND context_budget->'submitted' IS DISTINCT FROM 'true'::jsonb`, t.TurnID, input.turnMessages, t.conversationID, input.sessionAttachmentIDs)
+			session_attachment_ids=COALESCE($4::text[]::uuid[],'{}'),project_sources=$5::jsonb
+			WHERE id=$1 AND context_budget->'submitted' IS DISTINCT FROM 'true'::jsonb`, t.TurnID, input.turnMessages, t.conversationID, input.sessionAttachmentIDs, input.projectSources)
 		if err != nil || result.RowsAffected() == 0 {
 			return false, err
 		}

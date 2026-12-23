@@ -1,3 +1,5 @@
+import { Folder, Plus, Settings2 } from 'lucide-react';
+import type { CloudProject, ProjectDialog } from './CloudProjects';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Archive, ArchiveRestore, ChevronDown, ChevronRight, CircleAlert, CircleDashed, Ellipsis, Link2, LoaderCircle, MessageSquare, Pencil, Pin, PinOff, Save, Search, Sparkles, X } from 'lucide-react';
 import type { Api, SearchHit, SearchPage, Summary } from './conversations';
@@ -58,10 +60,14 @@ function timeBucket(iso?: string): '今天' | '近 7 天' | '更早' {
   return '更早';
 }
 
-export function ConversationHistory({ list, selected, disabled, api, open }: {
-  list: Summary[]; selected: string; disabled: boolean; api: Api; open: (id: string, messageId?: string) => void;
+export function ConversationHistory({ list, projects, selected, disabled, api, open, newProjectConversation, showProjectDialog }: {
+  list: Summary[]; projects: CloudProject[]; selected: string; disabled: boolean; api: Api;
+  open: (id: string, messageId?: string) => void;
+  newProjectConversation: (projectId: string) => void; showProjectDialog: (dialog: ProjectDialog, trigger?: HTMLElement) => void;
 }) {
   const [showArchive, setShowArchive] = useState(false);
+  const [projectScope, setProjectScope] = useState('');
+  const scopeParameter = projectScope ? '&projectId=' + encodeURIComponent(projectScope) : '';
   const [filter, setFilter] = useState('');
   const [search, setSearch] = useState<SearchState>(idleSearch);
   const [searchRetry, setSearchRetry] = useState(0);
@@ -85,9 +91,9 @@ export function ConversationHistory({ list, selected, disabled, api, open }: {
   useEffect(() => () => suggestionRequest.current?.abort(), []);
 
   const term = filter.trim();
-  const archived = list.filter((item) => item.archived);
-  const pinned = list.filter((item) => item.pinned && !item.archived);
-  const recent = list.filter((item) => !item.pinned && !item.archived);
+  const archived = list.filter((item) => !item.projectId && item.archived);
+  const pinned = list.filter((item) => !item.projectId && item.pinned && !item.archived);
+  const recent = list.filter((item) => !item.projectId && !item.pinned && !item.archived);
   const groupedRecent = useMemo(() => {
     const order = ['今天', '近 7 天', '更早'] as const;
     const buckets = new Map<(typeof order)[number], Summary[]>();
@@ -118,7 +124,7 @@ export function ConversationHistory({ list, selected, disabled, api, open }: {
     const controller = new AbortController();
     searchRequest.current = controller;
     const timer = setTimeout(() => {
-      void api<SearchPage>(`/v1/conversations/search?q=${encodeURIComponent(query)}&limit=20`, { signal: controller.signal })
+      void api<SearchPage>(`/v1/conversations/search?q=${encodeURIComponent(query)}&limit=20${scopeParameter}`, { signal: controller.signal })
         .then((page) => {
           if (controller.signal.aborted || searchVersion.current !== version) return;
           setSearch({ query, status: 'done', items: page.items, nextCursor: page.nextCursor, error: '', loadingMore: false, moreError: '' });
@@ -136,7 +142,7 @@ export function ConversationHistory({ list, selected, disabled, api, open }: {
       controller.abort();
       if (searchRequest.current === controller) searchRequest.current = null;
     };
-  }, [api, term, searchRetry]);
+  }, [api, term, searchRetry, scopeParameter]);
 
   useEffect(() => () => {
     searchRequest.current?.abort();
@@ -166,7 +172,7 @@ export function ConversationHistory({ list, selected, disabled, api, open }: {
       : value);
     try {
       const page = await api<SearchPage>(
-        `/v1/conversations/search?q=${encodeURIComponent(query)}&limit=20&cursor=${encodeURIComponent(cursor)}`,
+        `/v1/conversations/search?q=${encodeURIComponent(query)}&limit=20&cursor=${encodeURIComponent(cursor)}${scopeParameter}`,
         { signal: controller.signal });
       if (controller.signal.aborted || searchVersion.current !== version) return;
       setSearch((value) => {
@@ -220,6 +226,20 @@ export function ConversationHistory({ list, selected, disabled, api, open }: {
     } finally {
       setBusy(false);
     }
+  }
+
+  async function updateProjectReference(item: Summary) {
+    setBusy(true);
+    setError('');
+    try {
+      await api('/v1/conversations/' + item.id + '/project', { method: 'PUT', body: JSON.stringify({
+        expectedProjectId: item.projectId, referenceEnabled: item.projectReferenceEnabled === false,
+      }) });
+      setMenu('');
+      showToast(item.projectReferenceEnabled === false ? '已允许项目引用' : '已关闭项目引用');
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : '无法保存引用设置，请重试。');
+    } finally { setBusy(false); }
   }
 
   function rename(event: FormEvent) {
@@ -284,6 +304,14 @@ export function ConversationHistory({ list, selected, disabled, api, open }: {
         {!item.archived && <button type="button" disabled={busy} onClick={() => void update(item.id, { pinned: !item.pinned })}>
           {item.pinned ? <PinOff size={14} aria-hidden="true" /> : <Pin size={14} aria-hidden="true" />} {item.pinned ? '取消置顶' : '置顶'}
         </button>}
+        <button type="button" disabled={busy || !!item.activeStatus} onClick={(event) => {
+          const trigger = event.currentTarget.closest('.history-row')?.querySelector<HTMLElement>('.history-actions-toggle');
+          showProjectDialog({ kind: 'move', conversation: item }, trigger ?? undefined);
+          setMenu('');
+        }}><Folder size={14} aria-hidden="true" /> 移动会话</button>
+        {item.projectId && <button type="button" disabled={busy} onClick={() => void updateProjectReference(item)}>
+          {item.projectReferenceEnabled === false ? '允许项目引用' : '关闭项目引用'}
+        </button>}
         <button type="button" disabled={busy} onClick={() => void update(item.id, { archived: !item.archived })}>
           {item.archived ? <ArchiveRestore size={14} aria-hidden="true" /> : <Archive size={14} aria-hidden="true" />} {item.archived ? '取消归档' : '归档'}
         </button>
@@ -309,6 +337,7 @@ export function ConversationHistory({ list, selected, disabled, api, open }: {
         open(item.conversationId, item.type === 'message' ? item.messageId : undefined);
       }}>
         <span className="history-search-title"><Highlight text={item.conversationTitle} query={currentSearch.query} />
+          {item.projectName && <span className="history-search-badge">{item.projectName}</span>}
           {item.conversationArchived && <span className="history-search-badge">已归档</span>}
         </span>
         {item.type === 'message' && <span className="history-search-snippet"><Highlight text={item.snippet} query={currentSearch.query} /></span>}
@@ -326,7 +355,7 @@ export function ConversationHistory({ list, selected, disabled, api, open }: {
   return <>
     <div className="history-search">
       <Search size={14} className="history-search-icon" aria-hidden="true" />
-      <input ref={searchInput} type="search" aria-label="搜索历史会话" placeholder="搜索对话…" value={filter}
+      <input ref={searchInput} id="cloud-project-history-search" type="search" aria-label="搜索历史会话" placeholder={projectScope ? '搜索项目内对话…' : '搜索对话…'} value={filter}
         aria-busy={currentSearch.status === 'loading'}
         onChange={(event) => setFilter(event.target.value)}
         onKeyDown={(event) => {
@@ -342,6 +371,9 @@ export function ConversationHistory({ list, selected, disabled, api, open }: {
       {filter && <button type="button" className="icon-button history-search-clear" aria-label="清除搜索"
         onClick={clearSearch}><X size={13} aria-hidden="true" /></button>}
     </div>
+    {projectScope && <button type="button" className="history-schedules" onClick={() => setProjectScope('')}>
+      搜索范围 · {projects.find(({ id }) => id === projectScope)?.name ?? '当前项目'} ×
+    </button>}
     <div className="history-scroll">
       {term ? <section className="history-search-results" aria-label="对话搜索结果">
         {currentSearch.status === 'loading' && <p className="history-search-state" role="status">
@@ -370,12 +402,39 @@ export function ConversationHistory({ list, selected, disabled, api, open }: {
         </>}
       </section> : <>
         {error && !renaming && <p className="field-error" role="alert">{error}</p>}
+        <section className="history-group cloud-projects" aria-label="项目">
+          <div className="cloud-project-heading"><h2 className="history-label">项目</h2>
+            <button type="button" className="icon-button" aria-label="新建项目" title="新建项目" disabled={disabled}
+              onClick={() => showProjectDialog({ kind: 'settings' })}><Plus size={16} aria-hidden="true" /></button>
+          </div>
+          {projects.map((project) => {
+            const expanded = projectScope === project.id;
+            const members = list.filter((item) => item.projectId === project.id);
+            return <div key={project.id} className="cloud-project-group">
+              <div className="history-row">
+                <button type="button" className="history-entry" aria-expanded={expanded} aria-controls={'cloud-project-' + project.id}
+                  onClick={() => setProjectScope(expanded ? '' : project.id)}>
+                  <Folder size={16} aria-hidden="true" /><span>{project.name}{project.archived ? '（已归档）' : ''}</span>
+                </button>
+                <button type="button" className="icon-button" aria-label={`项目设置：${project.name}`} disabled={disabled}
+                  onClick={() => showProjectDialog({ kind: 'settings', project })}><Settings2 size={15} aria-hidden="true" /></button>
+              </div>
+              <div id={'cloud-project-' + project.id} hidden={!expanded} className="cloud-project-members">
+                {!project.archived && <button type="button" className="history-schedules" disabled={disabled}
+                  onClick={() => newProjectConversation(project.id)}><Plus size={15} /> 新建会话</button>}
+                <button type="button" className="history-schedules" disabled={disabled}
+                  onClick={() => showProjectDialog({ kind: 'memories', project })}>项目记忆</button>
+                {members.map(row)}
+              </div>
+            </div>;
+          })}
+        </section>
         {pinned.length > 0 && <section className="history-group" aria-label="置顶">
           <h2 className="history-label">置顶</h2>
           <nav aria-label="置顶对话">{pinned.map(row)}</nav>
         </section>}
         <section className="history-group">
-          <h2 className="history-label">会话</h2>
+          <h2 className="history-label">独立会话</h2>
           <nav aria-label="云端对话">
             {groupedRecent.map(([bucket, items]) => <div className="history-bucket" key={bucket}>
               {groupedRecent.length > 1 && <span className="history-bucket-label">{bucket}</span>}

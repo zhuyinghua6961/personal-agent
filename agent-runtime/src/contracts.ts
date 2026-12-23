@@ -41,6 +41,7 @@ export const streamRequest = z.strictObject({
   webEnabled: z.boolean().optional(),
   conversationId: z.uuid().optional(),
   skillInstructions: z.string().min(1).max(8192).optional(),
+  projectInstructions: z.string().min(1).max(4608).optional(),
   thinkingMode: thinkingMode.optional(),
   thinkingEffort: thinkingEffort.optional(),
   intent: z.enum(['chat', 'attachment', 'search', 'read']).optional(),
