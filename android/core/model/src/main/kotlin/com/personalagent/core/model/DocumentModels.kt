@@ -32,6 +32,8 @@ data class ConversationFile(
     val size: Long = 0L,
     val document: AttachmentDocument? = null,
     val generated: Boolean = false,
+    val sourceKind: String? = null,
+    val sourceMeta: EmailAttachmentSourceMeta? = null,
     val messageId: String? = null,
     val agentSource: AgentFileSource? = null,
 )
@@ -48,6 +50,8 @@ data class LibraryFileItem(
     val contentType: String = "",
     val size: Long = 0L,
     val generated: Boolean = false,
+    val sourceKind: String? = null,
+    val sourceMeta: EmailAttachmentSourceMeta? = null,
     val messageId: String? = null,
     val agentSource: AgentFileSource? = null,
     val createdAt: String = "",

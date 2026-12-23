@@ -217,6 +217,7 @@ data class MarketSkill(
     val name: String,
     val description: String = "",
     val inputHint: String = "",
+    val locked: Boolean = false,
     val state: String = "removed",
     val source: String = "community",
     val published: Boolean = false,

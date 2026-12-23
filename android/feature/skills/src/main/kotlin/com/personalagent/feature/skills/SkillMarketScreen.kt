@@ -403,11 +403,32 @@ private fun SkillCard(
                             modifier = Modifier.size(15.dp),
                         )
                         Text(
-                            text = if (skill.state == "disabled") "已禁用" else "已安装",
+                            text = when {
+                                skill.locked -> "内置常驻"
+                                skill.state == "disabled" -> "已禁用"
+                                else -> "已安装"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = if (skill.state == "disabled") colors.secondary else colors.success,
                         )
                     }
+                }
+            } else if (skill.locked) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.CheckCircle,
+                        contentDescription = null,
+                        tint = colors.success,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = "系统内置 · 默认开启",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.success,
+                    )
                 }
             } else {
                 val enabled = skill.state == "enabled"

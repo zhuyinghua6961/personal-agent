@@ -16,6 +16,7 @@ import com.personalagent.core.model.ClarificationAnswer
 import com.personalagent.core.model.ClarificationReply
 import com.personalagent.core.model.ConversationDetail
 import com.personalagent.core.model.ConversationSummary
+import com.personalagent.core.model.EmailActionDraft
 import com.personalagent.core.model.ExportFormatLabels
 import com.personalagent.core.model.ExportRequest
 import com.personalagent.core.model.McpConfirmationReply
@@ -33,6 +34,7 @@ import com.personalagent.core.network.BillingRepository
 import com.personalagent.core.network.DocumentRepository
 import com.personalagent.core.network.DownloadedFileResult
 import com.personalagent.core.network.IdempotencyKeyGenerator
+import com.personalagent.core.network.MailboxRepository
 import com.personalagent.core.network.McpRepository
 import com.personalagent.core.network.MediaUploadRepository
 import com.personalagent.core.network.ProfileAndImRepository
@@ -267,8 +269,13 @@ class ChatViewModel @Inject constructor(
     val scheduledTasksRepository: ScheduledTasksRepository,
     val profileAndImRepository: ProfileAndImRepository,
     val mcpRepository: McpRepository,
+    val mailboxRepository: MailboxRepository,
     private val idempotencyKeyGenerator: IdempotencyKeyGenerator,
 ) : ViewModel() {
+
+    fun applyEmailDraftUpdate(draft: EmailActionDraft) {
+        workspaceRepository.applyEmailDraftUpdate(draft)
+    }
 
     val billingUpdates: SharedFlow<BillingUpdateEvent> = workspaceRepository.billingUpdates
     val billingResyncs: SharedFlow<Int> = workspaceRepository.billingResyncs

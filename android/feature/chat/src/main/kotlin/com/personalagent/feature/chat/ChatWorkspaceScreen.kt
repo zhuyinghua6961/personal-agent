@@ -127,6 +127,8 @@ import com.personalagent.core.model.Artifact
 import com.personalagent.core.model.Attachment
 import com.personalagent.core.model.DocumentLocation
 import com.personalagent.core.model.DocumentLocationParser
+import com.personalagent.core.model.EmailActionDraft
+import com.personalagent.core.model.EmailAttachmentFile
 import com.personalagent.core.model.ExportFormatLabels
 import com.personalagent.core.model.FileReaderTarget
 import com.personalagent.core.model.Message
@@ -136,6 +138,7 @@ import com.personalagent.core.model.ThemePreference
 import com.personalagent.core.model.WebSource
 import com.personalagent.core.model.resolveFileReaderFormat
 import com.personalagent.core.network.DownloadedFileResult
+import com.personalagent.core.network.MailboxRepository
 import com.personalagent.core.network.SyncConnectionState
 import com.personalagent.core.ui.FileTypeBadge
 import com.personalagent.core.ui.MarkdownContent
@@ -159,6 +162,7 @@ import com.personalagent.feature.documents.TransformDraftCard
 import com.personalagent.feature.documents.WebSnapshotSheet
 import com.personalagent.feature.profile.AnnouncementsScreen
 import com.personalagent.feature.profile.ChangelogScreen
+import com.personalagent.feature.profile.MailboxSettingsScreen
 import com.personalagent.feature.profile.McpConnectionsScreen
 import com.personalagent.feature.profile.PreferencesSheet
 import com.personalagent.feature.profile.ProfileEditSheet
@@ -551,6 +555,7 @@ fun ChatWorkspaceScreen(
                         onSelectTheme = onSelectTheme,
                         onOpenProfile = { profileSheetOpen = true },
                         onOpenPreferences = { preferencesSheetOpen = true },
+                        onOpenMailboxSettings = { workspacePage = WorkspacePage.MAILBOXES },
                         onOpenQqSettings = { qqSettingsSheetOpen = true },
                         onOpenMcpSettings = { openMcpSettings(WorkspacePage.SETTINGS) },
                         onOpenWallet = { walletSheetOpen = true },
@@ -559,6 +564,14 @@ fun ChatWorkspaceScreen(
                         onCheckUpdate = onCheckUpdate,
                         onSignOut = onSignOut,
                         onBack = { workspacePage = WorkspacePage.CHAT },
+                    )
+                }
+
+                WorkspacePage.MAILBOXES -> {
+                    MailboxSettingsScreen(
+                        mailboxRepository = viewModel.mailboxRepository,
+                        onToast = viewModel::notifyMessage,
+                        onBack = { workspacePage = WorkspacePage.SETTINGS },
                     )
                 }
 
@@ -750,6 +763,8 @@ fun ChatWorkspaceScreen(
                                     onSelectFollowUp = viewModel::sendFollowUpQuestion,
                                     onSaveSkillDraft = viewModel::saveSkillDraft,
                                     onConfirmTransform = viewModel::confirmTransform,
+                                    mailboxRepository = viewModel.mailboxRepository,
+                                    onEmailDraftUpdated = viewModel::applyEmailDraftUpdate,
                                     onOpenMcpSettings = { connectionId ->
                                         openMcpSettings(WorkspacePage.CHAT, connectionId)
                                     },
@@ -809,6 +824,39 @@ fun ChatWorkspaceScreen(
                                             artifact.id,
                                             artifact.name,
                                             artifact.contentType,
+                                        )
+                                    },
+                                    onOpenEmailAttachment = { targetConversationId, file ->
+                                        if (resolveFileReaderFormat(file.name) != null) {
+                                            readerTarget = FileReaderTarget(
+                                                conversationId = targetConversationId,
+                                                fileId = file.id,
+                                                fileName = file.name,
+                                                size = file.size,
+                                                contentType = file.contentType,
+                                            )
+                                        } else if (file.previewable == true) {
+                                            detailsTarget = DocumentLocation(
+                                                conversationId = targetConversationId,
+                                                attachmentId = file.id,
+                                            )
+                                            detailsSheetTab = ConversationDetailsTab.FILES
+                                            detailsSheetOpen = true
+                                        } else {
+                                            handleDownloadFile(
+                                                targetConversationId,
+                                                file.id,
+                                                file.name,
+                                                file.contentType.ifBlank { null },
+                                            )
+                                        }
+                                    },
+                                    onDownloadEmailAttachment = { targetConversationId, file ->
+                                        handleDownloadFile(
+                                            targetConversationId,
+                                            file.id,
+                                            file.name,
+                                            file.contentType.ifBlank { null },
                                         )
                                     },
                                     onOpenBill = { billId ->
@@ -1584,6 +1632,8 @@ private fun MessageStreamList(
     onSelectFollowUp: (String, String) -> Unit,
     onSaveSkillDraft: (String) -> Unit,
     onConfirmTransform: suspend (String) -> String?,
+    mailboxRepository: MailboxRepository,
+    onEmailDraftUpdated: (EmailActionDraft) -> Unit,
     onOpenMcpSettings: (String?) -> Unit,
     onRetryMcp: (String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -1592,6 +1642,8 @@ private fun MessageStreamList(
     onOpenAttachment: (Attachment) -> Unit,
     onOpenArtifact: (Artifact) -> Unit,
     onDownloadArtifact: (Artifact) -> Unit,
+    onOpenEmailAttachment: (String, EmailAttachmentFile) -> Unit,
+    onDownloadEmailAttachment: (String, EmailAttachmentFile) -> Unit,
     onOpenBill: (String) -> Unit,
     onOpenTurnBill: (String) -> Unit,
     onOpenAgentThread: (String) -> Unit,
@@ -1728,6 +1780,7 @@ private fun MessageStreamList(
                             it.turnId == message.turnId && !it.clarificationReplyTo.isNullOrBlank()
                         }
                         AssistantMessageBlock(
+                            conversationId = message.sourceConversationId ?: conversationId,
                             message = message,
                             canRetry = canRetry,
                             hasClarificationReply = hasClarificationReply,
@@ -1736,6 +1789,8 @@ private fun MessageStreamList(
                             canSendFollowUp = canSendFollowUp,
                             savingSkill = message.turnId in savingSkillTurnIds,
                             savedSkill = message.skill?.draftSaved == true || message.turnId in savedSkillTurnIds,
+                            mailboxRepository = mailboxRepository,
+                            onEmailDraftUpdated = onEmailDraftUpdated,
                             onRetryTurn = { onRetryTurn(message.turnId) },
                             onExportReply = { format -> onExportReply(message.id, format) },
                             onSelectFollowUp = { q -> onSelectFollowUp(message.id, q) },
@@ -1748,6 +1803,12 @@ private fun MessageStreamList(
                             onOpenDocumentLink = onOpenDocumentLink,
                             onOpenArtifact = onOpenArtifact,
                             onDownloadArtifact = onDownloadArtifact,
+                            onOpenEmailAttachment = { file ->
+                                onOpenEmailAttachment(message.sourceConversationId ?: conversationId, file)
+                            },
+                            onDownloadEmailAttachment = { file ->
+                                onDownloadEmailAttachment(message.sourceConversationId ?: conversationId, file)
+                            },
                             onOpenBill = onOpenBill,
                             onOpenTurnBill = { onOpenTurnBill(message.turnId) },
                             onOpenAgentThread = onOpenAgentThread,
@@ -1887,6 +1948,7 @@ private fun UserMessageBubble(
 
 @Composable
 private fun AssistantMessageBlock(
+    conversationId: String,
     message: Message,
     canRetry: Boolean,
     hasClarificationReply: Boolean,
@@ -1895,6 +1957,8 @@ private fun AssistantMessageBlock(
     canSendFollowUp: Boolean,
     savingSkill: Boolean,
     savedSkill: Boolean,
+    mailboxRepository: MailboxRepository,
+    onEmailDraftUpdated: (EmailActionDraft) -> Unit,
     onRetryTurn: () -> Unit,
     onExportReply: (String) -> Unit,
     onSelectFollowUp: (String) -> Unit,
@@ -1907,6 +1971,8 @@ private fun AssistantMessageBlock(
     onOpenDocumentLink: (String) -> Unit,
     onOpenArtifact: (Artifact) -> Unit,
     onDownloadArtifact: (Artifact) -> Unit,
+    onOpenEmailAttachment: (EmailAttachmentFile) -> Unit,
+    onDownloadEmailAttachment: (EmailAttachmentFile) -> Unit,
     onOpenBill: (String) -> Unit,
     onOpenTurnBill: () -> Unit,
     onOpenAgentThread: (String) -> Unit,
@@ -1934,6 +2000,7 @@ private fun AssistantMessageBlock(
         message.content != "文件已生成。" &&
         message.skill?.draft == null &&
         message.skill?.transformDraft == null &&
+        message.skill?.emailDraft == null &&
         message.skill?.status != "needs_input" &&
         nonXlsxFormats.isNotEmpty()
     val showRetryTurn = status == "failed" &&
@@ -2055,6 +2122,97 @@ private fun AssistantMessageBlock(
                 canConfirm = canRetry,
                 onConfirm = onConfirmTransform,
             )
+        }
+
+        message.skill?.emailDraft?.let { draft ->
+            EmailActionDraftCard(
+                conversationId = conversationId,
+                draft = draft,
+                mailboxRepository = mailboxRepository,
+                onUpdated = onEmailDraftUpdated,
+                onToast = onToast,
+            )
+        }
+
+        val emailAttachments = remember(message.emailAttachments, message.skill?.savedAttachments) {
+            message.emailAttachments?.takeIf { it.isNotEmpty() } ?: message.skill?.savedAttachments.orEmpty()
+        }
+        if (emailAttachments.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                emailAttachments.forEach { file ->
+                    val presentation = filePresentation(file.name)
+                    val emailSubject = file.sourceMeta?.emailSubject?.trim().orEmpty()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(PaShapeTokens.panel)
+                            .background(colors.rail)
+                            .border(1.dp, colors.divider, PaShapeTokens.panel)
+                            .clickable { onOpenEmailAttachment(file) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        FileTypeBadge(presentation = presentation)
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = file.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(PaShapeTokens.pill)
+                                        .background(colors.accent.copy(alpha = 0.12f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = "邮件附件",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.accent,
+                                    )
+                                }
+                            }
+                            val subtitle = buildString {
+                                append(fileSizeLabel(file.size))
+                                if (emailSubject.isNotEmpty()) {
+                                    append(" · ")
+                                    append(emailSubject)
+                                }
+                            }
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                color = colors.secondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(
+                            onClick = { onDownloadEmailAttachment(file) },
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Download,
+                                contentDescription = "下载 ${file.name}",
+                                tint = colors.secondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         val artifacts = message.artifacts.orEmpty()

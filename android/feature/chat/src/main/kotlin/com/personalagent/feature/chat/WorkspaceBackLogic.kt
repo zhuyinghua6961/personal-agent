@@ -8,6 +8,7 @@ internal enum class WorkspacePage {
     QQ,
     ANNOUNCEMENTS,
     SETTINGS,
+    MAILBOXES,
     CHANGELOG,
     MCP,
 }
@@ -43,7 +44,9 @@ internal fun resolveWorkspaceBackAction(
     }
 
     when (state.page) {
-        WorkspacePage.CHANGELOG -> return WorkspaceBackAction.NavigateToPage(WorkspacePage.SETTINGS)
+        WorkspacePage.CHANGELOG,
+        WorkspacePage.MAILBOXES,
+        -> return WorkspaceBackAction.NavigateToPage(WorkspacePage.SETTINGS)
         WorkspacePage.MCP -> return WorkspaceBackAction.NavigateToPage(state.mcpReturnPage)
         WorkspacePage.SETTINGS,
         WorkspacePage.FILES,

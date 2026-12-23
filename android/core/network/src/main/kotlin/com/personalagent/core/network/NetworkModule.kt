@@ -198,6 +198,11 @@ object NetworkModule {
     fun provideMcpApi(@StandardStageRetrofit retrofit: Retrofit): McpApi =
         retrofit.create(McpApi::class.java)
 
+    @Provides
+    @Singleton
+    fun provideMailboxApi(@StandardStageRetrofit retrofit: Retrofit): MailboxApi =
+        retrofit.create(MailboxApi::class.java)
+
     private fun OkHttpClient.Builder.applyDebugLogging(appConfig: AppConfig): OkHttpClient.Builder {
         if (appConfig.isDebug) {
             val logger = HttpLoggingInterceptor().apply {

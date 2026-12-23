@@ -185,8 +185,9 @@ fun ConversationDetailsSheet(
         }
     }
 
-    val uploads = remember(files) { files.filter { !it.generated } }
-    val generated = remember(files) { files.filter { it.generated } }
+    val uploads = remember(files) { files.filter { !it.generated && it.sourceKind != "email_attachment" } }
+    val emailAttachments = remember(files) { files.filter { it.sourceKind == "email_attachment" } }
+    val generated = remember(files) { files.filter { it.generated && it.sourceKind != "email_attachment" } }
     val questions = remember(messages) { messages.filter { it.role == "user" } }
     val activeAgentCount = liveAgentPage?.active?.size ?: 0
 
@@ -392,6 +393,68 @@ fun ConversationDetailsSheet(
                             }
                         } else {
                             itemsIndexed(uploads, key = { _, file -> "up-${file.id}" }) { _, file ->
+                                FileItemBlock(
+                                    conversationId = conversationId,
+                                    file = file,
+                                    expanded = previewFileId == file.id,
+                                    targetedSource = if (previewFileId == file.id) targetedSource else null,
+                                    targetedCell = if (previewFileId == file.id) targetedCell else null,
+                                    busy = busy,
+                                    documentRepository = documentRepository,
+                                    onTogglePreview = {
+                                        if (previewFileId == file.id) {
+                                            previewFileId = ""
+                                        } else {
+                                            previewFileId = file.id
+                                            targetedSource = null
+                                            targetedCell = null
+                                        }
+                                    },
+                                    onLocate = { msgId ->
+                                        onDismiss()
+                                        onLocateMessage(msgId)
+                                    },
+                                    onLocateAgent = { source ->
+                                        val sid = source.sessionId?.takeIf { it.isNotBlank() } ?: return@FileItemBlock
+                                        agentsNavState.openTarget(AgentThreadTarget(sessionId = sid, activityId = source.activityId))
+                                        activeTab = ConversationDetailsTab.AGENTS
+                                    },
+                                    onOpenInReader = {
+                                        onDismiss()
+                                        onOpenInReader(file)
+                                    },
+                                    onDownload = { onDownloadFile(file) },
+                                    onRequestDelete = { deleteCandidate = file },
+                                    onParse = {
+                                        scope.launch {
+                                            busy = true
+                                            error = null
+                                            documentRepository.parseDocument(conversationId, file.id)
+                                                .onSuccess { updated ->
+                                                    files = files.map { item ->
+                                                        if (item.id == file.id) item.copy(document = updated) else item
+                                                    }
+                                                }
+                                                .onFailure { err -> error = err.message ?: "文档解析失败，请重试。" }
+                                            busy = false
+                                        }
+                                    },
+                                    onToast = onToast,
+                                )
+                            }
+                        }
+
+                        if (emailAttachments.isNotEmpty()) {
+                            item(key = "email-attachments-header") {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "邮件附件",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.secondary,
+                                )
+                            }
+                            itemsIndexed(emailAttachments, key = { _, file -> "mail-${file.id}" }) { _, file ->
                                 FileItemBlock(
                                     conversationId = conversationId,
                                     file = file,
@@ -658,25 +721,58 @@ private fun FileItemBlock(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Text(
-                    text = file.name,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = file.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (file.sourceKind == "email_attachment") {
+                        Box(
+                            modifier = Modifier
+                                .clip(PaShapeTokens.pill)
+                                .background(colors.accent.copy(alpha = 0.12f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "邮件附件",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.accent,
+                            )
+                        }
+                    }
+                }
                 val subtitle = buildString {
                     append(fileSizeLabel(file.size))
                     if (doc != null) {
                         append(" · ")
                         append(documentStatusLabel(doc.status))
                     }
+                    if (file.sourceKind == "email_attachment") {
+                        val subject = file.sourceMeta?.emailSubject?.trim().orEmpty()
+                        val from = file.sourceMeta?.emailFrom?.trim().orEmpty()
+                        if (subject.isNotEmpty()) {
+                            append(" · ")
+                            append(subject)
+                        } else if (from.isNotEmpty()) {
+                            append(" · ")
+                            append(from)
+                        }
+                    }
                 }
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     color = colors.secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

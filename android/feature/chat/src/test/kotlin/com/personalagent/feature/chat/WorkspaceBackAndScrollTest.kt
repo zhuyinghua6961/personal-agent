@@ -160,6 +160,18 @@ class WorkspaceBackAndScrollTest {
             WorkspaceBackAction.NavigateToPage(WorkspacePage.SETTINGS),
             resolveWorkspaceBackAction(
                 WorkspaceBackState(
+                    page = WorkspacePage.MAILBOXES,
+                    isWideLayout = false,
+                    drawerOpen = false,
+                ),
+                nowMs = 5_000L,
+                lastExitPromptAtMs = 0L,
+            ),
+        )
+        assertEquals(
+            WorkspaceBackAction.NavigateToPage(WorkspacePage.SETTINGS),
+            resolveWorkspaceBackAction(
+                WorkspaceBackState(
                     page = WorkspacePage.MCP,
                     isWideLayout = false,
                     drawerOpen = false,

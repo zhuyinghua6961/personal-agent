@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Podcasts
 import androidx.compose.material.icons.outlined.SystemUpdate
@@ -90,6 +91,7 @@ fun SettingsScreen(
     onSelectTheme: (ThemePreference) -> Unit,
     onOpenProfile: () -> Unit,
     onOpenPreferences: () -> Unit,
+    onOpenMailboxSettings: () -> Unit,
     onOpenQqSettings: () -> Unit,
     onOpenMcpSettings: () -> Unit,
     onOpenWallet: () -> Unit,
@@ -263,6 +265,14 @@ fun SettingsScreen(
                         title = "个人偏好",
                         subtitle = "设置称呼方式、表达风格与回复语言",
                         onClick = onOpenPreferences,
+                    )
+
+                    HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 46.dp))
+                    SettingsNavRow(
+                        icon = Icons.Outlined.MailOutline,
+                        title = "邮箱管理",
+                        subtitle = "授权个人邮箱（IMAP/SMTP）供邮箱管理技能读写与发信",
+                        onClick = onOpenMailboxSettings,
                     )
 
                     HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 46.dp))

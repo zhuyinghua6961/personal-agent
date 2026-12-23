@@ -82,6 +82,7 @@ private val SOURCE_FILTERS = listOf(
     "all" to "全部文件",
     "generated" to "生成的文件",
     "uploaded" to "上传的文件",
+    "email_attachment" to "邮件附件",
 )
 
 private val KIND_FILTERS = listOf(
@@ -371,7 +372,16 @@ fun FileLibraryScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             val meta = buildString {
-                                append(if (item.generated) "生成" else "上传")
+                                val sourceLabel = when {
+                                    item.sourceKind == "email_attachment" -> "邮件附件"
+                                    item.generated -> "生成"
+                                    else -> "上传"
+                                }
+                                append(sourceLabel)
+                                item.sourceMeta?.emailSubject?.takeIf { it.isNotBlank() }?.let { subject ->
+                                    append(" · ")
+                                    append(subject)
+                                }
                                 append(" · ")
                                 append(fileSizeLabel(item.size))
                                 if (timeLabel.isNotEmpty()) {
