@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"net"
 	"net/smtp"
+	"net/textproto"
 	"strings"
 )
+
+var ErrDeliveryUncertain = errors.New("SMTP delivery could not be confirmed")
 
 type loginAuth struct {
 	username string
@@ -170,17 +173,17 @@ func SendMessage(ctx context.Context, cfg Config, opts DialOptions, msg Outgoing
 		return "", err
 	}
 	if _, err := writer.Write(raw); err != nil {
-		_ = writer.Close()
 		if ctx.Err() != nil {
 			return "", ErrTimeout
 		}
 		return "", err
 	}
 	if err := writer.Close(); err != nil {
-		if ctx.Err() != nil {
-			return "", ErrTimeout
+		var rejection *textproto.Error
+		if errors.As(err, &rejection) && rejection.Code >= 400 && rejection.Code < 600 {
+			return "", err
 		}
-		return "", err
+		return "", ErrDeliveryUncertain
 	}
 	_ = client.Quit()
 	return messageID, nil

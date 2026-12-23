@@ -20,6 +20,7 @@ type Folder struct {
 }
 
 type MessageSummary struct {
+	UIDValidity     uint32    `json:"-"`
 	UID             uint32    `json:"uid"`
 	Folder          string    `json:"folder"`
 	Subject         string    `json:"subject"`
@@ -69,6 +70,21 @@ const (
 	ActionMarkUnread OrganizeAction = "mark_unread"
 	ActionArchive    OrganizeAction = "archive"
 	ActionDelete     OrganizeAction = "delete"
+)
+
+type OrganizeRequest struct {
+	Folder       string
+	UIDValidity  uint32
+	UIDs         []uint32
+	Action       OrganizeAction
+	TargetFolder string
+	Permanent    bool
+}
+
+var (
+	ErrMailboxChanged    = errors.New("email folder identity changed")
+	ErrSelectiveExpunge  = errors.New("server does not support removing only selected messages")
+	ErrOrganizeUncertain = errors.New("mail organization result could not be confirmed")
 )
 
 type OrganizeItemResult struct {
@@ -277,7 +293,8 @@ func ListMessages(ctx context.Context, cfg Config, opts DialOptions, query ListQ
 
 	folders, _ := listFoldersOnClient(client)
 	folder := resolveFolderName(folders, query.Folder)
-	if _, err := client.Select(folder, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
+	selected, err := client.Select(folder, &imap.SelectOptions{ReadOnly: true}).Wait()
+	if err != nil {
 		if ctx.Err() != nil {
 			return ListResult{}, ErrTimeout
 		}
@@ -361,7 +378,7 @@ func ListMessages(ctx context.Context, cfg Config, opts DialOptions, query ListQ
 
 	byUID := make(map[uint32]MessageSummary, len(fetched))
 	for _, msg := range fetched {
-		summary := buildSummary(folder, msg)
+		summary := buildSummary(folder, selected.UIDValidity, msg)
 		if summary.UID > 0 {
 			byUID[summary.UID] = summary
 		}
@@ -375,12 +392,13 @@ func ListMessages(ctx context.Context, cfg Config, opts DialOptions, query ListQ
 	return ListResult{Folder: folder, TotalMatch: totalMatch, Messages: out}, nil
 }
 
-func buildSummary(folder string, msg *imapclient.FetchMessageBuffer) MessageSummary {
+func buildSummary(folder string, uidValidity uint32, msg *imapclient.FetchMessageBuffer) MessageSummary {
 	s := MessageSummary{
-		UID:    uint32(msg.UID),
-		Folder: folder,
-		Date:   msg.InternalDate.UTC(),
-		Size:   msg.RFC822Size,
+		UID:         uint32(msg.UID),
+		UIDValidity: uidValidity,
+		Folder:      folder,
+		Date:        msg.InternalDate.UTC(),
+		Size:        msg.RFC822Size,
 	}
 	for _, flag := range msg.Flags {
 		if flag == imap.FlagSeen {
@@ -471,7 +489,8 @@ func FetchMessages(ctx context.Context, cfg Config, opts DialOptions, folder str
 
 	folders, _ := listFoldersOnClient(client)
 	resolvedFolder := resolveFolderName(folders, folder)
-	if _, err := client.Select(resolvedFolder, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
+	selected, err := client.Select(resolvedFolder, &imap.SelectOptions{ReadOnly: true}).Wait()
+	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ErrTimeout
 		}
@@ -501,7 +520,7 @@ func FetchMessages(ctx context.Context, cfg Config, opts DialOptions, folder str
 
 	byUID := make(map[uint32]MessageDetail, len(fetched))
 	for _, msg := range fetched {
-		summary := buildSummary(resolvedFolder, msg)
+		summary := buildSummary(resolvedFolder, selected.UIDValidity, msg)
 		raw := msg.FindBodySection(bodySection)
 		parsed, _ := ParseMIME(raw, includeAttachments, maxAttachmentBytes)
 		detail := MessageDetail{
@@ -548,8 +567,8 @@ func FetchMessages(ctx context.Context, cfg Config, opts DialOptions, folder str
 	return out, nil
 }
 
-func OrganizeMessages(ctx context.Context, cfg Config, opts DialOptions, folder string, uids []uint32, action OrganizeAction, targetFolder string) (OrganizeResult, error) {
-	if len(uids) == 0 {
+func OrganizeMessages(ctx context.Context, cfg Config, opts DialOptions, req OrganizeRequest) (OrganizeResult, error) {
+	if len(req.UIDs) == 0 {
 		return OrganizeResult{}, nil
 	}
 	client, cleanup, err := connectIMAP(ctx, cfg, opts)
@@ -558,74 +577,59 @@ func OrganizeMessages(ctx context.Context, cfg Config, opts DialOptions, folder 
 	}
 	defer cleanup()
 
-	folders, err := listFoldersOnClient(client)
+	// Select the exact folder from the draft. Re-resolving a role could select a different folder.
+	selected, err := client.Select(req.Folder, nil).Wait()
 	if err != nil {
-		if ctx.Err() != nil {
-			return OrganizeResult{}, ErrTimeout
-		}
-		return OrganizeResult{}, err
-	}
-	resolvedFolder := resolveFolderName(folders, folder)
-	if _, err := client.Select(resolvedFolder, &imap.SelectOptions{ReadOnly: false}).Wait(); err != nil {
 		if ctx.Err() != nil {
 			return OrganizeResult{}, ErrTimeout
 		}
 		return OrganizeResult{}, fmt.Errorf("%w: %v", ErrFolderNotFound, err)
 	}
+	if req.UIDValidity == 0 || selected.UIDValidity != req.UIDValidity {
+		return OrganizeResult{}, ErrMailboxChanged
+	}
 
 	result := OrganizeResult{
-		Folder: resolvedFolder,
-		Items:  make([]OrganizeItemResult, 0, len(uids)),
+		Folder:       req.Folder,
+		TargetFolder: req.TargetFolder,
+		Permanent:    req.Permanent,
+		Items:        make([]OrganizeItemResult, 0, len(req.UIDs)),
 	}
-
-	destFolder := ""
-	permanentDelete := false
-	switch action {
-	case ActionArchive:
-		if strings.TrimSpace(targetFolder) != "" {
-			destFolder = resolveFolderName(folders, targetFolder)
-		} else {
-			destFolder = findRoleFolder(folders, "archive")
+	hasMove := client.Caps().Has(imap.CapMove)
+	hasUIDPlus := client.Caps().Has(imap.CapUIDPlus)
+	if req.Action == ActionArchive || req.Action == ActionDelete {
+		if !req.Permanent && req.TargetFolder == "" {
+			return result, ErrFolderNotFound
 		}
-		if destFolder == "" {
-			return result, fmt.Errorf("%w: archive folder unavailable", ErrFolderNotFound)
-		}
-		result.TargetFolder = destFolder
-	case ActionDelete:
-		trash := findRoleFolder(folders, "trash")
-		if trash != "" && !strings.EqualFold(trash, resolvedFolder) {
-			destFolder = trash
-			result.TargetFolder = trash
-		} else {
-			permanentDelete = true
-			result.Permanent = true
+		if !hasUIDPlus && (req.Permanent || !hasMove) {
+			return result, ErrSelectiveExpunge
 		}
 	}
 
-	moveSupported := client.Caps().Has(imap.CapMove)
-	uidPlusSupported := client.Caps().Has(imap.CapUIDPlus)
-
-	for _, uid := range uids {
+	for _, uid := range req.UIDs {
+		if ctx.Err() != nil {
+			if result.Succeeded > 0 {
+				return result, ErrOrganizeUncertain
+			}
+			return result, ErrTimeout
+		}
 		var set imap.UIDSet
 		set.AddNum(imap.UID(uid))
 		var opErr error
-		switch action {
+		switch req.Action {
 		case ActionMarkRead:
 			opErr = client.Store(set, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagSeen}}, nil).Close()
 		case ActionMarkUnread:
 			opErr = client.Store(set, &imap.StoreFlags{Op: imap.StoreFlagsDel, Silent: true, Flags: []imap.Flag{imap.FlagSeen}}, nil).Close()
-		case ActionArchive:
-			opErr = moveOrCopyDelete(client, set, destFolder, moveSupported, uidPlusSupported)
-		case ActionDelete:
-			if permanentDelete {
-				opErr = permanentDeleteUID(client, set, uidPlusSupported)
-			} else {
-				opErr = moveOrCopyDelete(client, set, destFolder, moveSupported, uidPlusSupported)
-			}
+		case ActionArchive, ActionDelete:
+			opErr = moveOrDeleteUID(client, set, req, hasMove)
 		default:
-			opErr = errors.New("unsupported organize action")
+			return result, errors.New("unsupported organize action")
 		}
 		if opErr != nil {
+			if errors.Is(opErr, ErrOrganizeUncertain) {
+				return result, opErr
+			}
 			if ctx.Err() != nil {
 				return result, ErrTimeout
 			}
@@ -640,33 +644,28 @@ func OrganizeMessages(ctx context.Context, cfg Config, opts DialOptions, folder 
 	return result, nil
 }
 
-func findRoleFolder(folders []Folder, role string) string {
-	for _, f := range folders {
-		if f.Role == role {
-			return f.Name
-		}
-	}
-	return ""
-}
-
-func moveOrCopyDelete(client *imapclient.Client, set imap.UIDSet, dest string, hasMove, hasUIDPlus bool) error {
-	if hasMove {
-		if _, err := client.Move(set, dest).Wait(); err == nil {
+func moveOrDeleteUID(client *imapclient.Client, set imap.UIDSet, req OrganizeRequest, hasMove bool) error {
+	if !req.Permanent {
+		if hasMove {
+			_, err := client.Move(set, req.TargetFolder).Wait()
+			if err != nil {
+				return ErrOrganizeUncertain
+			}
 			return nil
 		}
+		if _, err := client.Copy(set, req.TargetFolder).Wait(); err != nil {
+			var rejection *imap.Error
+			if errors.As(err, &rejection) {
+				return err
+			}
+			return ErrOrganizeUncertain
+		}
 	}
-	if _, err := client.Copy(set, dest).Wait(); err != nil {
-		return err
-	}
-	return permanentDeleteUID(client, set, hasUIDPlus)
-}
-
-func permanentDeleteUID(client *imapclient.Client, set imap.UIDSet, hasUIDPlus bool) error {
 	if err := client.Store(set, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagDeleted}}, nil).Close(); err != nil {
-		return err
+		return ErrOrganizeUncertain
 	}
-	if hasUIDPlus {
-		return client.UIDExpunge(set).Close()
+	if err := client.UIDExpunge(set).Close(); err != nil {
+		return ErrOrganizeUncertain
 	}
-	return client.Expunge().Close()
+	return nil
 }

@@ -1006,7 +1006,13 @@ func (h *turnHarness) runEmailBuildOrganizeDraft(ctx context.Context, metadata o
 	_ = recordStep(ctx, h.db, h.turn, step, "running", "", "", object{"skillStage": "核对待整理邮件清单"})
 
 	callCtx, cancel := timeouts.Reserve(ctx, timeouts.Current().Standard)
-	folders, _ := mailclient.ListFolders(callCtx, cfg, h.mailDialOpts)
+	folders, err := mailclient.ListFolders(callCtx, cfg, h.mailDialOpts)
+	if err != nil {
+		cancel()
+		code, msg := classifyMailError("imap", err)
+		_ = recordStep(ctx, h.db, h.turn, step, "failed", code, "", object{"skillStage": "核对待整理邮件清单"})
+		return problem(502, code, msg)
+	}
 	var summaries []mailclient.MessageSummary
 	resolvedFolder := folder
 	if plan.Filter != nil && len(plan.Filter.UIDs) > 0 {
@@ -1061,13 +1067,18 @@ func (h *turnHarness) runEmailBuildOrganizeDraft(ctx context.Context, metadata o
 
 	targetFolder := strings.TrimSpace(plan.TargetFolder)
 	permanent := false
-	if plan.Action == "archive" && targetFolder == "" {
+	if plan.Action == "archive" {
+		var archive string
 		for _, f := range folders {
-			if f.Role == "archive" {
-				targetFolder = f.Name
+			if (targetFolder == "" && f.Role == "archive") || strings.EqualFold(f.Name, targetFolder) {
+				archive = f.Name
 				break
 			}
 		}
+		if archive == "" || strings.EqualFold(archive, resolvedFolder) {
+			return problem(422, "EMAIL_ARCHIVE_FOLDER_UNAVAILABLE", "请选择不同于当前文件夹的有效归档目录。")
+		}
+		targetFolder = archive
 	}
 	if plan.Action == "delete" {
 		trash := ""
@@ -1085,15 +1096,17 @@ func (h *turnHarness) runEmailBuildOrganizeDraft(ctx context.Context, metadata o
 	}
 
 	org := emailOrganizePayload{
-		Action:       plan.Action,
-		MailboxID:    m.ID,
-		MailboxLabel: m.Label,
-		MailboxEmail: m.Email,
-		Folder:       resolvedFolder,
-		TargetFolder: targetFolder,
-		Permanent:    permanent,
-		Items:        items,
-		SelectedUIDs: uids,
+		Action:          plan.Action,
+		MailboxID:       m.ID,
+		MailboxLabel:    m.Label,
+		MailboxEmail:    m.Email,
+		Folder:          resolvedFolder,
+		UIDValidity:     summaries[0].UIDValidity,
+		MailboxRevision: m.Revision,
+		TargetFolder:    targetFolder,
+		Permanent:       permanent,
+		Items:           items,
+		SelectedUIDs:    uids,
 	}
 	draftID := uuid.NewString()
 	rawDraft, _ := marshalJSON(org)

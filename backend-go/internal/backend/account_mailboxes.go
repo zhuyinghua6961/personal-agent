@@ -132,6 +132,14 @@ func classifyMailError(stage string, err error) (string, string) {
 		return "", ""
 	}
 	switch {
+	case errors.Is(err, mailclient.ErrDeliveryUncertain):
+		return "EMAIL_DELIVERY_UNCERTAIN", "邮箱服务器未确认是否已发送，请先在邮箱中核对发送结果。"
+	case errors.Is(err, mailclient.ErrOrganizeUncertain):
+		return "EMAIL_ORGANIZE_UNCERTAIN", "邮箱服务器未确认整理结果，请先在邮箱中核对邮件状态。"
+	case errors.Is(err, mailclient.ErrMailboxChanged), errors.Is(err, mailclient.ErrFolderNotFound):
+		return "EMAIL_FOLDER_CHANGED", "邮箱文件夹不存在或已变化，请重新生成整理卡片。"
+	case errors.Is(err, mailclient.ErrSelectiveExpunge):
+		return "EMAIL_SELECTIVE_DELETE_UNSUPPORTED", "当前邮箱服务器无法仅移除已勾选邮件。"
 	case errors.Is(err, mailclient.ErrHostBlocked):
 		return "MAILBOX_HOST_BLOCKED", "服务器地址不符合安全策略（不支持内网或本地地址）。"
 	case errors.Is(err, mailclient.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):

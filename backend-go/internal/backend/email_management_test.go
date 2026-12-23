@@ -99,6 +99,7 @@ func startBackendTestMailServers(t *testing.T, username, password string, messag
 			return mem.NewSession(), nil, nil
 		},
 		InsecureAuth: true,
+		Caps:         imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapMove: {}, imap.CapUIDPlus: {}},
 	})
 	imapLn, err := tls.Listen("tcp", "127.0.0.1:0", serverTLS)
 	if err != nil {

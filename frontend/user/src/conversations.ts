@@ -265,7 +265,7 @@ function updateDetail(detail: Detail | null, id: string, event: Event): Detail |
       ...detail,
       lastEventId: id,
       messages: detail.messages.map((message) => {
-        if (message.role !== 'assistant' || message.skill?.emailDraft?.draftId !== nextDraft.draftId) return message;
+        if (inSnapshot(message) || message.role !== 'assistant' || message.skill?.emailDraft?.draftId !== nextDraft.draftId) return message;
         return { ...message, skill: { ...message.skill, emailDraft: nextDraft } };
       }),
     };

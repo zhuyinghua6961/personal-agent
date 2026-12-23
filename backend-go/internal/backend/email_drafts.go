@@ -74,15 +74,17 @@ type emailOrganizeItem struct {
 }
 
 type emailOrganizePayload struct {
-	Action       string              `json:"action"` // mark_read | mark_unread | archive | delete
-	MailboxID    string              `json:"mailboxId"`
-	MailboxLabel string              `json:"mailboxLabel,omitempty"`
-	MailboxEmail string              `json:"mailboxEmail,omitempty"`
-	Folder       string              `json:"folder"`
-	TargetFolder string              `json:"targetFolder,omitempty"`
-	Permanent    bool                `json:"permanent,omitempty"`
-	Items        []emailOrganizeItem `json:"items"`
-	SelectedUIDs []uint32            `json:"selectedUids,omitempty"`
+	Action          string              `json:"action"` // mark_read | mark_unread | archive | delete
+	MailboxID       string              `json:"mailboxId"`
+	MailboxLabel    string              `json:"mailboxLabel,omitempty"`
+	MailboxEmail    string              `json:"mailboxEmail,omitempty"`
+	Folder          string              `json:"folder"`
+	UIDValidity     uint32              `json:"uidValidity,omitempty"`
+	MailboxRevision int64               `json:"mailboxRevision,omitempty"`
+	TargetFolder    string              `json:"targetFolder,omitempty"`
+	Permanent       bool                `json:"permanent,omitempty"`
+	Items           []emailOrganizeItem `json:"items"`
+	SelectedUIDs    []uint32            `json:"selectedUids,omitempty"`
 }
 
 type stagedEmailDraft struct {
@@ -136,6 +138,10 @@ func lockOwnedEmailDraft(ctx context.Context, tx pgx.Tx, draftID, conversationID
 			WHERE sr.turn_id=d.turn_id AND td.destination_id=$2 AND td.status='delivered'
 		  ))
 		FOR UPDATE`, draftID, conversationID, accountID))
+}
+
+func (d emailDraftRecord) outcomeUncertain() bool {
+	return d.ErrorCode == "EMAIL_DELIVERY_UNCERTAIN" || d.ErrorCode == "EMAIL_ORGANIZE_UNCERTAIN"
 }
 
 func (d emailDraftRecord) publicObject() object {
@@ -284,7 +290,7 @@ func (s *Service) confirmEmailDraft(r *request) error {
 		if err != nil {
 			return out, err
 		}
-		if rec.Status == "executed" {
+		if rec.Status == "executed" || rec.outcomeUncertain() {
 			if idempotencyKey != "" && rec.IdempotencyKey == idempotencyKey {
 				out.alreadyDone = true
 				out.record = rec
@@ -449,6 +455,9 @@ func (s *Service) confirmEmailDraft(r *request) error {
 			if err != nil {
 				return out, err
 			}
+			if orig.UIDValidity == 0 || orig.MailboxRevision != m.Revision {
+				return out, problem(409, "EMAIL_FOLDER_CHANGED", "邮箱配置或文件夹已变化，请重新生成整理卡片。")
+			}
 			allowedUIDs := map[uint32]bool{}
 			for _, item := range orig.Items {
 				allowedUIDs[item.UID] = true
@@ -503,11 +512,17 @@ func (s *Service) confirmEmailDraft(r *request) error {
 		return err
 	}
 	if claimed.alreadyDone {
-		return r.json(http.StatusOK, object{"draft": claimed.record.publicObject()})
+		result := object{"draft": claimed.record.publicObject()}
+		if claimed.record.ErrorCode != "" {
+			result["error"] = object{"code": claimed.record.ErrorCode, "message": claimed.record.ErrorMessage}
+		}
+		return r.json(http.StatusOK, result)
 	}
 
 	// Phase 2: Perform external SMTP/IMAP execution outside database transaction lock.
-	execCtx, cancel := context.WithTimeout(ctx, timeouts.Current().Standard)
+	operationCtx, release := timeouts.Reserve(ctx, timeouts.Current().Control)
+	defer release()
+	execCtx, cancel := context.WithTimeout(operationCtx, timeouts.Current().Standard)
 	defer cancel()
 
 	cfg, cfgErr := s.resolveMailboxConfig(execCtx, claimed.mailbox)
@@ -581,24 +596,21 @@ func (s *Service) confirmEmailDraft(r *request) error {
 			execCtx,
 			cfg,
 			s.mailDialOpts,
-			claimed.organize.Folder,
-			claimed.organize.SelectedUIDs,
-			mailclient.OrganizeAction(claimed.organize.Action),
-			claimed.organize.TargetFolder,
+			mailclient.OrganizeRequest{
+				Folder:       claimed.organize.Folder,
+				UIDValidity:  claimed.organize.UIDValidity,
+				UIDs:         claimed.organize.SelectedUIDs,
+				Action:       mailclient.OrganizeAction(claimed.organize.Action),
+				TargetFolder: claimed.organize.TargetFolder,
+				Permanent:    claimed.organize.Permanent,
+			},
 		)
 		if orgErr != nil {
 			execErrCode, execErrMsg = classifyMailError("imap", orgErr)
 		} else if orgRes.Succeeded == 0 && orgRes.Failed > 0 {
 			execErrCode, execErrMsg = "EMAIL_ORGANIZE_FAILED", "未能完成邮件整理操作，目标邮件可能已被移动或删除。"
-			resultObj = object{
-				"folder":       orgRes.Folder,
-				"targetFolder": orgRes.TargetFolder,
-				"permanent":    orgRes.Permanent,
-				"succeeded":    orgRes.Succeeded,
-				"failed":       orgRes.Failed,
-				"items":        orgRes.Items,
-			}
-		} else {
+		}
+		if orgErr == nil || len(orgRes.Items) > 0 {
 			resultObj = object{
 				"folder":       orgRes.Folder,
 				"targetFolder": orgRes.TargetFolder,
@@ -619,8 +631,11 @@ func (s *Service) confirmEmailDraft(r *request) error {
 	if resultObj != nil {
 		rawResult, _ = marshalJSON(resultObj)
 	}
-	finalRec, err := transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (emailDraftRecord, error) {
-		rec, err := scanEmailDraft(tx.QueryRow(ctx, `UPDATE email_action_drafts
+	// Record the outcome of the external operation even if its HTTP client disconnected.
+	writeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), timeouts.Current().Control)
+	defer stop()
+	finalRec, err := transaction(writeCtx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (emailDraftRecord, error) {
+		rec, err := scanEmailDraft(tx.QueryRow(writeCtx, `UPDATE email_action_drafts
 			SET status=$2, result_payload=$3, error_code=$4, error_message=$5,
 			    executed_at=CASE WHEN $2='executed' THEN clock_timestamp() ELSE executed_at END,
 			    updated_at=clock_timestamp()
@@ -629,7 +644,7 @@ func (s *Service) confirmEmailDraft(r *request) error {
 		if err != nil {
 			return rec, err
 		}
-		if err := appendEvent(ctx, tx, r.account.ID, "email.draft.updated", object{
+		if err := appendEvent(writeCtx, tx, r.account.ID, "email.draft.updated", object{
 			"conversationId": conversationID,
 			"turnId":         rec.TurnID,
 			"draft":          rec.publicObject(),
@@ -668,7 +683,7 @@ func (s *Service) cancelEmailDraft(r *request) error {
 		if rec.Status == "cancelled" {
 			return rec, nil
 		}
-		if rec.Status != "pending" && rec.Status != "failed" {
+		if rec.outcomeUncertain() || (rec.Status != "pending" && rec.Status != "failed") {
 			return rec, emailDraftStale
 		}
 		rec, err = scanEmailDraft(tx.QueryRow(ctx, `UPDATE email_action_drafts

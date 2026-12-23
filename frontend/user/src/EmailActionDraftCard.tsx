@@ -71,7 +71,8 @@ function ComposeDraftCard({
 }) {
   const source = (draft.final ?? draft.draft) as EmailComposeDraft;
   const orig = draft.draft as EmailComposeDraft;
-  const editable = draft.status === 'pending' || draft.status === 'failed';
+  const uncertain = draft.errorCode === 'EMAIL_DELIVERY_UNCERTAIN';
+  const editable = draft.status === 'pending' || (draft.status === 'failed' && !uncertain);
 
   const [mailboxId, setMailboxId] = useState(source.mailboxId ?? draft.mailboxId ?? '');
   const [toInput, setToInput] = useState((source.to ?? []).join(', '));
@@ -131,7 +132,7 @@ function ComposeDraftCard({
         `/v1/conversations/${targetConv}/email-drafts/${draft.draftId}/confirm`,
         {
           method: 'POST',
-          headers: { 'Idempotency-Key': `email-confirm:${draft.draftId}:${Date.now()}` },
+          headers: { 'Idempotency-Key': `email-confirm:${draft.draftId}` },
           body: JSON.stringify({
             mailboxId,
             to,
@@ -186,7 +187,7 @@ function ComposeDraftCard({
           {draft.status === 'executed' && <CheckCircle2 size={13} aria-hidden="true" />}
           {draft.status === 'failed' && <AlertTriangle size={13} aria-hidden="true" />}
           {draft.status === 'cancelled' && <XCircle size={13} aria-hidden="true" />}
-          {statusLabels[draft.status] ?? draft.status}
+          {uncertain ? '结果待核对' : statusLabels[draft.status] ?? draft.status}
         </span>
       </header>
 
@@ -320,7 +321,8 @@ function OrganizeDraftCard({
 }) {
   const source = (draft.final ?? draft.draft) as EmailOrganizeDraft;
   const orig = draft.draft as EmailOrganizeDraft;
-  const editable = draft.status === 'pending' || draft.status === 'failed';
+  const uncertain = draft.errorCode === 'EMAIL_ORGANIZE_UNCERTAIN';
+  const editable = draft.status === 'pending' || (draft.status === 'failed' && !uncertain);
   const meta = organizeActionMeta[orig.action] ?? { label: orig.action, button: '确认执行', icon: Mail };
   const ActionIcon = meta.icon;
 
@@ -350,7 +352,7 @@ function OrganizeDraftCard({
         `/v1/conversations/${targetConv}/email-drafts/${draft.draftId}/confirm`,
         {
           method: 'POST',
-          headers: { 'Idempotency-Key': `email-organize:${draft.draftId}:${Date.now()}` },
+          headers: { 'Idempotency-Key': `email-organize:${draft.draftId}` },
           body: JSON.stringify({ selectedUids }),
         },
       );
@@ -393,7 +395,7 @@ function OrganizeDraftCard({
           <span>{meta.label}{orig.permanent ? '（彻底删除，不可恢复）' : orig.targetFolder ? ` → ${orig.targetFolder}` : ''}</span>
         </h3>
         <span className="status-pill" data-tone={draft.status === 'executed' ? 'success' : draft.status === 'failed' ? 'danger' : 'neutral'} role="status">
-          {statusLabels[draft.status] ?? draft.status}
+          {uncertain ? '结果待核对' : statusLabels[draft.status] ?? draft.status}
         </span>
       </header>
 
@@ -448,7 +450,7 @@ function OrganizeDraftCard({
           执行完成：成功 {Number(draft.result.succeeded ?? 0)} 封{Number(draft.result.failed ?? 0) > 0 ? `，失败 ${Number(draft.result.failed)} 封` : ''}。
         </p>
       )}
-      {error && <p className="error" role="alert">{error}</p>}
+      {(error || draft.errorMessage) && <p className="error" role="alert">{error || draft.errorMessage}</p>}
 
       {editable && (
         <div className="email-draft-actions">

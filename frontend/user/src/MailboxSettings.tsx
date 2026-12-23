@@ -186,9 +186,15 @@ export function MailboxSettings({ api, onClose, trigger }: {
 
   async function runDraftTest() {
     if (busy) return;
-    if (!password.trim() && !editing) {
-      setError('请先填写邮箱授权码或应用专用密码。');
-      return;
+    const payload = buildPayload(false);
+    if (!password.trim()) {
+      const endpointKeys = ['email', 'username', 'imapHost', 'imapPort', 'imapEncryption', 'smtpHost', 'smtpPort', 'smtpEncryption'] as const;
+      if (!editing || endpointKeys.some((key) => payload[key] !== editing[key])) {
+        setTestResult(null);
+        setNotice('');
+        setError('请填写邮箱授权码或应用专用密码，以测试当前连接配置。');
+        return;
+      }
     }
     setBusy('testing');
     setError('');
@@ -204,7 +210,7 @@ export function MailboxSettings({ api, onClose, trigger }: {
       } else {
         const res = await api<VerifyResult>(`${endpoint}/test`, {
           method: 'POST',
-          body: JSON.stringify(buildPayload(false)),
+          body: JSON.stringify(payload),
         });
         setTestResult(res);
         if (res.ok) setNotice('IMAP 与 SMTP 连通性验证通过，可以保存授权。');

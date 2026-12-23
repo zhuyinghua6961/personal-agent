@@ -66,7 +66,7 @@ func testTLSConfigs(t *testing.T) (serverTLS, clientTLS *tls.Config) {
 	return serverTLS, clientTLS
 }
 
-func startTestIMAPServer(t *testing.T, serverTLS *tls.Config, username, password string, messages [][]byte) (port int, cleanup func()) {
+func startTestIMAPServer(t *testing.T, serverTLS *tls.Config, username, password string, messages [][]byte, caps imap.CapSet) (port int, cleanup func()) {
 	t.Helper()
 	mem := imapmemserver.New()
 	user := imapmemserver.NewUser(username, password)
@@ -93,6 +93,7 @@ func startTestIMAPServer(t *testing.T, serverTLS *tls.Config, username, password
 			return mem.NewSession(), nil, nil
 		},
 		InsecureAuth: true,
+		Caps:         caps,
 	})
 	ln, err := tls.Listen("tcp", "127.0.0.1:0", serverTLS)
 	if err != nil {
@@ -115,7 +116,7 @@ type capturedSMTP struct {
 	authMode string
 }
 
-func startTestSMTPServer(t *testing.T, serverTLS *tls.Config, expectedUser, expectedPass string, allowLoginOnly bool) (port int, captured *capturedSMTP, cleanup func()) {
+func startTestSMTPServer(t *testing.T, serverTLS *tls.Config, expectedUser, expectedPass string, allowLoginOnly, dropDataReply bool) (port int, captured *capturedSMTP, cleanup func()) {
 	t.Helper()
 	captured = &capturedSMTP{}
 	ln, err := tls.Listen("tcp", "127.0.0.1:0", serverTLS)
@@ -128,7 +129,7 @@ func startTestSMTPServer(t *testing.T, serverTLS *tls.Config, expectedUser, expe
 			if err != nil {
 				return
 			}
-			go handleFakeSMTP(conn, expectedUser, expectedPass, allowLoginOnly, captured)
+			go handleFakeSMTP(conn, expectedUser, expectedPass, allowLoginOnly, dropDataReply, captured)
 		}
 	}()
 	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
@@ -136,7 +137,7 @@ func startTestSMTPServer(t *testing.T, serverTLS *tls.Config, expectedUser, expe
 	return port, captured, func() { _ = ln.Close() }
 }
 
-func handleFakeSMTP(conn net.Conn, expectedUser, expectedPass string, allowLoginOnly bool, cap *capturedSMTP) {
+func handleFakeSMTP(conn net.Conn, expectedUser, expectedPass string, allowLoginOnly, dropDataReply bool, cap *capturedSMTP) {
 	defer conn.Close()
 	w := bufio.NewWriter(conn)
 	r := bufio.NewReader(conn)
@@ -229,6 +230,9 @@ func handleFakeSMTP(conn net.Conn, expectedUser, expectedPass string, allowLogin
 			cap.mu.Lock()
 			cap.data = body.String()
 			cap.mu.Unlock()
+			if dropDataReply {
+				return
+			}
 			writeLine("250 OK")
 		case upper == "QUIT":
 			writeLine("221 Bye")
@@ -338,9 +342,9 @@ func TestIMAPAndSMTPEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	imapPort, stopIMAP := startTestIMAPServer(t, serverTLS, "me@example.com", "secret-code", [][]byte{sample1, sample2})
+	imapPort, stopIMAP := startTestIMAPServer(t, serverTLS, "me@example.com", "secret-code", [][]byte{sample1, sample2}, imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapUIDPlus: {}})
 	defer stopIMAP()
-	smtpPort, captured, stopSMTP := startTestSMTPServer(t, serverTLS, "me@example.com", "secret-code", true)
+	smtpPort, captured, stopSMTP := startTestSMTPServer(t, serverTLS, "me@example.com", "secret-code", true, false)
 	defer stopSMTP()
 
 	cfg := Config{
@@ -387,15 +391,24 @@ func TestIMAPAndSMTPEndToEnd(t *testing.T) {
 	}
 
 	// Mark read & archive & delete
-	markRes, err := OrganizeMessages(ctx, cfg, opts, "INBOX", []uint32{listRes.Messages[0].UID}, ActionMarkRead, "")
+	request := OrganizeRequest{Folder: "INBOX", UIDValidity: listRes.Messages[0].UIDValidity, UIDs: []uint32{listRes.Messages[0].UID}, Action: ActionMarkRead}
+	stale := request
+	stale.UIDValidity++
+	if _, err := OrganizeMessages(ctx, cfg, opts, stale); !errors.Is(err, ErrMailboxChanged) {
+		t.Fatalf("expected stale folder rejection, got %v", err)
+	}
+	markRes, err := OrganizeMessages(ctx, cfg, opts, request)
 	if err != nil || markRes.Succeeded != 1 {
 		t.Fatalf("mark_read failed: err=%v res=%+v", err, markRes)
 	}
-	archiveRes, err := OrganizeMessages(ctx, cfg, opts, "INBOX", []uint32{listRes.Messages[0].UID}, ActionArchive, "")
+	request.Action, request.TargetFolder = ActionArchive, "Archive"
+	archiveRes, err := OrganizeMessages(ctx, cfg, opts, request)
 	if err != nil || archiveRes.Succeeded != 1 || archiveRes.TargetFolder != "Archive" {
 		t.Fatalf("archive failed: err=%v res=%+v", err, archiveRes)
 	}
-	delRes, err := OrganizeMessages(ctx, cfg, opts, "INBOX", []uint32{listRes.Messages[1].UID}, ActionDelete, "")
+	request.Action, request.TargetFolder = ActionDelete, "Trash"
+	request.UIDs = []uint32{listRes.Messages[1].UID}
+	delRes, err := OrganizeMessages(ctx, cfg, opts, request)
 	if err != nil || delRes.Succeeded != 1 || delRes.TargetFolder != "Trash" || delRes.Permanent {
 		t.Fatalf("delete (to trash) failed: err=%v res=%+v", err, delRes)
 	}
@@ -423,4 +436,57 @@ func TestIMAPAndSMTPEndToEnd(t *testing.T) {
 		t.Fatalf("expected attachment filename in raw SMTP data")
 	}
 	_ = fmt.Sprint(io.EOF)
+}
+
+func TestOrganizeRequiresSelectiveRemovalCapability(t *testing.T) {
+	serverTLS, clientTLS := testTLSConfigs(t)
+	msg := []byte("Subject: selected message\r\n\r\nBody\r\n")
+	port, stop := startTestIMAPServer(t, serverTLS, "me@example.com", "test-password", [][]byte{msg}, nil)
+	defer stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cfg := Config{
+		Username: "me@example.com", Password: "test-password",
+		IMAP: ServerEndpoint{Host: "127.0.0.1", Port: port, Encryption: "tls"},
+	}
+	opts := DialOptions{AllowPrivateHosts: true, TLSConfig: clientTLS}
+	inbox, err := ListMessages(ctx, cfg, opts, ListQuery{Folder: "INBOX"})
+	if err != nil || len(inbox.Messages) != 1 {
+		t.Fatalf("expected one test message: %+v %v", inbox, err)
+	}
+	item := inbox.Messages[0]
+	req := OrganizeRequest{
+		Folder: inbox.Folder, UIDValidity: item.UIDValidity, UIDs: []uint32{item.UID},
+		Action: ActionArchive, TargetFolder: "Archive",
+	}
+	if _, err := OrganizeMessages(ctx, cfg, opts, req); !errors.Is(err, ErrSelectiveExpunge) {
+		t.Fatalf("expected refusal before copying: %v", err)
+	}
+	archive, err := ListMessages(ctx, cfg, opts, ListQuery{Folder: "Archive"})
+	if err != nil || len(archive.Messages) != 0 {
+		t.Fatalf("expected archive to remain empty: %+v %v", archive, err)
+	}
+}
+
+func TestSMTPDataReplyLost(t *testing.T) {
+	serverTLS, clientTLS := testTLSConfigs(t)
+	port, captured, stop := startTestSMTPServer(t, serverTLS, "me@example.com", "test-password", false, true)
+	defer stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cfg := Config{
+		Email: "me@example.com", Username: "me@example.com", Password: "test-password",
+		SMTP: ServerEndpoint{Host: "127.0.0.1", Port: port, Encryption: "tls"},
+	}
+	_, err := SendMessage(ctx, cfg, DialOptions{AllowPrivateHosts: true, TLSConfig: clientTLS}, OutgoingMessage{
+		To: []string{"recipient@example.com"}, Subject: "Delivery confirmation", Body: "Message completed before the connection closed.",
+	})
+	if !errors.Is(err, ErrDeliveryUncertain) {
+		t.Fatalf("expected an uncertain outcome, got %v", err)
+	}
+	captured.mu.Lock()
+	defer captured.mu.Unlock()
+	if !strings.Contains(captured.data, "Subject: Delivery confirmation") {
+		t.Fatal("SMTP test server did not receive the message")
+	}
 }
