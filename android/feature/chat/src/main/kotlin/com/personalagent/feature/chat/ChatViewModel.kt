@@ -40,6 +40,9 @@ import com.personalagent.core.network.ScheduledTasksRepository
 import com.personalagent.core.network.SharingRepository
 import com.personalagent.core.network.SkillMarketRepository
 import com.personalagent.core.network.SyncConnectionState
+import com.personalagent.core.model.CloudProject
+import com.personalagent.core.model.ProjectMemory
+import com.personalagent.core.model.ProjectSource
 import com.personalagent.core.network.WorkspaceRepository
 import com.personalagent.core.storage.AppPreferencesStore
 import com.personalagent.feature.composer.DraftAttachmentItem
@@ -143,6 +146,7 @@ private data class PendingAgentInstruction(
 )
 
 private data class LocalChatState(
+    val draftProjectId: String? = null,
     val conversationModels: Map<String, String> = emptyMap(),
     val prompt: String = "",
     val thinkingMode: String = "default",
@@ -163,6 +167,7 @@ private data class LocalChatState(
 )
 
 data class ChatUiState(
+    val draftProjectId: String? = null,
     val conversations: List<ConversationSummary> = emptyList(),
     val selectedConversationId: String = "",
     val detail: ConversationDetail? = null,
@@ -469,6 +474,7 @@ class ChatViewModel @Inject constructor(
             hasUnreadAnnouncements = catalog.hasUnreadAnnouncements,
             connectionState = sync.connectionState,
             syncError = sync.syncError,
+            draftProjectId = local.draftProjectId,
             prompt = local.prompt,
             thinkingMode = local.thinkingMode,
             thinkingEffort = local.thinkingEffort,
@@ -515,7 +521,26 @@ class ChatViewModel @Inject constructor(
         uploadJobs.clear()
     }
 
-    fun startNewConversation() {
+    val projects = workspaceRepository.projects
+    val projectRevision = workspaceRepository.projectRevision
+
+    suspend fun createProject(key: String, name: String, instructions: String) =
+        workspaceRepository.createProject(key, name, instructions)
+    suspend fun updateProject(project: CloudProject, name: String? = null, instructions: String? = null, archived: Boolean? = null) =
+        workspaceRepository.updateProject(project, name, instructions, archived)
+    suspend fun moveConversation(conversation: ConversationSummary, destination: String?) =
+        workspaceRepository.changeProject(conversation, destination)
+    suspend fun changeProjectReference(conversation: ConversationSummary) =
+        workspaceRepository.changeProject(conversation, null, !conversation.projectReferenceEnabled)
+    suspend fun projectMemories(id: String) = workspaceRepository.projectMemories(id)
+    suspend fun saveProjectMemory(project: String, key: String, content: String, source: ProjectSource?, editing: ProjectMemory?) =
+        workspaceRepository.saveProjectMemory(project, key, content, source, editing)
+    suspend fun deleteProjectMemory(project: String, memory: String) =
+        workspaceRepository.deleteProjectMemory(project, memory)
+    suspend fun searchCloudHistory(query: String, projectId: String?, cursor: String?) =
+        workspaceRepository.searchCloudHistory(query, projectId, cursor)
+
+    fun startNewConversation(projectId: String? = null) {
         if (localState.value.sending) return
         clearDraftAttachments(discardRemote = true)
         cancelVoiceInput(silent = true)
@@ -523,6 +548,7 @@ class ChatViewModel @Inject constructor(
         workspaceRepository.selectConversation("")
         localState.update {
             it.copy(
+                draftProjectId = projectId,
                 prompt = "",
                 replyToClarificationTurnId = "",
                 dismissedFollowUp = null,
@@ -542,6 +568,7 @@ class ChatViewModel @Inject constructor(
         workspaceRepository.selectConversation(conversationId)
         localState.update {
             it.copy(
+                draftProjectId = null,
                 prompt = if (changing) "" else it.prompt,
                 replyToClarificationTurnId = if (changing) "" else it.replyToClarificationTurnId,
                 dismissedFollowUp = if (changing) null else it.dismissedFollowUp,
@@ -1271,6 +1298,7 @@ class ChatViewModel @Inject constructor(
             mcpMode = mcpMode,
             mcpConnectionIds = mcpConnectionIds,
             mcpConfirmationReply = mcpConfirmationReply,
+            projectId = state.draftProjectId,
         )
         return result.fold(
             onSuccess = {

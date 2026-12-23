@@ -147,6 +147,8 @@ import com.personalagent.feature.billing.WalletSheet
 import com.personalagent.feature.composer.ComposerBar
 import com.personalagent.feature.composer.MAX_DRAFT_ATTACHMENTS
 import com.personalagent.feature.composer.SpeechPhase
+import com.personalagent.feature.conversations.CloudProjectDrawer
+import com.personalagent.core.model.ProjectSource
 import com.personalagent.feature.conversations.ConversationDrawerContent
 import com.personalagent.feature.conversations.ConversationPermanentSidebar
 import com.personalagent.feature.documents.ConversationDetailsSheet
@@ -238,6 +240,12 @@ fun ChatWorkspaceScreen(
     viewModel: ChatViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val cloudProjects by viewModel.projects.collectAsStateWithLifecycle()
+    val projectRevision by viewModel.projectRevision.collectAsStateWithLifecycle()
+    var projectPanel by remember { mutableStateOf<ProjectPanel?>(null) }
+    val currentProjectId = if (state.selectedConversationId.isBlank()) state.draftProjectId
+        else state.conversations.firstOrNull { it.id == state.selectedConversationId }?.projectId
+    val currentProject = cloudProjects.firstOrNull { it.id == currentProjectId }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -377,7 +385,7 @@ fun ChatWorkspaceScreen(
         workspacePage = WorkspacePage.MCP
     }
 
-    val onNewConversationAction: () -> Unit = {
+    val startConversation: (String?) -> Unit = { projectId ->
         workspacePage = WorkspacePage.CHAT
         detailsSheetOpen = false
         detailsTarget = null
@@ -387,8 +395,9 @@ fun ChatWorkspaceScreen(
         snapshotTarget = null
         shareSheetOpen = false
         createTaskInConversation = false
-        viewModel.startNewConversation()
+        viewModel.startNewConversation(projectId)
     }
+    val onNewConversationAction: () -> Unit = { startConversation(null) }
     val onSelectConversationAction: (String) -> Unit = { id ->
         workspacePage = WorkspacePage.CHAT
         detailsSheetOpen = false
@@ -401,6 +410,33 @@ fun ChatWorkspaceScreen(
         createTaskInConversation = false
         viewModel.selectConversation(id)
     }
+
+    fun openProjectSource(conversationId: String, messageId: String?) {
+        projectPanel = null
+        onSelectConversationAction(conversationId)
+        if (messageId != null) {
+            locateRequestId = messageId
+            highlightedMessageId = messageId
+        }
+    }
+
+    val cloudDrawer = CloudProjectDrawer(
+        projects = cloudProjects,
+        create = { projectPanel = ProjectPanel.Settings(null) },
+        settings = { projectPanel = ProjectPanel.Settings(it) },
+        memories = { projectPanel = ProjectPanel.Memories(it) },
+        newConversation = { startConversation(it) },
+        move = { projectPanel = ProjectPanel.Move(it) },
+        switchReference = { conversation ->
+            scope.launch {
+                viewModel.changeProjectReference(conversation)
+                    .onSuccess { onShowSnackbar(if (conversation.projectReferenceEnabled) "已关闭项目引用" else "已允许项目引用") }
+                    .onFailure { onShowSnackbar(it.message ?: "引用设置保存失败，请重试。") }
+            }
+        },
+        search = viewModel::searchCloudHistory,
+        openSearchHit = { openProjectSource(it.conversationId, it.messageId) },
+    )
 
     @Composable
     fun WorkspaceMainPane(showDrawerButton: Boolean, isWide: Boolean) {
@@ -592,6 +628,17 @@ fun ChatWorkspaceScreen(
                     )
 
                     HorizontalDivider(color = colors.divider)
+                    currentProject?.let { project ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(project.name + if (project.archived) "（已归档）" else "",
+                                modifier = Modifier.weight(1f), color = colors.secondary)
+                            PaSecondaryButton("项目记忆", onClick = { projectPanel = ProjectPanel.Memories(project) })
+                        }
+                    }
 
                     val contentModifier = if (isWide) {
                         Modifier
@@ -671,7 +718,20 @@ fun ChatWorkspaceScreen(
                                     locateRequestId = locateRequestId,
                                     highlightedMessageId = highlightedMessageId,
                                     onLocateConsumed = { locateRequestId = null },
-                                    drawerOpen = (!isWide && drawerState.isOpen) ||
+                                    onSaveProjectMemory = currentProject?.takeUnless { it.archived }?.let { project ->
+                                        { message ->
+                                            projectPanel = ProjectPanel.Save(project,
+                                                ProjectSource(project.id, conversationId = state.selectedConversationId, messageId = message.id),
+                                                message.content)
+                                        }
+                                    },
+                                    onOpenProjectSource = { source ->
+                                        if (source.conversationId != null) openProjectSource(source.conversationId.orEmpty(), source.messageId)
+                                        else cloudProjects.firstOrNull { it.id == source.projectId }?.let {
+                                            projectPanel = ProjectPanel.Memories(it)
+                                        }
+                                    },
+                                    drawerOpen = projectPanel != null || (!isWide && drawerState.isOpen) ||
                                         detailsSheetOpen ||
                                         readerTarget != null ||
                                         snapshotTarget != null ||
@@ -848,7 +908,7 @@ fun ChatWorkspaceScreen(
                             draftAttachments = state.draftAttachments,
                             speechState = state.speechState,
                             sending = state.sending,
-                            canSend = if (inInstructionMode) state.canSendInstruction else state.canSend,
+                            canSend = if (inInstructionMode) state.canSendInstruction else state.canSend && currentProject?.archived != true,
                             stopping = state.activeTurn != null && state.stoppingTurnId == state.activeTurn?.turnId,
                             replyingToClarification = activeClarification != null &&
                                 state.replyToClarificationTurnId == activeClarification.turnId,
@@ -958,6 +1018,7 @@ fun ChatWorkspaceScreen(
             Row(modifier = Modifier.fillMaxSize()) {
                 ConversationPermanentSidebar(
                     conversations = state.conversations,
+                    cloud = cloudDrawer,
                     selectedConversationId = state.selectedConversationId,
                     disabled = state.sending,
                     scheduledTasksEnabled = state.scheduledTasksEnabled,
@@ -988,6 +1049,7 @@ fun ChatWorkspaceScreen(
                 drawerContent = {
                     ConversationDrawerContent(
                         conversations = state.conversations,
+                        cloud = cloudDrawer,
                         selectedConversationId = state.selectedConversationId,
                         disabled = state.sending,
                         scheduledTasksEnabled = state.scheduledTasksEnabled,
@@ -1012,6 +1074,10 @@ fun ChatWorkspaceScreen(
                 WorkspaceMainPane(showDrawerButton = true, isWide = false)
             }
         }
+    }
+
+    projectPanel?.let { panel ->
+        CloudProjectDialog(panel, cloudProjects, projectRevision, viewModel, ::openProjectSource) { projectPanel = null }
     }
 
     if (detailsSheetOpen && state.selectedConversationId.isNotBlank()) {
@@ -1503,6 +1569,8 @@ private fun MessageStreamList(
     locateRequestId: String?,
     highlightedMessageId: String?,
     onLocateConsumed: () -> Unit,
+    onSaveProjectMemory: ((Message) -> Unit)? = null,
+    onOpenProjectSource: (ProjectSource) -> Unit = {},
     drawerOpen: Boolean,
     canRetry: Boolean,
     exportFormats: List<String>,
@@ -1649,7 +1717,7 @@ private fun MessageStreamList(
                     Modifier
                 }
 
-                Box(modifier = Modifier.fillMaxWidth().then(highlightModifier)) {
+                Column(modifier = Modifier.fillMaxWidth().then(highlightModifier)) {
                     if (message.role == "user") {
                         UserMessageBubble(
                             message = message,
@@ -1685,6 +1753,21 @@ private fun MessageStreamList(
                             onOpenAgentThread = onOpenAgentThread,
                             onToast = onToast,
                         )
+                    }
+                    if (onSaveProjectMemory != null && message.content.isNotBlank() && message.scheduledRunId == null &&
+                        (message.role == "user" || message.status == "completed")) {
+                        PaSecondaryButton("保存为项目记忆", onClick = { onSaveProjectMemory(message) })
+                    }
+                    if (!message.projectSources.isNullOrEmpty()) {
+                        var sourcesExpanded by remember(message.id) { mutableStateOf(false) }
+                        PaSecondaryButton(if (sourcesExpanded) "收起项目参考" else "本轮项目参考",
+                            onClick = { sourcesExpanded = !sourcesExpanded })
+                        if (sourcesExpanded) message.projectSources.orEmpty().forEachIndexed { index, source ->
+                            PaSecondaryButton(
+                                text = (if (source.memoryId != null) "已保存记忆 " else "历史消息 ") + (index + 1),
+                                onClick = { onOpenProjectSource(source) },
+                            )
+                        }
                     }
                 }
             }

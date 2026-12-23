@@ -1,5 +1,13 @@
 package com.personalagent.core.network
 
+import com.personalagent.core.model.CloudProject
+import com.personalagent.core.model.ProjectMemory
+import com.personalagent.core.model.ProjectSource
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import com.personalagent.core.model.AgentActivityPage
 import com.personalagent.core.model.AgentListPage
 import com.personalagent.core.model.ApiException
@@ -52,6 +60,11 @@ class WorkspaceRepository @Inject constructor(
 
     private val _conversations = MutableStateFlow<List<ConversationSummary>>(emptyList())
     val conversations: StateFlow<List<ConversationSummary>> = _conversations.asStateFlow()
+
+    private val _projects = MutableStateFlow<List<CloudProject>>(emptyList())
+    val projects = _projects.asStateFlow()
+    private val _projectRevision = MutableStateFlow(0)
+    val projectRevision = _projectRevision.asStateFlow()
 
     private val _selectedConversationId = MutableStateFlow("")
     val selectedConversationId: StateFlow<String> = _selectedConversationId.asStateFlow()
@@ -142,6 +155,7 @@ class WorkspaceRepository @Inject constructor(
     fun stopAndClear() {
         syncEngine.stop()
         _conversations.value = emptyList()
+        _projects.value = emptyList()
         _selectedConversationId.value = ""
         _detail.value = null
         _detailLoading.value = false
@@ -224,6 +238,8 @@ class WorkspaceRepository @Inject constructor(
 
     private suspend fun loadFullSnapshot(): String {
         val snapshot = workspaceApi.listConversations()
+        _projects.value = snapshot.projects
+        _projectRevision.update { it + 1 }
         val sorted = ConversationSyncReducer.sortHistory(snapshot.conversations)
         _conversations.value = sorted
         conversationCache.saveSummaries(sorted)
@@ -297,6 +313,12 @@ class WorkspaceRepository @Inject constructor(
 
     private suspend fun handleSyncFrame(frame: SyncedEventFrame) {
         val event = frame.event
+        if (event == ParsedSyncEvent.ProjectUpdated) {
+            projectResult { workspaceApi.listConversations().projects }
+                .onSuccess { _projects.value = it; _projectRevision.update { prior -> prior + 1 } }
+                .onFailure { syncEngine.requestResync() }
+            return
+        }
         if (event is ParsedSyncEvent.BillingUpdated) {
             _billingUpdates.tryEmit(event.data)
             synchronized(detailBufferLock) {
@@ -414,6 +436,7 @@ class WorkspaceRepository @Inject constructor(
         mcpMode: String? = null,
         mcpConnectionIds: List<String>? = null,
         mcpConfirmationReply: McpConfirmationReply? = null,
+        projectId: String? = null,
     ): Result<String?> {
         val allowMcpSelection = clarificationReply == null &&
             transformConfirm == null &&
@@ -442,6 +465,7 @@ class WorkspaceRepository @Inject constructor(
             mcpConnectionIds = effectiveMcpIds,
             mcpConfirmationReply = mcpConfirmationReply,
             timeZone = TimeZone.getDefault().id,
+            projectId = projectId.takeIf { conversationId.isBlank() },
         )
         val encoded = json.encodeToString(request)
         val key = if (pendingSubmissionBody == encoded && pendingSubmissionKey != null) {
@@ -526,6 +550,63 @@ class WorkspaceRepository @Inject constructor(
             )
         }
     }.recoverCatching { throw ApiErrorParser.fromThrowable(it, fallbackMessage = "无法保存对话，请重试。") }
+
+    suspend fun createProject(key: String, name: String, instructions: String) = projectResult {
+        workspaceApi.createProject(key, buildJsonObject {
+            put("name", name)
+            put("instructions", instructions)
+        })
+    }
+
+    suspend fun updateProject(project: CloudProject, name: String? = null, instructions: String? = null, archived: Boolean? = null) = projectResult {
+        workspaceApi.updateProject(project.id, buildJsonObject {
+            put("revision", project.revision)
+            if (name != null) put("name", name)
+            if (instructions != null) put("instructions", instructions)
+            if (archived != null) put("archived", archived)
+        })
+    }
+
+    suspend fun changeProject(conversation: ConversationSummary, destination: String?, referenceEnabled: Boolean? = null) = projectResult {
+        workspaceApi.changeProject(conversation.id, buildJsonObject {
+            put("expectedProjectId", conversation.projectId?.let { JsonPrimitive(it) } ?: JsonNull)
+            if (referenceEnabled != null) put("referenceEnabled", referenceEnabled)
+            else put("projectId", destination?.let { JsonPrimitive(it) } ?: JsonNull)
+        })
+    }
+
+    suspend fun projectMemories(id: String) = projectResult { workspaceApi.projectMemories(id).items }
+
+    suspend fun saveProjectMemory(project: String, key: String, content: String, source: ProjectSource?, editing: ProjectMemory?) = projectResult {
+        if (editing == null) {
+            workspaceApi.createProjectMemory(project, key, buildJsonObject {
+                put("content", content)
+                source?.conversationId?.let { put("conversationId", it) }
+                source?.messageId?.let { put("messageId", it) }
+            })
+        } else {
+            workspaceApi.editProjectMemory(project, editing.id, buildJsonObject {
+                put("content", content)
+                put("revision", editing.revision)
+            })
+        }
+    }
+
+    suspend fun deleteProjectMemory(id: String, memory: String) = projectResult {
+        val response = workspaceApi.deleteProjectMemory(id, memory)
+        if (!response.isSuccessful) throw ApiErrorParser.parseHttpError(response.code(), response.errorBody()?.string(), response.headers())
+    }
+
+    suspend fun searchCloudHistory(query: String, projectId: String?, cursor: String?) =
+        projectResult { workspaceApi.searchCloudHistory(query, projectId, cursor) }
+
+    private suspend fun <T> projectResult(action: suspend () -> T): Result<T> = try {
+        Result.success(action())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        Result.failure(ApiErrorParser.fromThrowable(failure, fallbackMessage = "项目操作失败，请重试。"))
+    }
 
     suspend fun suggestTitle(conversationId: String): Result<String> = runCatching {
         workspaceApi.suggestTitle(conversationId).title

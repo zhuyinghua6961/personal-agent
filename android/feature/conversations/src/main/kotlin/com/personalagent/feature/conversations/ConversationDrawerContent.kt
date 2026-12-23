@@ -82,8 +82,24 @@ import com.personalagent.core.designsystem.components.PaSecondaryButton
 import com.personalagent.core.designsystem.components.PaTextField
 import com.personalagent.core.designsystem.theme.PaShapeTokens
 import com.personalagent.core.designsystem.theme.PaTheme
+import com.personalagent.core.model.CloudProject
 import com.personalagent.core.model.ConversationSummary
+import com.personalagent.core.model.ProjectSearchHit
+import com.personalagent.core.model.ProjectSearchPage
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+data class CloudProjectDrawer(
+    val projects: List<CloudProject>,
+    val create: () -> Unit,
+    val settings: (CloudProject) -> Unit,
+    val memories: (CloudProject) -> Unit,
+    val newConversation: (String) -> Unit,
+    val move: (ConversationSummary) -> Unit,
+    val switchReference: (ConversationSummary) -> Unit,
+    val search: suspend (String, String?, String?) -> Result<ProjectSearchPage>,
+    val openSearchHit: (ProjectSearchHit) -> Unit,
+)
 
 @Composable
 fun ConversationDrawerContent(
@@ -107,6 +123,7 @@ fun ConversationDrawerContent(
     onOpenSettings: () -> Unit,
     onCloseDrawer: () -> Unit,
     modifier: Modifier = Modifier,
+    cloud: CloudProjectDrawer? = null,
 ) {
     val colors = PaTheme.colors
     ModalDrawerSheet(
@@ -116,6 +133,7 @@ fun ConversationDrawerContent(
     ) {
         ConversationSidebarBody(
             conversations = conversations,
+            cloud = cloud,
             selectedConversationId = selectedConversationId,
             disabled = disabled,
             scheduledTasksEnabled = scheduledTasksEnabled,
@@ -160,6 +178,7 @@ fun ConversationPermanentSidebar(
     onOpenQqSessions: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    cloud: CloudProjectDrawer? = null,
 ) {
     Box(
         modifier = modifier
@@ -169,6 +188,7 @@ fun ConversationPermanentSidebar(
     ) {
         ConversationSidebarBody(
             conversations = conversations,
+            cloud = cloud,
             selectedConversationId = selectedConversationId,
             disabled = disabled,
             scheduledTasksEnabled = scheduledTasksEnabled,
@@ -195,6 +215,7 @@ fun ConversationPermanentSidebar(
 @Composable
 private fun ConversationSidebarBody(
     conversations: List<ConversationSummary>,
+    cloud: CloudProjectDrawer?,
     selectedConversationId: String,
     disabled: Boolean,
     scheduledTasksEnabled: Boolean,
@@ -220,8 +241,30 @@ private fun ConversationSidebarBody(
     var showArchived by rememberSaveable { mutableStateOf(false) }
     var renamingItem by remember { mutableStateOf<ConversationSummary?>(null) }
 
-    val grouped = remember(conversations, searchQuery) {
-        groupConversations(conversations, searchQuery)
+    var projectScope by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedProject = cloud?.projects?.firstOrNull { it.id == projectScope }
+    val projectSearch = cloud != null && searchQuery.isNotBlank()
+    var found by remember { mutableStateOf<ProjectSearchPage?>(null) }
+    var searchError by remember { mutableStateOf<String?>(null) }
+    var moreLoading by remember { mutableStateOf(false) }
+    var searchRetry by remember { mutableStateOf(0) }
+    val projectScopeId = selectedProject?.id
+    val projectQuery = searchQuery.trim()
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(projectQuery, projectScopeId, searchRetry) {
+        found = null
+        searchError = null
+        moreLoading = false
+        if (cloud != null && projectQuery.isNotBlank()) {
+            delay(220)
+            cloud.search(projectQuery, projectScopeId, null)
+                .onSuccess { found = it }
+                .onFailure { searchError = it.message ?: "搜索失败，请重试。" }
+        }
+    }
+
+    val grouped = remember(conversations, searchQuery, cloud != null) {
+        groupConversations(if (cloud == null) conversations else conversations.filter { it.projectId == null }, searchQuery)
     }
     val archivedExpanded = showArchived || (searchQuery.isNotBlank() && grouped.archived.isNotEmpty())
 
@@ -337,6 +380,96 @@ private fun ConversationSidebarBody(
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
+                if (projectSearch && cloud != null) {
+                    if (selectedProject != null) item {
+                        DrawerShortcutRow(Icons.Outlined.Close, "搜索范围 · ${selectedProject.name}") { projectScope = null }
+                    }
+                    if (searchError != null) item {
+                        Column(Modifier.padding(8.dp)) {
+                            Text(searchError.orEmpty(), color = colors.danger)
+                            PaSecondaryButton("重试", onClick = { searchRetry++ })
+                        }
+                    }
+                    if (found == null && searchError == null) item { DrawerSectionHeader("正在搜索…") }
+                    if (found?.items?.isEmpty() == true) item { DrawerSectionHeader("没有匹配的会话或消息") }
+                    items(found?.items.orEmpty(), key = { "hit-${it.messageId ?: it.conversationId}" }) { hit ->
+                        Column(
+                            Modifier.fillMaxWidth().clickable(enabled = !disabled) {
+                                cloud.openSearchHit(hit)
+                                onCloseDrawer()
+                            }.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(hit.conversationTitle, style = MaterialTheme.typography.labelLarge, color = colors.ink)
+                            hit.projectName?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = colors.secondary) }
+                            if (hit.type == "message") Text(hit.snippet, style = MaterialTheme.typography.bodySmall, color = colors.secondary,
+                                maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    found?.nextCursor?.let { cursor ->
+                        item(key = "search-more") {
+                            PaSecondaryButton(text = if (moreLoading) "加载中…" else "加载更多", enabled = !moreLoading, onClick = {
+                                moreLoading = true
+                                scope.launch {
+                                    cloud.search(projectQuery, projectScopeId, cursor).onSuccess { page ->
+                                        if (found?.nextCursor == cursor) found = page.copy(items = (found?.items.orEmpty() + page.items)
+                                            .distinctBy { it.messageId ?: it.conversationId })
+                                    }.onFailure { err ->
+                                        if (found?.nextCursor == cursor) searchError = err.message ?: "加载失败，请重试。"
+                                    }
+                                    moreLoading = false
+                                }
+                            })
+                        }
+                    }
+                    return@LazyColumn
+                }
+                if (cloud != null) {
+                    item(key = "project-create") { DrawerShortcutRow(Icons.Outlined.Add, "新建项目", cloud.create) }
+                    cloud.projects.forEach { project ->
+                        item(key = "project-${project.id}") {
+                            val expanded = projectScopeId == project.id
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.weight(1f)) {
+                                    DrawerShortcutRow(
+                                        Icons.Outlined.FolderOpen,
+                                        project.name + if (project.archived) "（已归档）" else "",
+                                    ) { projectScope = if (expanded) null else project.id }
+                                }
+                                IconButton(onClick = { cloud.settings(project) }, enabled = !disabled) {
+                                    Icon(Icons.Outlined.Settings, "项目设置 · ${project.name}", tint = colors.secondary)
+                                }
+                            }
+                        }
+                        if (projectScopeId == project.id) {
+                            item(key = "project-actions-${project.id}") {
+                                Column(Modifier.padding(start = 12.dp)) {
+                                    if (!project.archived) DrawerShortcutRow(Icons.Outlined.Add, "新建项目会话") {
+                                        cloud.newConversation(project.id)
+                                        onCloseDrawer()
+                                    }
+                                    DrawerShortcutRow(Icons.Outlined.AutoAwesome, "项目记忆") { cloud.memories(project) }
+                                }
+                            }
+                            items(conversations.filter { it.projectId == project.id }, key = { "project-member-${it.id}" }) { item ->
+                                ConversationRow(
+                                    item = item,
+                                    selected = item.id == selectedConversationId,
+                                    disabled = disabled,
+                                    onClick = {
+                                        onSelectConversation(item.id)
+                                        onCloseDrawer()
+                                    },
+                                    onRename = { renamingItem = item },
+                                    onTogglePin = { onTogglePin(item) },
+                                    onToggleArchive = { onToggleArchive(item) },
+                                    onMove = { cloud.move(item) },
+                                    onReference = { cloud.switchReference(item) },
+                                )
+                            }
+                        }
+                    }
+                }
                 if (grouped.pinned.isNotEmpty()) {
                     item(key = "section-pinned") {
                         DrawerSectionHeader("置顶")
@@ -353,12 +486,13 @@ private fun ConversationSidebarBody(
                             onRename = { renamingItem = item },
                             onTogglePin = { onTogglePin(item) },
                             onToggleArchive = { onToggleArchive(item) },
+                            onMove = cloud?.let { { it.move(item) } },
                         )
                     }
                 }
 
                 item(key = "section-recent") {
-                    DrawerSectionHeader("会话")
+                    DrawerSectionHeader(if (cloud == null) "会话" else "独立会话")
                 }
 
                 if (grouped.totalRecent == 0) {
@@ -400,6 +534,7 @@ private fun ConversationSidebarBody(
                                 onRename = { renamingItem = item },
                                 onTogglePin = { onTogglePin(item) },
                                 onToggleArchive = { onToggleArchive(item) },
+                                onMove = cloud?.let { { it.move(item) } },
                             )
                         }
                     }
@@ -466,6 +601,7 @@ private fun ConversationSidebarBody(
                                 onRename = { renamingItem = item },
                                 onTogglePin = { onTogglePin(item) },
                                 onToggleArchive = { onToggleArchive(item) },
+                                onMove = cloud?.let { { it.move(item) } },
                             )
                         }
                     }
@@ -599,6 +735,8 @@ private fun ConversationRow(
     onRename: () -> Unit,
     onTogglePin: () -> Unit,
     onToggleArchive: () -> Unit,
+    onMove: (() -> Unit)? = null,
+    onReference: (() -> Unit)? = null,
 ) {
     val colors = PaTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
@@ -696,6 +834,15 @@ private fun ConversationRow(
                         },
                     )
                 }
+                if (onMove != null) DropdownMenuItem(
+                    text = { Text("移动会话", color = colors.ink) },
+                    enabled = item.activeStatus == null,
+                    onClick = { menuExpanded = false; onMove() },
+                )
+                if (onReference != null) DropdownMenuItem(
+                    text = { Text(if (item.projectReferenceEnabled) "关闭项目引用" else "允许项目引用", color = colors.ink) },
+                    onClick = { menuExpanded = false; onReference() },
+                )
                 DropdownMenuItem(
                     text = { Text(if (item.archived) "取消归档" else "归档", color = colors.ink) },
                     leadingIcon = {

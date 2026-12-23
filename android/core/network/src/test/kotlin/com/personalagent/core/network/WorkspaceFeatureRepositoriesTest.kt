@@ -3,6 +3,9 @@ package com.personalagent.core.network
 import com.personalagent.core.model.AppConfig
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -19,6 +22,7 @@ import java.io.ByteArrayInputStream
 class WorkspaceFeatureRepositoriesTest {
     private lateinit var server: MockWebServer
     private lateinit var billingRepo: BillingRepository
+    private lateinit var workspaceApi: WorkspaceApi
     private lateinit var profileRepo: ProfileAndImRepository
 
     @Before
@@ -37,6 +41,7 @@ class WorkspaceFeatureRepositoriesTest {
             .client(client)
             .addConverterFactory(json.asConverterFactory("application/json; charset=utf-8".toMediaType()))
             .build()
+        workspaceApi = retrofit.create(WorkspaceApi::class.java)
         billingRepo = BillingRepository(retrofit.create(BillingApi::class.java))
         profileRepo = ProfileAndImRepository(
             appConfig = AppConfig(apiBaseUrl = origin, selfServiceEnabled = true, isDebug = false),
@@ -49,6 +54,30 @@ class WorkspaceFeatureRepositoriesTest {
     @After
     fun tearDown() {
         server.shutdown()
+    }
+
+    @Test
+    fun cloudProjectMoveSendsAnExplicitNullAndSearchKeepsItsScope() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody(
+            """{"id":"session","title":"项目记录","updatedAt":"2026-12-23T00:00:00Z","projectReferenceEnabled":false}""",
+        ))
+        val result = workspaceApi.changeProject("session", buildJsonObject {
+            put("expectedProjectId", "previous")
+            put("projectId", JsonNull)
+        })
+        assertEquals(null, result.projectId)
+        assertEquals(false, result.projectReferenceEnabled)
+        val move = server.takeRequest()
+        assertEquals("PUT", move.method)
+        assertEquals("/v1/conversations/session/project", move.path)
+        assertTrue(move.body.readUtf8().contains("\"projectId\":null"))
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody(
+            """{"items":[{"type":"message","conversationId":"session","conversationTitle":"项目记录","projectName":"客户","messageId":"source","snippet":"预算"}],"nextCursor":null}""",
+        ))
+        val page = workspaceApi.searchCloudHistory("预算", "target", null)
+        assertEquals("source", page.items.single().messageId)
+        assertEquals("target", server.takeRequest().requestUrl?.queryParameter("projectId"))
     }
 
     @Test
