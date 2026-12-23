@@ -22,7 +22,18 @@ import (
 	"personal-agent/backend-go/internal/timeouts"
 )
 
-const githubMCPEndpoint = "https://api.githubcopilot.com/mcp/readonly"
+const (
+	githubMCPEndpoint         = "https://api.githubcopilot.com/mcp/readonly"
+	mcpDiscoveryResponseLimit = 512 << 10
+)
+
+// A result can appear as structuredContent and again as escaped text in the
+// same JSON-RPC envelope. Bound the full body separately from the decoded result.
+func mcpCallResponseLimit(resultBytes int) int {
+	return max(mcpDiscoveryResponseLimit, 3*resultBytes+(64<<10))
+}
+
+type mcpCallResponseLimitKey struct{}
 
 var mcpToolName = regexp.MustCompile("^[A-Za-z0-9_.-]{1,128}$")
 var mcpNetworkRanges = []netip.Prefix{
@@ -80,13 +91,15 @@ func mcpRetryAt(raw string, now time.Time) *time.Time {
 
 type mcpLimitBody struct {
 	io.ReadCloser
-	remaining int64
+	remaining  int64
+	onOverflow func()
 }
 
 func (b *mcpLimitBody) Read(p []byte) (int, error) {
-	n, err := b.ReadCloser.Read(p[:min(int64(len(p)), b.remaining+1)])
+	n, err := b.ReadCloser.Read(p[:min(int64(len(p)), max(0, b.remaining+1))])
 	b.remaining -= int64(n)
 	if b.remaining < 0 {
+		b.onOverflow()
 		return 0, errMCPBody
 	}
 	return n, err
@@ -100,6 +113,7 @@ type mcpTransport struct {
 	ctx              context.Context
 	err              atomic.Pointer[mcpHTTPError]
 	callSent         atomic.Bool
+	responseOverflow atomic.Bool
 }
 
 func (t *mcpTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -111,7 +125,8 @@ func (t *mcpTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, errors.New("unsupported MCP parameter header")
 		}
 	}
-	if r.Header.Get("Mcp-Method") == "tools/call" && t.callSent.Swap(true) {
+	limit, toolCall := r.Context().Value(mcpCallResponseLimitKey{}).(int)
+	if (toolCall || r.Header.Get("Mcp-Method") == "tools/call") && t.callSent.Swap(true) {
 		return nil, errors.New("MCP tool request cannot be replayed")
 	}
 	ctx, cancel := context.WithCancel(r.Context())
@@ -132,7 +147,13 @@ func (t *mcpTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		cancel()
 		return nil, errors.New("unsupported MCP content encoding")
 	}
-	res.Body = &mcpRequestBody{ReadCloser: &mcpLimitBody{ReadCloser: res.Body, remaining: 512 << 10}, done: func() { stop(); cancel() }}
+	if !toolCall {
+		limit = mcpDiscoveryResponseLimit
+	}
+	res.Body = &mcpRequestBody{ReadCloser: &mcpLimitBody{
+		ReadCloser: res.Body, remaining: int64(limit),
+		onOverflow: func() { t.responseOverflow.Store(true) },
+	}, done: func() { stop(); cancel() }}
 	if res.StatusCode >= 400 {
 		t.err.Store(&mcpHTTPError{status: res.StatusCode, retryAt: mcpRetryAt(res.Header.Get("Retry-After"), time.Now())})
 	}
@@ -191,7 +212,7 @@ func connectMCP(ctx context.Context, endpoint, secret string, httpTransport *htt
 	client := mcp.NewClient(&mcp.Implementation{Name: "Personal Agent", Version: "1"}, nil)
 	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint: endpoint, HTTPClient: &http.Client{Transport: transport, CheckRedirect: noRedirect},
-		MaxRetries: -1, DisableStandaloneSSE: true, MaxEventSize: 256 << 10,
+		MaxRetries: -1, DisableStandaloneSSE: true, MaxEventSize: mcpCallResponseLimit(maxMCPResultKiB << 10),
 	}, nil)
 	if err != nil {
 		httpTransport.CloseIdleConnections()

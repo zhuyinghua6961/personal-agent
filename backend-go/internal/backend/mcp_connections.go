@@ -113,6 +113,8 @@ func (s *Service) mcpRoutes(handle func(string, string, endpoint)) {
 	handle("PUT", path+"/{connectionID}", s.saveMCPConnection)
 	handle("DELETE", path+"/{connectionID}", s.deleteMCPConnection)
 	handle("GET", "/v1/conversations/{id}/turns/{turnID}/mcp-confirmation", s.getMCPConfirmation)
+	handle("GET", mcpCallSettingsPath, ownerOnly(s.getMCPCallSettings))
+	handle("PUT", mcpCallSettingsPath, ownerOnly(s.updateMCPCallSettings))
 	handle("GET", "/v1/admin/mcp-templates", ownerOnly(s.getMCPTemplate))
 	handle("PUT", "/v1/admin/mcp-templates/github", ownerOnly(s.setMCPTemplate))
 }
@@ -446,8 +448,10 @@ func mcpPublicError(code string) string {
 		return "连接已更新，请重新选择。"
 	case "MCP_TOOL_CHANGED":
 		return "工具已变更，请重新测试并选择工具。"
+	case "MCP_RESPONSE_LIMIT":
+		return "MCP 响应超出传输大小上限。工具支持分页时，可减小每页条数。"
 	case "MCP_RESULT_LIMIT":
-		return "工具返回的数据超出限制。"
+		return "工具结果超出大小上限。工具支持分页时，可减小每页条数。"
 	case "MCP_TOOL_FAILED":
 		return "工具执行失败。"
 	case "MCP_CONTEXT_LIMIT":
