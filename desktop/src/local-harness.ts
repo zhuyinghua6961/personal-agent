@@ -33,7 +33,8 @@ type CloudStep = {
   id: string; stepKey: string; kind: string; status: string; modelId?: string; startedAt: string;
   finishedAt?: string; durationMs?: number; errorCode?: string; summary?: string;
   activity?: { tool?: string; name?: string; localCallId?: string; resultSummary?: string;
-    mcp?: { name?: string; tool?: string }; usage?: Record<string, number> };
+    mcp?: { name?: string; tool?: string }; skillStage?: string; usage?: Record<string, number>;
+    sources?: { title: string; url: string }[]; returnedCount?: number };
 };
 type Confirmation = { id: string; source: string; tool: string; target: string; arguments?: unknown };
 type CloudMessage = {
@@ -402,9 +403,12 @@ export class LocalHarness {
           ...(state === 'running' ? [] : [{ at: step.finishedAt ?? step.startedAt, state }]),
         ],
         call: { name: [step.activity?.mcp?.name, step.activity?.mcp?.tool].filter(Boolean).join(' · ') ||
-          (step.activity?.name ?? step.activity?.tool ?? step.modelId ?? step.kind),
-          code: step.errorCode, durationMs: step.durationMs, result: step.activity?.resultSummary ?? step.summary ??
-            (step.activity?.usage ? JSON.stringify(step.activity.usage) : undefined) },
+          (step.activity?.name ?? step.activity?.skillStage ?? step.activity?.tool ?? step.modelId ?? step.kind),
+          code: step.errorCode, durationMs: step.durationMs,
+          result: step.activity?.resultSummary ?? step.summary ??
+            (step.activity?.returnedCount === undefined ? undefined : `返回 ${step.activity.returnedCount} 个来源`),
+          usage: step.activity?.usage, sources: step.activity?.sources,
+        },
       });
       this.changed(run);
     }
