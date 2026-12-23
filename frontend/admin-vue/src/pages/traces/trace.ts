@@ -47,7 +47,7 @@ export const lanes: { id: Lane; label: string }[] = [
 ];
 
 const stepLabels: Record<string, string> = {
-  delivery: 'QQ 投递', skill: '技能', harness: '本轮编排', web_evidence: '采用网页资料', compression: '压缩对话历史', answer: '撰写回答',
+  delivery: 'QQ 投递', skill: '技能', harness: '本轮编排', agent_finalize: '子 Agent 收尾', web_evidence: '采用网页资料', compression: '压缩对话历史', answer: '撰写回答',
   retry: '重试', queue: '排队', model: '问答模型', intent: '意图识别', ocr: 'OCR', vision: '图片理解', tool: '基础工具',
   mcp_tool: 'MCP 工具', mcp_confirmation: 'MCP 调用确认', document: '文档解析', web_search: '网页搜索', web_fetch: '网页读取', reasoning: '公开推理状态', fallback: '切换备用模型',
 };

@@ -255,12 +255,16 @@ func TestMainAndChildAgentShareToolResults(t *testing.T) {
 func TestConversationWorkerRunsDelegatedTurn(t *testing.T) {
 	for _, mode := range []string{"postgres", "rabbitmq"} {
 		t.Run(mode, func(t *testing.T) {
-			runDelegatedTurnFixture(t, mode)
+			runDelegatedTurnFixture(t, mode, false)
 		})
 	}
 }
 
-func runDelegatedTurnFixture(t *testing.T, mode string) {
+func TestConversationWorkerPublishesAfterAgentDecisionDeadline(t *testing.T) {
+	runDelegatedTurnFixture(t, "postgres", true)
+}
+
+func runDelegatedTurnFixture(t *testing.T, mode string, decisionDeadline bool) {
 	t.Helper()
 	broker := os.Getenv("TEST_RABBITMQ_URL")
 	if mode == "rabbitmq" && broker == "" {
@@ -300,6 +304,12 @@ func runDelegatedTurnFixture(t *testing.T, mode string) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if decisionDeadline {
+		if _, err := db.Exec(ctx, `UPDATE conversation_turns SET agent_deadline_at=$2,agent_lease_generation=1 WHERE id=$1`,
+			ids.TurnID, time.Now().Add(8*time.Second)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	billing := &Service{db: db, auth: &authenticator{}}
 	handler := billing.Handler()
@@ -344,6 +354,10 @@ func runDelegatedTurnFixture(t *testing.T, mode string) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		if decisionDeadline && input.AgentStep != nil && input.AgentStep.Kind == "report" && input.Messages[len(input.Messages)-1].Content == "Check the slow source" {
+			<-r.Context().Done()
+			return
+		}
 		if input.AgentStep == nil || input.AgentStep.Kind == "report" {
 			expected, providerModel := "mock/chat", "chat"
 			if input.AgentStep != nil {
@@ -370,6 +384,9 @@ func runDelegatedTurnFixture(t *testing.T, mode string) {
 		case input.AgentStep == nil:
 			finalCalls.Add(1)
 			payload, _ := marshalJSON(input.Messages)
+			if decisionDeadline && !strings.Contains(string(payload), "did not produce a usable report") {
+				t.Errorf("final answer missing the incomplete delegation disclosure: %s", payload)
+			}
 			if !strings.Contains(string(payload), "Accepted child agent report") ||
 				!strings.Contains(string(payload), "The product is 42.") {
 				t.Errorf("final answer is missing accepted report: %s", payload)
@@ -389,6 +406,10 @@ func runDelegatedTurnFixture(t *testing.T, mode string) {
 			case 1:
 				value = `{"kind":"command","command":{"kind":"create","spec":{"goal":"Calculate 6*7","reportFormat":"A short conclusion","modelId":"mock/report"}}}`
 			case 2:
+				if decisionDeadline {
+					value = `{"kind":"create","spec":{"goal":"Check the slow source","reportFormat":"A short conclusion","modelId":"mock/report"}}`
+					break
+				}
 				var task string
 				if err := db.QueryRow(r.Context(), "SELECT id FROM agent_tasks WHERE turn_id=$1", ids.TurnID).Scan(&task); err != nil {
 					t.Error(err)
@@ -397,6 +418,17 @@ func runDelegatedTurnFixture(t *testing.T, mode string) {
 				}
 				value = fmt.Sprintf(`{"kind":"wait_all","tasks":[{"taskId":%q,"version":1}]}`, task)
 			case 3, 4:
+				if decisionDeadline {
+					var tasks []string
+					err := db.QueryRow(r.Context(), "SELECT array_agg(id::text ORDER BY created_at,id) FROM agent_tasks WHERE turn_id=$1", ids.TurnID).Scan(&tasks)
+					if err != nil || len(tasks) != 2 {
+						t.Errorf("expected two child tasks: %v %v", tasks, err)
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					value = fmt.Sprintf(`{"kind":"wait_all","tasks":[{"taskId":%q,"version":1},{"taskId":%q,"version":1}]}`, tasks[0], tasks[1])
+					break
+				}
 				value = `{"kind":"finalize","answer":"42"}`
 			default:
 				t.Error("unexpected main decision")
@@ -435,7 +467,11 @@ func runDelegatedTurnFixture(t *testing.T, mode string) {
 			t.Fatalf("delegated turn failed: %s", code)
 		}
 		if state == "completed" {
-			if answer != "The delegated check returned 42." || finalCalls.Load() != 1 || decisions.Load() != 4 {
+			expectedDecisions := int32(4)
+			if decisionDeadline {
+				expectedDecisions = 3
+			}
+			if answer != "The delegated check returned 42." || finalCalls.Load() != 1 || decisions.Load() != expectedDecisions {
 				t.Fatalf("unexpected published answer %q final=%d decisions=%d", answer, finalCalls.Load(), decisions.Load())
 			}
 			var adopted int

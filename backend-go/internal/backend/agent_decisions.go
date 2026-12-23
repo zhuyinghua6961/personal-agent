@@ -568,6 +568,12 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 				result.AdoptedArtifact = artifact
 			}
 			if result.Final {
+				if action.RecoveryCode == agentDecisionTimeout.Code {
+					if err := writeStep(ctx, tx, e.turn, executionStep{key: "agent-decision-deadline", kind: "agent_finalize"},
+						"completed", "决策预算已用完，使用已完成的子 Agent 报告收尾。", agentDecisionTimeout.Code); err != nil {
+						return agentDecisionResult{}, err
+					}
+				}
 				if err := closeAgentWork(ctx, tx, e.turn, false, "AGENT_SUMMARIZING"); err != nil {
 					return agentDecisionResult{}, err
 				}

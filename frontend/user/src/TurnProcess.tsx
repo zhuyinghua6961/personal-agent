@@ -10,6 +10,7 @@ const styles = {
   retry: ['重试', '正在重试…', Clock3],
   queue: ['排队', '排队中…', Clock3],
   agent: ['子 Agent', '子 Agent 执行中…', Bot],
+  agent_finalize: ['子 Agent 收尾', '正在汇总子 Agent 报告…', Bot],
   skill: ['运行技能', '正在运行技能…', ListTree],
   harness: ['准备资料', '正在准备资料…', ListTree],
   intent: ['识别请求', '正在识别请求…', ListTree],
@@ -72,6 +73,7 @@ function Step({ step, now, openSource, openMCP, retryMCP, openAgent }: { step: T
     : step.kind === 'web_fetch' && activity?.result === 'ok' ? '已读取正文'
     : activity?.usedCount != null ? number.format(activity.usedCount) + ' 条提交给回答模型' : '';
   const failure = errorCode?.startsWith('MCP_') ? mcpError(errorCode) : errorCode?.startsWith('BUILTIN_') || errorCode === 'OCR_OUTPUT_TRUNCATED' ? builtinFailure(errorCode)
+    : errorCode === 'AGENT_DECISION_TIMEOUT' ? '协调时间已用完，继续汇总已完成的报告。'
     : errorCode === 'CONTEXT_SUMMARY_FALLBACK' ? '压缩未完成，继续使用可用的摘要和近期轮次'
     : errorCode === 'TABLE_VERIFY_FAILED' ? '表格数据核验或公式校验未通过，已阻断输出'
     : errorCode === 'TABLE_WORKER_UNAVAILABLE' ? '表格转换沙箱服务暂时不可用'
