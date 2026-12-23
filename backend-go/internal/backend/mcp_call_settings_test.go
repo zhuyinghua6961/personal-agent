@@ -86,7 +86,7 @@ func TestMCPCallSettingsEnforcedOnHTTPAndSSE(t *testing.T) {
 				}
 				invocation := mcpInvocation{Revision: mcpRevision{ID: id, Version: connection.Revision}, Tool: tools[0], Args: payload}
 				meta := object{}
-				result, code, err := e.invokeMCP(ctx, ctx, connection, invocation, meta, func() error { return nil }, func(err error) string {
+				result, code, err := e.invokeMCP(ctx, connection, invocation, meta, func() error { return nil }, func(err error) string {
 					code, _, _ := mcpFailure(ctx, err)
 					return code
 				})

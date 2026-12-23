@@ -48,6 +48,7 @@ type intentLink struct {
 }
 
 type intentQuestion struct {
+	mcpRefresh        bool
 	CanDelegate       bool                  `json:"canDelegate,omitempty"`
 	MCP               []mcpIntentTool       `json:"mcpTools,omitempty"`
 	MCPAuto           bool                  `json:"mcpAuto,omitempty"`
@@ -285,6 +286,9 @@ func (e turnExecution) recognizeIntent(ctx context.Context, question intentQuest
 	key := "intent"
 	if question.SessionRefined {
 		key = "session-refine-intent"
+	}
+	if question.mcpRefresh {
+		key = "mcp-refresh-intent"
 	}
 	_, err := e.auxiliary(ctx, "intent", key, "", candidates, func(attempt context.Context, input contextInput) (string, error) {
 		var result struct{ Text, ModelID string }

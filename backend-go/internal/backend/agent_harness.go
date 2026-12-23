@@ -394,6 +394,22 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 		if e.attempt == nil && result.Error == "" && result.Web != nil && len(result.Web.Excerpts) > 0 {
 			webCalls = append(webCalls, decision.CallID)
 		}
+		if mcpNeedsReplan(result.Error) {
+			e.mcpCatalog, err = e.reloadTurnMCPTools(work, e.turn.mcpCatalog)
+			if err != nil {
+				return agentDecisionResult{}, err
+			}
+			catalog, err := marshalJSON(e.agentMCPTools())
+			if err != nil {
+				return agentDecisionResult{}, err
+			}
+			note := "Updated MCP catalog (schema data): use this catalog instead of the earlier MCP catalog. " +
+				"The last tool call was not sent. Replan with valid arguments or choose another listed tool.\n"
+			if !addTurnEvidence(budget, &input, nil, note+string(catalog)) {
+				return agentDecisionResult{}, agentModelOutputInvalid
+			}
+			input.OutputContract = agentDecisionOutputContract(scope, e.agentMCPToolNames())
+		}
 		evidence, err := agentActionEvidence(decision.CallID, decision.Action, result)
 		if err != nil {
 			return agentDecisionResult{}, err
