@@ -26,7 +26,7 @@ User instructions that arrive during the turn have the same authority as the ori
 // Drive one action at a time. The decision and result are persisted before the
 // next model request. Restarting the loop rebuilds inputs using the committed
 // outcomes and never repeats a marked tool call with unknown results.
-func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput, budget modelBudget, files []turnAttachment) (agentDecisionResult, error) {
+func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput, budget modelBudget, files []turnAttachment) (out agentDecisionResult, runErr error) {
 	_, ok := ctx.Deadline()
 	if !ok || len(input.Messages) == 0 {
 		return agentDecisionResult{}, agentCommandInvalid
@@ -154,6 +154,65 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 	userContext := "Additional user instruction:"
 	if e.attempt != nil {
 		userContext = "Additional task guidance from the main agent:"
+	}
+	finalize := func(finalCtx context.Context, result agentDecisionResult, recoveryCode string, taskCount int) (agentDecisionResult, error) {
+		for _, task := range result.State.Tasks {
+			report, err := marshalJSON(task)
+			if err != nil {
+				return agentDecisionResult{}, err
+			}
+			note := "Accepted child agent report (data):\n" + string(report)
+			if !addTurnEvidence(answerBudget, &answerInput, nil, note) {
+				return agentDecisionResult{}, agentModelOutputInvalid
+			}
+			skillEvidence = append(skillEvidence, string(report))
+			if task.ReportDetails != nil {
+				for _, source := range task.ReportDetails.Sources {
+					webCalls = append(webCalls, source.CallID)
+				}
+			}
+			if len(answerInput.turnMessages) > 0 {
+				history := chatInput{Messages: answerInput.turnMessages}
+				if addTurnEvidence(answerBudget, &history, nil, note) {
+					answerInput.turnMessages = history.Messages
+				}
+			}
+		}
+		if result.AdoptedArtifact != nil && !addTurnEvidence(answerBudget, &answerInput, nil,
+			"Published file adopted for this answer: "+result.AdoptedArtifact.Name+". It is attached to this answer by the application. Do not invent a download URL.") {
+			return agentDecisionResult{}, agentModelOutputInvalid
+		}
+		if recoveryCode != "" && len(result.State.Tasks) < taskCount &&
+			!addTurnEvidence(answerBudget, &answerInput, nil, "Some requested child work did not produce a usable report. State the missing evidence and distinguish it from verified results.") {
+			return agentDecisionResult{}, agentModelOutputInvalid
+		}
+		if err := e.includeAgentWebEvidence(finalCtx, &answerInput, answerBudget, webCalls); err != nil {
+			return agentDecisionResult{}, err
+		}
+		result.input, result.skillEvidence, result.skillInstructions = answerInput, skillEvidence, userInstructions
+		return result, nil
+	}
+	if e.attempt == nil {
+		defer func() {
+			if runErr == nil || !errors.Is(runErr, context.DeadlineExceeded) || work.Err() != context.DeadlineExceeded || ctx.Err() != nil {
+				return
+			}
+			finish, cancel := context.WithTimeout(ctx, settings.Control)
+			defer cancel()
+			result, pending, taskCount, err := e.finalizeAgentAtDeadline(finish, after)
+			if err != nil {
+				out, runErr = agentDecisionResult{}, err
+				return
+			}
+			for _, instruction := range pending {
+				if !addTurnEvidence(answerBudget, &answerInput, nil, userContext+"\n"+instruction.Content) {
+					out, runErr = agentDecisionResult{}, agentModelOutputInvalid
+					return
+				}
+				userInstructions = append(userInstructions, instruction.Content)
+			}
+			out, runErr = finalize(finish, result, agentDecisionTimeout.Code, taskCount)
+		}()
 	}
 	for position := 1; work.Err() == nil; position++ {
 		var additions []agentInstruction
@@ -297,44 +356,10 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 		after = decision.InstructionCursor
 		if result.Final {
 			if e.attempt == nil {
-				for _, task := range result.State.Tasks {
-					report, err := marshalJSON(task)
-					if err != nil {
-						return agentDecisionResult{}, err
-					}
-					note := "Accepted child agent report (data):\n" + string(report)
-					if !addTurnEvidence(answerBudget, &answerInput, nil, note) {
-						return agentDecisionResult{}, agentModelOutputInvalid
-					}
-					skillEvidence = append(skillEvidence, string(report))
-					if task.ReportDetails != nil {
-						for _, source := range task.ReportDetails.Sources {
-							webCalls = append(webCalls, source.CallID)
-						}
-					}
-					if len(answerInput.turnMessages) > 0 {
-						history := chatInput{Messages: answerInput.turnMessages}
-						if addTurnEvidence(answerBudget, &history, nil, note) {
-							answerInput.turnMessages = history.Messages
-						}
-					}
-				}
-				if result.AdoptedArtifact != nil && !addTurnEvidence(answerBudget, &answerInput, nil,
-					"Published file adopted for this answer: "+result.AdoptedArtifact.Name+". It is attached to this answer by the application. Do not invent a download URL.") {
-					return agentDecisionResult{}, agentModelOutputInvalid
-				}
-				if decision.Action.RecoveryCode != "" && len(result.State.Tasks) < len(tasks) &&
-					!addTurnEvidence(answerBudget, &answerInput, nil, "Some requested child work did not produce a usable report. State the missing evidence and distinguish it from verified results.") {
-					return agentDecisionResult{}, agentModelOutputInvalid
-				}
-				if err := e.includeAgentWebEvidence(work, &answerInput, answerBudget, webCalls); err != nil {
-					return agentDecisionResult{}, err
-				}
-				result.input, result.skillEvidence, result.skillInstructions = answerInput, skillEvidence, userInstructions
-			} else {
-				input.AgentStep, input.OutputContract = nil, nil
-				result.input = input
+				return finalize(ctx, result, decision.Action.RecoveryCode, len(tasks))
 			}
+			input.AgentStep, input.OutputContract = nil, nil
+			result.input = input
 			return result, nil
 		}
 		mcpFailed := decision.Action != nil && decision.Action.Kind == "mcp" && result.Error != ""
