@@ -324,7 +324,7 @@ func finishSkill(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError, pay
 	case status == "running":
 		status = "completed"
 	}
-	if failure == nil && status != "needs_input" && metadata.ID != skills.CreatorID && metadata.ID != skills.TableTransformID && knownSkill(metadata.ID) {
+	if failure == nil && status != "needs_input" && metadata.ID != skills.CreatorID && metadata.ID != skills.TableTransformID && metadata.ID != skills.EmailManagementID && knownSkill(metadata.ID) {
 		var answer string
 		var fileOnly bool
 		if err := tx.QueryRow(ctx, `SELECT COALESCE(t.export_body,m.content),t.export_body IS NOT NULL
@@ -443,6 +443,9 @@ func (h *turnHarness) trySkill(ctx context.Context, storage *objectStorage, budg
 	if definition.ID == skills.TableTransformID {
 		return true, h.runTableTransformPlan(ctx, storage, budget, input, question, files, definition, activation,
 			h.answers, h.priorClarify, selection.Parameters.Continue || h.turn.requestedSkill == skills.TableTransformID)
+	}
+	if definition.ID == skills.EmailManagementID {
+		return true, h.runEmailManagementSkill(ctx, storage, budget, input, question, definition, activation)
 	}
 	if selection.Parameters.Continue && len(files) == 0 {
 		var previousIDs []string

@@ -80,6 +80,7 @@ type turn struct {
 	transformConfirm                                    *transformConfirm
 	stagedTransform                                     *stagedTransformArtifact
 	stagedTransformDraft                                *stagedTransformDraft
+	stagedEmailDraft                                    *stagedEmailDraft
 	failedTransformAudit                                object
 	directReply                                         string
 }
@@ -356,17 +357,24 @@ func (s *Service) conversationDetail(r *request) error {
 				args = append(args, positions[0], positions[len(positions)-1])
 			}
 			messages, err = queryRows(ctx, tx, `SELECT m.id,m.turn_id,m.role,m.content,t.model_id,t.status,t.failure_code,t.failure_message,m.web,t.retry_of,t.queued_at,
-            CASE WHEN m.role='user' THEN (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',f.object_id,'name',o.filename,'previewable',
+            CASE WHEN m.role='user' THEN (SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id',f.object_id,'name',o.filename,'previewable',
                     o.content_type IN ('application/pdf','image/png','image/jpeg','image/gif','image/webp')
-                    OR o.filename ~* '\.(pdf|txt|md|markdown)$')
+                    OR o.filename ~* '\.(pdf|txt|md|markdown)$','sourceKind',f.source_kind,'sourceMeta',f.source_meta))
               ORDER BY array_position(t.attachment_ids,f.object_id),f.created_at,f.object_id),'[]'::jsonb)
-              FROM conversation_files f JOIN stored_objects o ON o.id=f.object_id WHERE f.conversation_id=$1 AND (f.message_id=m.id OR f.object_id=ANY(t.attachment_ids)) AND NOT f.generated) END,
+              FROM conversation_files f JOIN stored_objects o ON o.id=f.object_id WHERE f.conversation_id=$1 AND (f.message_id=m.id OR f.object_id=ANY(t.attachment_ids)) AND NOT f.generated)
+              WHEN m.role='assistant' THEN (SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id',f.object_id,'name',o.filename,'size',o.size_bytes,'contentType',o.content_type,'previewable',
+                    o.content_type IN ('application/pdf','image/png','image/jpeg','image/gif','image/webp')
+                    OR o.filename ~* '\.(pdf|txt|md|markdown)$','sourceKind',f.source_kind,'sourceMeta',f.source_meta))
+              ORDER BY f.created_at,f.object_id),'[]'::jsonb)
+              FROM conversation_files f JOIN stored_objects o ON o.id=f.object_id WHERE f.conversation_id=COALESCE(m.source_conversation,$1) AND f.message_id=m.id AND f.source_kind='email_attachment') END,
             CASE WHEN m.role='assistant' THEN `+publicTurnStepsJSON+` END,
             CASE WHEN m.role='assistant' THEN `+publicContextBudgetSQL+` END,
             CASE WHEN m.role='assistant' AND t.skill ? 'draft' THEN
               t.skill || jsonb_build_object('draftSaved',EXISTS(SELECT 1 FROM marketplace_skills s WHERE s.id=t.id))
               WHEN m.role='assistant' AND t.skill ? 'transformDraft' THEN
               jsonb_set(t.skill, '{transformDraft,status}', COALESCE((SELECT to_jsonb(d.status) FROM table_transform_drafts d WHERE d.id=(t.skill->'transformDraft'->>'draftId')::uuid), t.skill->'transformDraft'->'status'))
+              WHEN m.role='assistant' AND t.skill ? 'emailDraft' THEN
+              `+mergeEmailDraftSkillSQL+`
               WHEN m.role='assistant' THEN t.skill END,m.scheduled_run_id,m.source_conversation,
             CASE WHEN m.role='assistant' AND m.source_conversation IS NULL THEN t.export_result END,
             CASE WHEN m.role='assistant' AND m.source_conversation IS NULL THEN `+publicArtifactsSQL+` END,
@@ -420,6 +428,9 @@ func (s *Service) conversationDetail(r *request) error {
 				}
 				if role == "user" && len(attachments) > 0 {
 					out["attachments"] = attachments
+				}
+				if role == "assistant" && len(attachments) > 0 && string(attachments) != "[]" {
+					out["emailAttachments"] = attachments
 				}
 				if scheduledRun != nil {
 					out["scheduledRunId"] = *scheduledRun

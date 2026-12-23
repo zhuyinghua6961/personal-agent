@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { agentOutputRequest, agentOutputSchema } from './output-agent.js';
-import { documentFactsOutput, intentOutput, researchPlanOutput, scheduleDraftOutput } from './output-auxiliary.js';
+import { documentFactsOutput, emailBatchSummaryOutput, emailPlanOutput, intentOutput, researchPlanOutput, scheduleDraftOutput } from './output-auxiliary.js';
 import { rangeReviewOutput, skillDraftOutput, workbookOutput } from './output-deliverables.js';
 import { tableMappingOutput } from './output-mapping.js';
 import type { OutputContract } from './model-output.js';
@@ -9,7 +9,7 @@ const stringList = z.array(z.string());
 export const followUpOutput = z.strictObject({ questions: stringList.max(24) });
 export const ocrOutput = z.strictObject({ text: z.string().trim().min(1).max(16_000).refine((s) => !s.includes('\0')) });
 const streamOutputId = z.enum(['export_workbook', 'export_range_review', 'skill_draft']);
-export const analysisOutputId = z.enum(['research_plan', 'document_facts', 'table_mapping', 'table_repair']);
+export const analysisOutputId = z.enum(['research_plan', 'document_facts', 'table_mapping', 'table_repair', 'email_plan', 'email_batch_summary']);
 export const streamOutputRequest = z.union([agentOutputRequest, z.strictObject({ id: streamOutputId })]);
 
 const registry = {
@@ -25,6 +25,8 @@ const registry = {
   document_facts: documentFactsOutput,
   table_mapping: tableMappingOutput,
   table_repair: tableMappingOutput,
+  email_plan: emailPlanOutput,
+  email_batch_summary: emailBatchSummaryOutput,
 } satisfies Record<string, z.ZodType>;
 
 export function fixedOutput(id: keyof typeof registry): OutputContract {

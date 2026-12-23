@@ -197,3 +197,68 @@ export const documentFactsOutput = z.strictObject({
   })).max(24),
 });
 export type DocumentFactsOutput = z.infer<typeof documentFactsOutput>;
+
+const emailActions = [
+  'list_folders',
+  'list_emails',
+  'read_emails',
+  'summarize_emails',
+  'compose',
+  'reply',
+  'forward',
+  'mark_read',
+  'mark_unread',
+  'archive',
+  'delete',
+] as const;
+
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
+export const emailPlanOutput = z.strictObject({
+  clarify: z.boolean(),
+  questions: clarificationQuestions.optional(),
+  mailboxId: validText(64).optional(),
+  action: z.enum(emailActions).optional(),
+  folder: validText(120).optional(),
+  targetFolder: validText(120).optional(),
+  filter: z.strictObject({
+    from: validText(160).optional(),
+    to: validText(160).optional(),
+    subject: validText(200).optional(),
+    query: validText(200).optional(),
+    unreadOnly: z.boolean().optional(),
+    since: isoDate.optional(),
+    before: isoDate.optional(),
+    uids: z.array(z.number().int().min(1)).max(50).refine(uniqueIds).optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+  }).optional(),
+  includeAttachments: z.boolean().optional(),
+  summaryFocus: validText(400).optional(),
+  compose: z.strictObject({
+    to: z.array(validText(254)).max(20).optional(),
+    cc: z.array(validText(254)).max(20).optional(),
+    bcc: z.array(validText(254)).max(20).optional(),
+    subject: validText(300).optional(),
+    body: validText(20_000).optional(),
+    attachmentIds: z.array(validText(64)).max(20).optional(),
+    replyToUid: z.number().int().min(1).optional(),
+    forwardUid: z.number().int().min(1).optional(),
+    includeOriginalAttachments: z.boolean().optional(),
+  }).optional(),
+}).refine((plan) => !plan.questions?.length || plan.clarify);
+export type EmailPlanOutput = z.infer<typeof emailPlanOutput>;
+
+export const emailBatchSummaryOutput = z.strictObject({
+  batchOverview: validText(2000),
+  items: z.array(z.strictObject({
+    uid: z.number().int().min(1),
+    subject: validText(300),
+    from: validText(254),
+    date: validText(64),
+    keyPoints: z.array(validText(500)).max(8),
+    actionItems: z.array(validText(400)).max(6).optional(),
+    attachmentNotes: validText(500).optional(),
+  })).max(30),
+  crossCuttingTodos: z.array(validText(400)).max(12).optional(),
+});
+export type EmailBatchSummaryOutput = z.infer<typeof emailBatchSummaryOutput>;

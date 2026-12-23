@@ -138,7 +138,7 @@ func nextFollowUp(ctx context.Context, db *pgxpool.Pool, client *runtimeClient, 
 			t.config_version_id,t.request_id,COALESCE(t.prompt_version,''),t.follow_up_deadline_at,
 			left(u.content,1000),CASE WHEN length(a.content)>4000 THEN left(a.content,1997)||E'\n[…]\n'||right(a.content,1998) ELSE a.content END,
 			NOT c.archived AND NOT c.scheduled_execution AND t.clarification IS NULL
-			AND NOT COALESCE(t.skill ?| ARRAY['draft','transformDraft'],false)
+			AND NOT COALESCE(t.skill ?| ARRAY['draft','transformDraft','emailDraft'],false)
 			AND COALESCE(t.skill->>'status','')<>'needs_input'
 			AND COALESCE(t.export_result->>'status','') NOT IN ('failed','needs_input')
 			AND t.id=(`+latestInteractiveAssistant("c.id")+`)

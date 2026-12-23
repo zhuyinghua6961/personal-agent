@@ -78,7 +78,7 @@ type agentSkillOutput struct {
 }
 
 func agentInlineSkill(id string) bool {
-	return id != "" && !oneOf(id, skills.GenerateID, skills.TableTransformID, skills.CreatorID)
+	return id != "" && !oneOf(id, skills.GenerateID, skills.TableTransformID, skills.CreatorID, skills.EmailManagementID)
 }
 
 func (e agentDecisionRun) agentSkills(ctx context.Context) ([]pinnedSkill, []string, error) {
@@ -303,7 +303,7 @@ func (e agentDecisionRun) publishAgentArtifact(ctx context.Context, tx pgx.Tx, c
 	if err := retainStagedExport(ctx, tx, staged.file.ID); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO conversation_files(object_id,conversation_id,generated) VALUES($1,$2,true)`,
+	if _, err := tx.Exec(ctx, `INSERT INTO conversation_files(object_id,conversation_id,generated,source_kind) VALUES($1,$2,true,'generated')`,
 		staged.file.ID, e.turn.conversationID); err != nil {
 		return nil, err
 	}

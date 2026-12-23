@@ -74,7 +74,7 @@ func (s *Service) updateAttachmentSettings(r *request) error {
 func readAttachmentQuota(ctx context.Context, db database, accountID, conversationID string, lock string) (attachmentQuota, error) {
 	var limit, used int
 	err := db.QueryRow(ctx, `SELECT s.upload_limit, (SELECT count(*) FROM conversation_files f
-		WHERE f.conversation_id=c.id AND NOT f.generated)
+		WHERE f.conversation_id=c.id AND f.source_kind='uploaded')
 		FROM conversation_attachment_settings s
 		LEFT JOIN conversations c ON c.id=NULLIF($2,'')::uuid AND c.account_id=$1
 		WHERE s.singleton AND ($2='' OR c.id IS NOT NULL)`+lock, accountID, conversationID).Scan(&limit, &used)

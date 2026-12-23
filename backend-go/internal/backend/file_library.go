@@ -72,7 +72,7 @@ func fileLibraryKindPredicate(kind string) (string, bool) {
 func (s *Service) listAccountFiles(r *request) error {
 	query := r.URL.Query()
 	source := strings.TrimSpace(query.Get("source"))
-	if !oneOf(source, "", "all", "uploaded", "generated") {
+	if !oneOf(source, "", "all", "uploaded", "generated", "email_attachment") {
 		return invalid("不支持的文件来源筛选。")
 	}
 	kind := strings.TrimSpace(query.Get("kind"))
@@ -106,9 +106,11 @@ func (s *Service) listAccountFiles(r *request) error {
 	}
 	switch source {
 	case "uploaded":
-		clauses = append(clauses, "NOT f.generated")
+		clauses = append(clauses, "f.source_kind='uploaded'")
 	case "generated":
-		clauses = append(clauses, "f.generated")
+		clauses = append(clauses, "f.source_kind='generated'")
+	case "email_attachment":
+		clauses = append(clauses, "f.source_kind='email_attachment'")
 	}
 	if kindSQL != "" {
 		clauses = append(clauses, kindSQL)
@@ -123,7 +125,7 @@ func (s *Service) listAccountFiles(r *request) error {
 	}
 	limitArg := nextArg(limit + 1)
 
-	sql := `SELECT ` + storedFileColumns + `,` + attachmentDocumentColumns + `,f.message_id,f.generated,` + agentFileOriginSQL + `,
+	sql := `SELECT ` + storedFileColumns + `,` + attachmentDocumentColumns + `,f.message_id,f.generated,f.source_kind,f.source_meta,` + agentFileOriginSQL + `,
 		f.created_at,c.id,c.title,c.archived
 		FROM conversation_files f
 		JOIN conversations c ON c.id=f.conversation_id
@@ -140,7 +142,7 @@ func (s *Service) listAccountFiles(r *request) error {
 		err := row.Scan(
 			&item.ID, &item.Name, &item.ContentType, &item.Size, &item.key,
 			&status, &code, &doc.PageCount, &doc.SegmentCount,
-			&item.MessageID, &item.Generated, &item.AgentSource,
+			&item.MessageID, &item.Generated, &item.SourceKind, &item.SourceMeta, &item.AgentSource,
 			&item.CreatedAt, &item.ConversationID, &item.ConversationTitle, &item.ConversationArchived,
 		)
 		if err != nil {

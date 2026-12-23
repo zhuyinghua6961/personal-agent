@@ -285,6 +285,9 @@ func finishLocked(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) er
 	if err := finishTableTransform(ctx, tx, t, failure, payload); err != nil {
 		return err
 	}
+	if err := finishEmailDraft(ctx, tx, t, failure, payload); err != nil {
+		return err
+	}
 	if err := finishExport(ctx, tx, t, failure, payload); err != nil {
 		return err
 	}
