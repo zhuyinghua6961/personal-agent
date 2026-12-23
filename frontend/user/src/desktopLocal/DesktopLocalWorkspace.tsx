@@ -5,6 +5,7 @@ import { readSkillCommand } from '../skillCommand';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { keepDrawerFocus } from '../drawerFocus';
 import { SidebarResize, useSidebarWidths } from '../SidebarResize';
+import { LocalMCPConfirmations } from './LocalMCPConfirmations';
 import { LocalTurnProcess } from './LocalTurnProcess';
 import { LocalTurnArtifacts, LocalTurnFiles } from './LocalTurnFiles';
 import { LocalEditorDialog } from './LocalEditorDialog';
@@ -71,19 +72,31 @@ export default function DesktopLocalWorkspace() {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const draft = session ? drafts[session.id] ?? '' : '';
   const pendingTurn = useRef<{ sessionId: string; content: string; turnId: string; attemptId: string; modelId: string }>(null);
-  const [partial, setPartial] = useState<LocalModelProgress>();
+  const [partial, setPartial] = useState<Record<string, LocalModelProgress>>({});
   const [modelId, setModelId] = useState(() => localStorage.getItem('desktop-local-model') ?? '');
   const [skillId, setSkillId] = useState('');
-  const [mcpConnectionId, setMCPConnectionId] = useState('');
+  const [mcpMode, setMCPMode] = useState<'auto' | 'manual' | 'off'>('auto');
+  const [mcpConnectionIds, setMCPConnectionIds] = useState<string[]>([]);
+  const [thinkingMode, setThinkingMode] = useState('default');
+  const [thinkingEffort, setThinkingEffort] = useState('');
   const [catalog, setCatalog] = useState<LocalModelCatalog>();
   const [catalogError, setCatalogError] = useState('');
   const [catalogRevision, refreshCatalog] = useState(0);
   const active = view?.turns.some(({ modelRun }) => modelRun?.status === 'running');
-  const chosenModel = catalog?.models.some(({ id }) => id === modelId) ? modelId : catalog?.models[0]?.id ?? '';
+  const currentModel = catalog?.models.find(({ id }) => id === modelId) ?? catalog?.models[0];
+  const chosenModel = currentModel?.id ?? '';
+  const mode = currentModel?.thinking?.modes?.includes(thinkingMode) ? thinkingMode : 'default';
+  const efforts = (currentModel?.thinking?.efforts ?? []).filter(value => mode !== 'enabled' || value !== 'none');
+  const effort = efforts.includes(thinkingEffort) ? thinkingEffort : '';
   const refreshPending = useRef(false);
   const turnRequest = useRef(0);
   const widths = useSidebarWidths();
   const workspaceStatus = useWorkspaceStatus(bridge, project?.id, project?.workspacePath, pathRevision);
+  const failedQuote = view?.turns.filter(({ modelRun }) => modelRun?.code === 'BILLING_PRICE_CHANGED' ||
+    modelRun?.code === 'MODEL_NOT_FOUND').at(-1)?.modelRun?.id;
+  useEffect(() => {
+    if (failedQuote) refreshCatalog(revision => revision + 1);
+  }, [failedQuote]);
 
   const run = useCallback(async (work: () => Promise<LocalResult<LocalView | null>>, modal = false) => {
     if (operationPending.current) return false;
@@ -148,7 +161,7 @@ export default function DesktopLocalWorkspace() {
 
   useEffect(() => {
     if (!bridge) return;
-    const unsubscribeProgress = bridge.onModelProgress(setPartial);
+    const unsubscribeProgress = bridge.onModelProgress((event) => setPartial(current => ({ ...current, [event.sessionId]: event })));
     const unsubscribeChange = bridge.onModelChange(() => {
       void refreshTurns().catch(() => setError('无法刷新本轮状态。'));
     });
@@ -187,7 +200,8 @@ export default function DesktopLocalWorkspace() {
     if (scroll) scroll.scrollTop = scroll.scrollHeight;
     followOutput.current = true;
   }, [session?.id, lastTurn]);
-  const partialText = partial?.sessionId === session?.id ? partial?.text : undefined;
+  const currentProgress = session ? partial[session.id] : undefined;
+  const partialText = currentProgress?.text;
   useLayoutEffect(() => {
     const scroll = messageScroll.current;
     if (scroll && followOutput.current && !document.activeElement?.closest('.local-turn-process')) {
@@ -298,7 +312,10 @@ export default function DesktopLocalWorkspace() {
     const ok = chosenModel
       ? await run(() => bridge.startModel({
         id: pending.attemptId, turnId: pending.turnId, sessionId: session.id, content,
-        modelId: chosenModel, skillId: command?.skill?.id ?? (skillId || undefined), mcpConnectionId: mcpConnectionId || undefined,
+        modelId: chosenModel, skillId: command?.skill?.id ?? (skillId || undefined), mcpMode,
+        mcpConnectionIds: mcpMode === 'manual' ? mcpConnectionIds : undefined,
+        billingQuoteVersion: currentModel?.billingQuote?.version,
+        thinkingMode: mode !== 'default' ? mode : undefined, thinkingEffort: effort || undefined,
       }))
       : await update({ type: 'append-turn', id: pending.turnId, sessionId: session.id, content });
     if (ok) {
@@ -311,7 +328,8 @@ export default function DesktopLocalWorkspace() {
   async function retryModel(turn: LocalTurn) {
     if (!bridge || !session || !turn.modelRun || active) return;
     const { id: previousId, modelId } = turn.modelRun;
-    await run(() => bridge.startModel({ sessionId: session.id, turnId: turn.id, modelId, previousId, id: crypto.randomUUID() }));
+    await run(() => bridge.startModel({ sessionId: session.id, turnId: turn.id, modelId, previousId, id: crypto.randomUUID(),
+      billingQuoteVersion: catalog?.models.find(model => model.id === modelId)?.billingQuote?.version }));
     restoreFocus(() => composer.current);
   }
 
@@ -340,6 +358,7 @@ export default function DesktopLocalWorkspace() {
       {project && <div className="local-workspace-bar" aria-label="当前项目与工作区">
         <div className="local-workspace-info">
           <p><strong>{project.name}</strong></p>
+          {session?.cloudSessionId && <p className="muted local-path">会话 ID {session.cloudSessionId}</p>}
           <p className="local-mode" aria-live="polite">默认权限{session && ` · ${pendingApprovals ? pendingApprovals + ' 项待审批' : '无待审批'}`}</p>
           <p role="status" className={project.workspacePath && workspaceStatus !== 'ready' && workspaceStatus !== 'checking' ? 'local-path-warning' : 'muted'}>
             <FolderOpen size={15} aria-hidden="true" />
@@ -388,8 +407,8 @@ export default function DesktopLocalWorkspace() {
                   {message.role === 'assistant' ? <AnswerMarkdown content={message.content} externalOnly /> : <p>{message.content}</p>}
                 </article>)}
                 {turn.modelRun?.status === 'running' && <>
-                  {partial?.attemptId === turn.modelRun.id && partial.text && <article className="assistant" aria-label="助手正在回复">
-                    <p>{partial.text}</p>
+                  {currentProgress?.attemptId === turn.modelRun.id && currentProgress.text && <article className="assistant" aria-label="助手正在回复">
+                    <p>{currentProgress.text}</p>
                   </article>}
                 </>}
                 {turn.modelRun?.message && <div className="local-model-result">
@@ -397,6 +416,7 @@ export default function DesktopLocalWorkspace() {
                   {!turn.cancelled && ['failed', 'interrupted'].includes(turn.modelRun.status) &&
                     <button type="button" disabled={busy || active} onClick={() => void retryModel(turn)}>继续本轮</button>}
                 </div>}
+                {turn.modelRun?.status === 'running' && <LocalMCPConfirmations bridge={bridge} sessionId={session.id} turnId={turn.id} />}
                 <LocalTurnArtifacts bridge={bridge} records={byTurn.get(turn.id) ?? []} />
                 <LocalTurnProcess bridge={bridge} turn={turn} records={byTurn.get(turn.id) ?? []} />
                 <LocalTurnFiles bridge={bridge} sessionId={session.id} turn={turn}
@@ -424,7 +444,10 @@ export default function DesktopLocalWorkspace() {
                       setModelId(event.target.value);
                       localStorage.setItem('desktop-local-model', event.target.value);
                     }}>
-                    {catalog.models.map((model) => <option key={model.id} value={model.id}>{model.name} · {model.providerName}</option>)}
+                    {catalog.models.map((model) => <option key={model.id} value={model.id}>
+                      {model.name} · {model.providerName}{model.billingQuote &&
+                        ` · ${model.billingQuote.currency} ${model.billingQuote.input} 输入 / ${model.billingQuote.output} 输出（每百万 token）`}
+                    </option>)}
                   </select></label> : <p className="local-composer-status muted" role="status">
                     {catalogError || (catalog ? '账号没有可用模型。' : '正在读取模型目录…')}
                     {(catalogError || catalog) && <> <a href="/">登录或检查账号</a>{' '}
@@ -435,11 +458,28 @@ export default function DesktopLocalWorkspace() {
                     <option value="">自动</option>
                     {catalog?.skills.map((skill) => <option key={skill.id} value={skill.id}>{skill.name}</option>)}
                   </select></label>}
-                  {Boolean(chosenModel && catalog?.mcp.some(({ enabled }) => enabled)) && <label>MCP <select aria-label="MCP"
-                    value={mcpConnectionId} disabled={busy || active} onChange={(event) => setMCPConnectionId(event.target.value)}>
-                    <option value="">自动</option>
-                    {catalog?.mcp.filter(({ enabled }) => enabled).map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+                  {!!currentModel?.thinking?.modes?.length && <label>思考模式 <select value={mode} disabled={busy || active}
+                    onChange={event => setThinkingMode(event.target.value)}>
+                    <option value="default">默认</option>
+                    {currentModel.thinking.modes.filter(value => value !== 'default').map(value =>
+                      <option key={value} value={value}>{value === 'enabled' ? '开启' : '关闭'}</option>)}
                   </select></label>}
+                  {!!efforts.length && <label>思考强度 <select value={effort} disabled={busy || active}
+                    onChange={event => setThinkingEffort(event.target.value)}>
+                    <option value="">默认</option>{efforts.map(value => <option key={value} value={value}>{value}</option>)}
+                  </select></label>}
+                  {Boolean(chosenModel && catalog?.mcp.some(({ enabled }) => enabled)) && <>
+                    <label>MCP <select aria-label="MCP" value={mcpMode} disabled={busy || active}
+                      onChange={event => setMCPMode(event.target.value as typeof mcpMode)}>
+                      <option value="auto">自动匹配</option><option value="manual">手动选择</option><option value="off">本轮关闭</option>
+                    </select></label>
+                    {mcpMode === 'manual' && catalog?.mcp.filter(item => item.enabled).map(({ id, name }) =>
+                      <label key={id}><input type="checkbox" checked={mcpConnectionIds.includes(id)}
+                        disabled={busy || active || mcpConnectionIds.length >= 3 && !mcpConnectionIds.includes(id)}
+                        onChange={event => setMCPConnectionIds(current => event.target.checked ? [...current, id] : current.filter(value => value !== id))} />
+                        {name}</label>)}
+                  </>}
+
                 </div>
                 <div className="composer-submit-actions">
                   <button type="submit" className="primary" disabled={busy || active || !draft.trim() || !catalog && !catalogError}>{active ? '执行中…' : chosenModel ? '发送' : '保存消息'}</button>

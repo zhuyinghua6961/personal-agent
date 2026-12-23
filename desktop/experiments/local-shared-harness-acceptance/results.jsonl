@@ -1,0 +1,17 @@
+{"name":"model catalog","models":["mock-a/chat","mock-b/chat"]}
+{"name":"shared metering persisted","result":"shadow:waiting:72"}
+{"name":"git_status","stdout":"AM input.txt\n?? inside-delete.txt\n?? summary.txt\n","exitCode":0}
+{"name":"git_diff","stdout":"diff --git a/input.txt b/input.txt\nindex 90be1f3..a68c62c 100644\n--- a/input.txt\n+++ b/input.txt\n@@ -1 +1 @@\n-before\n+sandbox fixture\n","exitCode":0}
+{"name":"rg","stdout":"./input.txt:1:sandbox fixture\n","exitCode":0}
+{"name":"shared harness read and command write","dir":"/private/tmp/pa-shared-harness-qa.AQmVnp","cloudSession":"c3293005-58e2-49f0-baea-8bf3e1273fcf","turnId":"4cfcf2fa-3665-4543-bfe8-99ac4d52b19e","cwd":"/private/tmp/pa-shared-harness-qa.AQmVnp/workspace","stdout":"SANDBOX FIXTURE\n","exitCode":0}
+{"name":"outside create and delete approval/denial"}
+{"name":"nonzero exit and process cancellation","childProcessesReaped":3}
+{"name":"command save approval cancelled","lateDecision":"expired"}
+{"name":"command outside create and both-scope deletion decisions"}
+{"name":"web and skill trace","steps":[{"kind":"mcp","state":"succeeded","call":{"name":"DeepWiki QA 469e076a · Read Wiki Structure","code":null,"durationMs":553}},{"kind":"network","state":"succeeded","call":{"name":"web_search","code":null,"durationMs":10,"result":"返回 1 个来源","sources":[{"url":"https://example.com/search","kind":"search_summary","title":"网页搜索来源","clipped":false,"hasText":true,"stepKey":"agent-web:b1e85fdb-b965-4111-8405-0173a470fc04","fetchedAt":"2026-12-23T13:40:35.965644Z","snapshotId":"f19e5358-fef7-40ae-9f34-7fe297170c24"}]}},{"kind":"skills","state":"succeeded","call":{"name":"调研简报","code":null,"durationMs":1511}},{"kind":"network","state":"succeeded","call":{"name":"web_evidence","code":null,"durationMs":0,"sources":[{"url":"https://example.com/search","kind":"search_summary","title":"网页搜索来源","clipped":false,"stepKey":"agent-web:b1e85fdb-b965-4111-8405-0173a470fc04","excerpted":false,"fetchedAt":"2026-12-23T21:40:35.965644+08:00","snapshotId":"f19e5358-fef7-40ae-9f34-7fe297170c24"}]}}]}
+{"name":"artifact preview from installed renderer","dir":"/private/tmp/pa-shared-harness-qa.AQmVnp"}
+{"name":"long output masked in installed process, clipboard and local history","bytes":65512}
+{"name":"partial command restart and retry","previousCommandId":"5eacba85-7845-4410-b14e-73d0416ae2e5","retryCommandId":"5a49ebc8-d7fc-4c78-a5f2-6ae755f6e86e","originalApproval":"expired","originalWriteRetained":true}
+{"name":"cloud conversation regression","cloudTurnId":"c01ff159-d306-409c-9399-5af667275509"}
+{"name":"owner trace and cloud isolation","cloudSession":"c3293005-58e2-49f0-baea-8bf3e1273fcf","remoteTurnId":"0a80ba17-ba2a-4876-b97b-c913de42e14d","localCalls":["local_read","local_command","local_command","local_command","local_command"]}
+{"name":"reopened installed application","sessionId":"f3c12ad1-e20e-4882-80a2-a6c57c000625"}

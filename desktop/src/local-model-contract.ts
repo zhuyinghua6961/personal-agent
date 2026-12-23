@@ -1,3 +1,4 @@
+import type { LocalToolReceipt } from './local-harness';
 import type { ExecutionKind, ModelReference, LocalModelStatus, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
 
 export type ModelCall = { id: string; name: string; arguments: string };
@@ -22,6 +23,22 @@ export type ToolStep = {
 export type ModelRound = { text: string; steps: ToolStep[] };
 export type ModelRun = TurnScope & LocalModelStatus & {
   accountId?: string;
+  harness?: {
+    remoteSessionId?: string;
+    remoteTurnId?: string;
+    retryOf?: string;
+    resume?: boolean;
+    cancelPending?: boolean;
+    receipts: LocalToolReceipt[];
+    mutations?: Record<string, string>;
+    workspace?: { instructions: string; files: boolean; commands: boolean };
+    skillId?: string;
+    mcpMode?: 'off' | 'manual' | 'auto';
+    mcpConnectionIds?: string[];
+    billingQuoteVersion?: string;
+    thinkingMode?: string;
+    thinkingEffort?: string;
+  };
   origin: string;
   skillId?: string;
   mcpConnectionId?: string;

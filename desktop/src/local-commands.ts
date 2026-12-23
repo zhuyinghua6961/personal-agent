@@ -38,14 +38,15 @@ function field(value: unknown, label: string, max: number): string {
 export function parseCommandSpec(raw: unknown): CommandSpec {
   if (!raw || typeof raw !== 'object') throw new LocalExecutionError('INVALID', '命令参数无效。');
   const { tool, input, query, save, deletePath } = raw as Partial<CommandSpec>;
-  if (tool !== 'read' && tool !== 'count' && tool !== 'uppercase' && tool !== 'match' && tool !== 'wait' && tool !== 'probe') {
+  if (tool !== 'read' && tool !== 'count' && tool !== 'uppercase' && tool !== 'match' && tool !== 'wait' && tool !== 'probe' &&
+    tool !== 'git_status' && tool !== 'git_diff' && tool !== 'rg') {
     throw new LocalExecutionError('COMMAND_UNAVAILABLE', '此命令未加入当前平台的受控命令列表。');
   }
-  const spec: CommandSpec = { tool, input: field(input, tool === 'wait' ? '等待秒数' : '输入路径', 4096) };
+  const spec: CommandSpec = { tool, input: tool === 'git_status' ? '.' : field(input, tool === 'wait' ? '等待秒数' : '输入路径', 4096) };
   if (tool === 'wait' && (!/^\d{1,2}$/.test(spec.input) || +spec.input < 1 || +spec.input > 60)) {
     throw new LocalExecutionError('INVALID', '等待时间须为 1 至 60 秒。');
   }
-  if (tool === 'match') spec.query = field(query, '匹配文本', 256);
+  if (tool === 'match' || tool === 'rg') spec.query = field(query, '匹配文本', 256);
   if (save !== undefined) {
     if (tool === 'wait' || tool === 'probe' || !save || (save.kind !== 'create' && save.kind !== 'overwrite')) {
       throw new LocalExecutionError('INVALID', '此命令无法执行指定的保存操作。');

@@ -66,7 +66,7 @@ export class LocalStore {
           INSERT INTO selection (singleton) VALUES (1);
           PRAGMA user_version = 1;
         `));
-      } else if (version !== 1 && version !== 2 && version !== 3) {
+      } else if (version !== 1 && version !== 2 && version !== 3 && version !== 4) {
         throw new LocalInputError('本地记录版本不受支持。请使用创建这些记录的版本打开。');
       }
       if (version === 0 || version === 1) {
@@ -80,7 +80,7 @@ export class LocalStore {
           PRAGMA user_version = 2;
         `));
       }
-      if (version !== 3) {
+      if (version !== 3 && version !== 4) {
         this.transaction(() => this.db.exec(`
           CREATE TABLE local_model_runs (
             seq INTEGER PRIMARY KEY,
@@ -92,6 +92,22 @@ export class LocalStore {
           CREATE INDEX local_model_runs_turn ON local_model_runs(turn_id, seq);
           PRAGMA user_version = 3;
         `));
+      }
+      if (version !== 4) {
+        this.transaction(() => {
+          this.db.exec(`
+            CREATE TABLE harness_device (id TEXT PRIMARY KEY) STRICT;
+            CREATE TABLE harness_sessions (
+              session_id TEXT PRIMARY KEY REFERENCES sessions(id), origin TEXT NOT NULL, remote_id TEXT NOT NULL
+            ) STRICT;
+            CREATE TABLE harness_steps (
+              turn_id TEXT NOT NULL REFERENCES turns(id), remote_id TEXT NOT NULL, id TEXT NOT NULL,
+              PRIMARY KEY (turn_id, remote_id)
+            ) STRICT;
+            PRAGMA user_version = 4;
+          `);
+          this.db.prepare('INSERT INTO harness_device (id) VALUES (?)').run(randomUUID());
+        });
       }
     } catch (error) {
       this.db.close();
@@ -110,7 +126,7 @@ export class LocalStore {
       ...project, archived: Boolean(project.archived), sessions: [],
     }));
     const projectsById = new Map(projects.map((project) => [project.id, project]));
-    const sessions = this.db.prepare('SELECT id, project_id AS projectId, title, archived FROM sessions ORDER BY rowid').all() as SessionRow[];
+    const sessions = this.db.prepare('SELECT s.id, s.project_id AS projectId, s.title, s.archived, h.remote_id AS cloudSessionId FROM sessions s LEFT JOIN harness_sessions h ON h.session_id=s.id ORDER BY s.rowid').all() as SessionRow[];
     for (const session of sessions) {
       projectsById.get(session.projectId)?.sessions.push({ ...session, archived: Boolean(session.archived) });
     }
@@ -148,7 +164,7 @@ export class LocalStore {
     const modelRuns = this.db.prepare(`
       SELECT r.id, r.turn_id AS turnId, r.status, json_extract(r.record, '$.modelId') AS modelId,
         json_extract(r.record, '$.previousId') AS previousId, json_extract(r.record, '$.message') AS message,
-        json_extract(r.record, '$.startedAt') AS startedAt, json_extract(r.record, '$.finishedAt') AS finishedAt
+        json_extract(r.record, '$.code') AS code, json_extract(r.record, '$.startedAt') AS startedAt, json_extract(r.record, '$.finishedAt') AS finishedAt
       FROM local_model_runs r JOIN turns t ON t.id = r.turn_id
       WHERE t.session_id = ? AND t.seq <= ? ORDER BY r.seq
     `).all(session.id, through) as (NonNullable<LocalTurn['modelRun']> & { turnId: string })[];
@@ -216,7 +232,7 @@ export class LocalStore {
   }
 
   unfinishedModelRuns(): ModelRun[] {
-    return this.db.prepare("SELECT record FROM local_model_runs WHERE status = 'running'").all()
+    return this.db.prepare("SELECT record FROM local_model_runs WHERE status = 'running' OR json_extract(record, '$.harness.cancelPending') = 1").all()
       .map(({ record }) => JSON.parse(String(record)));
   }
 
@@ -244,6 +260,44 @@ export class LocalStore {
           .run(randomUUID(), run.turnId, answer);
       }
       this.saveExecution(event);
+      this.saveModelRun(run);
+    });
+  }
+
+  harnessDevice(): string {
+    return String(this.db.prepare('SELECT id FROM harness_device').get()!.id);
+  }
+
+  harnessSession(sessionId: string, origin: string) {
+    const binding = this.db.prepare('SELECT origin,remote_id AS remoteId FROM harness_sessions WHERE session_id=?').get(this.session(sessionId).id);
+    if (binding && binding.origin !== origin) throw new LocalInputError('请切回会话原服务器。');
+    return binding ? String(binding.remoteId) : undefined;
+  }
+
+  bindHarnessRun(run: ModelRun) {
+    this.transaction(() => {
+      const current = this.harnessSession(run.sessionId, run.origin);
+      if (current && current !== run.harness!.remoteSessionId) throw new LocalInputError('云端会话标识不匹配。');
+      this.db.prepare('INSERT INTO harness_sessions (session_id,origin,remote_id) VALUES (?,?,?) ON CONFLICT DO NOTHING')
+        .run(run.sessionId, run.origin, run.harness!.remoteSessionId!);
+      this.saveModelRun(run);
+    });
+  }
+
+  cloudExecutionId(turnId: string, remoteId: string) {
+    const existing = this.db.prepare('SELECT id FROM harness_steps WHERE turn_id=? AND remote_id=?').get(turnId, remoteId);
+    if (existing) return String(existing.id);
+    const id = randomUUID();
+    this.db.prepare('INSERT INTO harness_steps (turn_id,remote_id,id) VALUES (?,?,?)').run(turnId, remoteId, id);
+    return id;
+  }
+
+  finishHarnessRun(run: ModelRun, answer?: string) {
+    this.transaction(() => {
+      if (answer !== undefined) {
+        this.db.prepare("INSERT INTO messages (id,turn_id,role,content) VALUES (?,?,'assistant',?) ON CONFLICT(id) DO NOTHING")
+          .run(run.id, run.turnId, answer);
+      }
       this.saveModelRun(run);
     });
   }

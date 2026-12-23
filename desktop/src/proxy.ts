@@ -5,7 +5,7 @@ import { effectiveAllowInsecureTls, normalizeServerOrigin } from './config';
 import { parseTokenExpiry, SessionStore } from './session';
 
 const MAX_REQUEST_BODY_BYTES = 64 * 1024 * 1024;
-const DEFAULT_CONTROL_TIMEOUT_MS = 15_000;
+export const DEFAULT_CONTROL_TIMEOUT_MS = 15_000;
 const PROBE_TIMEOUT_MS = 8_000;
 
 const STRIPPED_REQUEST_HEADERS = new Set([
@@ -21,6 +21,8 @@ const STRIPPED_REQUEST_HEADERS = new Set([
   'upgrade',
   'content-length',
   'accept-encoding',
+  'x-personal-agent-local-device',
+  'x-personal-agent-local-result',
 ]);
 
 const STRIPPED_RESPONSE_HEADERS = new Set([
@@ -100,11 +102,11 @@ function jsonError(status: number, code: string, message: string): Response {
   });
 }
 
-function buildUpstreamHeaders(input: Headers, bodyLength?: number, bearer?: string): Record<string, string> {
+function buildUpstreamHeaders(input: Headers, bodyLength?: number, bearer?: string, mainProcess = false): Record<string, string> {
   const out: Record<string, string> = {};
   input.forEach((value, key) => {
     const lower = key.toLowerCase();
-    if (STRIPPED_REQUEST_HEADERS.has(lower) || lower.startsWith('sec-fetch-') || lower.startsWith('sec-ch-')) {
+    if ((STRIPPED_REQUEST_HEADERS.has(lower) && !(mainProcess && lower.startsWith('x-personal-agent-local-'))) || lower.startsWith('sec-fetch-') || lower.startsWith('sec-ch-')) {
       return;
     }
     out[lower] = value;
@@ -569,7 +571,7 @@ export class ApiProxy {
         target,
         method,
         pathAndSearch,
-        buildUpstreamHeaders(request.headers, rawBody.length, token),
+        buildUpstreamHeaders(request.headers, rawBody.length, token, expectedOrigin !== undefined),
         rawBody,
         request.signal,
       );
@@ -587,7 +589,7 @@ export class ApiProxy {
           target,
           method,
           pathAndSearch,
-          buildUpstreamHeaders(request.headers, rawBody.length, token),
+          buildUpstreamHeaders(request.headers, rawBody.length, token, expectedOrigin !== undefined),
           rawBody,
           request.signal,
         );

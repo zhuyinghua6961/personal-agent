@@ -1,0 +1,17 @@
+{"name":"model catalog","models":["mock-a/chat","mock-b/chat"]}
+{"name":"git_status","stdout":"AM input.txt\n?? inside-delete.txt\n?? summary.txt\n","exitCode":0}
+{"name":"git_diff","stdout":"diff --git a/input.txt b/input.txt\nindex 90be1f3..a68c62c 100644\n--- a/input.txt\n+++ b/input.txt\n@@ -1 +1 @@\n-before\n+sandbox fixture\n","exitCode":0}
+{"name":"rg","stdout":"./input.txt:1:sandbox fixture\n","exitCode":0}
+{"name":"shared harness read and command write","dir":"/private/tmp/pa-shared-harness-qa.SIlQEC","cloudSession":"dd10385b-f0ac-444b-b4d5-0a496c681f95","turnId":"936cd5b8-f2fe-4e11-a882-9597d3e93f3e","cwd":"/private/tmp/pa-shared-harness-qa.SIlQEC/workspace","stdout":"SANDBOX FIXTURE\n","exitCode":0}
+{"name":"outside create and delete approval/denial"}
+{"name":"nonzero exit and process cancellation","childProcessesReaped":3}
+{"name":"command save approval cancelled","lateDecision":"expired"}
+{"name":"outside overwrite decision","kind":"file","decision":"允许"}
+{"name":"outside overwrite decision","kind":"file","decision":"拒绝"}
+{"name":"outside overwrite decision","kind":"command","decision":"允许"}
+{"name":"outside overwrite decision","kind":"command","decision":"拒绝"}
+{"name":"return to session with pending approval","processExpanded":true}
+{"name":"archived active project invalidated approval and restored session"}
+{"name":"cloud conversation regression","cloudTurnId":"c1123392-01b5-4f5c-a7cc-fed374e0e804"}
+{"name":"owner trace and cloud isolation","cloudSession":"dd10385b-f0ac-444b-b4d5-0a496c681f95","remoteTurnId":"83bd171f-e985-4b4e-b2d1-df5e5581b037","localCalls":["local_read","local_command","local_command","local_command","local_command"]}
+{"name":"reopened installed application","sessionId":"7f55c8f2-422d-4d53-baeb-1fa366c6f2b0"}

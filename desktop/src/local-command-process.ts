@@ -16,10 +16,14 @@ export function describeCommand(spec: CommandSpec, cwd: string): CommandProcess 
     count: ['/usr/bin/wc', '-c'],
     match: ['/usr/bin/grep', '-F', '-e', spec.query ?? ''],
     wait: ['/bin/sleep', spec.input],
+    git_status: ['/Library/Developer/CommandLineTools/usr/bin/git', '--no-optional-locks', '-c', 'core.fsmonitor=false', 'status', '--short', '--ignore-submodules=all'],
+    git_diff: ['/Library/Developer/CommandLineTools/usr/bin/git', '--no-optional-locks', '-c', 'core.fsmonitor=false', 'diff', '--no-ext-diff',
+      '--no-textconv', '--no-color', '--ignore-submodules=all', '--', spec.input],
+    rg: ['/opt/homebrew/bin/rg', '--no-config', '--threads=1', '--fixed-strings', '--line-number', '--color=never', '-e', spec.query ?? '', '--', spec.input],
     probe: ['local-command-helper', 'probe'],
   }[spec.tool];
   const [executable, ...args] = command;
-  return { executable, args, inputPath: spec.tool === 'wait' ? undefined : spec.input, cwd,
+  return { executable, args, inputPath: spec.tool === 'wait' || spec.tool === 'git_status' ? undefined : spec.input, cwd,
     stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false, stdoutUtf8: true,
     exitCode: null, signal: null };
 }
@@ -82,7 +86,7 @@ export class CommandRunner {
     const [device, inode, birthtime] = workspace.identity.split(':');
     const child = spawn(this.helper, [workspace.path, device, inode, birthtime, spec.tool, spec.input, spec.query ?? ''], {
       stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
-      env: { LC_ALL: 'C', PATH: '/usr/bin:/bin' },
+      env: { LC_ALL: 'C', PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
     });
     const started = performance.now();
 

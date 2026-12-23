@@ -78,6 +78,8 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === 'pe
     commandCapability: (input: TurnScope) => ipcRenderer.invoke('desktop:local-command-capability', input),
     runCommand: (input: CommandInvocation) => ipcRenderer.invoke('desktop:local-run-command', input),
     retryCommand: (input: CommandRetry) => ipcRenderer.invoke('desktop:local-retry-command', input),
+    mcpConfirmations: (input: TurnScope) => ipcRenderer.invoke('desktop:local-mcp-confirmations', input),
+    confirmMCP: (input: Parameters<DesktopLocalBridge['confirmMCP']>[0]) => ipcRenderer.invoke('desktop:local-mcp-confirm', input),
     cancelTurn: (input: TurnScope) => ipcRenderer.invoke('desktop:local-cancel-turn', input),
     artifact: (input: ArtifactRequest) => ipcRenderer.invoke('desktop:local-artifact', input),
     executions: (sessionId: string) => ipcRenderer.invoke('desktop:local-executions', sessionId),
