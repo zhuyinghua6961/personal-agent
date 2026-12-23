@@ -1,5 +1,6 @@
 export const tracePath = '/v1/admin/conversation-traces';
 export const missing = '未记录';
+export const channelLabel = (channel: Turn['channel']) => channel === 'qq' ? 'QQ' : channel === 'desktop' ? '桌面本地' : '网页';
 
 export const states: Record<string, string> = {
   queued: '排队中', generating: '执行中', completed: '已完成', running: '进行中', failed: '失败', cancelled: '已取消', timeout: '超时',
@@ -10,7 +11,7 @@ export const statusTone = (status: string) => status === 'failed' ? 'red' : stat
 export interface Turn {
   id: string;
   accountId: string;
-  channel?: 'web' | 'qq';
+  channel?: 'web' | 'qq' | 'desktop';
   conversationId: string;
   status: string;
   queuedAt: string;
@@ -21,13 +22,14 @@ export interface Turn {
 }
 
 interface Step {
+  stepKey?: string;
   id: string;
   kind: string;
   status: string;
   providerId?: string | null;
   modelId?: string | null;
   summary?: string | null;
-  activity?: { mcp?: { name?: string; tool?: string; mode?: string; phase?: string; confirmation?: string; httpStatus?: number; retryAt?: string; resultCount?: number; requestId?: string; sourceTurnId?: string } };
+  activity?: { localCallId?: string; localTrace?: unknown[]; mcp?: { name?: string; tool?: string; mode?: string; phase?: string; confirmation?: string; httpStatus?: number; retryAt?: string; resultCount?: number; requestId?: string; sourceTurnId?: string } };
   errorCode?: string | null;
   startedAt?: string | null;
   finishedAt?: string | null;
@@ -39,6 +41,7 @@ export interface TurnDetail extends Omit<Turn, 'accountId'> {
   number: number;
   failureCode?: string | null;
   steps: Step[];
+  localCalls?: { callId: string; tool: string; expiresAt: string; status?: string; code?: string; trace?: unknown[] }[];
 }
 
 export type Lane = 'user' | 'model' | 'tool';
@@ -96,11 +99,27 @@ export function turnEvents(turn: Turn, detail?: TurnDetail): TraceEvent[] {
     id: turn.id + '-query', lane: 'user', type: 'query', label: '用户提问',
     text: source.query, messageId: source.userMessageId, start: turn.queuedAt,
   };
+  const localCalls = new Map(detail?.localCalls?.map(call => [call.callId, call]));
   const steps: TraceEvent[] = (detail?.steps ?? []).map(step => ({
     id: turn.id + '-step-' + step.id, lane: modelSteps.has(step.kind) ? 'model' : 'tool', type: 'step',
     label: step.activity?.mcp?.name && step.activity.mcp.tool ? step.activity.mcp.name + ' · ' + step.activity.mcp.tool : stepLabels[step.kind] ?? step.kind, text: step.summary, status: step.errorCode === 'TURN_CANCELLED' ? 'cancelled' : step.status,
     start: step.startedAt, finish: step.finishedAt, duration: step.durationMs, errorCode: step.errorCode, step,
   }));
+  for (const event of steps) {
+    const step = event.step!;
+    const callId = step.activity?.localCallId ?? step.stepKey?.replace(/^agent-tool:/, '');
+    const call = callId && localCalls.get(callId);
+    if (!call) continue;
+    localCalls.delete(call.callId);
+    event.label = call.tool;
+    step.activity = { ...step.activity, localCallId: call.callId, localTrace: call.trace ?? step.activity?.localTrace };
+  }
+  for (const call of localCalls.values()) {
+    steps.push({ id: turn.id + '-local-' + call.callId, type: 'step', lane: 'tool', label: call.tool,
+      status: call.status ?? (turn.status === 'generating' ? 'running' : 'interrupted'), errorCode: call.code,
+      step: { id: call.callId, status: call.status ?? 'interrupted', kind: call.tool,
+        activity: { localCallId: call.callId, localTrace: call.trace } } });
+  }
   // Keep untimed steps in their recorded positions and sort the timed steps by start.
   const timed = steps.filter(event => timeValue(event.start) !== undefined)
     .sort((a, b) => timeValue(a.start)! - timeValue(b.start)!);

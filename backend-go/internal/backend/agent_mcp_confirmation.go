@@ -85,8 +85,8 @@ func (s agentTaskStore) decideAgentMCP(ctx context.Context, accountID, conversat
 	accepted, err := transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (bool, error) {
 		err := tx.QueryRow(ctx, `SELECT t.assistant_message_id FROM conversation_turns t
 			JOIN conversations c ON c.id=t.conversation_id
-			WHERE c.account_id=$1 AND c.id=$2 AND t.id=$3 AND NOT c.archived FOR UPDATE OF t`,
-			accountID, conversationID, turnID).Scan(&t.AssistantID)
+			WHERE c.account_id=$1 AND c.id=$2 AND t.id=$3 AND NOT c.archived AND c.local_device_id IS NOT DISTINCT FROM NULLIF($4,'')::uuid FOR UPDATE OF t`,
+			accountID, conversationID, turnID, localDevice(ctx)).Scan(&t.AssistantID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, conversationMissing
 		}

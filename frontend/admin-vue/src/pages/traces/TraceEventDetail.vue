@@ -31,6 +31,10 @@ markdown.renderer.rules.fence = (tokens, index, options, env, renderer) =>
 
 const html = computed(() => props.event.type === 'answer' && props.complete && props.event.text
   ? markdown.render(props.event.text) : '');
+const localTrace = computed(() => {
+  const trace = props.event.step?.activity?.localTrace;
+  return trace?.length ? JSON.stringify(trace, null, 2) : '';
+});
 const metadata = computed(() => {
   const { event, turn } = props;
   const mcp = event.step?.activity?.mcp;
@@ -41,6 +45,7 @@ const metadata = computed(() => {
   return event.step ? [
     { label: '步骤名称', value: event.step.kind, copy: true },
     { label: '步骤 ID', value: event.step.id, copy: true },
+    ...(event.step.activity?.localCallId ? [{ label: '本机调用 ID', value: event.step.activity.localCallId, copy: true }] : []),
     event.step.providerId === 'builtin-deepseek'
       ? { label: '能力来源', value: 'DeepSeek 官方' }
       : { label: '供应商 ID', value: event.step.providerId, copy: true },
@@ -89,6 +94,11 @@ async function copy(value: string, label: string) {
       <p v-if="!complete" class="muted">当前显示列表摘要。</p>
       <div v-if="html" class="trace-markdown" v-html="html"></div>
       <p v-else class="detail-text" :class="{ muted: !event.text }">{{ event.text || missing }}</p>
+      <details v-if="localTrace" class="local-trace">
+        <summary>本机执行记录</summary>
+        <button class="compact" type="button" @click="copy(localTrace, '本机执行记录')">复制记录</button>
+        <pre tabindex="0" aria-label="本机执行记录">{{ localTrace }}</pre>
+      </details>
     </div>
     <dl class="metadata detail-metadata">
       <template v-for="field in metadata" :key="field.label">
@@ -112,6 +122,7 @@ async function copy(value: string, label: string) {
 .detail-content-heading button { color: var(--accent-hover); }
 .detail-text, .trace-markdown { max-width: 72ch; overflow-wrap: anywhere; }
 .detail-text { white-space: pre-wrap; }
+.local-trace pre { overflow: auto; max-height: 28rem; padding: 10px; background: var(--surface-subtle); }
 .detail-metadata { align-content: start; font-size: 12px; column-gap: 9px; row-gap: 4px; align-items: baseline; padding-inline-start: 16px; border-inline-start: 1px solid var(--divider); font-variant-numeric: tabular-nums; }
 .detail-metadata dd { display: flex; align-items: center; gap: 3px; }
 .detail-metadata button { width: 26px; height: 26px; min-height: 26px; flex: none; }

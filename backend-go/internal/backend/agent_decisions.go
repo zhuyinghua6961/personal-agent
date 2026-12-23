@@ -103,7 +103,7 @@ func parseAgentAction(value string) (agentAction, error) {
 		}
 	case "tool", "mcp":
 		if action.Tool == nil || action.Command != nil || len(action.Tasks) != 0 ||
-			!validText(action.Tool.Name, 64) || decodeToolArgs(action.Tool.Args, &object{}) != nil {
+			!validText(action.Tool.Name, 64) || !validAgentToolArgs(action.Tool) {
 			return agentAction{}, agentModelOutputInvalid
 		}
 	default:
@@ -122,6 +122,9 @@ func (e agentDecisionRun) allowedAgentAction(action agentAction) bool {
 		}
 	} else if action.Kind == "report" {
 		return false
+	}
+	if action.Kind == "tool" && action.Tool != nil && isLocalTool(action.Tool.Name) {
+		return e.attempt == nil && e.turn.localWorkspace.allows(action.Tool.Name)
 	}
 	if action.Kind == "mcp" {
 		if action.Tool == nil {
@@ -199,6 +202,10 @@ func (e agentDecisionRun) nextDecision(ctx context.Context, position int, cursor
 			err = recordAgentEvent(ctx, tx, e.turn, e.attempt.Task, "model.started", object{
 				"attemptId": e.attempt.ID, "callId": id, "modelId": input.ModelID,
 			})
+		}
+		if err == nil && e.attempt == nil && e.turn.localWorkspace != nil {
+			err = writeStep(ctx, tx, e.turn, executionStep{key: "agent-decision:" + id, kind: "model", model: input.ModelID},
+				"running", "", "", object{"name": input.ModelID, "stage": "decision"})
 		}
 		send = err == nil
 		return agentDecision{CallID: id, InstructionCursor: cursor}, err
@@ -287,6 +294,14 @@ func (e agentDecisionRun) nextDecision(ctx context.Context, position int, cursor
 			err = recordAgentEvent(ctx, tx, e.turn, e.attempt.Task, "model.completed", object{
 				"attemptId": e.attempt.ID, "callId": decision.CallID, "modelId": input.ModelID, "errorCode": decision.ErrorCode,
 			})
+		}
+		if err == nil && e.attempt == nil && e.turn.localWorkspace != nil {
+			status := "completed"
+			if decision.ErrorCode != "" {
+				status = "failed"
+			}
+			err = writeStep(ctx, tx, e.turn, executionStep{key: "agent-decision:" + decision.CallID, kind: "model", model: input.ModelID},
+				status, "", decision.ErrorCode, object{"name": input.ModelID, "stage": "decision", "usage": result.Usage})
 		}
 		return decision, err
 	})
@@ -380,6 +395,9 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 			}
 			return empty, nil
 		}
+		if decision.Action.Kind == "tool" && isLocalTool(decision.Action.Tool.Name) {
+			return empty, nil
+		}
 		if started && oneOf(decision.Action.Kind, "tool", "mcp", "skill") {
 			unknown = true
 			return empty, nil
@@ -446,6 +464,21 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 			result.State = &observation
 		}
 	case "tool":
+		if isLocalTool(action.Tool.Name) {
+			var tool toolResult
+			tool, err = e.executeLocalTool(ctx, decision.CallID, *action.Tool, until)
+			if err != nil {
+				return result, err
+			}
+			result.Tool = &tool
+			if tool.Status != "succeeded" {
+				result.Error = tool.Error
+				if result.Error == "" {
+					result.Error = "LOCAL_" + strings.ToUpper(tool.Status)
+				}
+			}
+			break
+		}
 		if isAgentWebTool(action.Tool.Name) {
 			web, result.Error, err = e.executeAgentWeb(ctx, decision.CallID, *action.Tool)
 			if err != nil {
@@ -642,6 +675,13 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 						summary = summarizeToolResult(result.Tool.Name, result.Tool.Result)
 					}
 					activity := object{"tool": action.Tool.Name}
+					if isLocalTool(action.Tool.Name) {
+						activity["localCallId"] = decision.CallID
+						activity["localStatus"] = result.Tool.Status
+						if result.Tool.Status != "succeeded" {
+							stepStatus = "failed"
+						}
+					}
 					if summary != "" {
 						activity["resultSummary"] = summary
 					}

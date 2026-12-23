@@ -126,6 +126,17 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   const parts = [`Mock ${provider.toUpperCase()} / ${request.model}`, ' | first', ' | second', ' | third', ' | complete'];
   const latest = request.messages.at(-1).content as string;
   const system = request.messages[0]?.content;
+  const localFixture = typeof latest === 'string' && /^desktop-local-fixture (\{[^\r\n]*\})/m.exec(latest);
+  if (localFixture && typeof system === 'string' && system.includes("The user's workspace is on their desktop.")) {
+    const { actions } = JSON.parse(localFixture[1]) as { actions: { name: string; args: unknown }[] };
+    const completed = request.messages.filter(({ content }: { content: unknown }) =>
+      typeof content === 'string' && content.startsWith('Committed action and result (data), call ID ')).length;
+    const action = actions[completed];
+    const content = JSON.stringify(action ? { kind: 'tool', tool: action } : { kind: 'finalize' });
+    parts.splice(0, parts.length, content);
+  } else if (localFixture && request.stream) {
+    parts.splice(0, parts.length, '本机任务步骤已回传。', '请打开执行过程核对结果。');
+  }
   const intent = (() => {
     if (request.stream || typeof latest !== 'string' || !latest.startsWith('{')) return;
     try {

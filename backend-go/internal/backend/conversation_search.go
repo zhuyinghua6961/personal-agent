@@ -91,14 +91,14 @@ func (s *Service) searchConversations(r *request) error {
 			c.title AS conversation_title, c.archived AS conversation_archived, c.title AS content,
 			c.updated_at AS hit_time, 't:' || c.id::text AS hit_id,c.project_id
 		FROM conversations c
-		WHERE c.account_id=$1 AND ($5::uuid IS NULL OR c.project_id=$5) AND NOT c.scheduled_execution AND `+titleWhere+`
+		WHERE c.account_id=$1 AND ($5::uuid IS NULL OR c.project_id=$5) AND NOT c.scheduled_execution AND c.local_device_id IS NULL AND `+titleWhere+`
 		UNION ALL
 		SELECT 'message'::text, c.id, m.id, m.role, c.title, c.archived, m.content,
 			t.queued_at, 'm:' || c.id::text || ':' || m.id::text,c.project_id
 		FROM conversation_messages m
 		JOIN conversations c ON c.id=m.conversation_id
 		JOIN conversation_turns t ON t.id=m.turn_id
-		WHERE c.account_id=$1 AND ($5::uuid IS NULL OR c.project_id=$5) AND NOT c.scheduled_execution AND m.content <> '' AND `+messageWhere+`
+		WHERE c.account_id=$1 AND ($5::uuid IS NULL OR c.project_id=$5) AND NOT c.scheduled_execution AND c.local_device_id IS NULL AND m.content <> '' AND `+messageWhere+`
 		UNION ALL
 		SELECT 'message'::text, c.id, a.id, a.role, c.title, c.archived, a.content,
 			COALESCE(d.delivered_at,t.queued_at), 'm:' || c.id::text || ':' || a.id::text,c.project_id

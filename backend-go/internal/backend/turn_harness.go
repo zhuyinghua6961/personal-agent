@@ -215,7 +215,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 		if intent.Questions != nil || answers != nil {
 			reason = clarification(intent, links, unsupported)
 		}
-		if e.turn.exportPlan == nil && (intent.Export != nil || definition.ID == skills.GenerateID) {
+		if e.turn.localWorkspace == nil && e.turn.exportPlan == nil && (intent.Export != nil || definition.ID == skills.GenerateID) {
 			formats, err := availableExportFormats(ctx, e.db)
 			if err != nil {
 				return err
@@ -294,7 +294,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	}
 	input.exportRangeReview = e.turn.dispatchKind == "interactive" && !input.createSkill &&
 		e.turn.exportPlan != nil && e.turn.exportPlan.Table != nil && (len(intent.MCP) > 0 || intent.MCPNeeded || e.turn.agentDeadline != nil)
-	agentCapabilityChain := agentFileChain || agentSkillChain || agentCreatorChain || agentTableChain || input.exportRangeReview
+	agentCapabilityChain := e.turn.localWorkspace != nil && (e.turn.localWorkspace.Files || e.turn.localWorkspace.Commands) || agentFileChain || agentSkillChain || agentCreatorChain || agentTableChain || input.exportRangeReview
 	if !agentCapabilityChain && (definition.ID != "" || intent.Skill != nil || e.turn.exportPlan != nil) && len(intent.MCP) > 0 {
 		if err := h.noteMCPFailure(ctx, budget, input, background, "MCP_SKILL_UNSUPPORTED"); err != nil {
 			return err

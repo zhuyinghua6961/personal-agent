@@ -503,6 +503,9 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	if err != nil {
 		return input, err
 	}
+	if t.localWorkspace != nil {
+		project.instructions = t.localWorkspace.Instructions
+	}
 	if project.instructions != "" {
 		input.ProjectInstructions = projectInstructionPrefix + project.instructions
 		budget.SystemPrompt += "\n\n" + input.ProjectInstructions
