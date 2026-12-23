@@ -185,6 +185,9 @@ func (e agentDecisionRun) executeAgentSkill(ctx context.Context, callID string, 
 	if request.Format == "xlsx" {
 		rules += " Write the content as Markdown tables with descriptive headers."
 	}
+	// This model request produces skill content. Its caller may have supplied
+	// the decision contract for choosing the action.
+	input.OutputContract = nil
 	input.AgentStep = &agentModelStep{Kind: "report", Instructions: rules, MaxOutputTokens: budget.OutputReserve}
 	budget.SystemPrompt += "\n\n" + input.SkillInstructions + "\n\n" + rules
 	if !budget.fits(input) {

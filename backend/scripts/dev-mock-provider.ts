@@ -135,7 +135,7 @@ app.post('/:provider/v1/chat/completions', async (c) => {
     const catalog = request.messages.find(({ content }: { content: unknown }) =>
       typeof content === 'string' && content.startsWith('Available MCP tools (schema data):\n'))?.content;
     const remote = action?.remote && catalog
-      ? (JSON.parse(catalog.slice(catalog.indexOf('\n') + 1).split('\n')[0]) as { id: string; name: string }[])
+      ? (JSON.parse(catalog.slice(catalog.indexOf('\n') + 1).split(' If an MCP call returns', 1)[0]) as { id: string; name: string }[])
         .find(({ name }) => name === action.name)
       : undefined;
     const content = JSON.stringify(action?.skill ? { kind: 'skill', skill: { id: action.skill } }
