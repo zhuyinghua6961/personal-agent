@@ -124,6 +124,8 @@ type chatInput struct {
 	deferredCompression         *deferredCompression
 	sessionAttachmentIDs        []string
 	turnMessages                []message
+	projectSources              []projectSource
+	ProjectInstructions         string `json:"projectInstructions,omitempty"`
 	skillCoverage               object
 	skillLocalOnly              bool
 	skillNeedsInput             bool

@@ -499,6 +499,14 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 			return input, conversationInvalid
 		}
 	}
+	project, err := readProjectTurnContext(ctx, db, t, question.Content)
+	if err != nil {
+		return input, err
+	}
+	if project.instructions != "" {
+		input.ProjectInstructions = projectInstructionPrefix + project.instructions
+		budget.SystemPrompt += "\n\n" + input.ProjectInstructions
+	}
 	input.Messages = []message{question}
 	summaryStatus := "unchanged"
 	var compressionBase *int64
@@ -707,6 +715,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 			}
 		}
 	}
+	project.addEvidence(budget, &input)
 	budget.applyWebEvidenceThinking(&input)
 	if !budget.fits(input) {
 		return input, summaryTooLarge

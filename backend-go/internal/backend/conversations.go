@@ -28,14 +28,16 @@ var (
 )
 
 type conversation struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	UpdatedAt string `json:"updatedAt"`
-	Pinned    bool   `json:"pinned"`
-	Archived  bool   `json:"archived"`
+	ID                      string `json:"id"`
+	Title                   string `json:"title"`
+	UpdatedAt               string `json:"updatedAt"`
+	Pinned                  bool   `json:"pinned"`
+	Archived                bool   `json:"archived"`
+	ProjectID               string `json:"projectId,omitempty"`
+	ProjectReferenceEnabled bool   `json:"projectReferenceEnabled"`
 }
 
-const conversationColumns = "id,title,updated_at,pinned,archived"
+const conversationColumns = "id,title,updated_at,pinned,archived,COALESCE(project_id::text,''),project_reference_enabled"
 
 type turnIDs struct {
 	TurnID      string `json:"turnId"`
@@ -91,7 +93,7 @@ func (t turn) event() object {
 func scanConversation(row rowScanner) (conversation, error) {
 	var c conversation
 	var at time.Time
-	err := row.Scan(&c.ID, &c.Title, &at, &c.Pinned, &c.Archived)
+	err := row.Scan(&c.ID, &c.Title, &at, &c.Pinned, &c.Archived, &c.ProjectID, &c.ProjectReferenceEnabled)
 	c.UpdatedAt = isoTime(at)
 	return c, err
 }
@@ -145,6 +147,7 @@ func eventCursor(ctx context.Context, db database, accountID string) (latest, re
 }
 
 func (s *Service) conversationRoutes(handle func(string, string, endpoint)) {
+	s.cloudProjectRoutes(handle)
 	handle("GET", "/v1/skills", s.availableSkills)
 	handle("GET", "/v1/skill-market", s.skillMarket)
 	handle("PATCH", "/v1/skills/{skillID}", s.changeSkill)
@@ -180,7 +183,7 @@ func (s *Service) listConversations(r *request) error {
 			ActiveStatus *string `json:"activeStatus,omitempty"`
 			UnreadResult *result `json:"unreadResult,omitempty"`
 		}
-		items, err := queryRows(ctx, tx, `SELECT c.id,c.title,c.updated_at,c.pinned,c.archived,active.status,
+		items, err := queryRows(ctx, tx, `SELECT c.id,c.title,c.updated_at,c.pinned,c.archived,COALESCE(c.project_id::text,''),c.project_reference_enabled,active.status,
 			c.unread_result_message_id,result.status
 			FROM conversations c
 			LEFT JOIN conversation_turns active ON active.conversation_id=c.id AND active.status IN ('queued','generating')
@@ -189,7 +192,7 @@ func (s *Service) listConversations(r *request) error {
 			var c summary
 			var at time.Time
 			var messageID, status *string
-			err := row.Scan(&c.ID, &c.Title, &at, &c.Pinned, &c.Archived, &c.ActiveStatus, &messageID, &status)
+			err := row.Scan(&c.ID, &c.Title, &at, &c.Pinned, &c.Archived, &c.ProjectID, &c.ProjectReferenceEnabled, &c.ActiveStatus, &messageID, &status)
 			c.UpdatedAt = isoTime(at)
 			if messageID != nil && status != nil {
 				c.UnreadResult = &result{MessageID: *messageID, Status: *status}
@@ -215,7 +218,11 @@ func (s *Service) listConversations(r *request) error {
 		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM scheduled_tasks WHERE account_id=$1 AND state<>'deleted')", r.account.ID).Scan(&hasTasks); err != nil {
 			return nil, err
 		}
-		return object{"conversations": items, "exportFormats": formats, "lastEventId": strconv.FormatInt(latest, 10), "scheduledTasksEnabled": scheduled, "hasScheduledTasks": hasTasks}, nil
+		projects, err := cloudProjects(ctx, tx, r.account.ID)
+		if err != nil {
+			return nil, err
+		}
+		return object{"conversations": items, "projects": projects, "exportFormats": formats, "lastEventId": strconv.FormatInt(latest, 10), "scheduledTasksEnabled": scheduled, "hasScheduledTasks": hasTasks}, nil
 	})
 	if err != nil {
 		return err
@@ -386,7 +393,8 @@ func (s *Service) conversationDetail(r *request) error {
 			CASE WHEN m.role='assistant' AND m.source_conversation IS NULL AND t.agent_deadline_at IS NOT NULL THEN
 				EXISTS (SELECT FROM billing_requests b WHERE b.account_id=$2 AND b.phase='live' AND (b.turn_id=t.id OR
 					(b.agent_turn_id=t.id AND EXISTS (SELECT FROM billing_delivery_facts f WHERE f.request_id=b.id AND f.outcome='delivered'))))
-				ELSE false END
+				ELSE false END,
+			CASE WHEN m.role='assistant' AND m.source_conversation IS NULL THEN t.project_sources END
 			FROM (
     SELECT m.id,m.turn_id,m.role,m.content,m.web,m.position,m.conversation_id,r.id AS scheduled_run_id,NULL::uuid AS source_conversation
      FROM conversation_messages m LEFT JOIN scheduled_task_runs r ON r.turn_id=m.turn_id
@@ -401,10 +409,10 @@ func (s *Service) conversationDetail(r *request) error {
 				var id, turnID, role, content, model, status string
 				var code, failure, retryOf, scheduledRun, sourceConversation *string
 				var queuedAt time.Time
-				var web, attachments, steps, budget, skill, artifacts, exportResult, clarification, followUps, agentInstructions json.RawMessage
+				var web, attachments, steps, budget, skill, artifacts, exportResult, clarification, followUps, agentInstructions, projectSources json.RawMessage
 				var clarificationReplyTo, billingID, answerCallID *string
 				var answerReplaced, agentTurnBilling bool
-				err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure, &web, &retryOf, &queuedAt, &attachments, &steps, &budget, &skill, &scheduledRun, &sourceConversation, &exportResult, &artifacts, &clarification, &clarificationReplyTo, &billingID, &followUps, &agentInstructions, &answerCallID, &answerReplaced, &agentTurnBilling)
+				err := row.Scan(&id, &turnID, &role, &content, &model, &status, &code, &failure, &web, &retryOf, &queuedAt, &attachments, &steps, &budget, &skill, &scheduledRun, &sourceConversation, &exportResult, &artifacts, &clarification, &clarificationReplyTo, &billingID, &followUps, &agentInstructions, &answerCallID, &answerReplaced, &agentTurnBilling, &projectSources)
 				out := object{"id": id, "turnId": turnID, "role": role, "content": content}
 				if billingID != nil {
 					out["billingId"] = *billingID
@@ -452,6 +460,9 @@ func (s *Service) conversationDetail(r *request) error {
 					}
 					if len(agentInstructions) > 0 {
 						out["agentInstructions"] = agentInstructions
+					}
+					if len(projectSources) > 0 {
+						out["projectSources"] = projectSources
 					}
 					if len(followUps) > 0 {
 						out["followUpQuestions"] = followUps
@@ -595,6 +606,7 @@ func (s *Service) prepareTurn(ctx context.Context, requestID string, submission 
 
 type turnSubmission struct {
 	mcpSelection                 *mcpSelection
+	projectID                    string
 	billingQuoteVersion          string
 	followUpFrom                 string
 	key, model, content          string
@@ -623,11 +635,15 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 			return submission, conversationInvalid
 		}
 	}
-	if key == "" || textLength(key) > 200 || strings.ContainsRune(key, 0) || !allowedFields(input, "content", "modelId", "webEnabled", "attachmentIds", "thinkingMode", "thinkingEffort", "retryOf", "timeZone", "skillId", "export", "clarificationReply", "transformConfirm", "billingQuoteVersion", "followUpFromMessageId", "mcpMode", "mcpConnectionIds", "mcpConfirmationReply") ||
+	if key == "" || textLength(key) > 200 || strings.ContainsRune(key, 0) || !allowedFields(input, "content", "modelId", "webEnabled", "attachmentIds", "thinkingMode", "thinkingEffort", "retryOf", "timeZone", "skillId", "export", "clarificationReply", "transformConfirm", "billingQuoteVersion", "followUpFromMessageId", "mcpMode", "mcpConnectionIds", "mcpConfirmationReply", "projectId") ||
 		!modelIDPattern.MatchString(model) || (content != "" && !validText(content, runtimeBodyLimit)) {
 		return submission, conversationInvalid
 	}
 	submission = turnSubmission{key: key, model: model, content: content, attachments: []string{}, thinkingMode: "default"}
+	submission.projectID, err = projectRequestID(input, "projectId")
+	if err != nil {
+		return submission, err
+	}
 	submission.mcpSelection, err = parseMCPSelection(input)
 	if err != nil {
 		return submission, err
@@ -738,14 +754,17 @@ type firstTurnResult struct {
 }
 
 func findFirstTurn(ctx context.Context, db database, accountID string, submission turnSubmission) (*firstTurnResult, error) {
-	var id string
-	err := db.QueryRow(ctx, "SELECT id FROM conversations WHERE account_id=$1 AND first_turn_key=$2",
-		accountID, submission.key).Scan(&id)
+	var id, initialProject string
+	err := db.QueryRow(ctx, "SELECT id,COALESCE(initial_project_id::text,'') FROM conversations WHERE account_id=$1 AND first_turn_key=$2",
+		accountID, submission.key).Scan(&id, &initialProject)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if submission.projectID != initialProject {
+		return nil, problem(409, "IDEMPOTENCY_CONFLICT", "本次发送的目标项目已变化。")
 	}
 	ids, err := checkSubmission(ctx, db, conversation{ID: id}, submission)
 	if err != nil {
@@ -785,9 +804,18 @@ func (s *Service) createConversation(r *request) error {
 	// The runtime can call this API while resolving the published model configuration.
 	version, prepareErr := s.prepareTurn(ctx, r.id, submission)
 	result, err := transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (*firstTurnResult, error) {
-		conversation, err := scanConversation(tx.QueryRow(ctx, `INSERT INTO conversations (id,account_id,title,first_turn_key,title_pending)
-			VALUES ($1,$2,$3,$4,true) ON CONFLICT (account_id,first_turn_key) DO NOTHING RETURNING `+conversationColumns,
-			uuid.NewString(), accountID, firstTurnTitle(submission.content), submission.key))
+		if submission.projectID != "" {
+			existing, err := findFirstTurn(ctx, tx, accountID, submission)
+			if err != nil || existing != nil {
+				return existing, err
+			}
+			if err := activeCloudProject(ctx, tx, accountID, submission.projectID); err != nil {
+				return nil, err
+			}
+		}
+		conversation, err := scanConversation(tx.QueryRow(ctx, `INSERT INTO conversations (id,account_id,title,first_turn_key,title_pending,project_id,initial_project_id)
+			VALUES ($1,$2,$3,$4,true,NULLIF($5,'')::uuid,NULLIF($5,'')::uuid) ON CONFLICT (account_id,first_turn_key) DO NOTHING RETURNING `+conversationColumns,
+			uuid.NewString(), accountID, firstTurnTitle(submission.content), submission.key, submission.projectID))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return findFirstTurn(ctx, tx, accountID, submission)
 		}
@@ -821,6 +849,9 @@ func (s *Service) enqueueTurn(r *request) error {
 	if err != nil {
 		return err
 	}
+	if submission.projectID != "" {
+		return conversationInvalid
+	}
 	accountID := r.account.ID
 	if submission.retryOf != "" {
 		err := s.db.QueryRow(ctx, `SELECT t.transform_confirm FROM conversation_turns t
@@ -846,7 +877,11 @@ func (s *Service) enqueueTurn(r *request) error {
 		if internal {
 			return nil, conversationMissing
 		}
-		return checkSubmission(ctx, tx, c, submission)
+		existing, err := checkSubmission(ctx, tx, c, submission)
+		if err == nil && existing == nil && lock && c.ProjectID != "" {
+			err = activeCloudProject(ctx, tx, accountID, c.ProjectID)
+		}
+		return existing, err
 	}
 	ids, err := transaction(ctx, s.db, snapshot, func(tx pgx.Tx) (*turnIDs, error) { return check(tx, false) })
 	if err != nil {
