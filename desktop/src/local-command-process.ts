@@ -4,10 +4,10 @@ import { release, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { realpathSync } from 'node:fs';
 import type { CommandEnd, CommandProcess, CommandSpec } from '../../frontend/user/src/desktopLocal/contract';
+import { COMMAND_OUTPUT_LIMIT } from './local-history';
 import { workspaceIdentity, type WorkspaceSnapshot } from './local-permissions';
 
 export const COMMAND_BUDGET_MS = 30_000;
-const OUTPUT_LIMIT = 64 * 1024;
 
 export function describeCommand(spec: CommandSpec, cwd: string): CommandProcess {
   const command = {
@@ -87,13 +87,14 @@ export class CommandRunner {
     const started = performance.now();
 
     return new Promise((resolve) => {
+      let launched: number | undefined;
       let stopping: 'cancelled' | 'timeout' | undefined;
       let guardResult: CommandEnd | undefined;
       let guardExited = false;
       let noWorker = false;
       let protocol = '';
-      const stdout = Buffer.alloc(OUTPUT_LIMIT);
-      const stderr = Buffer.alloc(OUTPUT_LIMIT);
+      const stdout = Buffer.alloc(COMMAND_OUTPUT_LIMIT);
+      const stderr = Buffer.alloc(COMMAND_OUTPUT_LIMIT);
       let stdoutSize = 0;
       let stderrSize = 0;
 
@@ -132,6 +133,7 @@ export class CommandRunner {
         protocol = lines.pop()!;
         for (const line of lines) {
           if (line === 'started') {
+            launched = performance.now();
             record.startedAt = new Date().toISOString();
             update({ ...record });
           } else if (line.startsWith('exit ')) record.exitCode = Number(line.slice(5));
@@ -148,9 +150,13 @@ export class CommandRunner {
         signal.removeEventListener('abort', cancel);
         const reaped = record.exitCode !== null || record.signal !== null;
         record.end = stopping && (noWorker || (reaped && (record.signal !== null || !record.startedAt))) ? stopping : guardResult ?? (!reaped && (stopping || record.startedAt)
-          ? 'cleanup-unconfirmed' : !record.startedAt ? 'launch-failed' : record.exitCode === 0 ? 'exited' : 'nonzero');
+          ? 'cleanup-unconfirmed' : !record.startedAt ? 'launch-failed' : record.exitCode === 0 ? 'exited' : record.signal !== null ? 'signalled' : 'nonzero');
+        if (!record.startedAt) {
+          record.exitCode = null;
+          record.signal = null;
+        }
         record.finishedAt = new Date().toISOString();
-        record.durationMs = Math.round(performance.now() - started);
+        record.durationMs = Math.round(performance.now() - (launched ?? started));
         try {
           new TextDecoder('utf-8', { fatal: true }).decode(stdout.subarray(0, stdoutSize));
         } catch {

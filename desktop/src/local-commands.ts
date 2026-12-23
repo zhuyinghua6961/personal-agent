@@ -7,6 +7,7 @@ import { CommandRunner, describeCommand } from './local-command-process';
 import { LocalExecutionError, LocalExecutions, localFailure, type ExecutionPlan } from './local-execution';
 import { cleanRecoveredStage, parseFileAction, prepareCommandSave, prepareFile, reconcileFile } from './local-files';
 import { defaultPermission, type WorkspaceSnapshot } from './local-permissions';
+import { redact, redactValue } from './local-history';
 import { LocalStore } from './local-store';
 import { inspectWorkspace, workspaceStatusMessage } from './local-workspace';
 
@@ -16,6 +17,7 @@ type Active = { execution: CommandAttempt; controller: AbortController; finished
 
 const endMessage: Record<Exclude<CommandEnd, 'exited'>, string> = {
   nonzero: '命令执行失败。可核对退出码和输出。',
+  signalled: '进程收到信号后停止。',
   'launch-failed': '命令未启动。请检查输入文件和命令助手。',
   timeout: '命令超过本轮执行时限，已停止。',
   cancelled: '命令已取消。',
@@ -65,7 +67,7 @@ export class LocalCommands {
     private readonly notify: (record: LocalExecution) => void) {
     for (const record of store.executions()) {
       if (!record.command) continue;
-      if (!record.command.process.end) {
+      if (record.command.process && !record.command.process.end) {
         record.command.process.end = 'interrupted';
         record.command.process.finishedAt = new Date().toISOString();
       }
@@ -117,18 +119,21 @@ export class LocalCommands {
       const candidate = this.store.execution(input.previousId);
       if (!candidate?.command || candidate.sessionId !== sessionId || candidate.turnId !== turnId ||
         !['failed', 'interrupted', 'denied', 'expired'].includes(candidate.state) ||
-        candidate.command.process.end === 'cleanup-unconfirmed') {
+        candidate.command.process?.end === 'cleanup-unconfirmed') {
         throw new LocalExecutionError('RETRY_UNAVAILABLE', '该尝试当前无法安全重试。');
       }
       if (this.store.executions(sessionId).some(({ command }) => command?.previousId === candidate.id)) {
         throw new LocalExecutionError('RETRY_UNAVAILABLE', '已有新的尝试，请从最近一次尝试继续。');
+      }
+      if (candidate.command.specRedacted || JSON.stringify(candidate.command.spec) !== JSON.stringify(redactValue(candidate.command.spec))) {
+        throw new LocalExecutionError('RETRY_UNAVAILABLE', '原命令参数含已脱敏内容，请重新填写命令。');
       }
       previous = { ...candidate, command: candidate.command };
     }
     const spec = previous?.command.spec ?? parseCommandSpec((input as CommandInvocation).spec);
     const execution: CommandAttempt = { ...scope, id, attemptId: id, stepId: 'command', kind: 'command', targets: [],
       results: [], events: [], artifacts: [], state: 'started',
-      ...(link && { attemptId: link.attemptId, stepId: link.stepId, call: { name: spec.tool, id: link.callId } }),
+      ...(link && { attemptId: link.attemptId, stepId: link.stepId, modelCallId: link.callId }),
       command: { spec, previousId: previous?.id, process: describeCommand(spec, capability.cwd), steps: {} } };
     this.save(execution, 'started');
     const controller = new AbortController();
@@ -148,7 +153,11 @@ export class LocalCommands {
   }
 
   async settled(record: LocalExecution): Promise<LocalExecution> {
-    await this.active.get(record.id)?.finished;
+    const active = this.active.get(record.id);
+    if (active) {
+      await active.finished;
+      return active.execution;
+    }
     return this.store.execution(record.id) ?? record;
   }
 
@@ -182,16 +191,17 @@ export class LocalCommands {
       const savePlan = spec.save && !save.done ? prepareCommandSave(workspace, spec.save, () => execution.command.process.stdout) : undefined;
       this.checkPreviousTarget(savePlan, save.checkpoint);
       const priorProcess = previous?.command.process;
-      if (priorProcess?.end === 'exited') {
+      if (priorProcess?.end === 'exited' && (!savePlan || !priorProcess.stdoutRedacted && redact(priorProcess.stdout) === priorProcess.stdout)) {
         execution.command.process = priorProcess;
         execution.command.processFromAttemptId = previous!.command.processFromAttemptId ?? previous!.id;
-        this.save(execution, 'running', '继续上次已完成的命令输出。');
+        this.save(execution);
       } else {
         execution.command.process = await this.runner.run(workspace, spec, signal, (process) => {
           const starting = process.startedAt && !execution.command.process.startedAt;
-          execution.command.process = process;
-          if (starting && execution.state === 'started') this.save(execution, 'running');
-          else this.store.saveExecution(execution);
+          // Publish complete lines so a credential split across chunks cannot leak a prefix.
+          const completeLines = (text: string) => text.slice(0, text.lastIndexOf('\n') + 1);
+          execution.command.process = { ...process, stdout: completeLines(process.stdout), stderr: completeLines(process.stderr) };
+          this.save(execution, starting && execution.state === 'started' ? 'running' : undefined);
         });
         this.save(execution);
       }

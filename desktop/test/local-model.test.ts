@@ -85,6 +85,12 @@ test('model tools share the original scope, resume from file outcomes, and prese
   const approval = await until(() => store.executions(sessionId).find(({ state }) => state === 'pending'));
   await files.decide({ ...scope, id: approval.id, decision: 'deny' });
   await until(() => store.modelRun(id)?.status === 'failed' ? true : undefined);
+  const calls = store.executions(sessionId);
+  const fileRead = calls.find(({ results }) => results.some(({ effect }) => effect === 'read'))!;
+  const wrapper = calls.find(({ call }) => call?.executionId === fileRead.id)!;
+  assert.equal(fileRead.modelCallId, 'read');
+  assert.equal(wrapper.events[0].state, 'started');
+  assert.equal(wrapper.events.some(({ state }) => state === 'running'), false);
   const artifact = join(workspace, 'summary.txt');
   const inode = statSync(artifact).ino;
   assert.equal(readFileSync(artifact, 'utf8'), 'verified');

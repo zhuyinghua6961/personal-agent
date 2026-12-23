@@ -739,16 +739,16 @@ button[aria-pressed="true"] { background: var(--accent-soft); color: var(--ink);
   background: var(--rail);
 }
 .turn-process[open] { width: 100%; }
-.turn-process summary {
+.turn-process > summary {
   display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-height: 36px;
   padding: 5px 10px; border-radius: var(--panel-radius); width: fit-content; max-width: 100%;
   list-style: none; color: var(--ink); cursor: pointer; touch-action: manipulation;
   transition: background-color 150ms ease;
 }
-.turn-process[open] summary { width: 100%; border-radius: var(--panel-radius) var(--panel-radius) 0 0; border-bottom: 1px solid var(--divider); }
-.turn-process summary::-webkit-details-marker { display: none; }
-.turn-process summary:hover { background: var(--surface-hover); }
-.turn-process summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.turn-process[open] > summary { width: 100%; border-radius: var(--panel-radius) var(--panel-radius) 0 0; border-bottom: 1px solid var(--divider); }
+.turn-process > summary::-webkit-details-marker { display: none; }
+.turn-process > summary:hover { background: var(--surface-hover); }
+.turn-process > summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .turn-overview { color: var(--secondary); font-weight: 500; }
 .turn-process[data-state="failed"] .turn-overview { color: var(--danger-ink); }
 .turn-time { font-variant-numeric: tabular-nums; color: var(--muted-ink); }
@@ -1261,7 +1261,7 @@ button.web-source-trigger:hover:enabled { background: transparent; opacity: 0.72
 }
 
 @media (pointer: coarse) {
-  .turn-process summary { min-height: 44px; }
+  .turn-process > summary { min-height: 44px; }
 }
 
 @media (max-width: 600px) {
