@@ -883,8 +883,8 @@ func finishTableTransform(ctx context.Context, tx pgx.Tx, t *turn, failure *apiE
 	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("staged transform workbook %s expired before publication", file.ID)
 	}
-	tag, err = tx.Exec(ctx, `INSERT INTO conversation_files(object_id,conversation_id,message_id,generated)
-		SELECT $1,m.conversation_id,m.id,true FROM conversation_messages m
+	tag, err = tx.Exec(ctx, `INSERT INTO conversation_files(object_id,conversation_id,message_id,generated,source_kind)
+		SELECT $1,m.conversation_id,m.id,true,'generated' FROM conversation_messages m
 		WHERE m.id=$2 AND m.conversation_id=$3 AND m.turn_id=$4 AND m.role='assistant'`,
 		file.ID, t.AssistantID, t.conversationID, t.TurnID)
 	if err != nil {

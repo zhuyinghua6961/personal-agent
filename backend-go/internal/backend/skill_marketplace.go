@@ -24,6 +24,7 @@ const (
 
 var skillNotInstalled = problem(422, "SKILL_NOT_INSTALLED", "此技能尚未安装。请在技能市场安装后重试。")
 var skillDisabledError = problem(422, "SKILL_DISABLED", "此技能已禁用。请在技能市场的「已安装」中启用后重试。")
+var skillLockedError = problem(422, "SKILL_LOCKED", "此技能为系统默认内置技能，不可关闭或卸载。")
 var skillAmbiguous = problem(422, "SKILL_AMBIGUOUS", "找到多个同名技能。请从技能列表选择要调用的技能。")
 var skillDraftInvalid = problem(502, "SKILL_DRAFT_INVALID", "未能生成可保存的技能草稿，请重试本轮。")
 var skillDraftMissing = problem(404, "SKILL_DRAFT_NOT_FOUND", "未找到可保存的技能草稿。")
@@ -151,7 +152,11 @@ func accountSkillCatalog(ctx context.Context, db database, accountID string, dis
 	for _, state := range states {
 		for i := range catalog {
 			if catalog[i].ID == state[0] {
-				catalog[i].State = state[1]
+				if skills.IsLocked(catalog[i].ID) {
+					catalog[i].State = skillEnabled
+				} else {
+					catalog[i].State = state[1]
+				}
 				break
 			}
 		}
@@ -181,6 +186,9 @@ func skillStateError(state string) error {
 
 func checkAvailableSkill(ctx context.Context, db database, accountID, id string) error {
 	if id == "" {
+		return nil
+	}
+	if skills.IsLocked(id) {
 		return nil
 	}
 	builtin := knownSkill(id)
@@ -249,6 +257,9 @@ func (s *Service) changeSkill(r *request) error {
 		if !allowedFields(body, "action") || !oneOf(action, "install", "enable", "disable", "publish") {
 			return conversationInvalid
 		}
+	}
+	if skills.IsLocked(id) && oneOf(action, "disable", "remove") {
+		return skillLockedError
 	}
 	_, err := transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
 		var empty struct{}

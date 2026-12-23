@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"personal-agent/backend-go/internal/mailclient"
 	"personal-agent/backend-go/internal/prompts"
 
 	"personal-agent/backend-go/internal/timeouts"
@@ -93,6 +94,8 @@ type Service struct {
 	wordPreviews  wordPreviewCache
 	prompts       prompts.Store
 	qq            *qqBindings
+	mailCreds     *credentialStore
+	mailDialOpts  mailclient.DialOptions
 }
 
 func envDefault(name, fallback string) string {
@@ -222,7 +225,11 @@ func NewService(db *pgxpool.Pool) (*Service, error) {
 		auth.redis.Close()
 		return nil, fmt.Errorf("initialize prompts: %w", err)
 	}
-	return &Service{db: db, auth: auth, runtime: runtime, models: models, self: self, storage: storage, prompts: store, qq: qq, sharing: sharing, billing: billing}, nil
+	var mailCreds *credentialStore
+	if creds, err := configuredCredentials(); err == nil {
+		mailCreds = &creds
+	}
+	return &Service{db: db, auth: auth, runtime: runtime, models: models, self: self, storage: storage, prompts: store, qq: qq, sharing: sharing, billing: billing, mailCreds: mailCreds}, nil
 }
 
 func (s *Service) Close() { _ = s.auth.redis.Close() }

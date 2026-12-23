@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { z } from 'zod';
 import {
-  documentFactsOutput, intentOutput, researchPlanOutput, scheduleDraftOutput,
+  documentFactsOutput, emailBatchSummaryOutput, emailPlanOutput, intentOutput, researchPlanOutput, scheduleDraftOutput,
 } from '../src/output-auxiliary.js';
 
 const baseIntent = { web: 'none', attachment: false, clarify: false, links: [], topic: '' };
@@ -258,8 +258,53 @@ test('document facts output supports empty batches and rejects malformed facts',
   rejects(documentFactsOutput, { facts: [{ text: 'Fact', url: '/source', extra: true }] });
 });
 
+test('email plan and batch summary outputs validate actions and reject unknown fields', () => {
+  accepts(emailPlanOutput, {
+    clarify: false,
+    mailboxId: '11111111-1111-4111-8111-111111111111',
+    action: 'summarize_emails',
+    folder: 'INBOX',
+    filter: { unreadOnly: true, since: '2026-12-01', limit: 20 },
+    includeAttachments: true,
+    summaryFocus: '提炼本周项目进度与待办',
+  });
+  accepts(emailPlanOutput, {
+    clarify: false,
+    action: 'compose',
+    compose: {
+      to: ['bob@example.com'],
+      subject: '周报',
+      body: '附件是本周周报。',
+      attachmentIds: ['22222222-2222-4222-8222-222222222222'],
+    },
+  });
+  accepts(emailPlanOutput, {
+    clarify: true,
+    questions: [{ id: 'mailbox', prompt: '请选择要操作的邮箱', required: true, options: [{ id: 'work', label: '工作邮箱' }] }],
+  });
+  rejects(emailPlanOutput, { clarify: false, action: 'send_now' });
+  rejects(emailPlanOutput, { clarify: false, action: 'list_emails', filter: { since: 'yesterday' } });
+  rejects(emailPlanOutput, { clarify: false, action: 'list_emails', extra: true });
+
+  accepts(emailBatchSummaryOutput, {
+    batchOverview: '本批共 10 封邮件，主要涉及 Q4 预算审批与发版安排。',
+    items: [{
+      uid: 101,
+      subject: 'Q4 预算确认',
+      from: 'finance@example.com',
+      date: '2026-12-22T09:00:00Z',
+      keyPoints: ['总预算 120 万已通过'],
+      actionItems: ['周五前回复确认签字'],
+      attachmentNotes: '附 budget.xlsx',
+    }],
+    crossCuttingTodos: ['汇总预算并答复财务'],
+  });
+  rejects(emailBatchSummaryOutput, { batchOverview: '', items: [] });
+  rejects(emailBatchSummaryOutput, { batchOverview: 'ok', items: [{ uid: 0, subject: 'x', from: 'a', date: 'd', keyPoints: [] }] });
+});
+
 test('all auxiliary contracts convert to provider JSON schema', () => {
-  for (const schema of [intentOutput, scheduleDraftOutput, researchPlanOutput, documentFactsOutput]) {
+  for (const schema of [intentOutput, scheduleDraftOutput, researchPlanOutput, documentFactsOutput, emailPlanOutput, emailBatchSummaryOutput]) {
     const json = z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' });
     assert.equal(typeof json, 'object');
     assert.equal(json !== null, true);

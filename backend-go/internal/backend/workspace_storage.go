@@ -149,7 +149,7 @@ func (s *Service) listFiles(r *request) error {
 	if err != nil {
 		return err
 	}
-	files, err := queryRows(r.Context(), s.db, `SELECT `+storedFileColumns+","+attachmentDocumentColumns+`,f.message_id,f.generated,`+agentFileOriginSQL+`
+	files, err := queryRows(r.Context(), s.db, `SELECT `+storedFileColumns+","+attachmentDocumentColumns+`,f.message_id,f.generated,f.source_kind,f.source_meta,`+agentFileOriginSQL+`
 		FROM conversation_files f JOIN stored_objects o ON o.id=f.object_id
 		LEFT JOIN attachment_documents d ON d.attachment_id=f.object_id
 		WHERE f.conversation_id=$1 ORDER BY f.created_at,f.object_id`, scanAttachmentFile, id)
