@@ -137,6 +137,7 @@ data class AgentMcpConfirmationCall(
 @Serializable
 data class AgentMcpConfirmationsResponse(
     val calls: List<AgentMcpConfirmationCall> = emptyList(),
+    val allowConversation: Boolean = false,
 )
 
 @Serializable

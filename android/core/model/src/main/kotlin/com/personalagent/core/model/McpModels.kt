@@ -125,6 +125,7 @@ data class McpConfirmationCall(
 @Serializable
 data class McpConfirmationResponse(
     val calls: List<McpConfirmationCall> = emptyList(),
+    val allowConversation: Boolean = false,
 )
 
 fun mcpErrorMessage(code: String): String = when (code) {
