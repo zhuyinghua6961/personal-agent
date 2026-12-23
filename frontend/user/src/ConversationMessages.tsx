@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { ArrowDown, CalendarClock, Check, ChevronDown, Copy, Download, FileSpreadsheet, Globe, LoaderCircle, RotateCw, Save, Sparkles } from 'lucide-react';
-import { exportLabels, type Api, type ExportFormat, type Message, type SkillDraft, type WebSource } from './conversations';
+import { ArrowDown, CalendarClock, Check, ChevronDown, Copy, Download, FileSpreadsheet, Globe, LoaderCircle, Mail, RotateCw, Save, Sparkles } from 'lucide-react';
+import { exportLabels, type Api, type EmailActionDraft, type ExportFormat, type Message, type SkillDraft, type WebSource } from './conversations';
 import { WebSnapshotPreview } from './WebSnapshotPreview';
 import { AnswerBill } from './BillingUsage';
 import { AnswerMarkdown } from './AnswerMarkdown';
 import { skillCommand } from './skillCommand';
 import { TurnProcess } from './TurnProcess';
 import { TransformDraftCard } from './TransformDraftCard';
+import { EmailActionDraftCard } from './EmailActionDraftCard';
 import { FileTypeIcon, filePresentation, fileSizeLabel } from './FileTypeIcon';
 import { BrandMark } from './Brand';
 import { readerFormat, type OpenFileReader } from './fileReaderTypes';
@@ -19,7 +20,7 @@ const starterPrompts = [
   { icon: CalendarClock, title: '规划定期报告', description: '按日历或固定周期自动执行并生成汇报', text: '帮我规划一个每日早报任务，聚焦我关注的技术和行业进展。' },
 ] as const;
 
-export function ConversationMessages({ api, selected, messages, highlighted, canRetry, retryTurn, scrollRegion: messageList, following, onSkillSaved, exportFormats, exportReply, onConfirmTransform, openMCP, retryMCP, unreadMessageId, canRead, onSelectStarter, followUp, openFileReader, activeFileId,
+export function ConversationMessages({ api, selected, messages, highlighted, canRetry, retryTurn, scrollRegion: messageList, following, onSkillSaved, exportFormats, exportReply, onConfirmTransform, onEmailDraftUpdated, openMCP, retryMCP, unreadMessageId, canRead, onSelectStarter, followUp, openFileReader, activeFileId,
   hasOlder, hasNewer, loadingOlder, loadingNewer, windowError, retryWindow, loadOlder, loadNewer }: {
   api: Api;
   openFileReader: OpenFileReader;
@@ -35,6 +36,7 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
   exportFormats: ExportFormat[];
   exportReply: (id: string, format: ExportFormat) => Promise<void>;
   onConfirmTransform: (draftId: string) => Promise<string | undefined>;
+  onEmailDraftUpdated?: (draft: EmailActionDraft) => void;
   openMCP?: (connectionId?: string) => void;
   retryMCP?: (turnId: string) => void;
   unreadMessageId?: string;
@@ -163,7 +165,7 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
             const openSource = (source: WebSource, trigger: HTMLButtonElement) => setPreview({ selected, conversation: message.sourceConversationId ?? selected, turn: message.turnId, source, trigger });
             const canExport = role === 'assistant' && status === 'completed' && !!content && !message.clarification && !message.scheduledRunId;
             const showRetryExport = canExport && message.export?.status === 'failed' && exportFormats.includes(message.export.format);
-            const showExportSelect = canExport && !showRetryExport && content !== '文件已生成。' && !message.skill?.draft && !message.skill?.transformDraft && message.skill?.status !== 'needs_input' && exportFormats.some((format) => format !== 'xlsx');
+            const showExportSelect = canExport && !showRetryExport && content !== '文件已生成。' && !message.skill?.draft && !message.skill?.transformDraft && !message.skill?.emailDraft && message.skill?.status !== 'needs_input' && exportFormats.some((format) => format !== 'xlsx');
             const showRetryTurn = status === 'failed' && !message.scheduledRunId && !messages.some((item) => item.turnId === message.turnId && item.clarificationReplyTo);
             const showCopy = role === 'assistant' && status === 'completed' && !!content.trim();
             const hasActions = showCopy || showRetryExport || showExportSelect || (role === 'assistant' && !!message.billingId) || showRetryTurn;
@@ -196,6 +198,38 @@ export function ConversationMessages({ api, selected, messages, highlighted, can
                 draft={message.skill.draft} alreadySaved={message.skill.draftSaved === true} onSaved={onSkillSaved} />}
               {role === 'assistant' && message.skill?.transformDraft && <TransformDraftCard
                 draft={message.skill.transformDraft} canConfirm={canRetry} onConfirm={onConfirmTransform} />}
+              {role === 'assistant' && message.skill?.emailDraft && <EmailActionDraftCard
+                api={api} conversationId={message.sourceConversationId ?? selected}
+                draft={message.skill.emailDraft} onUpdated={(next) => onEmailDraftUpdated?.(next)} />}
+              {role === 'assistant' && !!(message.emailAttachments?.length || message.skill?.savedAttachments?.length) && <ul className="message-attachments message-artifacts" aria-label="已转存的邮件附件">
+                {(message.emailAttachments?.length ? message.emailAttachments : message.skill!.savedAttachments!).map((file) => {
+                  const type = filePresentation(file.name);
+                  const targetConv = message.sourceConversationId ?? selected;
+                  const href = `/v1/conversations/${targetConv}/files/${file.id}`;
+                  const originHint = file.sourceMeta?.emailSubject
+                    ? `来自邮件「${file.sourceMeta.emailSubject}」`
+                    : '来自邮件附件';
+                  const details = <><FileTypeIcon type={type} />
+                    <span className="artifact-details">
+                      <strong>{file.name}</strong>
+                      <small>
+                        <span className="email-attachment-badge"><Mail size={11} aria-hidden="true" /> 邮件附件</span>
+                        <span>{fileSizeLabel(file.size)}</span>
+                        <span>{originHint}</span>
+                      </small>
+                    </span></>;
+                  return <li key={file.id}>
+                    {readerFormat(file) ? <div className="reader-file-card">
+                      <button type="button" className="reader-file-button" aria-expanded={activeFileId === file.id}
+                        onClick={(event) => openFileReader({ ...file, conversationId: targetConv }, event.currentTarget)}>{details}</button>
+                      <a className="icon-button" href={href} download={file.name} aria-label={`下载 ${file.name}`}
+                        title="下载原件"><Download size={16} aria-hidden="true" /></a>
+                    </div> : <a href={href} download={file.name} aria-label={`下载 ${file.name}`}>
+                      {details}<Download className="artifact-download" size={16} aria-hidden="true" />
+                    </a>}
+                  </li>;
+                })}
+              </ul>}
               {!!message.artifacts?.length && <ul className="message-attachments message-artifacts" aria-label="生成的文件">
                 {message.artifacts.map((file) => {
                   const type = filePresentation(file.name, file.format);

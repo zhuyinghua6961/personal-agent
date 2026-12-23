@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, Eye, FolderOpen, MessageSquare, RefreshCw, Search, Trash2, X } from 'lucide-react';
-import type { Api } from './conversations';
+import type { Api, EmailAttachmentSourceMeta } from './conversations';
 import type { AttachmentDocument } from './DocumentPreview';
 import { readerFormat, type OpenFileReader } from './fileReaderTypes';
 import { FileTypeIcon, filePresentation } from './FileTypeIcon';
@@ -11,6 +11,8 @@ export interface LibraryFile {
   contentType: string;
   size: number;
   generated?: boolean;
+  sourceKind?: 'uploaded' | 'generated' | 'email_attachment';
+  sourceMeta?: EmailAttachmentSourceMeta;
   messageId?: string;
   createdAt: string;
   conversationId: string;
@@ -19,13 +21,14 @@ export interface LibraryFile {
   document?: AttachmentDocument;
 }
 
-type SourceFilter = 'all' | 'generated' | 'uploaded';
+type SourceFilter = 'all' | 'generated' | 'uploaded' | 'email_attachment';
 type KindFilter = 'all' | 'pdf' | 'word' | 'excel' | 'image' | 'markdown' | 'other';
 
 const sourceOptions: { value: SourceFilter; label: string }[] = [
   { value: 'all', label: '全部文件' },
   { value: 'generated', label: '生成的文件' },
   { value: 'uploaded', label: '上传的文件' },
+  { value: 'email_attachment', label: '邮件附件' },
 ];
 
 const kindOptions: { value: KindFilter; label: string }[] = [
@@ -221,9 +224,16 @@ export function FileLibrary({ api, openConversation, openFileReader, activeFileI
                 )}
               </th>
               <td data-label="来源">
-                <span className="status-pill" data-tone={file.generated ? 'success' : undefined}>
-                  {file.generated ? '生成' : '上传'}
-                </span>
+                {file.sourceKind === 'email_attachment' ? (
+                  <span className="status-pill" data-tone="info"
+                    title={file.sourceMeta?.emailSubject ? `来自邮箱 ${file.sourceMeta.mailboxEmail ?? ''} · 邮件「${file.sourceMeta.emailSubject}」` : '邮件附件'}>
+                    邮件附件
+                  </span>
+                ) : (
+                  <span className="status-pill" data-tone={file.generated ? 'success' : undefined}>
+                    {file.generated ? '生成' : '上传'}
+                  </span>
+                )}
               </td>
               <td data-label="所属对话">
                 <button type="button" className="file-library-conversation-link"

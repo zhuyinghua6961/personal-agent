@@ -202,7 +202,7 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
   const [models, setModels] = useState<Model[]>([]);
   const [defaultModel, setDefaultModel] = useState('');
   const [conversationModels, setConversationModels] = useState<Record<string, string>>({});
-  const { list, scheduledTasksEnabled, hasScheduledTasks, exportFormats, detail, detailError, detailNotice, connection, error, resync,
+  const { list, scheduledTasksEnabled, hasScheduledTasks, exportFormats, detail, detailError, detailNotice, connection, error, resync, applyEmailDraftUpdate,
     windowLoading, windowError, loadOlder, loadNewer, retryWindow } = useConversations(api, request, selected, targetMessage);
   const previousModel = detail?.hasNewer ? detail.latestModelId
     : [...(detail?.messages ?? [])].reverse().find(({ role, modelId, scheduledRunId }) => role === 'assistant' && !!modelId && !scheduledRunId)?.modelId;
@@ -712,7 +712,7 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
             unreadMessageId={list.find(({ id }) => id === selected)?.unreadResult?.messageId} canRead={!modalDrawer && !activeReader} openFileReader={openFileReader} activeFileId={activeReader?.file.id}
             canRetry={!!currentModel && !generating && !sending} retryTurn={retryTurn}
             exportFormats={detail?.scheduledExecution || detail?.conversation.archived ? [] : exportFormats} exportReply={exportReply}
-            onConfirmTransform={confirmTransform} openMCP={openMCPSettings}
+            onConfirmTransform={confirmTransform} onEmailDraftUpdated={applyEmailDraftUpdate} openMCP={openMCPSettings}
             retryMCP={(turnId) => {
               const original = chatMessages.find((message) => message.role === 'user' && message.turnId === turnId);
               if (!original) return;

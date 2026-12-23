@@ -48,7 +48,16 @@ test('planUpstreamRoute maps auth/account routes and blocks admin routes', () =>
     upstreamPath: '/v1/account/change/confirm',
   });
   assert.equal(planUpstreamRoute('GET', '/v1/admin/accounts').kind, 'blocked');
+  assert.equal(planUpstreamRoute('GET', '/v1/admin/email-skill-settings').kind, 'blocked');
   assert.equal(planUpstreamRoute('GET', '/v1/public/conversation-share/x').kind, 'public');
+  assert.deepEqual(planUpstreamRoute('GET', '/v1/profile/mailboxes'), {
+    kind: 'auth',
+    upstreamPath: '/v1/profile/mailboxes',
+  });
+  assert.deepEqual(planUpstreamRoute('POST', '/v1/conversations/c1/email-drafts/d1/confirm'), {
+    kind: 'auth',
+    upstreamPath: '/v1/conversations/c1/email-drafts/d1/confirm',
+  });
 });
 
 test('ApiProxy handles login, admin rejection, header stripping, refresh retry, uploads, and SSE streaming', async () => {

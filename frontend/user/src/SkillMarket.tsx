@@ -131,8 +131,8 @@ export function SkillMarket({ api, onChange }: { api: Api; onChange: () => Promi
             <div className="skill-market-actions">
               {tab === 'discover' ? skill.state === 'removed'
                 ? <button className="primary" type="button" disabled={!!pending} onClick={() => requestChange(skill, 'install')}><Download size={14} aria-hidden="true" /> 安装</button>
-                : <span className="status-pill" data-tone={skill.state === 'disabled' ? 'neutral' : 'success'}><CheckCircle2 size={13} aria-hidden="true" /> {skill.state === 'disabled' ? '已禁用' : '已安装'}</span>
-                : <>
+                : <span className="status-pill" data-tone={skill.state === 'disabled' ? 'neutral' : 'success'}><CheckCircle2 size={13} aria-hidden="true" /> {skill.locked ? '内置常驻' : skill.state === 'disabled' ? '已禁用' : '已安装'}</span>
+                : skill.locked ? <span className="status-pill" data-tone="success"><CheckCircle2 size={13} aria-hidden="true" /> 系统内置 · 默认开启</span> : <>
                   <button type="button" disabled={!!pending} aria-label={(skill.state === 'enabled' ? '禁用 ' : '启用 ') + skill.name}
                     onClick={() => requestChange(skill, skill.state === 'enabled' ? 'disable' : 'enable')}>
                     <Power size={14} aria-hidden="true" /> {skill.state === 'enabled' ? '禁用' : '启用'}
