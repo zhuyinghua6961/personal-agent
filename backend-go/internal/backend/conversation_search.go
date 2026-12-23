@@ -57,9 +57,16 @@ func (s *Service) searchConversations(r *request) error {
 		cursorTime, cursorID = &at, &pair[1]
 	}
 
-	firstPattern := 5
-	args := make([]any, 0, 4+len(terms))
-	args = append(args, r.account.ID, cursorTime, cursorID, limit+1)
+	var projectID *string
+	if value := r.query("projectId"); value != nil {
+		if _, err := ownedCloudProject(r.Context(), s.db, r.account.ID, *value, ""); err != nil {
+			return err
+		}
+		projectID = value
+	}
+	firstPattern := 6
+	args := make([]any, 0, 5+len(terms))
+	args = append(args, r.account.ID, cursorTime, cursorID, limit+1, projectID)
 	titleConditions := make([]string, len(terms))
 	messageConditions := make([]string, len(terms))
 	for index, term := range terms {
@@ -82,34 +89,34 @@ func (s *Service) searchConversations(r *request) error {
 	rows, err := queryRows(r.Context(), s.db, `WITH hits AS (
 		SELECT 'title'::text AS kind, c.id AS conversation_id, NULL::uuid AS message_id, NULL::text AS role,
 			c.title AS conversation_title, c.archived AS conversation_archived, c.title AS content,
-			c.updated_at AS hit_time, 't:' || c.id::text AS hit_id
+			c.updated_at AS hit_time, 't:' || c.id::text AS hit_id,c.project_id
 		FROM conversations c
-		WHERE c.account_id=$1 AND NOT c.scheduled_execution AND `+titleWhere+`
+		WHERE c.account_id=$1 AND ($5::uuid IS NULL OR c.project_id=$5) AND NOT c.scheduled_execution AND `+titleWhere+`
 		UNION ALL
 		SELECT 'message'::text, c.id, m.id, m.role, c.title, c.archived, m.content,
-			t.queued_at, 'm:' || c.id::text || ':' || m.id::text
+			t.queued_at, 'm:' || c.id::text || ':' || m.id::text,c.project_id
 		FROM conversation_messages m
 		JOIN conversations c ON c.id=m.conversation_id
 		JOIN conversation_turns t ON t.id=m.turn_id
-		WHERE c.account_id=$1 AND NOT c.scheduled_execution AND m.content <> '' AND `+messageWhere+`
+		WHERE c.account_id=$1 AND ($5::uuid IS NULL OR c.project_id=$5) AND NOT c.scheduled_execution AND m.content <> '' AND `+messageWhere+`
 		UNION ALL
 		SELECT 'message'::text, c.id, a.id, a.role, c.title, c.archived, a.content,
-			COALESCE(d.delivered_at,t.queued_at), 'm:' || c.id::text || ':' || a.id::text
+			COALESCE(d.delivered_at,t.queued_at), 'm:' || c.id::text || ':' || a.id::text,c.project_id
 		FROM task_run_deliveries d
 		JOIN conversations c ON c.id=d.destination_id
 		JOIN scheduled_task_runs run ON run.id=d.run_id
 		JOIN conversation_turns t ON t.id=run.turn_id
 		JOIN conversation_messages a ON a.id=t.assistant_message_id
-		WHERE d.status='delivered' AND c.account_id=$1 AND NOT c.scheduled_execution
+		WHERE d.status='delivered' AND c.account_id=$1 AND ($5::uuid IS NULL OR c.project_id=$5) AND NOT c.scheduled_execution
 			AND a.content <> '' AND `+deliveredWhere+`
-	) SELECT kind,conversation_id,message_id,role,conversation_title,conversation_archived,content,hit_time,hit_id
-	FROM hits
+	) SELECT kind,conversation_id,message_id,role,conversation_title,conversation_archived,content,hit_time,hit_id,hits.project_id,p.name
+	FROM hits LEFT JOIN cloud_projects p ON p.id=hits.project_id AND p.account_id=$1
 	WHERE ($2::timestamptz IS NULL OR hit_time < $2::timestamptz OR (hit_time = $2::timestamptz AND hit_id > $3::text))
 	ORDER BY hit_time DESC,hit_id ASC
 	LIMIT $4`, func(row rowScanner) (searchHit, error) {
 		var hit searchHit
 		err := row.Scan(&hit.kind, &hit.conversationID, &hit.messageID, &hit.role, &hit.conversationTitle,
-			&hit.archived, &hit.content, &hit.hitTime, &hit.hitID)
+			&hit.archived, &hit.content, &hit.hitTime, &hit.hitID, &hit.projectID, &hit.projectName)
 		return hit, err
 	}, args...)
 	if err != nil {
@@ -131,6 +138,9 @@ func (s *Service) searchConversations(r *request) error {
 			"conversationArchived": hit.archived,
 			"time":                 isoTime(hit.hitTime),
 		}
+		if hit.projectID != nil {
+			item["projectId"], item["projectName"] = hit.projectID, hit.projectName
+		}
 		if hit.kind == "title" {
 			item["snippet"] = hit.conversationTitle
 		} else {
@@ -146,15 +156,16 @@ func (s *Service) searchConversations(r *request) error {
 }
 
 type searchHit struct {
-	kind              string
-	conversationID    string
-	messageID         *string
-	role              *string
-	conversationTitle string
-	archived          bool
-	content           string
-	hitTime           time.Time
-	hitID             string
+	kind                   string
+	conversationID         string
+	messageID              *string
+	role                   *string
+	conversationTitle      string
+	archived               bool
+	content                string
+	hitTime                time.Time
+	hitID                  string
+	projectID, projectName *string
 }
 
 func messageSnippet(content string, terms []string) string {

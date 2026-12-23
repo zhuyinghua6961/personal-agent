@@ -468,6 +468,15 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 		if err != nil {
 			return result, err
 		}
+		if result.MCP != nil {
+			evidence, err := agentActionEvidence(decision.CallID, action, result)
+			if err != nil {
+				return result, err
+			}
+			if !addTurnEvidence(budget, &input, nil, evidence) {
+				result.MCP, result.Error = nil, "MCP_CONTEXT_LIMIT"
+			}
+		}
 	case "skill":
 		if agentReviewedSkill(action.Skill.ID) {
 			result.SkillReview, err = e.requestAgentSkillReview(ctx, decision.CallID, *action.Skill, files)

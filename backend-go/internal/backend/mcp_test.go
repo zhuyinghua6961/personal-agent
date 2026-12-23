@@ -61,7 +61,7 @@ func TestMCPStreamableHTTP(t *testing.T) {
 			if err != nil || reply.IsError {
 				t.Fatalf("call: %v %v", reply, err)
 			}
-			value, code := mcpResult(reply, tools[0])
+			value, code, _ := mcpResult(reply, tools[0], 1024<<10)
 			if code != "" || value.(map[string]any)["order"] != "10482" || value.(map[string]any)["count"] != json.Number("1") {
 				t.Fatalf("unexpected result: %v %s", value, code)
 			}

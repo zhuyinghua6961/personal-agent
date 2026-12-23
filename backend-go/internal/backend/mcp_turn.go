@@ -635,13 +635,24 @@ func (e turnExecution) invokeMCP(ctx, stage context.Context, connection mcpConne
 	if !mcpCurrent(current, call.Revision) {
 		return nil, "MCP_CONNECTION_CHANGED", nil
 	}
+	settings, err := readMCPCallSettings(ctx, e.db)
+	if err != nil {
+		return nil, "", err
+	}
+	resultLimit := settings.Limit << 10
+	meta["resultLimitBytes"] = resultLimit
 	if err := beforeDispatch(); err != nil {
 		return nil, "", err
 	}
 	meta["phase"] = "call"
 	session.transport.err.Store(nil)
-	reply, err := session.CallTool(stage, &mcp.CallToolParams{Name: call.Tool.Name, Arguments: call.Args})
+	session.transport.responseOverflow.Store(false)
+	callCtx := context.WithValue(stage, mcpCallResponseLimitKey{}, mcpCallResponseLimit(resultLimit))
+	reply, err := session.CallTool(callCtx, &mcp.CallToolParams{Name: call.Tool.Name, Arguments: call.Args})
 	if err != nil {
+		if session.transport.responseOverflow.Load() {
+			return nil, "MCP_RESPONSE_LIMIT", nil
+		}
 		if failure := session.transport.err.Load(); failure != nil {
 			err = failure
 		}
@@ -650,7 +661,8 @@ func (e turnExecution) invokeMCP(ctx, stage context.Context, connection mcpConne
 	if reply.IsError || len(reply.InputRequests) > 0 {
 		return nil, "MCP_TOOL_FAILED", nil
 	}
-	result, code := mcpResult(reply, call.Tool)
+	result, code, size := mcpResult(reply, call.Tool, resultLimit)
+	meta["resultBytes"] = size
 	return result, code, nil
 }
 
@@ -662,12 +674,12 @@ func sameMCPSchema(a, b json.RawMessage) bool {
 	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 }
 
-func mcpResult(reply *mcp.CallToolResult, tool mcpTool) (any, string) {
+func mcpResult(reply *mcp.CallToolResult, tool mcpTool, limit int) (any, string, int) {
 	result := reply.StructuredContent
 	if len(tool.Output) > 0 {
 		schema, err := mcpSchema(tool.Output)
 		if err != nil || result == nil || schema.Validate(result) != nil {
-			return nil, "MCP_PROTOCOL_ERROR"
+			return nil, "MCP_PROTOCOL_ERROR", 0
 		}
 	}
 	if result == nil {
@@ -680,10 +692,13 @@ func mcpResult(reply *mcp.CallToolResult, tool mcpTool) (any, string) {
 		result = content
 	}
 	data, err := marshalJSON(result)
-	if err != nil || len(data) > 24<<10 {
-		return nil, "MCP_RESULT_LIMIT"
+	if err != nil {
+		return nil, "MCP_PROTOCOL_ERROR", 0
 	}
-	return result, ""
+	if len(data) > limit {
+		return nil, "MCP_RESULT_LIMIT", len(data)
+	}
+	return result, "", len(data)
 }
 
 func (h *turnHarness) noteMCPUnavailable(ctx context.Context, budget modelBudget, input *chatInput, background []message) error {

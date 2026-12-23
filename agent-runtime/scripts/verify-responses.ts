@@ -221,7 +221,9 @@ try {
   assert.equal((await post('/llm/stream', { ...session, messages, thinkingEffort: 'low' })).status, 400);
   assert.equal((await post('/llm/stream', { ...session, modelId: 'responses/reasoning', messages, thinkingEffort: 'max' })).status, 400);
   assert.equal(calls.length, countBeforeRejected);
-  const stream = await post('/llm/stream', { ...session, modelId: 'responses/reasoning', messages, thinkingMode: 'enabled', thinkingEffort: 'low' });
+  const projectInstructions = 'Use the currency specified by the project owner.';
+  const stream = await post('/llm/stream', { ...session, modelId: 'responses/reasoning', messages,
+    thinkingMode: 'enabled', thinkingEffort: 'low', projectInstructions });
   assert.equal(stream.status, 200);
   await reportStarted.promise;
   const frames = await Promise.race([stream.text(), once(AbortSignal.timeout(1000), 'abort').then(() => {
@@ -236,7 +238,7 @@ try {
   const body = calls.at(-1)?.body;
   assert.deepEqual(body?.input, messages);
   assert.deepEqual(body?.reasoning, { effort: 'low', summary: 'auto' });
-  assert.equal(body?.instructions, 'System prompt');
+  assert.equal(body?.instructions, 'System prompt\n\n' + projectInstructions);
   assert.equal(body?.previous_response_id, undefined);
   assert.equal(body?.tools, undefined);
   const unavailable = await post('/llm/stream', { ...session, messages, webEnabled: true });

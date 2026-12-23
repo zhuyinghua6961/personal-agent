@@ -54,7 +54,8 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 			return agentDecisionResult{}, err
 		}
 		instructions += "\nCall a supplied MCP tool as {\"kind\":\"mcp\",\"tool\":{\"name\":\"catalog ID\",\"args\":{}}}. Request the action when its inputs are known. The application collects any required confirmation before sending it. If it was skipped or revoked, continue with local evidence and leave the remote values unverified."
-		if !addTurnEvidence(budget, &input, nil, "Available MCP tools (schema data):\n"+string(catalog)) {
+		guidance := " If an MCP call returns MCP_RESULT_LIMIT, MCP_RESPONSE_LIMIT or MCP_CONTEXT_LIMIT, use a smaller page or narrower query when the tool schema supports it."
+		if !addTurnEvidence(budget, &input, nil, "Available MCP tools (schema data):\n"+string(catalog)+guidance) {
 			return agentDecisionResult{}, agentModelOutputInvalid
 		}
 		if e.attempt == nil && len(input.agentMCPPlan) > 0 {
@@ -381,8 +382,11 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 			if err != nil {
 				return agentDecisionResult{}, err
 			}
-			skillEvidence = append(skillEvidence, string(evidence))
-			if !addTurnEvidence(answerBudget, &answerInput, nil, toolContextPrefix+string(evidence)) {
+			if addTurnEvidence(answerBudget, &answerInput, nil, toolContextPrefix+string(evidence)) {
+				skillEvidence = append(skillEvidence, string(evidence))
+			} else if decision.Action != nil && decision.Action.Kind == "mcp" {
+				_ = addTurnEvidence(answerBudget, &answerInput, nil, mcpPublicError("MCP_CONTEXT_LIMIT"))
+			} else {
 				return agentDecisionResult{}, agentModelOutputInvalid
 			}
 		}
@@ -390,21 +394,29 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 		if e.attempt == nil && result.Error == "" && result.Web != nil && len(result.Web.Excerpts) > 0 {
 			webCalls = append(webCalls, decision.CallID)
 		}
-		data, err := marshalJSON(result)
-		if err != nil {
-			return agentDecisionResult{}, err
-		}
-		encoded, err := marshalJSON(decision.Action)
+		evidence, err := agentActionEvidence(decision.CallID, decision.Action, result)
 		if err != nil {
 			return agentDecisionResult{}, err
 		}
 		// Both the selected action and its output give the next call enough
 		// context to use the result without guessing which input produced it.
-		if !addTurnEvidence(budget, &input, nil, "Committed action and result (data), call ID "+decision.CallID+":\n"+string(encoded)+"\n"+string(data)) {
+		if !addTurnEvidence(budget, &input, nil, evidence) {
 			return agentDecisionResult{}, agentModelOutputInvalid
 		}
 	}
 	return agentDecisionResult{}, context.Cause(work)
+}
+
+func agentActionEvidence(callID string, action *agentAction, result agentDecisionResult) (string, error) {
+	encoded, err := marshalJSON(action)
+	if err != nil {
+		return "", err
+	}
+	data, err := marshalJSON(result)
+	if err != nil {
+		return "", err
+	}
+	return "Committed action and result (data), call ID " + callID + ":\n" + string(encoded) + "\n" + string(data), nil
 }
 
 func completedAgentReports(tasks []agentTaskSnapshot) []agentTaskRef {
