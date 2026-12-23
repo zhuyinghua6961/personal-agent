@@ -51,7 +51,7 @@ class AppConfigAndThemeTest {
             "billing.updated",
             "error",
         )
-        assertEquals(24, SseEventType.entries.size)
+        assertEquals(expected.size, SseEventType.entries.size)
         for (wire in expected) {
             assertEquals(wire, SseEventType.fromWireName(wire)?.wireName)
         }
