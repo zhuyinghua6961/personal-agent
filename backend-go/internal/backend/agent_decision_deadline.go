@@ -2,6 +2,8 @@ package backend
 
 import (
 	"context"
+	"errors"
+	"net"
 	"net/http"
 	"time"
 
@@ -64,4 +66,14 @@ func (e agentDecisionRun) finalizeAgentAtDeadline(ctx context.Context, after int
 		}
 	}
 	return agentDecisionResult{}, nil, 0, context.Cause(ctx)
+}
+
+func agentDecisionBudgetExhausted(ctx context.Context, err error) bool {
+	deadline, ok := ctx.Deadline()
+	if !ok || time.Now().Before(deadline) || ctx.Err() == context.Canceled {
+		return false
+	}
+	// pgx may report the socket deadline before the context timer is observed.
+	var network net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &network) && network.Timeout()
 }

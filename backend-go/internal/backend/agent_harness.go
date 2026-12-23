@@ -27,7 +27,7 @@ User instructions that arrive during the turn have the same authority as the ori
 // next model request. Restarting the loop rebuilds inputs using the committed
 // outcomes and never repeats a marked tool call with unknown results.
 func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput, budget modelBudget, files []turnAttachment) (out agentDecisionResult, runErr error) {
-	_, ok := ctx.Deadline()
+	turnDeadline, ok := ctx.Deadline()
 	if !ok || len(input.Messages) == 0 {
 		return agentDecisionResult{}, agentCommandInvalid
 	}
@@ -195,7 +195,7 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 	}
 	if e.attempt == nil {
 		defer func() {
-			if runErr == nil || !errors.Is(runErr, context.DeadlineExceeded) || work.Err() != context.DeadlineExceeded || ctx.Err() != nil {
+			if runErr == nil || ctx.Err() != nil || !time.Now().Before(turnDeadline) || !agentDecisionBudgetExhausted(work, runErr) {
 				return
 			}
 			finish, cancel := context.WithTimeout(ctx, settings.Control)

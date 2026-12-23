@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -79,5 +81,35 @@ func TestAgentDecisionDeadlineUsesCompletedReport(t *testing.T) {
 		WHERE turn_id=$1 AND action->>'kind'='finalize' AND action_result->>'final'='true'`, turn.TurnID).Scan(&savedCode); err != nil ||
 		savedCode != "AGENT_DECISION_TIMEOUT" {
 		t.Fatalf("deadline handoff was not committed: %q %v", savedCode, err)
+	}
+}
+
+// Model a socket deadline becoming visible before the context timer is scheduled.
+type agentDeadlineTestContext struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c agentDeadlineTestContext) Deadline() (time.Time, bool) {
+	return c.deadline, true
+}
+
+func TestAgentDecisionDeadlineRecognizesDatabaseSocketTimeout(t *testing.T) {
+	socketErr := fmt.Errorf("write failed: %w", &net.OpError{Op: "write", Net: "tcp", Err: os.ErrDeadlineExceeded})
+	expired := agentDeadlineTestContext{Context: t.Context(), deadline: time.Now().Add(-time.Second)}
+	active := agentDeadlineTestContext{Context: t.Context(), deadline: time.Now().Add(time.Minute)}
+	if !agentDecisionBudgetExhausted(expired, socketErr) {
+		t.Fatal("database write timeout at the decision deadline must allow finalization")
+	}
+	if agentDecisionBudgetExhausted(active, socketErr) {
+		t.Fatal("database write timeout before the decision deadline must propagate")
+	}
+	if agentDecisionBudgetExhausted(expired, agentCommandInvalid) {
+		t.Fatal("a non-timeout error at the decision deadline must propagate")
+	}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if agentDecisionBudgetExhausted(agentDeadlineTestContext{Context: cancelled, deadline: expired.deadline}, socketErr) {
+		t.Fatal("cancelled work must not trigger finalization")
 	}
 }
