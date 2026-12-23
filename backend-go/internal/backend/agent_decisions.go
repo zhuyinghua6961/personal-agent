@@ -130,7 +130,7 @@ func (e agentDecisionRun) allowedAgentAction(action agentAction) bool {
 		if action.Tool == nil {
 			return false
 		}
-		_, allowed := e.turn.mcpCatalog[action.Tool.Name]
+		_, allowed := e.currentAgentMCPCatalog()[action.Tool.Name]
 		return allowed
 	}
 	return true
@@ -151,8 +151,9 @@ func scanAgentDecision(row rowScanner) (agentDecision, error) {
 
 type agentDecisionRun struct {
 	turnExecution
-	attempt *agentAttempt
-	park    func() func(context.Context) error
+	attempt    *agentAttempt
+	park       func() func(context.Context) error
+	mcpCatalog map[string]mcpInvocation
 }
 
 func (e agentDecisionRun) attemptID() *string {
@@ -278,7 +279,7 @@ func (e agentDecisionRun) nextDecision(ctx context.Context, position int, cursor
 			var err error
 			action, err = json.Marshal(decision.Action)
 			if decision.Action.Kind == "mcp" {
-				if call, valid := prepareMCPInvocation(e.turn.mcpCatalog, *decision.Action.Tool); valid {
+				if call, valid := prepareMCPInvocation(e.currentAgentMCPCatalog(), *decision.Action.Tool); valid {
 					invocation = &call
 				} else {
 					invalidMCP = &agentDecisionResult{Error: "MCP_INVALID_ARGUMENTS"}
@@ -695,7 +696,7 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 					if title := textValue(result.MCP["tool"]); title != "" {
 						toolTitle = title
 					}
-				} else if call, ok := e.turn.mcpCatalog[action.Tool.Name]; ok {
+				} else if call, ok := e.currentAgentMCPCatalog()[action.Tool.Name]; ok {
 					name, toolTitle = call.Name, call.Tool.Title
 				}
 				mcpMeta := object{"tool": toolTitle}

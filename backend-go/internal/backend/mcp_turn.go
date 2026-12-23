@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -188,6 +187,9 @@ func (e turnExecution) mcpCatalog(ctx context.Context, question string, clarific
 			continue
 		}
 		for _, tool := range c.Tools {
+			if slices.Contains(c.missingTools, tool.Name) {
+				continue
+			}
 			score := 0
 			for _, term := range strings.FieldsFunc(strings.ToLower(c.Name+" "+tool.Title+" "+tool.Name+" "+tool.Description), func(r rune) bool {
 				return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r > 127)
@@ -406,16 +408,20 @@ func (h *turnHarness) planMCP(ctx context.Context, intent turnIntent) (mcpPlan, 
 
 func prepareMCPInvocation(catalog map[string]mcpInvocation, request toolRequest) (mcpInvocation, bool) {
 	call, ok := catalog[request.Name]
-	if !ok || len(request.Args) > 8<<10 || !uniqueToolFields(request.Args) {
-		return mcpInvocation{}, false
-	}
-	schema, err := mcpSchema(call.Tool.Input)
-	var args map[string]any
-	if err != nil || json.Unmarshal(request.Args, &args) != nil || args == nil || schema.Validate(args) != nil || containsMCPSecret(args) {
+	if !ok || !validMCPTargetArguments(call.Tool, request.Args) {
 		return mcpInvocation{}, false
 	}
 	call.Args = request.Args
 	return call, true
+}
+
+func validMCPTargetArguments(tool mcpTool, raw json.RawMessage) bool {
+	if len(raw) > 8<<10 || !uniqueToolFields(raw) {
+		return false
+	}
+	schema, err := mcpSchema(tool.Input)
+	var args map[string]any
+	return err == nil && json.Unmarshal(raw, &args) == nil && args != nil && schema.Validate(args) == nil && !containsMCPSecret(args)
 }
 
 func containsMCPSecret(value any) bool {
@@ -458,6 +464,7 @@ func (h *turnHarness) runMCP(ctx context.Context, budget modelBudget, input *cha
 	stage, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	var evidence []object
+	var unsent []mcpInvocation
 	for index, call := range plan.Calls {
 		if decision == "skip" && call.Revision.Template == 0 {
 			continue
@@ -470,7 +477,39 @@ func (h *turnHarness) runMCP(ctx context.Context, budget modelBudget, input *cha
 			return err
 		}
 		if item != nil {
+			if mcpNeedsReplan(textValue(item["errorCode"])) {
+				unsent = append(unsent, call)
+			}
 			evidence = append(evidence, item)
+		}
+	}
+	if len(unsent) > 0 && stage.Err() == nil && decision != "skip" {
+		replacements, err := h.replanMCP(stage, plan, unsent)
+		if err != nil {
+			return err
+		}
+		if h.turn.mcpPlan != nil {
+			return nil
+		}
+		recovered := 0
+		for i, call := range replacements.Calls {
+			if stage.Err() != nil {
+				break
+			}
+			item, err := h.callMCP(ctx, stage, budget, input, background, call, plan.Mode, len(plan.Calls)+i)
+			if err != nil {
+				return err
+			}
+			if item != nil {
+				evidence = append(evidence, item)
+			} else {
+				recovered++
+			}
+		}
+		if recovered == len(unsent) {
+			evidence = slices.DeleteFunc(evidence, func(item object) bool {
+				return mcpNeedsReplan(textValue(item["errorCode"]))
+			})
 		}
 	}
 	if decision == "skip" {
@@ -532,18 +571,30 @@ func (h *turnHarness) callMCP(ctx, stage context.Context, budget modelBudget, in
 		return nil, err
 	}
 	if code == "" {
-		result, code, err = h.invokeMCP(ctx, stage, started, call, meta, func() error {
-			active, err := transaction(ctx, h.db, pgx.TxOptions{}, func(tx pgx.Tx) (bool, error) { return lockGenerating(ctx, tx, h.turn) })
-			if err != nil {
-				return err
+		result, code, err = h.invokeMCP(stage, started, call, meta, func() error {
+			_, err := transaction(stage, h.db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
+				var empty struct{}
+				active, err := lockGenerating(stage, tx, h.turn)
+				if err != nil {
+					return empty, err
+				}
+				if !active {
+					return empty, generationInterrupted
+				}
+				_, reason, err := h.prepareMCPConnection(stage, tx, call.Revision)
+				if err == nil && reason != "" {
+					err = mcpChanged
+				}
+				return empty, err
+			})
+			if err == nil {
+				h.turn.mcpDispatched = true
 			}
-			if !active {
-				return generationInterrupted
-			}
-			h.turn.mcpDispatched = true
-			return nil
+			return err
 		}, fail)
-		if err != nil {
+		if errors.Is(err, mcpChanged) {
+			code = mcpChanged.Code
+		} else if err != nil {
 			return nil, err
 		}
 	}
@@ -567,7 +618,7 @@ func (h *turnHarness) callMCP(ctx, stage context.Context, budget modelBudget, in
 	if err := recordStep(ctx, h.db, h.turn, step, status, "", code, activity); err != nil {
 		return nil, err
 	}
-	return object{"source": call.Name, "tool": call.Tool.Title, "error": mcpPublicError(code)}, nil
+	return object{"source": call.Name, "tool": call.Tool.Title, "errorCode": code, "error": mcpPublicError(code)}, nil
 }
 
 func (e turnExecution) prepareMCPConnection(ctx context.Context, tx pgx.Tx, revision mcpRevision) (mcpConnection, string, error) {
@@ -595,19 +646,14 @@ func (e turnExecution) prepareMCPConnection(ctx context.Context, tx pgx.Tx, revi
 // Run the same connection, live schema and credential checks for each
 // caller. beforeDispatch commits or verifies that caller's dispatch authority
 // immediately before the external tool invocation.
-func (e turnExecution) invokeMCP(ctx, stage context.Context, connection mcpConnection, call mcpInvocation,
+func (e turnExecution) invokeMCP(stage context.Context, connection mcpConnection, call mcpInvocation,
 	meta object, beforeDispatch func() error, fail func(error) string) (any, string, error) {
 	if err := stage.Err(); err != nil {
 		return nil, fail(err), nil
 	}
-	var token string
-	if len(connection.secret) > 0 {
-		plain, err := openMCPSecret(mcpSecretScope(e.turn.accountID, connection.ID, connection.Endpoint), connection.secret)
-		if err != nil {
-			return nil, "MCP_AUTH_FAILED", nil
-		}
-		token = string(plain)
-		clear(plain)
+	token, err := mcpConnectionToken(e.turn.accountID, connection)
+	if err != nil {
+		return nil, "MCP_AUTH_FAILED", nil
 	}
 	connect := e.connectMCP
 	if connect == nil {
@@ -619,23 +665,34 @@ func (e turnExecution) invokeMCP(ctx, stage context.Context, connection mcpConne
 	}
 	defer session.close()
 	meta["phase"] = "discover"
+	var checked time.Time
+	if err := e.db.QueryRow(stage, "SELECT clock_timestamp()").Scan(&checked); err != nil {
+		return nil, fail(err), nil
+	}
 	tools, err := session.tools(stage, connection.Template)
 	if err != nil {
 		return nil, fail(err), nil
 	}
-	if !slices.ContainsFunc(tools, func(tool mcpTool) bool {
-		return tool.Name == call.Tool.Name && sameMCPSchema(tool.Input, call.Tool.Input) && sameMCPSchema(tool.Output, call.Tool.Output)
-	}) {
-		return nil, "MCP_TOOL_CHANGED", nil
-	}
-	current, err := readMCPConnection(ctx, e.db, e.turn.accountID, call.Revision.ID)
+	current, err := readMCPConnection(stage, e.db, e.turn.accountID, call.Revision.ID)
 	if err != nil && !errors.Is(err, mcpMissing) {
 		return nil, "", err
 	}
 	if !mcpCurrent(current, call.Revision) {
 		return nil, "MCP_CONNECTION_CHANGED", nil
 	}
-	settings, err := readMCPCallSettings(ctx, e.db)
+	if err := refreshMCPCatalog(stage, e.db, e.turn.accountID, current, tools, checked, ""); err != nil {
+		return nil, "", err
+	}
+	selected := slices.ContainsFunc(current.Tools, func(tool mcpTool) bool { return tool.Name == call.Tool.Name })
+	i := slices.IndexFunc(tools, func(tool mcpTool) bool { return tool.Name == call.Tool.Name })
+	if !selected || i < 0 {
+		return nil, "MCP_TOOL_CHANGED", nil
+	}
+	live := tools[i]
+	if !validMCPTargetArguments(live, call.Args) {
+		return nil, "MCP_ARGUMENTS_CHANGED", nil
+	}
+	settings, err := readMCPCallSettings(stage, e.db)
 	if err != nil {
 		return nil, "", err
 	}
@@ -661,17 +718,9 @@ func (e turnExecution) invokeMCP(ctx, stage context.Context, connection mcpConne
 	if reply.IsError || len(reply.InputRequests) > 0 {
 		return nil, "MCP_TOOL_FAILED", nil
 	}
-	result, code, size := mcpResult(reply, call.Tool, resultLimit)
+	result, code, size := mcpResult(reply, live, resultLimit)
 	meta["resultBytes"] = size
 	return result, code, nil
-}
-
-func sameMCPSchema(a, b json.RawMessage) bool {
-	if len(a) == 0 || len(b) == 0 {
-		return len(a) == len(b)
-	}
-	var x, y any
-	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 }
 
 func mcpResult(reply *mcp.CallToolResult, tool mcpTool, limit int) (any, string, int) {
