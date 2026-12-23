@@ -90,6 +90,7 @@ fun McpConfirmationBarAndSheet(
     var retryCounter by remember(conversationId, turnId) { mutableIntStateOf(0) }
     var loading by remember(conversationId, turnId) { mutableStateOf(true) }
     var calls by remember(conversationId, turnId) { mutableStateOf<List<McpConfirmationCall>?>(null) }
+    var allowConversation by remember(conversationId, turnId) { mutableStateOf(false) }
     var loadError by remember(conversationId, turnId) { mutableStateOf<String?>(null) }
     var isStale by remember(conversationId, turnId) { mutableStateOf(false) }
     var sheetOpen by remember(conversationId, turnId) { mutableStateOf(false) }
@@ -102,6 +103,7 @@ fun McpConfirmationBarAndSheet(
         mcpRepository.getConfirmation(conversationId, turnId)
             .onSuccess { response ->
                 calls = response.calls
+                allowConversation = response.allowConversation
                 if (response.calls.isEmpty()) {
                     sheetOpen = false
                 }
@@ -230,6 +232,7 @@ fun McpConfirmationBarAndSheet(
         McpConfirmationModalSheet(
             turnId = turnId,
             calls = loadedCalls,
+            allowConversation = allowConversation,
             available = available,
             onDecide = { decision ->
                 val error = onDecide(decision)
@@ -248,6 +251,7 @@ fun McpConfirmationBarAndSheet(
 private fun McpConfirmationModalSheet(
     turnId: String,
     calls: List<McpConfirmationCall>,
+    allowConversation: Boolean,
     available: Boolean,
     onDecide: suspend (String) -> String?,
     onDismiss: () -> Unit,
@@ -261,9 +265,9 @@ private fun McpConfirmationModalSheet(
 
     fun submit(decision: String) {
         if (!available || submitting) return
+        submittingDecision = decision
+        submitError = null
         scope.launch {
-            submittingDecision = decision
-            submitError = null
             val error = onDecide(decision)
             if (error != null) {
                 submitError = error
@@ -282,7 +286,7 @@ private fun McpConfirmationModalSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp),
+                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
@@ -375,9 +379,7 @@ private fun McpConfirmationModalSheet(
             HorizontalDivider(color = colors.divider)
 
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 12.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -393,6 +395,14 @@ private fun McpConfirmationModalSheet(
                     enabled = available && !submitting,
                     loading = submittingDecision == "allow",
                     modifier = Modifier.weight(1f),
+                )
+            }
+            if (allowConversation) {
+                PaSecondaryButton(
+                    text = if (submittingDecision == "allow_conversation") "正在提交…" else "允许，本会话不再询问",
+                    enabled = available && !submitting,
+                    onClick = { submit("allow_conversation") },
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }

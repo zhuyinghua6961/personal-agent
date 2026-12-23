@@ -72,6 +72,7 @@ fun AgentMcpConfirmationsPanel(
 ) {
     val colors = PaTheme.colors
     var calls by remember(conversationId, turnId) { mutableStateOf<List<AgentMcpConfirmationCall>>(emptyList()) }
+    var allowConversation by remember(conversationId, turnId) { mutableStateOf(false) }
     var handledIds by remember(conversationId, turnId) { mutableStateOf<Set<String>>(emptySet()) }
     var autoExpandedIds by remember(conversationId, turnId) { mutableStateOf<Set<String>>(emptySet()) }
     var loadError by remember(conversationId, turnId) { mutableStateOf<String?>(null) }
@@ -98,6 +99,7 @@ fun AgentMcpConfirmationsPanel(
                 mcpRepository.listAgentConfirmations(conversationId, turnId)
                     .onSuccess { response ->
                         calls = response.calls
+                        allowConversation = response.allowConversation
                         val liveIds = response.calls.mapTo(mutableSetOf()) { it.id }
                         handledIds = handledIds.filterTo(mutableSetOf()) { it in liveIds }
                         autoExpandedIds = autoExpandedIds.filterTo(mutableSetOf()) { it in liveIds }
@@ -265,6 +267,7 @@ fun AgentMcpConfirmationsPanel(
                 pending.forEach { call ->
                     AgentMcpConfirmationCard(
                         call = call,
+                        allowConversation = allowConversation,
                         onDecide = { decision ->
                             val err = onDecide(call.id, decision)
                             if (err == null) {
@@ -282,23 +285,25 @@ fun AgentMcpConfirmationsPanel(
 @Composable
 private fun AgentMcpConfirmationCard(
     call: AgentMcpConfirmationCall,
+    allowConversation: Boolean,
     onDecide: suspend (String) -> String?,
 ) {
     val colors = PaTheme.colors
     val scope = rememberCoroutineScope()
-    var submitting by remember(call.id) { mutableStateOf(false) }
+    var submittingDecision by remember(call.id) { mutableStateOf<String?>(null) }
     var submitError by remember(call.id) { mutableStateOf<String?>(null) }
+    val submitting = submittingDecision != null
 
     fun submit(decision: String) {
         if (submitting) return
-        submitting = true
+        submittingDecision = decision
         submitError = null
         scope.launch {
             val err = onDecide(decision)
             if (err != null) {
                 submitError = err
             }
-            submitting = false
+            submittingDecision = null
         }
     }
 
@@ -365,11 +370,19 @@ private fun AgentMcpConfirmationCard(
                 modifier = Modifier.weight(1f),
             )
             PaPrimaryButton(
-                text = if (submitting) "正在提交…" else "允许本次",
+                text = if (submittingDecision == "allow") "正在提交…" else "允许本次",
                 enabled = !submitting,
-                loading = submitting,
+                loading = submittingDecision == "allow",
                 onClick = { submit("allow") },
                 modifier = Modifier.weight(1f),
+            )
+        }
+        if (allowConversation) {
+            PaSecondaryButton(
+                text = if (submittingDecision == "allow_conversation") "正在提交…" else "允许，本会话不再询问",
+                enabled = !submitting,
+                onClick = { submit("allow_conversation") },
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }
