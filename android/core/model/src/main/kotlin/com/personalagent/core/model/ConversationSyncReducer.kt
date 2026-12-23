@@ -63,6 +63,7 @@ data class TurnContextEvent(
     val turnId: String,
     val assistantMessageId: String,
     val contextBudget: ContextBudget,
+    val projectSources: List<ProjectSource>? = null,
 )
 
 @Serializable
@@ -182,6 +183,7 @@ sealed interface ParsedSyncEvent {
     data class TurnQueued(val data: TurnQueuedEvent) : ParsedSyncEvent
     data class TurnStarted(val data: TurnStartedEvent) : ParsedSyncEvent
     data class TurnSkill(val data: TurnSkillEvent) : ParsedSyncEvent
+    data object ProjectUpdated : ParsedSyncEvent
     data class TurnContext(val data: TurnContextEvent) : ParsedSyncEvent
     data class TurnStepUpdated(val data: TurnStepEvent) : ParsedSyncEvent
     data class TurnAgent(val data: TurnAgentEvent) : ParsedSyncEvent
@@ -217,6 +219,7 @@ object ConversationSyncReducer {
             SseEventType.TURN_QUEUED -> ParsedSyncEvent.TurnQueued(json.decodeFromString(rawData))
             SseEventType.TURN_STARTED -> ParsedSyncEvent.TurnStarted(json.decodeFromString(rawData))
             SseEventType.TURN_SKILL -> ParsedSyncEvent.TurnSkill(json.decodeFromString(rawData))
+            SseEventType.PROJECT_UPDATED -> ParsedSyncEvent.ProjectUpdated
             SseEventType.TURN_CONTEXT -> ParsedSyncEvent.TurnContext(json.decodeFromString(rawData))
             SseEventType.TURN_STEP -> ParsedSyncEvent.TurnStepUpdated(json.decodeFromString(rawData))
             SseEventType.TURN_AGENT -> ParsedSyncEvent.TurnAgent(json.decodeFromString(rawData))
@@ -358,6 +361,7 @@ object ConversationSyncReducer {
         if (compareEventId(eventId, detail.lastEventId) <= 0) return detail
 
         return when (event) {
+            ParsedSyncEvent.ProjectUpdated -> detail
             is ParsedSyncEvent.ConversationCreated, is ParsedSyncEvent.ConversationUpdated -> {
                 val conv = when (event) {
                     is ParsedSyncEvent.ConversationCreated -> event.data.conversation
@@ -540,7 +544,7 @@ object ConversationSyncReducer {
                 detail.copy(
                     lastEventId = eventId,
                     messages = detail.messages.map { msg ->
-                        if (msg.id == event.data.assistantMessageId) msg.copy(contextBudget = event.data.contextBudget) else msg
+                        if (msg.id == event.data.assistantMessageId) msg.copy(contextBudget = event.data.contextBudget, projectSources = event.data.projectSources ?: msg.projectSources) else msg
                     },
                 )
             }

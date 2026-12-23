@@ -27,6 +27,7 @@ class AppConfigAndThemeTest {
         val expected = listOf(
             "conversation.created",
             "conversation.updated",
+            "project.updated",
             "conversation.task_result_added",
             "conversation.result_read",
             "conversation.files.changed",
@@ -49,7 +50,7 @@ class AppConfigAndThemeTest {
             "billing.updated",
             "error",
         )
-        assertEquals(23, SseEventType.entries.size)
+        assertEquals(24, SseEventType.entries.size)
         for (wire in expected) {
             assertEquals(wire, SseEventType.fromWireName(wire)?.wireName)
         }

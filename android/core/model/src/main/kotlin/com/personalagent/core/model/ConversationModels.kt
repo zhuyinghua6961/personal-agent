@@ -17,6 +17,8 @@ data class ConversationSummary(
     val archived: Boolean = false,
     val activeStatus: String? = null,
     val unreadResult: UnreadResult? = null,
+    val projectId: String? = null,
+    val projectReferenceEnabled: Boolean = true,
 )
 
 @Serializable
@@ -329,6 +331,7 @@ data class Message(
     val clarificationReplyTo: String? = null,
     val followUpQuestions: List<String>? = null,
     val agentInstructions: List<AgentInstruction>? = null,
+    val projectSources: List<ProjectSource>? = null,
 )
 
 @Serializable
@@ -346,6 +349,7 @@ data class ConversationListSnapshot(
     val lastEventId: String = "0",
     val scheduledTasksEnabled: Boolean? = null,
     val exportFormats: List<String>? = null,
+    val projects: List<CloudProject> = emptyList(),
 )
 
 @Serializable
@@ -394,6 +398,7 @@ data class EnqueueTurnRequest(
     val mcpMode: String? = null,
     val mcpConnectionIds: List<String>? = null,
     val mcpConfirmationReply: McpConfirmationReply? = null,
+    val projectId: String? = null,
     val timeZone: String? = null,
 )
 
@@ -455,6 +460,7 @@ val ExportFormatLabels: Map<String, String> = mapOf(
 enum class SseEventType(val wireName: String) {
     CONVERSATION_CREATED("conversation.created"),
     CONVERSATION_UPDATED("conversation.updated"),
+    PROJECT_UPDATED("project.updated"),
     CONVERSATION_TASK_RESULT_ADDED("conversation.task_result_added"),
     CONVERSATION_RESULT_READ("conversation.result_read"),
     CONVERSATION_FILES_CHANGED("conversation.files.changed"),
