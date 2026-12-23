@@ -17,7 +17,7 @@ const createHeaders = (key: string) => ({ 'Idempotency-Key': key });
 
 export function ProjectDialogs({ state, projects, api, refresh, revision, close, openConversation }: {
   state: ProjectDialog; projects: CloudProject[]; api: Api; refresh: () => void; revision: number;
-  close: () => void; openConversation: (id: string, messageId?: string) => void;
+  close: (moved?: boolean) => void; openConversation: (id: string, messageId?: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleID = useId();
@@ -99,7 +99,7 @@ export function ProjectDialogs({ state, projects, api, refresh, revision, close,
       }
       refresh();
       showToast('已保存');
-      if (!listing) close();
+      if (!listing) close(state.kind === 'move');
     });
   }
 
@@ -122,7 +122,7 @@ export function ProjectDialogs({ state, projects, api, refresh, revision, close,
     onCancel={(event) => { event.preventDefault(); if (!inFlight.current) close(); }} onKeyDown={(event) => event.stopPropagation()}>
     <div className="profile-heading">
       <h2 id={titleID} className="dialog-title-with-icon"><Folder size={17} aria-hidden="true" />{title}</h2>
-      <button type="button" className="icon-button" aria-label="关闭" disabled={busy} onClick={close}><X size={18} /></button>
+      <button type="button" className="icon-button" aria-label="关闭" disabled={busy} onClick={() => close()}><X size={18} /></button>
     </div>
     <form className="account-form" onSubmit={submit}>
       {state.kind === 'settings' && <>
@@ -166,7 +166,7 @@ export function ProjectDialogs({ state, projects, api, refresh, revision, close,
       {failure && <p className="field-error" role="alert">{failure}</p>}
       <div className="confirm-actions">
         {state.kind === 'settings' && project && <button type="button" disabled={busy} onClick={archive}>{archived ? '恢复项目' : '归档项目'}</button>}
-        <button type="button" disabled={busy} onClick={close}>{listing ? '关闭' : '取消'}</button>
+        <button type="button" disabled={busy} onClick={() => close()}>{listing ? '关闭' : '取消'}</button>
         {(!listing || memoryEditor !== undefined) && !archived && <button type="submit" className="primary" disabled={busy ||
           (state.kind === 'settings' ? !name.trim() : state.kind === 'move' ? destination === (state.conversation.projectId ?? '') : !content.trim())}>
           {busy ? '保存中…' : state.kind === 'move' ? '移动' : '保存'}
