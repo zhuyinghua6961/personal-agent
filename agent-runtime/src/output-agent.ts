@@ -128,6 +128,30 @@ const finalizeAction = z.strictObject({
   }
 });
 const toolAction = z.strictObject({ kind: z.literal('tool'), tool: builtinTool });
+const localPath = validText(4096);
+const localFileTool = z.discriminatedUnion('name', [
+  z.strictObject({ name: z.literal(['local_list', 'local_read']), args: z.strictObject({ path: localPath }) }),
+  z.strictObject({ name: z.literal('local_search'), args: z.strictObject({ path: localPath, query: validText(256) }) }),
+  ...(['local_create', 'local_overwrite'] as const).map(name => z.strictObject({
+    name: z.literal(name), args: z.strictObject({ path: localPath, content: z.string().max(16000) }),
+  })),
+  z.strictObject({ name: z.literal('local_modify'), args: z.strictObject({
+    path: localPath, find: validText(16000), content: z.string().max(16000),
+  }) }),
+  z.strictObject({ name: z.literal('local_delete'), args: z.strictObject({
+    paths: z.array(localPath).min(1).max(20), recursive: z.boolean().optional(),
+  }) }),
+]);
+const localCommandTool = z.strictObject({
+  name: z.literal('local_command'),
+  args: z.strictObject({
+    tool: z.enum(['read', 'count', 'uppercase', 'match', 'wait', 'git_status', 'git_diff', 'rg']),
+    input: validText(4096),
+    query: validText(256).optional(),
+    save: z.strictObject({ kind: z.enum(['create', 'overwrite']), path: localPath }).optional(),
+    deletePath: localPath.optional(),
+  }),
+});
 const skillAction = z.strictObject({ kind: z.literal('skill'), skill: skillRequest });
 const reportAction = z.strictObject({ kind: z.literal('report') });
 
@@ -139,24 +163,28 @@ function mcpAction(names: string[]) {
 // The main and child scopes mirror agentDecisionRun.allowedAgentAction. MCP is
 // exposed only by the authorized catalog names; its arguments remain validated
 // against the Go MCP schema and secret checks.
-function decisionOutput(scope: 'main' | 'child', mcpTools: string[]): z.ZodType {
+function decisionOutput(scope: 'main' | 'child', mcpTools: string[], localFiles = false, localCommands = false): z.ZodType {
   const mcp = mcpTools.length > 0 ? mcpAction(mcpTools) : undefined;
   if (scope === 'child') {
     return mcp
       ? z.discriminatedUnion('kind', [toolAction, mcp, skillAction, reportAction])
       : z.discriminatedUnion('kind', [toolAction, skillAction, reportAction]);
   }
+  const tools = [builtinTool, ...(localFiles ? [localFileTool] : []), ...(localCommands ? [localCommandTool] : [])] as const;
+  const mainTool = localFiles || localCommands ? z.strictObject({ kind: z.literal('tool'), tool: z.union(tools) }) : toolAction;
   return mcp
     ? z.discriminatedUnion('kind', [createAction, wakeAction, updateAction, hintAction, retryAction, interruptAction,
-        statusAction, waitAnyAction, waitAllAction, finalizeAction, toolAction, mcp, skillAction])
+        statusAction, waitAnyAction, waitAllAction, finalizeAction, mainTool, mcp, skillAction])
     : z.discriminatedUnion('kind', [createAction, wakeAction, updateAction, hintAction, retryAction, interruptAction,
-        statusAction, waitAnyAction, waitAllAction, finalizeAction, toolAction, skillAction]);
+        statusAction, waitAnyAction, waitAllAction, finalizeAction, mainTool, skillAction]);
 }
 
 export const agentOutputRequest = z.discriminatedUnion('id', [
   z.strictObject({
     id: z.literal('agent_decision'),
     scope: z.enum(['main', 'child']).optional(),
+    localFiles: z.boolean().optional(),
+    localCommands: z.boolean().optional(),
     mcpTools: z.array(validText(64)).max(12).refine((names) => new Set(names).size === names.length).optional(),
   }),
   z.strictObject({
@@ -224,7 +252,7 @@ export function agentOutputSchema(request: z.infer<typeof agentOutputRequest>): 
   const parsed = agentOutputRequest.parse(request);
   switch (parsed.id) {
     case 'agent_decision':
-      return decisionOutput(parsed.scope ?? 'main', parsed.mcpTools ?? []);
+      return decisionOutput(parsed.scope ?? 'main', parsed.mcpTools ?? [], parsed.localFiles, parsed.localCommands);
     case 'answer_recovery':
       return z.strictObject({ kind: z.enum(['keep', 'regenerate']) });
     case 'agent_report':

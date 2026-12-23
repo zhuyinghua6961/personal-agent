@@ -49,9 +49,9 @@ func selectTurn(ctx context.Context, tx pgx.Tx, filter string, args ...any) (*tu
 	var t turn
 	var promptVersion *string
 	err := tx.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.conversation_id,c.account_id,
-		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.queued_at,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences,(cardinality(t.attachment_ids)>0 OR t.clarification_reply IS NOT NULL),t.time_zone,t.dispatch_kind,COALESCE(NULLIF(t.requested_skill_id,''),t.named_skill_id,''),t.requested_export,t.export_plan,t.clarification_reply,t.transform_confirm,t.mcp_selection,t.mcp_snapshot,t.agent_deadline_at,t.agent_lease_generation FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
+		t.model_id,t.config_version_id,t.request_id,t.prompt_version,t.queued_at,t.thinking_mode,t.thinking_effort,t.retry_of,t.profile_preferences,(cardinality(t.attachment_ids)>0 OR t.clarification_reply IS NOT NULL),t.time_zone,t.dispatch_kind,COALESCE(NULLIF(t.requested_skill_id,''),t.named_skill_id,''),t.requested_export,t.export_plan,t.clarification_reply,t.transform_confirm,t.mcp_selection,t.mcp_snapshot,t.agent_deadline_at,t.agent_lease_generation,t.local_workspace FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
 		`+filter, args...).
-		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.queuedAt, &t.thinkingMode, &t.thinkingEffort, &t.retryOf, &t.preferences, &t.hasAttachments, &t.timeZone, &t.dispatchKind, &t.requestedSkill, &t.requestedExport, &t.exportPlan, &t.clarificationReply, &t.transformConfirm, &t.mcpSelection, &t.mcpSnapshot, &t.agentDeadline, &t.agentLeaseGeneration)
+		Scan(&t.TurnID, &t.UserID, &t.AssistantID, &t.conversationID, &t.accountID, &t.modelID, &t.version, &t.requestID, &promptVersion, &t.queuedAt, &t.thinkingMode, &t.thinkingEffort, &t.retryOf, &t.preferences, &t.hasAttachments, &t.timeZone, &t.dispatchKind, &t.requestedSkill, &t.requestedExport, &t.exportPlan, &t.clarificationReply, &t.transformConfirm, &t.mcpSelection, &t.mcpSnapshot, &t.agentDeadline, &t.agentLeaseGeneration, &t.localWorkspace)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

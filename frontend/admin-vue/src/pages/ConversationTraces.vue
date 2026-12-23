@@ -10,7 +10,7 @@ import FilterToolbar from '../components/FilterToolbar.vue';
 import PageHeading from '../components/PageHeading.vue';
 import Pager from '../components/Pager.vue';
 import RecordTable from '../components/RecordTable.vue';
-import { missing, statusLabel, statusTone, timeValue, tracePath, type Turn, type TurnDetail } from './traces/trace';
+import { missing, statusLabel, statusTone, timeValue, channelLabel, tracePath, type Turn, type TurnDetail } from './traces/trace';
 
 const TraceWorkspace = defineAsyncComponent(() => import('./traces/TraceWorkspace.vue'));
 const route = useRoute();
@@ -62,10 +62,10 @@ watch(activeTurn, async (id, previousId) => {
       <FilterToolbar collapsible>
         <form class="filters audit-filters surface" autocomplete="off" @submit.prevent="filter">
           <label>渠道<select v-model="form.channel" name="channel">
-            <option value="">全部渠道</option><option value="web">网页</option><option value="qq">QQ</option>
+            <option value="">全部渠道</option><option value="web">网页</option><option value="desktop">桌面本地</option><option value="qq">QQ</option>
           </select></label>
           <label>用户 ID<input v-model="form.accountId" name="accountId" maxlength="256" spellcheck="false" /></label>
-          <label>对话 ID<input v-model="form.conversationId" name="conversationId" maxlength="36" spellcheck="false" /></label>
+          <label>对话 / Session ID<input v-model="form.conversationId" name="conversationId" maxlength="36" spellcheck="false" /></label>
           <label>状态<select v-model="form.status" name="status">
             <option value="">全部状态</option>
             <option v-for="state in ['queued', 'generating', 'completed', 'failed']" :key="state" :value="state">{{ statusLabel(state) }}</option>
@@ -83,7 +83,7 @@ watch(activeTurn, async (id, previousId) => {
           <tbody>
             <tr v-for="item in items" :key="item.id">
               <td class="date-cell"><time v-if="timeValue(item.queuedAt) !== undefined" :datetime="item.queuedAt">{{ dateLabel(item.queuedAt) }}</time><template v-else>{{ missing }}</template></td>
-              <td>{{ item.channel === 'qq' ? 'QQ' : '网页' }}</td>
+              <td>{{ channelLabel(item.channel) }}</td>
               <td class="audit-target" :title="item.accountId" translate="no">{{ item.accountId }}</td>
               <td class="audit-target mono" :title="item.conversationId" translate="no">{{ item.conversationId }}</td>
               <td class="audit-target" :title="item.query">{{ item.query || (item.channel === 'qq' ? 'QQ 消息' : missing) }}</td>

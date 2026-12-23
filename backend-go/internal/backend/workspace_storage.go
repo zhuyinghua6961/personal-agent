@@ -11,7 +11,7 @@ import (
 )
 
 func (s *Service) storageRoutes(handle func(string, string, endpoint)) {
-	handle("GET", "/v1/profile", s.getProfile)
+	handle("GET", "/v1/profile", onLocalDevice(s.getProfile))
 	handle("PATCH", "/v1/profile", s.updateProfile)
 	handle("GET", "/v1/profile/preferences", s.getProfilePreferences)
 	handle("PATCH", "/v1/profile/preferences", s.updateProfilePreferences)
@@ -54,10 +54,14 @@ func (s *Service) limitUploads(next endpoint) endpoint {
 type profile struct {
 	Nickname  string `json:"nickname"`
 	AvatarURL string `json:"avatarUrl"`
+	AccountID string `json:"accountId,omitempty"`
 }
 
 func (s *Service) getProfile(r *request) error {
 	var result profile
+	if localDevice(r.Context()) != "" {
+		result.AccountID = r.account.ID
+	}
 	var avatar *string
 	err := s.db.QueryRow(r.Context(), `SELECT COALESCE(p.nickname,a.login_name,a.id),p.avatar_id
 		FROM accounts a LEFT JOIN account_profiles p ON p.account_id=a.id WHERE a.id=$1`,

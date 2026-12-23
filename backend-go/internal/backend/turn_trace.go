@@ -108,7 +108,7 @@ func closeTurnSteps(ctx context.Context, tx pgx.Tx, t *turn, failure *apiError) 
 func (s *Service) listTurnTraces(r *request) error {
 	ctx := r.Context()
 	channel := r.query("channel")
-	if channel != nil && !oneOf(*channel, "web", "qq") {
+	if channel != nil && !oneOf(*channel, "web", "qq", "desktop") {
 		return invalid("Invalid trace channel")
 	}
 	account, conversation, status := r.query("accountId"), r.query("conversationId"), r.query("status")
@@ -160,15 +160,17 @@ func (s *Service) listTurnTraces(r *request) error {
 		items, err := queryRows(ctx, tx, `SELECT id,account_id,conversation_id,status,queued_at,user_id,assistant_id,query,answer,channel
             FROM (
               SELECT t.id,c.account_id,c.id AS conversation_id,t.status,t.queued_at,u.id AS user_id,a.id AS assistant_id,
-                     left(u.content,240) AS query,left(a.content,240) AS answer,'web' AS channel
+                     left(u.content,240) AS query,left(a.content,240) AS answer,
+                     CASE WHEN c.local_device_id IS NULL THEN 'web' ELSE 'desktop' END AS channel
               FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
               JOIN conversation_messages u ON u.id=t.user_message_id JOIN conversation_messages a ON a.id=t.assistant_message_id
-              WHERE $9::text IS DISTINCT FROM 'qq'
+              WHERE $9::text IS NULL OR ($9='desktop' AND c.local_device_id IS NOT NULL)
+                OR ($9='web' AND c.local_device_id IS NULL)
               UNION ALL
               SELECT j.id,i.owner_account_id,c.id,`+qqTraceStatusSQL+`,
                      j.deadline - interval '59 minutes',NULL::uuid,NULL::uuid,'','', 'qq'
               FROM im_jobs j JOIN im_chats c ON c.id=j.chat_id JOIN im_instances i ON i.id=c.instance_id
-              WHERE j.kind='chat' AND i.owner_account_id IS NOT NULL AND $9::text IS DISTINCT FROM 'web'
+              WHERE j.kind='chat' AND i.owner_account_id IS NOT NULL AND ($9::text IS NULL OR $9='qq')
             ) runs
             WHERE ($1::text IS NULL OR account_id=$1) AND ($2::uuid IS NULL OR conversation_id=$2)
               AND ($3::text IS NULL OR status=$3) AND ($4::timestamptz IS NULL OR queued_at>=$4)
@@ -201,17 +203,21 @@ func (s *Service) getTurnTrace(r *request) error {
 	ctx := r.Context()
 	item, err := transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (object, error) {
 		var userID, assistantID, query, answer, status string
-		var conversationID string
+		var conversationID, channel string
 		var queuedAt time.Time
 		var number int
 		var failureCode, promptVersion *string
-		var steps json.RawMessage
+		var steps, localCalls json.RawMessage
 		err := tx.QueryRow(ctx, `SELECT u.id,a.id,u.content,a.content,t.status,t.conversation_id,t.queued_at,t.failure_code,t.prompt_version,
+            CASE WHEN c.local_device_id IS NULL THEN 'web' ELSE 'desktop' END,
+            (SELECT COALESCE(jsonb_agg(jsonb_build_object('callId',l.call_id,'tool',l.tool,'expiresAt',l.expires_at,
+              'status',l.receipt->'status','code',l.receipt->'code','trace',l.receipt->'trace') ORDER BY l.expires_at,l.call_id),'[]'::jsonb)
+              FROM agent_local_tool_calls l WHERE l.turn_id=t.id),
             (SELECT count(*) FROM conversation_turns earlier WHERE earlier.conversation_id=t.conversation_id
               AND (earlier.queued_at,earlier.id)<=(t.queued_at,t.id)),`+turnStepsJSON+`
-            FROM conversation_turns t JOIN conversation_messages u ON u.id=t.user_message_id
+            FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id JOIN conversation_messages u ON u.id=t.user_message_id
             JOIN conversation_messages a ON a.id=t.assistant_message_id WHERE t.id=$1`, id).
-			Scan(&userID, &assistantID, &query, &answer, &status, &conversationID, &queuedAt, &failureCode, &promptVersion, &number, &steps)
+			Scan(&userID, &assistantID, &query, &answer, &status, &conversationID, &queuedAt, &failureCode, &promptVersion, &channel, &localCalls, &number, &steps)
 		if err == pgx.ErrNoRows {
 			return s.getQQTurnTrace(ctx, tx, r, id)
 		}
@@ -220,7 +226,7 @@ func (s *Service) getTurnTrace(r *request) error {
 		}
 		at := queuedAt.UTC().Format(time.RFC3339Nano)
 		return object{"id": id, "userMessageId": userID, "assistantMessageId": assistantID, "query": query, "answer": answer,
-				"status": status, "channel": "web", "steps": steps, "conversationId": conversationID, "queuedAt": at, "number": number,
+				"status": status, "channel": channel, "steps": steps, "localCalls": localCalls, "conversationId": conversationID, "queuedAt": at, "number": number,
 				"cursor": encodeCursor([]any{at, id}), "failureCode": failureCode, "promptVersion": promptVersion},
 			audit(ctx, tx, r.account.ID, r.id, "conversation_trace.read", id, "success", nil, nil)
 	})

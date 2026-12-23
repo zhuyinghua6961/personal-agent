@@ -126,6 +126,26 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   const parts = [`Mock ${provider.toUpperCase()} / ${request.model}`, ' | first', ' | second', ' | third', ' | complete'];
   const latest = request.messages.at(-1).content as string;
   const system = request.messages[0]?.content;
+  const localFixture = typeof latest === 'string' && /^desktop-local-fixture (\{[^\r\n]*\})/m.exec(latest);
+  if (localFixture && typeof system === 'string' && system.includes("The user's workspace is on their desktop.")) {
+    const { actions } = JSON.parse(localFixture[1]) as { actions: { name: string; args: unknown; skill?: string; remote?: boolean }[] };
+    const completed = request.messages.filter(({ content }: { content: unknown }) =>
+      typeof content === 'string' && content.startsWith('Committed action and result (data), call ID ')).length;
+    const action = actions[completed];
+    const catalog = request.messages.find(({ content }: { content: unknown }) =>
+      typeof content === 'string' && content.startsWith('Available MCP tools (schema data):\n'))?.content;
+    const remote = action?.remote && catalog
+      ? (JSON.parse(catalog.slice(catalog.indexOf('\n') + 1).split(' If an MCP call returns', 1)[0]) as { id: string; name: string }[])
+        .find(({ name }) => name === action.name)
+      : undefined;
+    const content = JSON.stringify(action?.skill ? { kind: 'skill', skill: { id: action.skill } }
+      : remote ? { kind: 'mcp', tool: { name: remote.id, args: action.args } }
+      : action && !action.remote ? { kind: 'tool', tool: { name: action.name, args: action.args } }
+      : { kind: 'finalize' });
+    parts.splice(0, parts.length, content);
+  } else if (localFixture && request.stream) {
+    parts.splice(0, parts.length, '本机任务步骤已回传。', '请打开执行过程核对结果。');
+  }
   const intent = (() => {
     if (request.stream || typeof latest !== 'string' || !latest.startsWith('{')) return;
     try {
@@ -138,6 +158,9 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   })();
   const intentResponse = () => {
     const { question, hasAttachments, webAllowed, linkCandidates } = intent;
+    if (/^desktop-local-fixture /m.test(question)) {
+      return JSON.stringify({ web: 'none', attachment: false, clarify: false, links: [], topic: '' });
+    }
     if (question === '搜索一下人工智能最新进展，整理成 PDF 文档') {
       // Exercise delivery when Intent recognizes the research but omits the export.
       return JSON.stringify({ web: 'search_then_read_multiple', attachment: false, clarify: false, links: [],
@@ -431,6 +454,10 @@ app.post('/:provider/v1/chat/completions', async (c) => {
         await stream.writeSSE({ data: JSON.stringify({ ...base, object: 'chat.completion.chunk', choices: [{
           index: 0, delta: { content }, finish_reason: index === parts.length - 1 ? 'stop' : null,
         }] }) });
+      }
+      if (localFixture && request.stream_options?.include_usage) {
+        await stream.writeSSE({ data: JSON.stringify({ ...base, choices: [],
+          usage: { prompt_tokens: 72, completion_tokens: 21, total_tokens: 93 } }) });
       }
       await stream.writeSSE({ data: '[DONE]' });
     } catch (error) {

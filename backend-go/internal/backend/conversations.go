@@ -57,6 +57,7 @@ type turn struct {
 	skillDraft                                          *skillDraft
 	queuedAt                                            time.Time
 	agentDeadline                                       *time.Time
+	localWorkspace                                      *localWorkspace
 	agentLeaseGeneration                                int64
 	agentWeb                                            *agentWebScope
 	answerCallID, answerPriorCallID                     string
@@ -100,11 +101,11 @@ func scanConversation(row rowScanner) (conversation, error) {
 }
 
 func ownedConversation(ctx context.Context, db database, accountID, id string, lock bool) (conversation, error) {
-	sql := "SELECT " + conversationColumns + " FROM conversations WHERE id=$1 AND account_id=$2"
+	sql := "SELECT " + conversationColumns + " FROM conversations WHERE id=$1 AND account_id=$2 AND local_device_id IS NOT DISTINCT FROM NULLIF($3,'')::uuid"
 	if lock {
 		sql += " FOR UPDATE"
 	}
-	c, err := scanConversation(db.QueryRow(ctx, sql, id, accountID))
+	c, err := scanConversation(db.QueryRow(ctx, sql, id, accountID, localDevice(ctx)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = conversationMissing
 	}
@@ -120,6 +121,13 @@ func touchConversation(ctx context.Context, db database, id, resultMessageID str
 }
 
 func appendEvent(ctx context.Context, tx pgx.Tx, accountID, event string, data object) error {
+	conversationID, _ := data["conversationId"].(string)
+	if c, ok := data["conversation"].(conversation); ok && conversationID == "" {
+		conversationID = c.ID
+	}
+	if !uuidPattern.MatchString(conversationID) {
+		conversationID = ""
+	}
 	var latest, retained int64
 	err := tx.QueryRow(ctx, `INSERT INTO conversation_event_cursors (account_id,last_event_id,retained_through)
 		VALUES ($1,1,0) ON CONFLICT (account_id) DO UPDATE SET
@@ -129,7 +137,7 @@ func appendEvent(ctx context.Context, tx pgx.Tx, accountID, event string, data o
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, "INSERT INTO conversation_account_events (account_id,id,event_type,payload) VALUES ($1,$2,$3,$4)", accountID, latest, event, data); err != nil {
+	if _, err := tx.Exec(ctx, "INSERT INTO conversation_account_events (account_id,id,event_type,payload,local_device_id) VALUES ($1,$2,$3,$4,(SELECT local_device_id FROM conversations WHERE id=NULLIF($5,'')::uuid AND account_id=$1))", accountID, latest, event, data, conversationID); err != nil {
 		return err
 	}
 	if retained != 0 {
@@ -155,21 +163,21 @@ func (s *Service) conversationRoutes(handle func(string, string, endpoint)) {
 	handle("DELETE", "/v1/skills/{skillID}", s.changeSkill)
 	handle("POST", "/v1/skill-drafts/{turnID}/save", s.saveSkillDraft)
 	handle("POST", "/v1/conversations/{id}/title-suggestion", s.suggestTitle)
-	handle("POST", "/v1/conversations", s.createConversation)
+	handle("POST", "/v1/conversations", onLocalDevice(s.createConversation))
 	handle("GET", "/v1/conversations", s.listConversations)
 	handle("GET", "/v1/conversations/search", s.searchConversations)
-	handle("GET", "/v1/conversations/{id}", s.conversationDetail)
-	handle("GET", "/v1/conversations/{id}/agents", s.listAgentSessions)
-	handle("GET", "/v1/conversations/{id}/agents/{agentID}", s.getAgentSession)
+	handle("GET", "/v1/conversations/{id}", onLocalDevice(s.conversationDetail))
+	handle("GET", "/v1/conversations/{id}/agents", onLocalDevice(s.listAgentSessions))
+	handle("GET", "/v1/conversations/{id}/agents/{agentID}", onLocalDevice(s.getAgentSession))
 	handle("GET", "/v1/conversations/{id}/web-snapshots/{snapshotID}", s.getWebSnapshot)
 	handle("PATCH", "/v1/conversations/{id}", s.updateConversation)
-	handle("POST", "/v1/conversations/{id}/turns", s.enqueueTurn)
-	handle("POST", "/v1/conversations/{id}/turns/{turnID}/cancel", s.cancelTurn)
-	handle("POST", "/v1/conversations/{id}/turns/{turnID}/instructions", s.submitAgentInstruction)
-	handle("GET", "/v1/conversations/{id}/turns/{turnID}/agent-confirmations", s.listAgentMCPConfirmations)
-	handle("POST", "/v1/conversations/{id}/turns/{turnID}/agent-confirmations/{callID}", s.submitAgentMCPConfirmation)
+	handle("POST", "/v1/conversations/{id}/turns", onLocalDevice(s.enqueueTurn))
+	handle("POST", "/v1/conversations/{id}/turns/{turnID}/cancel", onLocalDevice(s.cancelTurn))
+	handle("POST", "/v1/conversations/{id}/turns/{turnID}/instructions", onLocalDevice(s.submitAgentInstruction))
+	handle("GET", "/v1/conversations/{id}/turns/{turnID}/agent-confirmations", onLocalDevice(s.listAgentMCPConfirmations))
+	handle("POST", "/v1/conversations/{id}/turns/{turnID}/agent-confirmations/{callID}", onLocalDevice(s.submitAgentMCPConfirmation))
 	handle("POST", "/v1/conversations/{id}/results/{messageID}/read", s.readConversationResult)
-	handle("GET", "/v1/events", s.events)
+	handle("GET", "/v1/events", onLocalDevice(s.events))
 }
 
 func (s *Service) listConversations(r *request) error {
@@ -189,7 +197,7 @@ func (s *Service) listConversations(r *request) error {
 			FROM conversations c
 			LEFT JOIN conversation_turns active ON active.conversation_id=c.id AND active.status IN ('queued','generating')
 			LEFT JOIN conversation_turns result ON result.assistant_message_id=c.unread_result_message_id
-			WHERE c.account_id=$1 AND NOT c.scheduled_execution ORDER BY c.updated_at DESC,c.id`, func(row rowScanner) (summary, error) {
+			WHERE c.account_id=$1 AND c.local_device_id IS NULL AND NOT c.scheduled_execution ORDER BY c.updated_at DESC,c.id`, func(row rowScanner) (summary, error) {
 			var c summary
 			var at time.Time
 			var messageID, status *string
@@ -502,6 +510,13 @@ func (s *Service) conversationDetail(r *request) error {
 		}
 		latest, _, err := eventCursor(ctx, tx, r.account.ID)
 		result := object{"conversation": c, "messages": messages, "lastEventId": strconv.FormatInt(latest, 10), "scheduledExecution": scheduledExecution}
+		if localDevice(ctx) != "" {
+			calls, err := pendingLocalCalls(ctx, tx, id)
+			if err != nil {
+				return nil, err
+			}
+			result["localToolCalls"] = calls
+		}
 		if accepting != nil {
 			result["agentInputTurnId"] = *accepting
 		}
@@ -542,10 +557,11 @@ func checkSubmission(ctx context.Context, db database, c conversation, submissio
 	var reply *clarificationReply
 	var confirm *transformConfirm
 	var mcpRequest *mcpSelection
-	err := db.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.model_id,m.content,t.attachment_ids::text[],t.thinking_mode,t.thinking_effort,COALESCE(t.retry_of::text,''),t.time_zone,t.requested_skill_id,t.requested_export,t.clarification_reply,t.transform_confirm,COALESCE(t.billing_quote_version::text,''),COALESCE(t.follow_up_from_message_id::text,''),t.mcp_selection
+	var savedWorkspace *localWorkspace
+	err := db.QueryRow(ctx, `SELECT t.id,t.user_message_id,t.assistant_message_id,t.model_id,m.content,t.attachment_ids::text[],t.thinking_mode,t.thinking_effort,COALESCE(t.retry_of::text,''),t.time_zone,t.requested_skill_id,t.requested_export,t.clarification_reply,t.transform_confirm,COALESCE(t.billing_quote_version::text,''),COALESCE(t.follow_up_from_message_id::text,''),t.mcp_selection,t.local_workspace
 		FROM conversation_turns t JOIN conversation_messages m ON m.id=t.user_message_id
 		WHERE t.conversation_id=$1 AND t.idempotency_key=$2`, c.ID, submission.key).
-		Scan(&ids.TurnID, &ids.UserID, &ids.AssistantID, &savedModel, &savedContent, &attachments, &mode, &effort, &retryOf, &timeZone, &requestedSkill, &requestedExport, &reply, &confirm, &quoteVersion, &followUpFrom, &mcpRequest)
+		Scan(&ids.TurnID, &ids.UserID, &ids.AssistantID, &savedModel, &savedContent, &attachments, &mode, &effort, &retryOf, &timeZone, &requestedSkill, &requestedExport, &reply, &confirm, &quoteVersion, &followUpFrom, &mcpRequest, &savedWorkspace)
 	if err == nil {
 		if (mcpRequest != nil && mcpRequest.Reply != nil) || (reply != nil && len(reply.Answers) > 0) || (confirm != nil && retryOf == "") {
 			savedContent = ""
@@ -553,7 +569,7 @@ func checkSubmission(ctx context.Context, db database, c conversation, submissio
 		if mcpRequest != nil && mcpRequest.Reply != nil {
 			attachments = nil
 		}
-		if !sameMCPSelection(mcpRequest, submission.mcpSelection) || followUpFrom != submission.followUpFrom || quoteVersion != submission.billingQuoteVersion || savedModel != submission.model || savedContent != submission.content || !sameClarificationReply(reply, submission.clarificationReply) || !sameTransformConfirm(confirm, submission.transformConfirm) || mode != submission.thinkingMode || effort != submission.thinkingEffort || retryOf != submission.retryOf || timeZone != submission.timeZone || requestedSkill != submission.skillID || !sameExport(requestedExport, submission.export) || !slices.Equal(attachments, submission.attachments) {
+		if !sameLocalWorkspace(savedWorkspace, submission.localWorkspace) || !sameMCPSelection(mcpRequest, submission.mcpSelection) || followUpFrom != submission.followUpFrom || quoteVersion != submission.billingQuoteVersion || savedModel != submission.model || savedContent != submission.content || !sameClarificationReply(reply, submission.clarificationReply) || !sameTransformConfirm(confirm, submission.transformConfirm) || mode != submission.thinkingMode || effort != submission.thinkingEffort || retryOf != submission.retryOf || timeZone != submission.timeZone || requestedSkill != submission.skillID || !sameExport(requestedExport, submission.export) || !slices.Equal(attachments, submission.attachments) {
 			return nil, problem(409, "IDEMPOTENCY_CONFLICT", "Idempotency key was used with different input")
 		}
 		return &ids, nil
@@ -625,6 +641,7 @@ type turnSubmission struct {
 	thinkingMode, thinkingEffort string
 	retryOf, timeZone, skillID   string
 	dispatchKind, scheduledRunID string
+	localWorkspace               *localWorkspace
 	export                       *documentExport
 	clarificationReply           *clarificationReply
 	transformConfirm             *transformConfirm
@@ -646,7 +663,7 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 			return submission, conversationInvalid
 		}
 	}
-	if key == "" || textLength(key) > 200 || strings.ContainsRune(key, 0) || !allowedFields(input, "content", "modelId", "webEnabled", "attachmentIds", "thinkingMode", "thinkingEffort", "retryOf", "timeZone", "skillId", "export", "clarificationReply", "transformConfirm", "billingQuoteVersion", "followUpFromMessageId", "mcpMode", "mcpConnectionIds", "mcpConfirmationReply", "projectId") ||
+	if key == "" || textLength(key) > 200 || strings.ContainsRune(key, 0) || !allowedFields(input, "localWorkspace", "content", "modelId", "webEnabled", "attachmentIds", "thinkingMode", "thinkingEffort", "retryOf", "timeZone", "skillId", "export", "clarificationReply", "transformConfirm", "billingQuoteVersion", "followUpFromMessageId", "mcpMode", "mcpConnectionIds", "mcpConfirmationReply", "projectId") ||
 		!modelIDPattern.MatchString(model) || (content != "" && !validText(content, runtimeBodyLimit)) {
 		return submission, conversationInvalid
 	}
@@ -756,6 +773,21 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 	if submission.mcpSelection != nil && (submission.clarificationReply != nil || submission.transformConfirm != nil || submission.mcpSelection.Reply != nil && (content != "" || len(submission.attachments) > 0 || submission.retryOf != "" || submission.export != nil || submission.skillID != "" || submission.followUpFrom != "")) {
 		return submission, mcpInvalid
 	}
+	if raw, supplied := input["localWorkspace"]; supplied {
+		value, ok := raw.(map[string]any)
+		instructions, valid := value["instructions"].(string)
+		files, hasFiles := value["files"].(bool)
+		commands, hasCommands := value["commands"].(bool)
+		if localDevice(r.Context()) == "" || !ok || !allowedFields(value, "instructions", "files", "commands") ||
+			!valid || !hasFiles || !hasCommands || !validTextOrEmptyLocal(instructions) {
+			return submission, conversationInvalid
+		}
+		submission.localWorkspace = &localWorkspace{Instructions: instructions, Files: files, Commands: commands}
+	}
+	if (localDevice(r.Context()) != "") != (submission.localWorkspace != nil) ||
+		submission.localWorkspace != nil && (submission.projectID != "" || submission.export != nil || len(submission.attachments) != 0) {
+		return submission, conversationInvalid
+	}
 	return submission, nil
 }
 
@@ -766,8 +798,8 @@ type firstTurnResult struct {
 
 func findFirstTurn(ctx context.Context, db database, accountID string, submission turnSubmission) (*firstTurnResult, error) {
 	var id, initialProject string
-	err := db.QueryRow(ctx, "SELECT id,COALESCE(initial_project_id::text,'') FROM conversations WHERE account_id=$1 AND first_turn_key=$2",
-		accountID, submission.key).Scan(&id, &initialProject)
+	err := db.QueryRow(ctx, "SELECT id,COALESCE(initial_project_id::text,'') FROM conversations WHERE account_id=$1 AND first_turn_key=$2 AND local_device_id IS NOT DISTINCT FROM NULLIF($3,'')::uuid",
+		accountID, submission.key, localDevice(ctx)).Scan(&id, &initialProject)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -824,11 +856,15 @@ func (s *Service) createConversation(r *request) error {
 				return nil, err
 			}
 		}
-		conversation, err := scanConversation(tx.QueryRow(ctx, `INSERT INTO conversations (id,account_id,title,first_turn_key,title_pending,project_id,initial_project_id)
-			VALUES ($1,$2,$3,$4,true,NULLIF($5,'')::uuid,NULLIF($5,'')::uuid) ON CONFLICT (account_id,first_turn_key) DO NOTHING RETURNING `+conversationColumns,
-			uuid.NewString(), accountID, firstTurnTitle(submission.content), submission.key, submission.projectID))
+		conversation, err := scanConversation(tx.QueryRow(ctx, `INSERT INTO conversations (id,account_id,title,first_turn_key,title_pending,project_id,initial_project_id,local_device_id)
+			VALUES ($1,$2,$3,$4,true,NULLIF($5,'')::uuid,NULLIF($5,'')::uuid,NULLIF($6,'')::uuid) ON CONFLICT (account_id,first_turn_key) DO NOTHING RETURNING `+conversationColumns,
+			uuid.NewString(), accountID, firstTurnTitle(submission.content), submission.key, submission.projectID, localDevice(ctx)))
 		if errors.Is(err, pgx.ErrNoRows) {
-			return findFirstTurn(ctx, tx, accountID, submission)
+			existing, lookupErr := findFirstTurn(ctx, tx, accountID, submission)
+			if existing == nil && lookupErr == nil {
+				return nil, problem(409, "IDEMPOTENCY_CONFLICT", "提交标识已被使用。")
+			}
+			return existing, lookupErr
 		}
 		if err != nil {
 			return nil, err
@@ -943,8 +979,8 @@ func cancelConversationTurn(ctx context.Context, db *pgxpool.Pool, accountID, co
 		var status string
 		err := tx.QueryRow(ctx, `SELECT t.assistant_message_id,t.status,t.agent_deadline_at FROM conversation_turns t
 			JOIN conversations c ON c.id=t.conversation_id
-			WHERE c.account_id=$1 AND c.id=$2 AND t.id=$3 AND t.dispatch_kind='interactive' FOR UPDATE OF t`,
-			accountID, conversationID, turnID).Scan(&t.AssistantID, &status, &t.agentDeadline)
+			WHERE c.account_id=$1 AND c.id=$2 AND t.id=$3 AND t.dispatch_kind='interactive' AND c.local_device_id IS NOT DISTINCT FROM NULLIF($4,'')::uuid FOR UPDATE OF t`,
+			accountID, conversationID, turnID, localDevice(ctx)).Scan(&t.AssistantID, &status, &t.agentDeadline)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return empty, conversationMissing
 		}
@@ -1065,9 +1101,9 @@ func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, 
 	}
 	ids := turnIDs{uuid.NewString(), uuid.NewString(), uuid.NewString()}
 	if _, err := tx.Exec(ctx, `INSERT INTO conversation_turns
-		(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,prompt_version,status,attachment_ids,thinking_mode,thinking_effort,retry_of,profile_preferences,time_zone,dispatch_kind,requested_skill_id,skill_catalog,named_skill_id,requested_export,export_plan,clarification_reply,transform_confirm,follow_up_from_message_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,''),'queued',COALESCE($10::text[]::uuid[],'{}'),$11,$12,NULLIF($13,'')::uuid,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,NULLIF($24,'')::uuid)`, ids.TurnID, id, submission.key, ids.UserID, ids.AssistantID,
-		submission.model, config.modelVersion, requestID, config.promptVersion, submission.attachments, submission.thinkingMode, submission.thinkingEffort, submission.retryOf, personalization, submission.timeZone, kind, submission.skillID, catalog, namedSkill, submission.export, plan, submission.clarificationReply, submission.transformConfirm, submission.followUpFrom); err != nil {
+		(id,conversation_id,idempotency_key,user_message_id,assistant_message_id,model_id,config_version_id,request_id,prompt_version,status,attachment_ids,thinking_mode,thinking_effort,retry_of,profile_preferences,time_zone,dispatch_kind,requested_skill_id,skill_catalog,named_skill_id,requested_export,export_plan,clarification_reply,transform_confirm,follow_up_from_message_id,local_workspace)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,''),'queued',COALESCE($10::text[]::uuid[],'{}'),$11,$12,NULLIF($13,'')::uuid,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,NULLIF($24,'')::uuid,$25)`, ids.TurnID, id, submission.key, ids.UserID, ids.AssistantID,
+		submission.model, config.modelVersion, requestID, config.promptVersion, submission.attachments, submission.thinkingMode, submission.thinkingEffort, submission.retryOf, personalization, submission.timeZone, kind, submission.skillID, catalog, namedSkill, submission.export, plan, submission.clarificationReply, submission.transformConfirm, submission.followUpFrom, submission.localWorkspace); err != nil {
 		return turnIDs{}, err
 	}
 	if submission.mcpSelection != nil || mcpRevisions != nil {
@@ -1190,11 +1226,11 @@ func (s *Service) eventPage(ctx context.Context, accountID string, after int64) 
 			return nil, invalid("Event cursor is ahead of this account")
 		}
 		return queryRows(ctx, tx, `SELECT id,event_type,payload FROM conversation_account_events
-			WHERE account_id=$1 AND id>$2 ORDER BY id LIMIT 100`, func(row rowScanner) (accountEvent, error) {
+			WHERE account_id=$1 AND id>$2 AND local_device_id IS NOT DISTINCT FROM NULLIF($3,'')::uuid ORDER BY id LIMIT 100`, func(row rowScanner) (accountEvent, error) {
 			var e accountEvent
 			err := row.Scan(&e.id, &e.name, &e.data)
 			return e, err
-		}, accountID, after)
+		}, accountID, after, localDevice(ctx))
 	})
 }
 

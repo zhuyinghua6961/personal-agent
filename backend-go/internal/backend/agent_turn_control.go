@@ -44,6 +44,9 @@ func (s *Service) submitAgentInstruction(r *request) error {
 	if !uuidPattern.MatchString(conversationID) || !uuidPattern.MatchString(turnID) {
 		return conversationMissing
 	}
+	if r.Request.Header.Get(localResultHeader) == "1" {
+		return s.submitLocalToolReceipt(r, conversationID, turnID)
+	}
 	input, err := r.body(32<<10, true, conversationInvalid, conversationTooLarge)
 	if err != nil {
 		return err
@@ -70,10 +73,10 @@ func (s agentTaskStore) submitInstruction(ctx context.Context, accountID, conver
 		err := tx.QueryRow(ctx, `WITH locked AS MATERIALIZED (
 			SELECT t.status,t.agent_deadline_at,t.agent_inputs_frozen_at,t.skill_evidence_invalid,t.assistant_message_id,c.archived
 			FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
-			WHERE c.account_id=$1 AND c.id=$2 AND t.id=$3 AND t.dispatch_kind='interactive' FOR UPDATE OF t
+			WHERE c.account_id=$1 AND c.id=$2 AND t.id=$3 AND t.dispatch_kind='interactive' AND c.local_device_id IS NOT DISTINCT FROM NULLIF($4,'')::uuid FOR UPDATE OF t
 		) SELECT status IN ('queued','generating') AND COALESCE(clock_timestamp()<agent_deadline_at,false)
 			AND agent_inputs_frozen_at IS NULL AND NOT skill_evidence_invalid AND NOT archived,assistant_message_id FROM locked`,
-			accountID, conversationID, turnID).Scan(&accepting, &assistantID)
+			accountID, conversationID, turnID, localDevice(ctx)).Scan(&accepting, &assistantID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return agentInstruction{}, conversationMissing
 		}
