@@ -125,6 +125,9 @@ func appendEvent(ctx context.Context, tx pgx.Tx, accountID, event string, data o
 	if c, ok := data["conversation"].(conversation); ok && conversationID == "" {
 		conversationID = c.ID
 	}
+	if !uuidPattern.MatchString(conversationID) {
+		conversationID = ""
+	}
 	var latest, retained int64
 	err := tx.QueryRow(ctx, `INSERT INTO conversation_event_cursors (account_id,last_event_id,retained_through)
 		VALUES ($1,1,0) ON CONFLICT (account_id) DO UPDATE SET
@@ -134,7 +137,7 @@ func appendEvent(ctx context.Context, tx pgx.Tx, accountID, event string, data o
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, "INSERT INTO conversation_account_events (account_id,id,event_type,payload,local_device_id) VALUES ($1,$2,$3,$4,(SELECT local_device_id FROM conversations WHERE id::text=$5 AND account_id=$1))", accountID, latest, event, data, conversationID); err != nil {
+	if _, err := tx.Exec(ctx, "INSERT INTO conversation_account_events (account_id,id,event_type,payload,local_device_id) VALUES ($1,$2,$3,$4,(SELECT local_device_id FROM conversations WHERE id=NULLIF($5,'')::uuid AND account_id=$1))", accountID, latest, event, data, conversationID); err != nil {
 		return err
 	}
 	if retained != 0 {
