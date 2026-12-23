@@ -40,14 +40,15 @@ type mcpConnection struct {
 	TestError        string     `json:"testError,omitempty"`
 	HasToken         bool       `json:"hasToken"`
 	secret           []byte
+	missingTools     []string
 }
 
-const mcpConnectionsSQL = `SELECT c.id::text,c.name,c.endpoint,coalesce(c.template,''),c.enabled AND (c.template IS NULL OR (t.enabled AND c.template_revision=t.revision)),c.automatic,c.revision,coalesce(c.template_revision,0),c.tools,c.tested_at,coalesce(c.test_error,''),c.secret
+const mcpConnectionsSQL = `SELECT c.id::text,c.name,c.endpoint,coalesce(c.template,''),c.enabled AND (c.template IS NULL OR (t.enabled AND c.template_revision=t.revision)),c.automatic,c.revision,coalesce(c.template_revision,0),c.tools,c.tested_at,coalesce(c.test_error,''),c.secret,c.catalog_missing_tools
 	FROM mcp_connections c LEFT JOIN mcp_template_settings t ON t.id=c.template WHERE c.account_id=$1`
 
 func scanMCPConnection(row rowScanner) (mcpConnection, error) {
 	var c mcpConnection
-	err := row.Scan(&c.ID, &c.Name, &c.Endpoint, &c.Template, &c.Enabled, &c.Automatic, &c.Revision, &c.TemplateRevision, &c.Tools, &c.TestedAt, &c.TestError, &c.secret)
+	err := row.Scan(&c.ID, &c.Name, &c.Endpoint, &c.Template, &c.Enabled, &c.Automatic, &c.Revision, &c.TemplateRevision, &c.Tools, &c.TestedAt, &c.TestError, &c.secret, &c.missingTools)
 	c.HasToken = len(c.secret) > 0
 	return c, err
 }
@@ -115,6 +116,7 @@ func (s *Service) mcpRoutes(handle func(string, string, endpoint)) {
 	handle("GET", "/v1/conversations/{id}/turns/{turnID}/mcp-confirmation", s.getMCPConfirmation)
 	handle("GET", mcpCallSettingsPath, ownerOnly(s.getMCPCallSettings))
 	handle("PUT", mcpCallSettingsPath, ownerOnly(s.updateMCPCallSettings))
+	handle("GET", "/v1/admin/mcp-catalog-refresh", ownerOnly(s.getMCPCatalogRefresh))
 	handle("GET", "/v1/admin/mcp-templates", ownerOnly(s.getMCPTemplate))
 	handle("PUT", "/v1/admin/mcp-templates/github", ownerOnly(s.setMCPTemplate))
 }
@@ -339,7 +341,8 @@ func (s *Service) saveMCPConnection(r *request) error {
 			if len(tools) != len(input.Tools) {
 				return struct{}{}, mcpInvalid
 			}
-			_, err = tx.Exec(ctx, `UPDATE mcp_connections SET name=$3,endpoint=$4,template=nullif($5,''),template_revision=nullif($6,0),secret=$7,tools=$8,automatic=coalesce($9,automatic),enabled=true,revision=revision+1,candidate=NULL,candidate_secret=NULL,candidate_id=NULL WHERE account_id=$1 AND id=$2`,
+			_, err = tx.Exec(ctx, `UPDATE mcp_connections SET name=$3,endpoint=$4,template=nullif($5,''),template_revision=nullif($6,0),secret=$7,tools=$8,automatic=coalesce($9,automatic),enabled=true,revision=revision+1,candidate=NULL,candidate_secret=NULL,candidate_id=NULL,
+				catalog_missing_tools='{}',catalog_checked_at=NULL,catalog_error=NULL,catalog_changed_at=NULL,catalog_next_check_at=NULL WHERE account_id=$1 AND id=$2`,
 				account, id, candidate.Name, candidate.Endpoint, candidate.Template, candidate.TemplateRevision, secret, tools, input.Automatic)
 			return struct{}{}, err
 		})
@@ -447,7 +450,9 @@ func mcpPublicError(code string) string {
 	case "MCP_CONNECTION_CHANGED":
 		return "连接已更新，请重新选择。"
 	case "MCP_TOOL_CHANGED":
-		return "工具已变更，请重新测试并选择工具。"
+		return "已选工具当前不可用，工具清单已刷新。"
+	case "MCP_ARGUMENTS_CHANGED":
+		return "工具参数已更新，需要按最新清单重新准备此次查询。"
 	case "MCP_RESPONSE_LIMIT":
 		return "MCP 响应超出传输大小上限。工具支持分页时，可减小每页条数。"
 	case "MCP_RESULT_LIMIT":

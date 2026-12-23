@@ -4,6 +4,7 @@ import { GitPullRequest, Plug, RefreshCw } from 'lucide-vue-next';
 import Feedback from '../components/Feedback.vue';
 import LimitSettings from '../components/LimitSettings.vue';
 import PageHeading from '../components/PageHeading.vue';
+import MCPCatalogRefresh from './MCPCatalogRefresh.vue';
 import { errorMessage, payload } from '../api';
 import { api } from '../session';
 
@@ -40,6 +41,7 @@ onMounted(() => run());
     <LimitSettings embedded path="/v1/admin/mcp-call-settings" title="MCP 调用"
       label="单次工具结果上限（KiB）" :max="4096"
       hint="默认 1024 KiB。保存后对新调用生效，普通对话和主、子 Agent 共用。送入模型的内容仍受模型上下文限制。" />
+    <MCPCatalogRefresh />
     <Feedback :error="error" :notice="notice" />
     <p v-if="busy && !template" class="list-state" role="status">正在加载 MCP 模板…</p>
     <button v-if="!template && !busy" type="button" @click="run()"><RefreshCw :size="15" aria-hidden="true" />重新加载</button>

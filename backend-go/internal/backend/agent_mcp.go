@@ -13,8 +13,15 @@ import (
 
 var agentMCPNetworkDenied = problem(409, "MCP_NETWORK_NOT_ALLOWED", "用户已要求本轮停止联网。")
 
+func (e agentDecisionRun) currentAgentMCPCatalog() map[string]mcpInvocation {
+	if e.mcpCatalog != nil {
+		return e.mcpCatalog
+	}
+	return e.turn.mcpCatalog
+}
+
 func (e agentDecisionRun) agentMCPTools() []mcpIntentTool {
-	catalog := e.turn.mcpCatalog
+	catalog := e.currentAgentMCPCatalog()
 	tools := make([]mcpIntentTool, 0, len(catalog))
 	for _, id := range slices.Sorted(maps.Keys(catalog)) {
 		call := catalog[id]
@@ -40,7 +47,7 @@ func (e agentDecisionRun) executeAgentMCP(ctx context.Context, callID string, re
 	}
 	if pinned == nil {
 		// Earlier rows and test fixtures may predate the pinned invocation column.
-		call, valid := prepareMCPInvocation(e.turn.mcpCatalog, request)
+		call, valid := prepareMCPInvocation(e.currentAgentMCPCatalog(), request)
 		if !valid {
 			return nil, "MCP_INVALID_ARGUMENTS", nil
 		}
@@ -98,7 +105,7 @@ func (e agentDecisionRun) executeAgentMCP(ctx context.Context, callID string, re
 	defer stop()
 	meta := object{"phase": "prepare"}
 	var invalidated bool
-	result, code, err := e.invokeMCP(ctx, work, connection, call, meta, func() error {
+	result, code, err := e.invokeMCP(work, connection, call, meta, func() error {
 		_, err := transaction(ctx, e.db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
 			var empty struct{}
 			if err := e.lock(ctx, tx); err != nil {
