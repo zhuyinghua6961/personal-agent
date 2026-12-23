@@ -206,11 +206,12 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
     projectDialogTrigger.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     showProjectDialog(dialog);
   }
-  function closeProjectDialog() {
+  function closeProjectDialog(moved = false) {
     showProjectDialog(undefined);
     requestAnimationFrame(() => {
-      if (projectDialogTrigger.current?.isConnected) projectDialogTrigger.current.focus();
-      else document.getElementById('workspace-main')?.focus();
+      const target = moved ? document.getElementById('cloud-project-history-search') : projectDialogTrigger.current;
+      if (target?.isConnected) target.focus();
+      if (document.activeElement !== target) document.getElementById('workspace-main')?.focus();
     });
   }
   const [targetMessage, setTargetMessage] = useState(() => linkedConversation() ? linkedMessage() : '');

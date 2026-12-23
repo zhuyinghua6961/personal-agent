@@ -355,7 +355,7 @@ export function ConversationHistory({ list, projects, selected, disabled, api, o
   return <>
     <div className="history-search">
       <Search size={14} className="history-search-icon" aria-hidden="true" />
-      <input ref={searchInput} type="search" aria-label="搜索历史会话" placeholder={projectScope ? '搜索项目内对话…' : '搜索对话…'} value={filter}
+      <input ref={searchInput} id="cloud-project-history-search" type="search" aria-label="搜索历史会话" placeholder={projectScope ? '搜索项目内对话…' : '搜索对话…'} value={filter}
         aria-busy={currentSearch.status === 'loading'}
         onChange={(event) => setFilter(event.target.value)}
         onKeyDown={(event) => {
