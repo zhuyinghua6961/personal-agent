@@ -61,7 +61,7 @@ func TestMCPStreamableHTTP(t *testing.T) {
 			if err != nil || reply.IsError {
 				t.Fatalf("call: %v %v", reply, err)
 			}
-			value, code := mcpResult(reply, tools[0])
+			value, code, _ := mcpResult(reply, tools[0], 1024<<10)
 			if code != "" || value.(map[string]any)["order"] != "10482" || value.(map[string]any)["count"] != json.Number("1") {
 				t.Fatalf("unexpected result: %v %s", value, code)
 			}
@@ -70,6 +70,13 @@ func TestMCPStreamableHTTP(t *testing.T) {
 }
 
 func TestMCPConfirmationAndAuthorizationSnapshot(t *testing.T) {
+	for _, decision := range []string{"skip", mcpAllowConversation} {
+		t.Run(decision, func(t *testing.T) { checkMCPConfirmationAndAuthorizationSnapshot(t, decision) })
+	}
+}
+
+func checkMCPConfirmationAndAuthorizationSnapshot(t *testing.T, decision string) {
+	t.Helper()
 	ctx := context.Background()
 	db := integrationDB(t)
 	t.Setenv("MCP_CREDENTIAL_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
@@ -113,7 +120,8 @@ func TestMCPConfirmationAndAuthorizationSnapshot(t *testing.T) {
 	if err != nil || len(tools) != 1 {
 		t.Fatalf("catalog: %v %v", tools, err)
 	}
-	if _, err := h.planMCP(ctx, turnIntent{MCP: []toolRequest{{Name: tools[0].ID, Args: json.RawMessage(`{"id":"10482"}`)}}}); err != nil || h.turn.mcpPlan == nil {
+	intent := turnIntent{MCP: []toolRequest{{Name: tools[0].ID, Args: json.RawMessage(`{"id":"10482"}`)}}}
+	if _, err := h.planMCP(ctx, intent); err != nil || h.turn.mcpPlan == nil {
 		t.Fatalf("confirmation: %v", err)
 	}
 	_, err = transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
@@ -133,7 +141,7 @@ func TestMCPConfirmationAndAuthorizationSnapshot(t *testing.T) {
 	}
 	reply := turnSubmission{
 		model: evalModel, key: "confirm-test", thinkingMode: "default", timeZone: "UTC",
-		mcpSelection: &mcpSelection{Reply: &mcpReply{TurnID: ids.TurnID, Decision: "skip"}},
+		mcpSelection: &mcpSelection{Reply: &mcpReply{TurnID: ids.TurnID, Decision: decision}},
 	}
 	continued, err := transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (turnIDs, error) {
 		return queueTurn(ctx, tx, evalAccount, conversationID, "mcp-test", reply, turnConfig{promptVersion: version})
@@ -154,12 +162,20 @@ func TestMCPConfirmationAndAuthorizationSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	resumed := turnHarness{turnExecution: turnExecution{db: db, turn: continuation.turn}}
+	attempts := 0
+	resumed.connectMCP = func(context.Context, string, string) (*mcpSession, error) {
+		attempts++
+		return nil, upstreamError
+	}
 	input := chatInput{Messages: []message{{"user", "查订单"}}}
-	if err := resumed.runMCP(ctx, modelBudget{ContextWindow: 8192, OutputReserve: 1024}, &input, nil, plan, "skip"); err != nil {
+	if err := resumed.runMCP(ctx, modelBudget{ContextWindow: 8192, OutputReserve: 1024}, &input, nil, plan, decision); err != nil {
 		t.Fatal(err)
 	}
-	if len(input.Messages) != 2 || !strings.Contains(input.Messages[0].Content, "用户跳过") {
-		t.Fatalf("skip evidence: %v", input.Messages)
+	if decision == "skip" && (attempts != 0 || len(input.Messages) != 2 || !strings.Contains(input.Messages[0].Content, "用户跳过")) {
+		t.Fatalf("skip evidence: %v, attempts=%d", input.Messages, attempts)
+	}
+	if decision == mcpAllowConversation && attempts != 1 {
+		t.Fatalf("resumed call attempts=%d", attempts)
 	}
 	_, err = transaction(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
 		return struct{}{}, finishLocked(ctx, tx, continuation.turn, nil)
@@ -169,6 +185,15 @@ func TestMCPConfirmationAndAuthorizationSnapshot(t *testing.T) {
 	}
 	if _, err := readMCPPlan(ctx, db, evalAccount, conversationID, ids.TurnID, true); !errors.Is(err, mcpStale) {
 		t.Fatalf("finished confirmation retained: %v", err)
+	}
+	if decision == mcpAllowConversation {
+		next := startAgentTestTurn(t, db, conversationID)
+		next.mcpCatalog = h.turn.mcpCatalog
+		nextHarness := turnHarness{turnExecution: turnExecution{db: db, turn: next}}
+		planned, err := nextHarness.planMCP(ctx, intent)
+		if err != nil || next.mcpPlan != nil || len(planned.Calls) != 1 {
+			t.Fatalf("legacy turn requested approval again: %+v %v", planned, err)
+		}
 	}
 	exec("UPDATE mcp_connections SET revision=revision+1 WHERE id=$1", connection)
 	tools, err = h.mcpCatalog(ctx, "查订单", nil)

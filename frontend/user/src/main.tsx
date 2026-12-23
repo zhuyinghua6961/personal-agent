@@ -27,6 +27,7 @@ import { ConversationSidebar, type SidebarTab } from './ConversationSidebar';
 import { useConversationAgents } from './ConversationAgents';
 import { readDocumentLocation } from './DocumentPreview';
 import { ConversationHistory } from './ConversationHistory';
+import { ProjectDialogs, type ProjectDialog } from './CloudProjects';
 import { ConversationShareControls } from './ConversationShare';
 import { SidebarResize, useSidebarWidths } from './SidebarResize';
 import { keepDrawerFocus } from './drawerFocus';
@@ -196,12 +197,29 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
   }
   const [documentTarget, setDocumentTarget] = useState(readDocumentLocation);
   const [selected, select] = useState(linkedConversation);
+  const [draftProjectId, setDraftProjectId] = useState('');
+  const [projectDialog, showProjectDialog] = useState<ProjectDialog>();
+  const projectDialogTrigger = useRef<HTMLElement | null>(null);
+  function openProjectDialog(dialog: ProjectDialog, trigger?: HTMLElement) {
+    projectDialogTrigger.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    showProjectDialog(dialog);
+  }
+  function closeProjectDialog(moved = false) {
+    showProjectDialog(undefined);
+    requestAnimationFrame(() => {
+      const target = moved ? document.getElementById('cloud-project-history-search') : projectDialogTrigger.current;
+      if (target?.isConnected) target.focus();
+      if (document.activeElement !== target) document.getElementById('workspace-main')?.focus();
+    });
+  }
   const [targetMessage, setTargetMessage] = useState(() => linkedConversation() ? linkedMessage() : '');
   const [models, setModels] = useState<Model[]>([]);
   const [defaultModel, setDefaultModel] = useState('');
   const [conversationModels, setConversationModels] = useState<Record<string, string>>({});
-  const { list, scheduledTasksEnabled, hasScheduledTasks, exportFormats, detail, detailError, detailNotice, connection, error, resync,
+  const { list, projects, projectRevision, scheduledTasksEnabled, hasScheduledTasks, exportFormats, detail, detailError, detailNotice, connection, error, resync,
     windowLoading, windowError, loadOlder, loadNewer, retryWindow, agentRevision, fileRevision, applyEmailDraftUpdate } = useConversations(api, request, selected, targetMessage);
+  const currentProjectId = selected ? (list.find(({ id }) => id === selected) ?? detail?.conversation)?.projectId : draftProjectId;
+  const currentProject = projects.find(({ id }) => id === currentProjectId);
   const agents = useConversationAgents(api, selected, agentRevision);
   const activeAgents = agents.data?.active?.length ?? 0;
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('files');
@@ -269,7 +287,7 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
   const generating = !!activeTurn || !!list.find(({ id }) => id === selected)?.activeStatus;
   const instructionTurnId = !detail?.conversation.archived ? detail?.agentInputTurnId : undefined;
   const canSendInstruction = !!(instructionTurnId && prompt.trim() && !sending && !drafts.files.length);
-  const canSend = !!(prompt.trim() && currentModel && !generating && !sending && drafts.files.every(({ remote }) => remote));
+  const canSend = !!(prompt.trim() && currentModel && !generating && !sending && !currentProject?.archived && drafts.files.every(({ remote }) => remote));
 
   useEffect(() => {
     const popReader = () => {
@@ -372,6 +390,7 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
       setReplyToClarification('');
       drafts.clear(true);
     }
+    setDraftProjectId('');
     select(id);
     const sourceMessage = source?.sessionId ? '' : messageId ?? '';
     setTargetMessage(sourceMessage);
@@ -618,7 +637,7 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
 
   async function enqueue(content: string, attachmentIds: string[], retryOf?: string, exportRequest?: ExportRequest, skillId?: string, clarificationReply?: ClarificationReply, transformConfirm?: TransformConfirm,
     followUp?: { messageId: string; dismiss: () => void }, mcpConfirmationReply?: MCPReply) {
-    const body = JSON.stringify({ content: content || undefined, modelId, billingQuoteVersion: currentModel?.billingQuote?.version, skillId, export: exportRequest, clarificationReply, transformConfirm, followUpFromMessageId: followUp?.messageId, mcpConfirmationReply,
+    const body = JSON.stringify({ content: content || undefined, modelId, projectId: !selected && draftProjectId || undefined, billingQuoteVersion: currentModel?.billingQuote?.version, skillId, export: exportRequest, clarificationReply, transformConfirm, followUpFromMessageId: followUp?.messageId, mcpConfirmationReply,
       ...(!clarificationReply && !transformConfirm && !mcpConfirmationReply && mcpSettings?.available && {
         mcpMode: mcpSelection.mode, mcpConnectionIds: mcpSelection.mode === 'manual' ? mcpSelection.ids : undefined,
       }),
@@ -765,10 +784,16 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
             }}><MessagesSquare size={16} aria-hidden="true" /> QQ 会话</button>
         </div>
       </div>
-      <ConversationHistory list={list} selected={selected} disabled={sending} api={api}
+      <ConversationHistory list={list} projects={projects} selected={selected} disabled={sending} api={api}
+        showProjectDialog={openProjectDialog} newProjectConversation={(id) => {
+          openConversation('');
+          setDraftProjectId(id);
+        }}
         open={(id, messageId) => { setFailure(''); openConversation(id, messageId); }} />
       <AccountMenu selfServiceEnabled={selfServiceEnabled} toggleRef={accountToggle} api={api} openMCP={() => openMCPSettings()} signOut={signOut} changePassword={() => setShowPassword(true)} />
     </aside>
+    {projectDialog && <ProjectDialogs state={projectDialog} projects={projects} revision={projectRevision} api={api}
+      refresh={resync} close={closeProjectDialog} openConversation={openConversation} />}
     <MCPConnections api={api} dialog={mcpDialog} visible={mcpDialogOpen} target={mcpTarget} onChange={updateMCPSettings}
       onClose={() => {
         setMCPDialogOpen(false);
@@ -784,7 +809,20 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
         linkedRun={linkedRun} closeLinkedRun={() => { clearTaskRunLocation(); setLinkedRun(undefined); }} /> : workspacePage === 'files' ? <FileLibrary api={api} openConversation={openConversation} openFileReader={openFileReader} activeFileId={activeReader?.file.id} /> : workspacePage === 'announcements' ? <div className="announcement-area"><Announcements client={announcements} onReadChange={setUnreadAnnouncements} /></div> : <>
         {detail || !selected ? <>
           {detailNotice && <p role="status" className="workspace-notice">{detailNotice}</p>}
-          <ConversationMessages api={api} onSkillSaved={refreshSkills} selected={selected} messages={detail?.messages} highlighted={highlighted}
+          {currentProject && <div className="cloud-project-location">
+            <span>{currentProject.name}{currentProject.archived ? '（已归档）' : ''}</span>
+            <button type="button" onClick={() => openProjectDialog({ kind: 'memories', project: currentProject })}>项目记忆</button>
+          </div>}
+          <ConversationMessages api={api}
+            saveProjectMemory={currentProject && !currentProject.archived ? ({ id, content }) =>
+              openProjectDialog({ kind: 'save', project: currentProject, conversationId: selected, messageId: id, content }) : undefined}
+            openProjectSource={(source) => {
+              if (source.conversationId) openConversation(source.conversationId, source.messageId);
+              else {
+                const project = projects.find(({ id }) => id === source.projectId);
+                if (project) openProjectDialog({ kind: 'memories', project });
+              }
+            }} onSkillSaved={refreshSkills} selected={selected} messages={detail?.messages} highlighted={highlighted}
             unreadMessageId={list.find(({ id }) => id === selected)?.unreadResult?.messageId} canRead={!modalDrawer && !activeReader} openFileReader={openFileReader} activeFileId={activeReader?.file.id}
             canRetry={!!currentModel && !generating && !sending} retryTurn={retryTurn}
             exportFormats={detail?.scheduledExecution || detail?.conversation.archived ? [] : exportFormats} exportReply={exportReply}

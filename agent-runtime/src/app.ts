@@ -508,7 +508,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
     if (!request.success) return errorResponse('INVALID_REQUEST', requestId);
 
     const { modelId, messages, images, configVersionId: version, promptVersion, webEnabled, thinkingMode, thinkingEffort, intent,
-      preferences, conversationId, skillInstructions, billingAttempt, billingPurpose, agentStep, outputContract } = request.data;
+      preferences, conversationId, skillInstructions, projectInstructions, billingAttempt, billingPurpose, agentStep, outputContract } = request.data;
     const started = Date.now();
     const callerSignal = c.req.raw.signal;
     const deadline = deadlineFor(c, mainLimit);
@@ -553,6 +553,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
       minimum = model.budget.minimumInputTokens;
       let system = promptVersion ? await mainSystemPrompt(await promptsFor(promptVersion, signal),
         preferences, (version) => promptsFor(version, signal)) : undefined;
+      if (projectInstructions) system = [system, projectInstructions].filter(Boolean).join('\n\n');
       if (skillInstructions) system = [system, skillInstructions].filter(Boolean).join('\n\n');
       if (agentStep) {
         const outputRule = agentStep.kind === 'decision'

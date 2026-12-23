@@ -468,6 +468,15 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 		if err != nil {
 			return result, err
 		}
+		if result.MCP != nil {
+			evidence, err := agentActionEvidence(decision.CallID, action, result)
+			if err != nil {
+				return result, err
+			}
+			if !addTurnEvidence(budget, &input, nil, evidence) {
+				result.MCP, result.Error = nil, "MCP_CONTEXT_LIMIT"
+			}
+		}
 	case "skill":
 		if agentReviewedSkill(action.Skill.ID) {
 			result.SkillReview, err = e.requestAgentSkillReview(ctx, decision.CallID, *action.Skill, files)
@@ -707,7 +716,7 @@ func (e agentDecisionRun) markAgentActionDispatch(ctx context.Context, tx pgx.Tx
 	tag, err := tx.Exec(ctx, `UPDATE agent_decisions SET action_started_at=clock_timestamp()
 		WHERE model_call_id=$1 AND action_started_at IS NULL AND action_result IS NULL
 		AND ($2::jsonb IS NULL OR EXISTS (SELECT FROM agent_mcp_confirmations WHERE call_id=$1
-			AND decision='allow' AND invocation=$2::jsonb))`, callID, approval)
+			AND decision IN ('allow','allow_conversation') AND invocation=$2::jsonb))`, callID, approval)
 	if err != nil {
 		return err
 	}
