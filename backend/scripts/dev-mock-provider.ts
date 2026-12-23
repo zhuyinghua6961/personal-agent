@@ -158,6 +158,9 @@ app.post('/:provider/v1/chat/completions', async (c) => {
   })();
   const intentResponse = () => {
     const { question, hasAttachments, webAllowed, linkCandidates } = intent;
+    if (/^desktop-local-fixture /m.test(question)) {
+      return JSON.stringify({ web: 'none', attachment: false, clarify: false, links: [], topic: '' });
+    }
     if (question === '搜索一下人工智能最新进展，整理成 PDF 文档') {
       // Exercise delivery when Intent recognizes the research but omits the export.
       return JSON.stringify({ web: 'search_then_read_multiple', attachment: false, clarify: false, links: [],
