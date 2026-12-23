@@ -58,7 +58,7 @@ func (s *Service) listAgentMCPConfirmations(r *request) error {
 	if items == nil {
 		items = []agentMCPConfirmation{}
 	}
-	return r.json(http.StatusOK, object{"calls": items})
+	return r.json(http.StatusOK, object{"calls": items, "allowConversation": true})
 }
 
 func (s *Service) submitAgentMCPConfirmation(r *request) error {
@@ -71,8 +71,8 @@ func (s *Service) submitAgentMCPConfirmation(r *request) error {
 		return err
 	}
 	decision := textValue(input["decision"])
-	if !allowedFields(input, "decision") || !oneOf(decision, "allow", "skip") {
-		return invalid("请选择允许或跳过。")
+	if !allowedFields(input, "decision") || !oneOf(decision, "allow", mcpAllowConversation, "skip") {
+		return invalid("请选择允许本次、允许本会话或跳过。")
 	}
 	if err := (agentTaskStore{s.db}).decideAgentMCP(r.Context(), r.account.ID, conversationID, turnID, callID, decision); err != nil {
 		return err
@@ -96,13 +96,12 @@ func (s agentTaskStore) decideAgentMCP(ctx context.Context, accountID, conversat
 		var prior string
 		var active bool
 		var call mcpInvocation
-		var taskID *string
 		err = tx.QueryRow(ctx, `SELECT COALESCE(c.decision,''),(`+activeAgentMCPConfirmation+`)
-			AND clock_timestamp()<LEAST(c.expires_at,t.agent_deadline_at) AND d.action_result IS NULL,c.invocation,x.task_id
+			AND clock_timestamp()<LEAST(c.expires_at,t.agent_deadline_at) AND d.action_result IS NULL,c.invocation
 			FROM agent_mcp_confirmations c JOIN agent_decisions d ON d.model_call_id=c.call_id
 			JOIN conversation_turns t ON t.id=d.turn_id
 			LEFT JOIN agent_task_attempts x ON x.id=d.attempt_id LEFT JOIN agent_tasks a ON a.id=x.task_id
-			WHERE c.call_id=$1 AND t.id=$2`, callID, turnID).Scan(&prior, &active, &call, &taskID)
+			WHERE c.call_id=$1 AND t.id=$2`, callID, turnID).Scan(&prior, &active, &call)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, agentMCPStale
 		}
@@ -116,7 +115,7 @@ func (s agentTaskStore) decideAgentMCP(ctx context.Context, accountID, conversat
 		if !active {
 			return false, nil
 		}
-		if decision == "allow" {
+		if oneOf(decision, "allow", mcpAllowConversation) {
 			_, blocked, err := (turnExecution{turn: t}).prepareMCPConnection(ctx, tx, call.Revision)
 			if err != nil {
 				return false, err
@@ -125,11 +124,30 @@ func (s agentTaskStore) decideAgentMCP(ctx context.Context, accountID, conversat
 				decision = "invalidated"
 			}
 		}
-		if _, err := tx.Exec(ctx, "UPDATE agent_mcp_confirmations SET decision=$2 WHERE call_id=$1", callID, decision); err != nil {
+		if decision == mcpAllowConversation {
+			if err := grantConversationMCP(ctx, tx, conversationID); err != nil {
+				return false, err
+			}
+		}
+		// Resolve calls already waiting in this turn. Each still checks its pinned connection before dispatch.
+		tasks, err := queryRows(ctx, tx, `WITH affected AS (
+			UPDATE agent_mcp_confirmations c SET decision=CASE WHEN c.call_id=$1 THEN $3 ELSE 'allow' END
+			FROM agent_decisions d JOIN conversation_turns t ON t.id=d.turn_id
+			LEFT JOIN agent_task_attempts x ON x.id=d.attempt_id LEFT JOIN agent_tasks a ON a.id=x.task_id
+			WHERE c.call_id=d.model_call_id AND t.id=$2 AND c.decision IS NULL AND (c.call_id=$1 OR
+				$3='allow_conversation' AND clock_timestamp()<LEAST(c.expires_at,t.agent_deadline_at)
+				AND d.action_result IS NULL AND `+activeAgentMCPConfirmation+`)
+			RETURNING x.task_id
+		) SELECT DISTINCT task_id FROM affected WHERE task_id IS NOT NULL`, func(row rowScanner) (string, error) {
+			var id string
+			err := row.Scan(&id)
+			return id, err
+		}, callID, turnID, decision)
+		if err != nil {
 			return false, err
 		}
-		if taskID != nil {
-			if err := syncAgentTaskStep(ctx, tx, t, *taskID, ""); err != nil {
+		for _, taskID := range tasks {
+			if err := syncAgentTaskStep(ctx, tx, t, taskID, ""); err != nil {
 				return false, err
 			}
 		}
@@ -168,13 +186,23 @@ func (e agentDecisionRun) waitAgentMCPConfirmation(ctx context.Context, callID s
 		if !time.Now().Before(until) {
 			return "expired", nil
 		}
+		granted, err := conversationMCPAllowed(ctx, tx, e.turn.conversationID)
+		if err != nil {
+			return "", err
+		}
+		if granted {
+			state = "allow"
+		}
 		host, err := url.Parse(target)
 		if err != nil {
 			return "", err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO agent_mcp_confirmations(call_id,invocation,target,expires_at)
-			VALUES ($1,$2,$3,$4)`, callID, call, host.Host, until); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO agent_mcp_confirmations(call_id,invocation,target,expires_at,decision)
+			VALUES ($1,$2,$3,$4,NULLIF($5,''))`, callID, call, host.Host, until, state); err != nil {
 			return "", err
+		}
+		if state != "" {
+			return state, nil
 		}
 		if e.attempt != nil {
 			task := e.attempt.Task
