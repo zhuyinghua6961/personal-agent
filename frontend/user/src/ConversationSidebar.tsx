@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, FileImage, FileText, Files, FolderOpen, List, LocateFixed, MessageSquare, PanelRightClose, RefreshCw, RotateCw, Trash2 } from 'lucide-react';
+import { Download, FileImage, FileText, Files, FolderOpen, List, LocateFixed, Mail, MessageSquare, PanelRightClose, RefreshCw, RotateCw, Trash2 } from 'lucide-react';
 import { FileTypeIcon, filePresentation } from './FileTypeIcon';
 import { keepDrawerFocus } from './drawerFocus';
 import { readerFormat, type OpenFileReader } from './fileReaderTypes';
-import type { Api, Message } from './conversations';
+import type { Api, EmailAttachmentSourceMeta, Message } from './conversations';
 import { DocumentPreview, type AttachmentDocument, type DocumentLocation } from './DocumentPreview';
 
-type ConversationFile = { id: string; name: string; contentType: string; size: number; document?: AttachmentDocument; generated?: boolean; messageId?: string };
+type ConversationFile = { id: string; name: string; contentType: string; size: number; document?: AttachmentDocument; generated?: boolean; sourceKind?: 'uploaded' | 'generated' | 'email_attachment'; sourceMeta?: EmailAttachmentSourceMeta; messageId?: string };
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 const documentStatus = { unparsed: '未解析', queued: '等待解析', parsing: '解析中', ready: '可预览', failed: '解析失败' };
 
@@ -148,8 +148,9 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
     </ul>;
   }
 
-  const uploads = files.filter(({ generated }) => !generated);
-  const generated = files.filter((file) => file.generated);
+  const uploads = files.filter((file) => !file.generated && file.sourceKind !== 'email_attachment');
+  const emailAttachments = files.filter((file) => file.sourceKind === 'email_attachment');
+  const generated = files.filter((file) => file.generated || file.sourceKind === 'generated');
   return <>
     <div className="file-toolbar">
       <h2>上传的文件</h2>
@@ -163,6 +164,10 @@ function ConversationFiles({ conversationId, api, active, target, messageRevisio
     {busy && <p className="muted" role="status">正在处理文件…</p>}
     {!loading && !error && uploads.length === 0 && <p className="sidebar-empty muted"><FolderOpen size={15} aria-hidden="true" /> 此对话暂无上传文件。</p>}
     {list(uploads)}
+    {emailAttachments.length > 0 && <>
+      <h2 className="generated-files-heading"><Mail size={14} aria-hidden="true" /> 邮件附件</h2>
+      {list(emailAttachments)}
+    </>}
     <h2 className="generated-files-heading">生成的文件</h2>
     {!loading && !error && generated.length === 0 && <p className="sidebar-empty muted"><FileText size={15} aria-hidden="true" /> 此对话暂无生成文件。</p>}
     {list(generated)}
