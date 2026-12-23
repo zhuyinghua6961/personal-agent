@@ -76,7 +76,7 @@ func (e agentDecisionRun) executeAgentMCP(ctx context.Context, callID string, re
 			return nil, "", err
 		}
 		switch decision {
-		case "allow":
+		case "allow", mcpAllowConversation:
 		case "skip":
 			return nil, "MCP_CONFIRMATION_SKIPPED", nil
 		case "expired":

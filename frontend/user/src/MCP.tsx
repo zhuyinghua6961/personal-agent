@@ -13,7 +13,7 @@ export type MCPConnection = {
 };
 export type MCPSettings = { available: boolean; github: boolean; items: MCPConnection[] };
 export type MCPSelection = { mode: 'auto' | 'manual' | 'off'; ids: string[] };
-export type MCPReply = { turnId: string; decision: 'allow' | 'skip' };
+export type MCPReply = { turnId: string; decision: 'allow' | 'allow_conversation' | 'skip' };
 export type MCPStep = {
   connectionId?: string; name?: string; tool?: string; mode?: 'auto' | 'manual'; phase?: string;
   confirmation?: 'pending' | 'allowed' | 'skipped'; retryAt?: string; resultCount?: number;
@@ -263,15 +263,17 @@ export function AgentMCPConfirmations({ api, conversationId, turnId, revision, r
 }) {
   const path = `/v1/conversations/${conversationId}/turns/${turnId}/agent-confirmations`;
   const [calls, setCalls] = useState<AgentMCPCall[]>([]);
+  const [allowConversation, setAllowConversation] = useState(false);
   const [handled, setHandled] = useState<string[]>([]);
   const [failure, setFailure] = useState('');
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     const request = new AbortController();
-    void api<{ calls: AgentMCPCall[] }>(path, { signal: request.signal })
-      .then(({ calls }) => {
+    void api<{ calls: AgentMCPCall[]; allowConversation?: boolean }>(path, { signal: request.signal })
+      .then(({ calls, allowConversation }) => {
         if (request.signal.aborted) return;
         setCalls(calls);
+        setAllowConversation(!!allowConversation);
         setFailure('');
       }).catch((error) => {
         if (!request.signal.aborted) setFailure(message(error));
@@ -285,12 +287,12 @@ export function AgentMCPConfirmations({ api, conversationId, turnId, revision, r
     <strong>确认本轮 MCP 调用</strong>
     {failure && <p className="error" role="alert">{failure} <button type="button" onClick={() => setRetry((value) => value + 1)}>重试</button></p>}
     {pending.map((call) => <AgentMCPConfirmation key={call.id} api={api} call={call} path={path}
-      returnFocus={returnFocus} onDone={() => setHandled((ids) => [...ids, call.id])} />)}
+      allowConversation={allowConversation} returnFocus={returnFocus} onDone={() => setHandled((ids) => [...ids, call.id])} />)}
   </section>;
 }
 
-function AgentMCPConfirmation({ api, call, path, onDone, returnFocus }: {
-  api: Api; call: AgentMCPCall; path: string; onDone: () => void; returnFocus: RefObject<HTMLElement | null>;
+function AgentMCPConfirmation({ api, call, path, allowConversation, onDone, returnFocus }: {
+  api: Api; call: AgentMCPCall; path: string; allowConversation: boolean; onDone: () => void; returnFocus: RefObject<HTMLElement | null>;
 }) {
   const [submitting, setSubmitting] = useState(false);
   const [failure, setFailure] = useState('');
@@ -325,6 +327,9 @@ function AgentMCPConfirmation({ api, call, path, onDone, returnFocus }: {
       <button type="button" className="primary" aria-disabled={submitting} onClick={() => void decide('allow')}>
         {submitting ? '正在提交…' : '允许本次'}
       </button>
+      {allowConversation && <button type="button" aria-disabled={submitting} onClick={() => void decide('allow_conversation')}>
+        允许，本会话不再询问
+      </button>}
     </div>
   </article>;
 }
@@ -333,13 +338,14 @@ export function MCPConfirmation({ api, conversationId, turnId, disabled, onDecid
   api: Api; conversationId: string; turnId: string; disabled: boolean;
   onDecide: (reply: MCPReply) => Promise<string | undefined>;
 }) {
-  const [calls, setCalls] = useState<(MCPCallPreview & { name: string })[]>();
+  const [details, setDetails] = useState<{ calls: (MCPCallPreview & { name: string })[]; allowConversation?: boolean }>();
+  const calls = details?.calls;
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   useEffect(() => {
     const request = new AbortController();
-    void api<{ calls: NonNullable<typeof calls> }>('/v1/conversations/' + conversationId + '/turns/' + turnId + '/mcp-confirmation', { signal: request.signal })
-      .then((data) => setCalls(data.calls)).catch((failure) => { if (!request.signal.aborted) setError(message(failure)); });
+    void api<NonNullable<typeof details>>('/v1/conversations/' + conversationId + '/turns/' + turnId + '/mcp-confirmation', { signal: request.signal })
+      .then(setDetails).catch((failure) => { if (!request.signal.aborted) setError(message(failure)); });
     return () => request.abort();
   }, [api, conversationId, turnId]);
 
@@ -362,6 +368,9 @@ export function MCPConfirmation({ api, conversationId, turnId, disabled, onDecid
       <div className="preferences-actions">
         <button type="button" disabled={disabled || submitting} onClick={() => void decide('skip')}>跳过</button>
         <button type="button" className="primary" disabled={disabled || submitting} onClick={() => void decide('allow')}>允许本次</button>
+        {details?.allowConversation && <button type="button" disabled={disabled || submitting} onClick={() => void decide('allow_conversation')}>
+          允许，本会话不再询问
+        </button>}
       </div>
     </> : null}
   </section>;

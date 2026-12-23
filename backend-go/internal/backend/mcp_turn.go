@@ -26,6 +26,9 @@ type mcpReply struct {
 	TurnID   string `json:"turnId"`
 	Decision string `json:"decision"`
 }
+
+const mcpAllowConversation = "allow_conversation"
+
 type mcpRevision struct {
 	ID       string `json:"id"`
 	Version  int64  `json:"version"`
@@ -60,7 +63,7 @@ func parseMCPSelection(input object) (*mcpSelection, error) {
 			return nil, mcpInvalid
 		}
 		id, decision := textValue(parts["turnId"]), textValue(parts["decision"])
-		if !uuidPattern.MatchString(id) || !oneOf(decision, "allow", "skip") {
+		if !uuidPattern.MatchString(id) || !oneOf(decision, "allow", mcpAllowConversation, "skip") {
 			return nil, mcpInvalid
 		}
 		selection.Reply = &mcpReply{id, decision}
@@ -282,11 +285,25 @@ func (s *Service) getMCPConfirmation(r *request) error {
 		}
 		items = append(items, object{"name": call.Name, "tool": call.Tool.Title, "target": target.Host, "arguments": call.Args})
 	}
-	return r.json(200, object{"calls": items})
+	return r.json(200, object{"calls": items, "allowConversation": true})
 }
 
 func mcpCurrent(c mcpConnection, r mcpRevision) bool {
 	return c.Enabled && c.Revision == r.Version && c.TemplateRevision == r.Template
+}
+
+func conversationMCPAllowed(ctx context.Context, db database, conversation string) (bool, error) {
+	var allowed bool
+	err := db.QueryRow(ctx, `SELECT mcp_allow_conversation AND NOT archived FROM conversations WHERE id=$1`, conversation).Scan(&allowed)
+	return allowed, err
+}
+
+func grantConversationMCP(ctx context.Context, tx pgx.Tx, conversation string) error {
+	tag, err := tx.Exec(ctx, `UPDATE conversations SET mcp_allow_conversation=true WHERE id=$1 AND NOT archived`, conversation)
+	if err == nil && tag.RowsAffected() != 1 {
+		return mcpStale
+	}
+	return err
 }
 
 func prepareMCPReply(ctx context.Context, tx pgx.Tx, account, conversation string, submission *turnSubmission) error {
@@ -321,6 +338,9 @@ func updateMCPConfirmation(ctx context.Context, tx pgx.Tx, conversation, turnID 
 		}
 		if result.RowsAffected() != 1 {
 			return mcpStale
+		}
+		if reply.Decision == mcpAllowConversation {
+			return grantConversationMCP(ctx, tx, conversation)
 		}
 		return nil
 	}
@@ -371,9 +391,13 @@ func (h *turnHarness) planMCP(ctx context.Context, intent turnIntent) (mcpPlan, 
 		}
 	}
 	if confirmation {
+		allowed, err := conversationMCPAllowed(ctx, h.db, h.turn.conversationID)
+		if err != nil || allowed {
+			return plan, err
+		}
 		h.turn.mcpPlan = &plan
 		h.turn.directReply = "使用外部工具前，请确认要发送的信息。"
-		err := recordStep(ctx, h.db, h.turn, executionStep{key: "mcp_confirmation", kind: "mcp_confirmation"}, "completed", "", "",
+		err = recordStep(ctx, h.db, h.turn, executionStep{key: "mcp_confirmation", kind: "mcp_confirmation"}, "completed", "", "",
 			object{"mcp": object{"confirmation": "pending", "mode": plan.Mode}})
 		return mcpPlan{}, err
 	}
