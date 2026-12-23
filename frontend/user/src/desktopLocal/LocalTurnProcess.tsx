@@ -259,6 +259,9 @@ function CallDetail({ call }: { call: NonNullable<LocalExecution['call']> }) {
   const originalStep = call.reused && call.executionId;
   return <>
     {call.code && <p><code>{call.code}</code></p>}
+    {call.usage && (call.usage.inputTokens !== undefined || call.usage.outputTokens !== undefined) &&
+      <p>Token 用量{call.usage.inputTokens !== undefined && ` · 输入 ${call.usage.inputTokens}`}
+        {call.usage.outputTokens !== undefined && ` · 输出 ${call.usage.outputTokens}`}</p>}
     {originalStep &&
       <button type="button" onClick={() => focusStep(originalStep)}>查看原步骤</button>}
     {!!call.references?.length && <><p>提交给模型的资料</p>
