@@ -32,6 +32,7 @@ type LocalCall = { callId: string; turnId: string; name: string; arguments: Reco
 type CloudStep = {
   id: string; stepKey: string; kind: string; status: string; modelId?: string; startedAt: string;
   finishedAt?: string; durationMs?: number; errorCode?: string; summary?: string;
+  localResultPreview?: { content?: string; truncated?: boolean };
   activity?: { tool?: string; name?: string; localCallId?: string; resultSummary?: string;
     mcp?: { name?: string; tool?: string }; skillStage?: string; usage?: Record<string, number>;
     sources?: { title: string; url: string }[]; returnedCount?: number };
@@ -194,9 +195,11 @@ export class LocalHarness {
 
   private async execute(run: ModelRun, signal: AbortSignal) {
     const binding = run.harness!;
-    if (!run.accountId) {
-      const profile = await this.json<{ accountId?: string }>(run, '/v1/profile', signal);
+    let projectCommands = false;
+    if (!run.accountId || !binding.workspace) {
+      const profile = await this.json<{ accountId?: string; localProjectCommands?: boolean }>(run, '/v1/profile', signal);
       if (!profile.accountId) throw new LocalInputError('当前服务器版本不支持桌面本地会话。');
+      projectCommands = profile.localProjectCommands === true;
       run.accountId = profile.accountId;
       this.store.saveModelRun(run);
     }
@@ -205,7 +208,8 @@ export class LocalHarness {
       const content = context.turns.at(-1)?.messages.find(message => message.role === 'user')?.content;
       if (!binding.workspace) {
         const capability = await this.commands.capability(run);
-        binding.workspace = { instructions: context.instructions, files: true, commands: capability.available };
+        binding.workspace = { instructions: context.instructions, files: true, commands: capability.available,
+          ...(projectCommands && capability.available && !capability.projectUnavailable && { projectCommands: true }) };
         this.store.saveModelRun(run);
       }
       const session = this.store.harnessSession(run.sessionId, run.origin);
@@ -377,7 +381,8 @@ export class LocalHarness {
       return { callId: id, status, code: execution.results.find(result => result.code)?.code
         ?? (status === 'interrupted' ? 'LOCAL_TOOL_OUTCOME_UNKNOWN' : undefined),
         result: boundedEvidence({ output, targets: execution.results,
-          command: command && { stdout: command.stdout, stderr: command.stderr, exitCode: command.exitCode, end: command.end },
+          command: command && { stdout: command.stdout, stderr: command.stderr, exitCode: command.exitCode,
+            end: command.end, diagnostic: command.diagnostic },
           artifacts: execution.artifacts.map(({ name, path }) => ({ name, path })) }), trace: boundedTrace(trace) };
     } catch (error) {
       const failure = localFailure(error);
@@ -396,7 +401,13 @@ export class LocalHarness {
         : step.kind.startsWith('web_') ? 'network' : 'model';
       const state: LocalExecution['state'] = step.status === 'completed' ? 'succeeded' : step.status === 'failed' ? 'failed' : 'running';
       const previous = this.store.execution(id);
-      if (previous?.state === state) continue;
+      const preview = state === 'succeeded' && (kind === 'mcp' || kind === 'skills') ? step.localResultPreview : undefined;
+      const content = typeof preview?.content === 'string' ? Array.from(redact(preview.content)) : undefined;
+      const result = content?.slice(0, 6000).join('') ?? step.activity?.resultSummary ?? step.summary ??
+        (step.activity?.returnedCount === undefined ? undefined : `返回 ${step.activity.returnedCount} 个来源`);
+      const resultTruncated = content === undefined ? undefined : !!preview?.truncated || content.length > 6000;
+      if (previous?.state === state && previous.call?.result === result &&
+        previous.call?.resultTruncated === resultTruncated) continue;
       this.store.saveExecution({ id, sessionId: run.sessionId, turnId: run.turnId, attemptId: run.id, kind, state,
         targets: [], results: [], artifacts: [], events: [
           { at: step.startedAt, state: 'running' },
@@ -405,8 +416,7 @@ export class LocalHarness {
         call: { name: [step.activity?.mcp?.name, step.activity?.mcp?.tool].filter(Boolean).join(' · ') ||
           (step.activity?.name ?? step.activity?.skillStage ?? step.activity?.tool ?? step.modelId ?? step.kind),
           code: step.errorCode, durationMs: step.durationMs,
-          result: step.activity?.resultSummary ?? step.summary ??
-            (step.activity?.returnedCount === undefined ? undefined : `返回 ${step.activity.returnedCount} 个来源`),
+          result, resultTruncated,
           usage: step.activity?.usage, sources: step.activity?.sources,
         },
       });

@@ -83,3 +83,19 @@ PA_QA_BACKEND=/path/to/backend-worktree LOCAL_AUTH_TEST_PORT_SHIFT=2847 \
 双路输出补测使用同一安装包和隔离数据目录。在工作区中准备一份含 `needle QA` 的普通文件、一份当前用户无权读取的文件及若干大文本文件。让原生受控 `rg` 搜索该工作区并订阅 `onExecutionChange`。断言进程终态前已有 stdout 匹配行和 stderr 的 `Permission denied`，最终退出码为 2。
 
 生产需求池已更新 00–33 原条目。28 项标记完成，00、18、19、20、24、31 的 6 项保留待处理并附原因。34–36 保留原状态。 [发版规则](../../../docs/release-policy.md)
+
+## 0.2.2 后续复验（macOS arm64）
+
+候选为 0.2.2（build 4），构建代码提交 `14ef5a06ec52082c534a017dda51ea84d5ab5a11`。macOS 26.5.1（25F80）arm64，Apple Development 签名 DMG，从只读挂载安装，通过应用深度签名检查。SHA-256 `56899a3995429d18e6e2f0c57f3d70772844e047fb0c6503b9495d127adb0d11`。
+
+| 需求 | 本机复验 | 待完成 |
+| --- | --- | --- |
+| 00 | 安装包经共享 Harness 完成既有文件读写、审批、取消和恢复用例，并执行新增 Node 测试与 MCP。云端对话回归通过。 | 其他平台、正式分发及配套服务端上线验收。 |
+| 18 | 安装包实测 `npm test`、`npm run build`、命名 npm 脚本和直接 Node 脚本。记录绑定工作区和实际容器工作目录。 | 离线 Linux Node 环境以外的依赖、原生脚本及其他工具链。 |
+| 19 | 子进程可在副本运行。非 root，外网关闭，无 Docker socket，副本来源只读。修改和删除副本不影响真实文件。取消后容器和组外后代清理。原生命令和受控文件审批的路径通过安装版回归。 | 其他平台和更广的原生沙箱能力。 |
+| 24 | 本机 Node MCP stdio 已实测枚举、成功返回、工具错误、脱敏及进程退出。共享 Harness 发起本机工具成功。远程 DeepWiki 实际调用成功。 | 配套服务端正式环境验收。 |
+| 31 | 在安装包展开 Skill 和实际远程 MCP 的单步结果。云端保存原决策，本机收到有长度限制的预览，界面复用已有复制和本地脱敏。 | 配套服务端正式环境验收。 |
+
+隔离联调用模型决策夹具和实际认证、数据库、共享 Harness、命令容器及远程 DeepWiki。与上一版的生产真实模型证据分别记录。新版命令、MCP 与服务端合同见 [桌面 PR #185](https://github.com/zhuyinghua6961/personal-agent/pull/185) 和 [服务端 PR #184](https://github.com/zhuyinghua6961/personal-agent/pull/184)。
+
+复验使用启动了 Docker Desktop 并准备固定镜像的 macOS 安装机。先运行 `verify-project-tools.mjs` 验证本机入口。隔离服务构建完成后，给 `verify-installed.mjs` 设置 `PA_QA_EXTRA=1 PA_QA_PROJECT_TOOLS=1`，验证同一安装包的工具回传和云端回归。

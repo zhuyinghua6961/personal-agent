@@ -6,11 +6,13 @@ import { realpathSync } from 'node:fs';
 import type { CommandEnd, CommandProcess, CommandSpec } from '../../frontend/user/src/desktopLocal/contract';
 import { COMMAND_OUTPUT_LIMIT } from './local-history';
 import { workspaceIdentity, type WorkspaceSnapshot } from './local-permissions';
+import { projectCommand, projectRunnerUnavailable, projectStartMarker, withProjectProcess } from './project-process';
+import { LocalExecutionError } from './local-execution';
 
 export const COMMAND_BUDGET_MS = 30_000;
 
 export function describeCommand(spec: CommandSpec, cwd: string): CommandProcess {
-  const command = {
+  const standard: Partial<Record<CommandSpec['tool'], string[]>> = {
     read: ['/bin/cat'],
     uppercase: ['/usr/bin/tr', 'a-z', 'A-Z'],
     count: ['/usr/bin/wc', '-c'],
@@ -21,9 +23,12 @@ export function describeCommand(spec: CommandSpec, cwd: string): CommandProcess 
       '--no-textconv', '--no-color', '--ignore-submodules=all', '--', spec.input],
     rg: ['/opt/homebrew/bin/rg', '--no-config', '--threads=1', '--fixed-strings', '--line-number', '--color=never', '-e', spec.query ?? '', '--', spec.input],
     probe: ['local-command-helper', 'probe'],
-  }[spec.tool];
+  };
+  const project = projectCommand(spec.tool, spec.input);
+  const command = project ?? standard[spec.tool]!;
   const [executable, ...args] = command;
   return { executable, args, inputPath: spec.tool === 'wait' || spec.tool === 'git_status' ? undefined : spec.input, cwd,
+    ...(project && { isolatedCwd: '/workspace' }),
     stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false, stdoutUtf8: true,
     exitCode: null, signal: null };
 }
@@ -32,6 +37,8 @@ export class CommandRunner {
   private qualification?: Promise<string | undefined>;
 
   constructor(private readonly helper: string, private readonly packaged: boolean, private readonly systemVersion?: string) {}
+
+  projectUnavailable() { return projectRunnerUnavailable(); }
 
   unavailable(): Promise<string | undefined> {
     if (process.platform !== 'darwin') {
@@ -83,6 +90,8 @@ export class CommandRunner {
     if (!workspace.path || !workspace.identity || workspaceIdentity(workspace.path) !== workspace.identity) {
       return finishWithoutLaunch('workspace-invalid');
     }
+    const project = projectCommand(spec.tool, spec.input);
+    if (project) return runProject(workspace, spec, project, signal, deadline, record, update);
     const [device, inode, birthtime] = workspace.identity.split(':');
     const child = spawn(this.helper, [workspace.path, device, inode, birthtime, spec.tool, spec.input, spec.query ?? ''], {
       stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
@@ -170,5 +179,144 @@ export class CommandRunner {
         resolve({ ...record });
       });
     });
+  }
+}
+
+async function runProject(workspace: WorkspaceSnapshot, spec: CommandSpec, command: string[], signal: AbortSignal,
+  deadline: number, record: CommandProcess, update: (record: CommandProcess) => void): Promise<CommandProcess> {
+  const budget = AbortSignal.timeout(Math.max(0, Math.floor(deadline - performance.now())));
+  const lifetime = AbortSignal.any([signal, budget]);
+  const started = performance.now();
+  const stdout = Buffer.alloc(COMMAND_OUTPUT_LIMIT);
+  const stderr = Buffer.alloc(COMMAND_OUTPUT_LIMIT);
+  let stdoutSize = 0;
+  let stderrSize = 0;
+  let boot = '';
+  let protocolError: string | undefined;
+  let mcpResult: string | undefined;
+  let mcpFinished = false;
+  const isMCP = spec.tool === 'mcp_list' || spec.tool === 'mcp_call';
+  try {
+    const exit = await withProjectProcess(workspace, command, lifetime, deadline, (child, stop) => new Promise<number | null>((resolve, reject) => {
+      const client = isMCP ? new StdioMCP(spec, (result, error) => {
+        mcpResult = result;
+        protocolError = error;
+        mcpFinished = true;
+        child.stdin.end();
+        stop();
+      }, (message) => child.stdin.write(JSON.stringify(message) + '\n')) : undefined;
+      child.stdin.on('error', () => { /* Process can exit before the protocol finishes. */ });
+      if (!client) child.stdin.end();
+      child.on('error', reject);
+      child.stdout.on('data', (data: Buffer) => {
+        if (client) return client.receive(data);
+        const copied = data.copy(stdout, stdoutSize);
+        stdoutSize += copied;
+        record.stdoutTruncated ||= copied !== data.length;
+        record.stdout = stdout.subarray(0, stdoutSize).toString('utf8');
+        update({ ...record });
+      });
+      child.stderr.on('data', (data: Buffer) => {
+        if (!record.startedAt) {
+          boot += data.toString();
+          const marker = boot.indexOf(projectStartMarker);
+          if (marker < 0 && boot.length < COMMAND_OUTPUT_LIMIT) return;
+          if (marker >= 0) {
+            record.startedAt = new Date().toISOString();
+            boot = boot.slice(0, marker) + boot.slice(marker + projectStartMarker.length);
+            client?.begin();
+          }
+          data = Buffer.from(boot);
+          boot = '';
+        }
+        const copied = data.copy(stderr, stderrSize);
+        stderrSize += copied;
+        record.stderrTruncated ||= copied !== data.length;
+        record.stderr = stderr.subarray(0, stderrSize).toString('utf8');
+        update({ ...record });
+      });
+      child.once('close', (exit) => {
+        if (boot) record.stderr = boot.slice(0, COMMAND_OUTPUT_LIMIT);
+        resolve(exit);
+      });
+    }));
+    record.exitCode = record.startedAt ? exit : null;
+    if (mcpResult !== undefined) record.stdout = mcpResult;
+    record.diagnostic = protocolError;
+    record.end = signal.aborted ? 'cancelled' : budget.aborted ? 'timeout'
+      : !record.startedAt ? 'launch-failed'
+        : isMCP && mcpFinished ? protocolError ? 'nonzero' : 'exited'
+          : exit === 137 || exit === 124 ? 'timeout' : exit === 0 && !isMCP ? 'exited' : 'nonzero';
+    try {
+      new TextDecoder('utf-8', { fatal: true }).decode(stdout.subarray(0, stdoutSize));
+    } catch {
+      record.stdoutUtf8 = false;
+    }
+  } catch (error) {
+    if (error instanceof LocalExecutionError) record.diagnostic = error.message;
+    record.end = error instanceof LocalExecutionError && error.code === 'PROJECT_CLEANUP_UNCONFIRMED' ? 'cleanup-unconfirmed'
+      : signal.aborted ? 'cancelled' : budget.aborted ? 'timeout'
+        : error instanceof LocalExecutionError && error.code === 'WORKSPACE_INVALID' ? 'workspace-invalid' : 'launch-failed';
+  }
+  record.finishedAt = new Date().toISOString();
+  record.durationMs = Math.round(performance.now() - started);
+  return record;
+}
+
+class StdioMCP {
+  private pending = Buffer.alloc(0);
+  private next = 1;
+  private finished = false;
+
+  constructor(private readonly spec: CommandSpec, private readonly done: (output?: string, error?: string) => void,
+    private readonly send: (message: object) => unknown) {}
+
+  begin() {
+    this.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+      protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'Personal Agent', version: '1' },
+    } });
+  }
+
+  receive(data: Buffer) {
+    if (this.finished) return;
+    this.pending = Buffer.concat([this.pending, data]);
+    for (let newline = this.pending.indexOf(10); newline >= 0 && !this.finished; newline = this.pending.indexOf(10)) {
+      if (newline > COMMAND_OUTPUT_LIMIT) return this.finish(undefined, 'MCP 返回超过 64 KiB。');
+      const line = this.pending.subarray(0, newline);
+      this.pending = this.pending.subarray(newline + 1);
+      try {
+        const message = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(line));
+        if (message && !Object.hasOwn(message, 'id')) continue;
+        if (message?.jsonrpc !== '2.0' || message.id !== this.next || message.error || !message.result) {
+          return this.finish(undefined, message?.error ? 'MCP 服务返回协议错误。' : 'MCP 服务返回无效的响应。');
+        }
+        if (this.next === 1) {
+          if (!['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'].includes(message.result.protocolVersion) ||
+            !message.result.capabilities?.tools) return this.finish(undefined, 'MCP 服务没有支持的工具协议。');
+          this.next++;
+          this.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+          this.send(this.spec.tool === 'mcp_list'
+            ? { jsonrpc: '2.0', id: 2, method: 'tools/list' }
+            : { jsonrpc: '2.0', id: 2, method: 'tools/call', params: this.spec.mcp });
+        } else {
+          if (this.spec.tool === 'mcp_list' && !Array.isArray(message.result.tools) ||
+            this.spec.tool === 'mcp_call' && !Array.isArray(message.result.content)) {
+            return this.finish(undefined, 'MCP 工具返回无效的数据。');
+          }
+          const result = JSON.stringify(message.result, null, 2);
+          if (Buffer.byteLength(result) > COMMAND_OUTPUT_LIMIT) return this.finish(undefined, 'MCP 返回超过 64 KiB。');
+          this.finish(result, message.result.isError === true ? 'MCP 工具执行失败。' : undefined);
+        }
+      } catch {
+        this.finish(undefined, 'MCP 服务返回无效的 JSON。');
+      }
+    }
+    if (!this.finished && this.pending.length > COMMAND_OUTPUT_LIMIT) this.finish(undefined, 'MCP 返回超过 64 KiB。');
+  }
+
+  private finish(output?: string, error?: string) {
+    this.finished = true;
+    this.pending = Buffer.alloc(0);
+    this.done(output, error);
   }
 }
