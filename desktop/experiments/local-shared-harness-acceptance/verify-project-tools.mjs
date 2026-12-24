@@ -67,7 +67,7 @@ input.on('line', line => {
   if (request.method==='initialize') result={protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'qa',version:'1'}};
   if (request.method==='tools/list') result={tools:[{name:'echo',inputSchema:{type:'object'}}]};
   if (request.method==='tools/call') result=request.params.name==='echo'
-    ? {content:[{type:'text',text:'echo-'+request.params.arguments.value}]}
+    ? {content:[{type:'text',text:'echo-'+request.params.arguments.value+' API_KEY=sk-fixtureOnlyFalseCredential012345'}]}
     : {content:[{type:'text',text:'unsupported fixture tool'}],isError:true};
   process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:request.id,result})+'\\n');
 });
@@ -136,6 +136,9 @@ try {
   assert.match(list.command.process.stdout, /"name": "echo"/);
   const called = await command('mcp_call', { input: 'mcp.cjs', name: 'echo', args: { value: 'installed' } });
   assert.match(called.command.process.stdout, /echo-installed/);
+  assert.match(called.command.process.stdout, /\[已脱敏\]/);
+  assert.doesNotMatch(called.command.process.stdout, /sk-fixtureOnlyFalseCredential/);
+  assert.doesNotMatch(readFileSync(join(profile, 'local/workspace.sqlite')).toString(), /sk-fixtureOnlyFalseCredential/);
   const failure = await command('mcp_call', { input: 'mcp.cjs', name: 'missing', args: {}, outcome: 'failed' });
   assert.match(failure.command.process.diagnostic, /MCP 工具执行失败/);
   console.log(JSON.stringify({ name: 'local MCP stdio discovery, success and error' }));
