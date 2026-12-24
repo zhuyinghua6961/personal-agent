@@ -99,3 +99,16 @@ PA_QA_BACKEND=/path/to/backend-worktree LOCAL_AUTH_TEST_PORT_SHIFT=2847 \
 隔离联调用模型决策夹具和实际认证、数据库、共享 Harness、命令容器及远程 DeepWiki。与上一版的生产真实模型证据分别记录。新版命令、MCP 与服务端合同见 [桌面 PR #185](https://github.com/zhuyinghua6961/personal-agent/pull/185) 和 [服务端 PR #184](https://github.com/zhuyinghua6961/personal-agent/pull/184)。
 
 复验使用启动了 Docker Desktop 并准备固定镜像的 macOS 安装机。先运行 `verify-project-tools.mjs` 验证本机入口。隔离服务构建完成后，给 `verify-installed.mjs` 设置 `PA_QA_EXTRA=1 PA_QA_PROJECT_TOOLS=1`，验证同一安装包的工具回传和云端回归。
+
+### 生产复验与需求池登记
+
+服务端 v0.17.0（`d86751c`）部署后，以同一 0.2.2 build 4 安装包复验。生产健康检查、必需 CI 通过。 [生产 Release](https://github.com/zhuyinghua6961/personal-agent/releases/tag/v0.17.0) · [CI](https://github.com/zhuyinghua6961/personal-agent/actions/runs/51524496525)
+
+| 需求 | 状态 | 安装版证据 |
+| --- | --- | --- |
+| 18 命令执行器与工作目录 | 完成 | 正式 lucoo 发起 `npm test` 和 `npm run build`，真实退出码均为 0（轮次 `af600f6f-9661-4d81-95d4-dfbeedc48f10`）。命名 npm 脚本和直接 Node 脚本同样实测。原生命令使用轮次的绑定目录，项目脚本使用该目录的离线副本 `/workspace`。搬离原目录和未绑定时分别拒绝并返回 `WORKSPACE_INVALID`、`NO_WORKSPACE`。 |
+| 19 命令沙箱与子进程约束 | 部分通过 | 区外读、区内原子覆盖、区外写入、区内外删除及允许和拒绝路径均通过。经链接写入时审批显示实际目标，删除链接保留目标。副本中移动和重命名成功，真实工作区保留原内容。受控原生命令和容器进程均实测回收。真实工作区的通用子进程移动、重命名和逐操作审批仍缺少入口。 |
+| 24 本地会话调用 MCP | 部分通过 | 本机 Node stdio 的枚举、调用、错误、脱敏和清理通过。正式 lucoo 轮次 `f9c5a22e-d666-42ad-961d-70ec6a598e34` 对同一只读工具重复调用 7 次，全部返回 `Juniper-407 MCP_OK`。正式 llmHost 轮次 `c6978314-33ea-4f0d-b083-365c441333bd` 仅调用一次，工具成功并回传，后续上游模型请求失败，轮次未交付回答。远程 MCP 结果已独立核对。 |
+| 31 模型、联网与工具调用明细 | 完成 | 生产 Session `ea12e47d-718a-4f43-976a-8cf211ae79b5` 内，文档总结步骤显示真实 `Birch-219` 输出（轮次 `0515a035-bc8e-41f7-9b3f-a45fb1313693`）。远程 `Arxiv Get Metadata` 显示状态、240 毫秒耗时、编号 `1706.03762v7` 的真实返回 JSON，复制成功（轮次 `df6ee8c9-79bb-4619-a74f-8ada353e6dac`）。两项内容均与服务端决策核对。 |
+
+生产需求池的四条原记录已补充复验。18 和 31 已标记完成并回读确认，19 和 24 保留待处理。 [管理后台需求池](https://182.92.69.36:26443/admin/requirements)

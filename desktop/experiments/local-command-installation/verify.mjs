@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameS
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const { LocalStore } = require(resolve('desktop/dist/local-store.js'));
@@ -180,17 +181,18 @@ try {
     .find((e) => e.textContent === '本地命令').click(); true`);
   const firstForm = 'document.querySelector(\'form[aria-label="本地命令"]\')';
   await poll(() => evaluate(`${firstForm}.querySelector('button').disabled === false`), 'command form enabled');
-  const field = async (selector, value, index = 0) => evaluate(`(() => {
-    const node = ${firstForm}.querySelectorAll(${JSON.stringify(selector)})[${index}];
-    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), 'value').set.call(node, ${JSON.stringify(value)});
-    node.dispatchEvent(new Event(node.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
-    return true;
-  })()`);
-  await field('select', 'uppercase');
-  await field('input', source);
-  await field('select', 'create', 1);
-  await field('input', 'generated.txt', 1);
-  await evaluate(firstForm + '.requestSubmit(); true');
+  const testDependencies = process.env.PA_QA_BACKEND
+    ? createRequire(pathToFileURL(resolve(process.env.PA_QA_BACKEND, 'package.json'))) : require;
+  const { chromium } = testDependencies('playwright');
+  const automation = await chromium.connectOverCDP('http://127.0.0.1:' + port);
+  const page = automation.contexts()[0].pages().find(page => page.url() === 'app://personal-agent/desktop/local');
+  const form = page.getByRole('form', { name: '本地命令' }).first();
+  await form.getByRole('combobox').first().selectOption('uppercase');
+  await form.getByLabel('输入路径').fill(source);
+  await form.getByLabel('保存输出').selectOption('create');
+  await form.getByLabel('保存路径').fill('generated.txt');
+  await form.getByRole('button', { name: '运行命令', exact: true }).click();
+  await automation.close();
   const direct = await poll(async () => {
     const result = (await records()).find(({ command }) => command?.spec.save?.path === 'generated.txt');
     return result?.state === 'succeeded' && result;

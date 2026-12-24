@@ -55,5 +55,6 @@ cd ..
 
 ```sh
 codesign --verify --deep --strict "/tmp/pa-install/Personal Agent.app"
-node desktop/experiments/local-command-installation/verify.mjs "/tmp/pa-install/Personal Agent.app"
+PA_QA_BACKEND=/path/to/worktree-with-playwright \
+  node desktop/experiments/local-command-installation/verify.mjs "/tmp/pa-install/Personal Agent.app"
 ```

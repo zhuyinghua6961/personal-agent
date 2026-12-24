@@ -41,7 +41,11 @@ test('isolated project', async () => {
   assert.equal(execFileSync('node', ['-p', '7 * 6']).toString().trim(), '42');
   assert.throws(() => fs.writeFileSync('/source/keep.txt', 'bad'));
   fs.writeFileSync('keep.txt', 'changed copy');
-  fs.unlinkSync('keep.txt');
+  fs.mkdirSync('moved');
+  fs.renameSync('keep.txt', 'moved/renamed.txt');
+  assert.equal(fs.readFileSync('moved/renamed.txt', 'utf8'), 'changed copy');
+  fs.unlinkSync('moved/renamed.txt');
+  assert.throws(() => fs.renameSync('/source/keep.txt', '/source/renamed.txt'));
   await new Promise((done, reject) => {
     const socket = net.connect({host:'192.0.2.1',port:80});
     socket.once('error', (error) => { assert.equal(error.code, 'ENETUNREACH'); done(); });
@@ -130,6 +134,8 @@ try {
   assert.equal(readFileSync(join(workspace, 'keep.txt'), 'utf8'), 'workspace original');
   assert.equal(readFileSync(join(directory, 'outside.txt'), 'utf8'), 'outside stays');
   assert.equal(existsSync(join(workspace, 'build.txt')), false);
+  assert.equal(existsSync(join(workspace, 'moved')), false);
+  assert.equal(existsSync(join(workspace, 'renamed.txt')), false);
   console.log(JSON.stringify({ name: 'project test, build, named script, isolation', cwd: test.command.process.isolatedCwd }));
 
   const list = await command('mcp_list', { input: 'mcp.cjs' });
