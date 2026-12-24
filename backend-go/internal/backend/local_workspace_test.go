@@ -77,3 +77,79 @@ func TestLocalWorkspaceRoutesReceiptsAndTraceByDevice(t *testing.T) {
 		t.Fatalf("desktop trace filter: %s %v", out.Body, err)
 	}
 }
+
+func TestLocalToolResultPreviewInConversationDetail(t *testing.T) {
+	db := integrationDB(t)
+	ctx := t.Context()
+	id, device := insertAgentTestConversation(t, db), uuid.NewString()
+	if _, err := db.Exec(ctx, "UPDATE conversations SET local_device_id=$2 WHERE id=$1", id, device); err != nil {
+		t.Fatal(err)
+	}
+	turn := startAgentTestTurn(t, db, id)
+	for index, fixture := range []struct {
+		kind, key, status string
+		result            object
+	}{
+		{"skill", "agent-skill:", "completed", object{"skill": object{"content": "actual skill output"}}},
+		{"mcp_tool", "agent-mcp:", "completed", object{"mcp": object{"result": object{"text": strings.Repeat("研", 6100)}}}},
+		{"mcp_tool", "agent-mcp:", "failed", object{"mcp": object{"result": "failed private output"}}},
+	} {
+		call := uuid.NewString()
+		if _, err := db.Exec(ctx, `INSERT INTO agent_decisions (turn_id,position,model_call_id,instruction_cursor,action,action_result)
+			VALUES ($1,$2,$3,0,'{}',$4)`, turn.TurnID, index+1, call, fixture.result); err != nil {
+			t.Fatal(err)
+		}
+		if err := recordStep(ctx, db, turn, executionStep{key: fixture.key + call, kind: fixture.kind}, fixture.status, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var public string
+	if err := db.QueryRow(ctx, "SELECT "+publicTurnStepsJSON+" FROM conversation_turns t WHERE t.id=$1", turn.TurnID).Scan(&public); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(public, "localResultPreview") {
+		t.Fatalf("tool preview leaked through the shared projection: %s", public)
+	}
+	service := Service{db: db}
+	local := context.WithValue(ctx, localDeviceKey{}, device)
+	req := withTestID(httptest.NewRequestWithContext(local, "GET", "/?limit=4", nil), id)
+	out := httptest.NewRecorder()
+	err := service.conversationDetail(&request{Request: req, ResponseWriter: out, account: account{ID: agentTestAccount}})
+	var detail struct {
+		Messages []struct {
+			Steps []struct {
+				Kind, Status       string
+				LocalResultPreview *struct {
+					Content   string
+					Truncated bool
+				}
+			}
+		}
+	}
+	if err != nil || json.Unmarshal(out.Body.Bytes(), &detail) != nil {
+		t.Fatalf("local conversation detail: %v %s", err, out.Body)
+	}
+	count := 0
+	for _, message := range detail.Messages {
+		for _, step := range message.Steps {
+			preview := step.LocalResultPreview
+			switch {
+			case step.Kind == "skill":
+				if preview == nil || preview.Content != "actual skill output" || preview.Truncated {
+					t.Fatalf("unexpected skill preview: %v", preview)
+				}
+				count++
+			case step.Kind == "mcp_tool" && step.Status == "completed":
+				if preview == nil || len([]rune(preview.Content)) != 6000 || !preview.Truncated {
+					t.Fatal("MCP preview was not correctly bounded")
+				}
+				count++
+			case preview != nil:
+				t.Fatal("unexpected preview on a failed or unrelated step")
+			}
+		}
+	}
+	if count != 2 {
+		t.Fatalf("missing local result previews: %d", count)
+	}
+}

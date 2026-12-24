@@ -52,15 +52,17 @@ func (s *Service) limitUploads(next endpoint) endpoint {
 }
 
 type profile struct {
-	Nickname  string `json:"nickname"`
-	AvatarURL string `json:"avatarUrl"`
-	AccountID string `json:"accountId,omitempty"`
+	Nickname             string `json:"nickname"`
+	AvatarURL            string `json:"avatarUrl"`
+	AccountID            string `json:"accountId,omitempty"`
+	LocalProjectCommands bool   `json:"localProjectCommands,omitempty"`
 }
 
 func (s *Service) getProfile(r *request) error {
 	var result profile
 	if localDevice(r.Context()) != "" {
 		result.AccountID = r.account.ID
+		result.LocalProjectCommands = true
 	}
 	var avatar *string
 	err := s.db.QueryRow(r.Context(), `SELECT COALESCE(p.nickname,a.login_name,a.id),p.avatar_id

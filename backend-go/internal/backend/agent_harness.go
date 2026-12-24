@@ -165,11 +165,15 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 	if e.attempt == nil && e.turn.localWorkspace != nil {
 		input.OutputContract.LocalFiles = e.turn.localWorkspace.Files
 		input.OutputContract.LocalCommands = e.turn.localWorkspace.Commands
+		input.OutputContract.ProjectCommands = e.turn.localWorkspace.ProjectCommands
 		if e.turn.localWorkspace.Files {
 			instructions += localFileDecisionInstructions
 		}
 		if e.turn.localWorkspace.Commands {
 			instructions += localCommandDecisionInstructions
+		}
+		if e.turn.localWorkspace.ProjectCommands {
+			instructions += "\nAdditional local_command values: npm_test, npm_build, npm_script (input is the package.json script name), node_script (input is a workspace-relative .js/.mjs/.cjs path). They run offline in a disposable Linux Node 24 copy of the bound project, without access to the original files, credentials or the network. Files written in the copy are discarded. Use structured file tools for changes to the original workspace. For a user-identified local Node MCP stdio server, use mcp_list with args.input set to its relative path, then mcp_call with the same input and args.mcp={\"name\":\"tool_name\",\"arguments\":{}}. Return and cite actual results. Never invent a server path."
 		}
 		input.AgentStep.Instructions = instructions
 	}

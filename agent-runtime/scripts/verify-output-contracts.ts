@@ -126,6 +126,17 @@ for (const modelId of [responsesId, builtinId]) {
 }
 
 const decision = streamInput({ agentStep: decide, outputContract: { id: 'agent_decision' } });
+const localProjectDecision = streamInput({ agentStep: decide,
+  outputContract: { id: 'agent_decision', scope: 'main', localCommands: true, projectCommands: true } });
+for (const args of [{ tool: 'npm_test', input: '.' },
+  { tool: 'mcp_call', input: 'server.cjs', mcp: { name: 'echo', arguments: { count: 1 } } }]) {
+  text = JSON.stringify({ kind: 'tool', tool: { name: 'local_command', args } });
+  for (const modelId of [responsesId, legacyId]) {
+    assert.match(await (await post('stream', modelId, localProjectDecision)).text(), /event: done/);
+  }
+  assert.match(await (await post('stream', legacyId, streamInput({ agentStep: decide,
+    outputContract: { id: 'agent_decision', scope: 'main', localCommands: true } }))).text(), /MODEL_OUTPUT_INVALID/);
+}
 text = '{"kind":"finalize"}';
 assert.match(await (await post('stream', legacyId, decision)).text(), /event: done/);
 assert.deepEqual(calls.at(-1)?.body.response_format, { type: 'json_object' });
