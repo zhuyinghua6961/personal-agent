@@ -26,6 +26,7 @@ type modelOutputContract struct {
 	Scope            string            `json:"scope,omitempty"`
 	LocalFiles       bool              `json:"localFiles,omitempty"`
 	LocalCommands    bool              `json:"localCommands,omitempty"`
+	ProjectCommands  bool              `json:"projectCommands,omitempty"`
 	MCPTools         []string          `json:"mcpTools,omitempty"`
 	ReportKind       string            `json:"reportKind,omitempty"`
 	ReportFields     []string          `json:"reportFields,omitempty"`
@@ -40,10 +41,11 @@ func (c modelOutputContract) valid() bool {
 	if c.ID == agentDecisionOutputID {
 		return oneOf(c.Scope, "", agentDecisionScopeMain, agentDecisionScopeChild) &&
 			(!c.LocalFiles && !c.LocalCommands || c.Scope == agentDecisionScopeMain) &&
+			(!c.ProjectCommands || c.LocalCommands) &&
 			validAgentMCPToolNames(c.MCPTools) && c.ReportKind == "" &&
 			len(c.ReportFields) == 0 && len(c.ReportFieldTypes) == 0 && !c.RequireSources
 	}
-	if c.Scope != "" || len(c.MCPTools) != 0 || c.LocalFiles || c.LocalCommands {
+	if c.Scope != "" || len(c.MCPTools) != 0 || c.LocalFiles || c.LocalCommands || c.ProjectCommands {
 		return false
 	}
 	if c.ID == agentReportOutputID {

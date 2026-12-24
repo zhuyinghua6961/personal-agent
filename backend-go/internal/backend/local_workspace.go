@@ -64,6 +64,25 @@ func isLocalTool(name string) bool {
 	return (&localWorkspace{Files: true, Commands: true}).allows(name)
 }
 
+func (w *localWorkspace) allowsCall(tool toolRequest) bool {
+	if !w.allows(tool.Name) {
+		return false
+	}
+	if tool.Name != "local_command" {
+		return true
+	}
+	var cmd struct {
+		Tool string `json:"tool"`
+	}
+	if json.Unmarshal(tool.Args, &cmd) != nil {
+		return false
+	}
+	if oneOf(cmd.Tool, "read", "count", "uppercase", "match", "wait", "git_status", "git_diff", "rg") {
+		return true
+	}
+	return w.ProjectCommands && oneOf(cmd.Tool, "npm_test", "npm_build", "npm_script", "node_script", "mcp_list", "mcp_call")
+}
+
 type localToolRequest struct {
 	CallID    string          `json:"callId"`
 	TurnID    string          `json:"turnId"`
@@ -142,7 +161,7 @@ func (s *Service) submitLocalToolReceipt(r *request, conversationID, turnID stri
 
 func (e agentDecisionRun) executeLocalTool(ctx context.Context, callID string, tool toolRequest, until time.Time) (toolResult, error) {
 	result := toolResult{Name: tool.Name, Status: "failed"}
-	if !e.turn.localWorkspace.allows(tool.Name) || e.attempt != nil {
+	if !e.turn.localWorkspace.allowsCall(tool) || e.attempt != nil {
 		result.Error = "LOCAL_TOOL_UNAVAILABLE"
 		return result, nil
 	}

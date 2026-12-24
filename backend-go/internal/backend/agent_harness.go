@@ -165,6 +165,7 @@ func (e agentDecisionRun) runAgentDecisions(ctx context.Context, input chatInput
 	if e.attempt == nil && e.turn.localWorkspace != nil {
 		input.OutputContract.LocalFiles = e.turn.localWorkspace.Files
 		input.OutputContract.LocalCommands = e.turn.localWorkspace.Commands
+		input.OutputContract.ProjectCommands = e.turn.localWorkspace.ProjectCommands
 		if e.turn.localWorkspace.Files {
 			instructions += localFileDecisionInstructions
 		}

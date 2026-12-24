@@ -124,7 +124,7 @@ func (e agentDecisionRun) allowedAgentAction(action agentAction) bool {
 		return false
 	}
 	if action.Kind == "tool" && action.Tool != nil && isLocalTool(action.Tool.Name) {
-		return e.attempt == nil && e.turn.localWorkspace.allows(action.Tool.Name)
+		return e.attempt == nil && e.turn.localWorkspace.allowsCall(*action.Tool)
 	}
 	if action.Kind == "mcp" {
 		if action.Tool == nil {
