@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "versionName": "0.2.2",
+      "versionCode": 4,
+      "date": "2026-12-24",
+      "title": "桌面项目命令和工具详情",
+      "summary": "macOS arm64 可用隔离项目副本运行 Node 项目命令和本机 MCP。",
+      "changes": [
+        { "type": "added", "text": "通过本机 Docker Desktop 的离线隔离环境运行 npm 测试、构建、项目脚本和 Node MCP stdio 工具。" },
+        { "type": "improved", "text": "连接支持此版本的服务器后，可以在执行过程中查看 Skill 和远程 MCP 的结果摘要。" }
+      ]
+    },
+    {
       "versionName": "0.2.1",
       "versionCode": 3,
       "date": "2026-12-23",

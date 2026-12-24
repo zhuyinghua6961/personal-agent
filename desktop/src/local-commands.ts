@@ -4,6 +4,7 @@ import type {
   FileCheckpoint, LocalExecution, TargetResult, TurnScope,
 } from '../../frontend/user/src/desktopLocal/contract';
 import { CommandRunner, describeCommand } from './local-command-process';
+import { projectCommand } from './project-process';
 import { LocalExecutionError, LocalExecutions, localFailure, type ExecutionPlan } from './local-execution';
 import { cleanRecoveredStage, parseFileAction, prepareCommandSave, prepareFile, reconcileFile } from './local-files';
 import { defaultPermission, type WorkspaceSnapshot } from './local-permissions';
@@ -37,12 +38,29 @@ function field(value: unknown, label: string, max: number): string {
 
 export function parseCommandSpec(raw: unknown): CommandSpec {
   if (!raw || typeof raw !== 'object') throw new LocalExecutionError('INVALID', '命令参数无效。');
-  const { tool, input, query, save, deletePath } = raw as Partial<CommandSpec>;
+  const { tool, input, query, save, deletePath, mcp } = raw as Partial<CommandSpec>;
+  const project = typeof tool === 'string' && projectCommand(tool, '');
   if (tool !== 'read' && tool !== 'count' && tool !== 'uppercase' && tool !== 'match' && tool !== 'wait' && tool !== 'probe' &&
-    tool !== 'git_status' && tool !== 'git_diff' && tool !== 'rg') {
+    tool !== 'git_status' && tool !== 'git_diff' && tool !== 'rg' && !project) {
     throw new LocalExecutionError('COMMAND_UNAVAILABLE', '此命令未加入当前平台的受控命令列表。');
   }
-  const spec: CommandSpec = { tool, input: tool === 'git_status' ? '.' : field(input, tool === 'wait' ? '等待秒数' : '输入路径', 4096) };
+  const usesRoot = tool === 'git_status' || tool === 'npm_test' || tool === 'npm_build';
+  const spec: CommandSpec = { tool: tool!, input: usesRoot ? '.' : field(input, tool === 'wait' ? '等待秒数' : '输入路径', 4096) };
+  if (tool === 'npm_script' && !/^[A-Za-z0-9][\w:.-]{0,79}$/.test(spec.input)) {
+    throw new LocalExecutionError('INVALID', '请输入 package.json 中的脚本名。');
+  }
+  if ((tool === 'node_script' || tool === 'mcp_list' || tool === 'mcp_call') &&
+    (!/\.(?:mjs|cjs|js)$/i.test(spec.input) || spec.input.split('/').some((part) => !part || part === '..' || part === '.'))) {
+    throw new LocalExecutionError('INVALID', '脚本须使用工作区内相对路径，文件扩展名为 js、mjs 或 cjs。');
+  }
+  if (tool === 'mcp_call') {
+    if (!mcp || typeof mcp.name !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(mcp.name) ||
+      !mcp.arguments || Array.isArray(mcp.arguments) || typeof mcp.arguments !== 'object' ||
+      Buffer.byteLength(JSON.stringify(mcp.arguments)) > 32 * 1024) {
+      throw new LocalExecutionError('INVALID', '请输入有效的 MCP 工具名和 JSON 对象参数。');
+    }
+    spec.mcp = { name: mcp.name, arguments: mcp.arguments };
+  }
   if (tool === 'wait' && (!/^\d{1,2}$/.test(spec.input) || +spec.input < 1 || +spec.input > 60)) {
     throw new LocalExecutionError('INVALID', '等待时间须为 1 至 60 秒。');
   }
@@ -64,7 +82,8 @@ export class LocalCommands {
   private readonly active = new Map<string, Active>();
   private closing = false;
 
-  constructor(private readonly store: LocalStore, private readonly files: LocalExecutions, private readonly runner: Pick<CommandRunner, 'run' | 'unavailable'>,
+  constructor(private readonly store: LocalStore, private readonly files: LocalExecutions,
+    private readonly runner: Pick<CommandRunner, 'run' | 'unavailable'> & Partial<Pick<CommandRunner, 'projectUnavailable'>>,
     private readonly notify: (record: LocalExecution) => void) {
     for (const record of store.executions()) {
       if (!record.command) continue;
@@ -76,7 +95,7 @@ export class LocalCommands {
     }
   }
 
-  async capability(scope: TurnScope): Promise<CommandCapability> {
+  async capability(scope: TurnScope, includeProject = true): Promise<CommandCapability> {
     if (this.closing) return { available: false, code: 'SHUTTING_DOWN', message: '应用正在退出。' };
     const workspace = this.store.executionScope(scope);
     if (!workspace.path) return { available: false, code: 'NO_WORKSPACE', message: '本轮未绑定工作区。请选择目录后开始新轮次。' };
@@ -86,7 +105,9 @@ export class LocalCommands {
       return { available: false, code: 'WORKSPACE_INVALID', message: endMessage['workspace-invalid'] };
     }
     const reason = await this.runner.unavailable();
-    return reason ? { available: false, code: 'PLATFORM_UNAVAILABLE', message: reason } : { available: true, cwd: workspace.path };
+    return reason ? { available: false, code: 'PLATFORM_UNAVAILABLE', message: reason } : {
+      available: true, cwd: workspace.path, ...(includeProject && { projectUnavailable: await this.runner.projectUnavailable?.() }),
+    };
   }
 
   async start(input: CommandInvocation | CommandRetry,
@@ -101,7 +122,7 @@ export class LocalCommands {
       return existing;
     }
     link?.signal.throwIfAborted();
-    const capability = await this.capability(scope);
+    const capability = await this.capability(scope, false);
     link?.signal.throwIfAborted();
     if (!capability.available) throw new LocalExecutionError(capability.code, capability.message);
     // IPC calls may have overlapped during the platform and directory checks.
@@ -132,6 +153,20 @@ export class LocalCommands {
       previous = { ...candidate, command: candidate.command };
     }
     const spec = previous?.command.spec ?? parseCommandSpec((input as CommandInvocation).spec);
+    if (projectCommand(spec.tool, spec.input)) {
+      const reason = await this.runner.projectUnavailable?.();
+      link?.signal.throwIfAborted();
+      if (reason) throw new LocalExecutionError('PROJECT_RUNTIME_UNAVAILABLE', reason);
+      const repeated = this.store.execution(id);
+      if (repeated?.sessionId === sessionId && repeated.turnId === turnId && repeated.command) return repeated;
+      this.store.executionScope(scope);
+      if (this.closing || this.active.size >= 8 || [...this.active.values()].some(({ execution }) => execution.turnId === turnId)) {
+        throw new LocalExecutionError('BUSY', '本轮还有命令正在执行或等待审批。');
+      }
+      if (previous && this.store.executions(sessionId).some(({ command }) => command?.previousId === previous!.id)) {
+        throw new LocalExecutionError('RETRY_UNAVAILABLE', '已有新的尝试，请从最近一次尝试继续。');
+      }
+    }
     const execution: CommandAttempt = { ...scope, id, attemptId: id, stepId: 'command', kind: 'command', targets: [],
       results: [], events: [], artifacts: [], state: 'started',
       ...(link && { attemptId: link.attemptId, stepId: link.stepId, modelCallId: link.callId }),
@@ -209,7 +244,7 @@ export class LocalCommands {
       const process = execution.command.process;
       if (process.end === 'cleanup-unconfirmed') return this.save(execution, 'failed', endMessage[process.end]);
       signal.throwIfAborted();
-      if (process.end !== 'exited') return this.save(execution, 'failed', endMessage[process.end ?? 'launch-failed']);
+      if (process.end !== 'exited') return this.save(execution, 'failed', process.diagnostic ?? endMessage[process.end ?? 'launch-failed']);
       if (savePlan) {
         if (process.stdoutTruncated || !process.stdoutUtf8) {
           throw new LocalExecutionError('OUTPUT_UNSUITABLE', '命令输出已截断或包含非 UTF-8 字节，无法安全保存。');

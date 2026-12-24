@@ -99,6 +99,8 @@ function stepState(step: LocalExecution) {
 
 function stepTitle(step: LocalExecution) {
   const process = step.command?.process;
+  if (step.command?.spec.tool === 'mcp_list') return '本机 MCP · 列出工具';
+  if (step.command?.spec.tool === 'mcp_call') return '本机 MCP · ' + step.command.spec.mcp?.name;
   if (process?.executable) {
     return [process.executable, ...(process.args ?? []).map((arg) => /^[\w./-]+$/u.test(arg) ? arg : JSON.stringify(arg))].join(' ');
   }
@@ -227,11 +229,14 @@ function CommandDetail({ step }: { step: LocalExecution }) {
   const end = process.end ? endLabels[process.end] : undefined;
   const truncated = !!(process.stdoutTruncated || process.stderrTruncated);
   const text = [stepTitle(step), process.cwd && '工作目录 ' + process.cwd, process.inputPath && '输入 ' + process.inputPath,
+    process.isolatedCwd && '隔离执行目录 ' + process.isolatedCwd, process.diagnostic,
     [end, exit].filter(Boolean).join(' · '),
     process.stdout && 'stdout\n' + process.stdout, process.stderr && 'stderr\n' + process.stderr,
     truncated && '输出已截断（每路最多保留 64 KiB）'].filter(Boolean).join('\n');
   return <>
     {process.cwd && <p className="local-path">工作目录 · {process.cwd}</p>}
+    {process.isolatedCwd && <p className="local-path">隔离执行目录 · {process.isolatedCwd}</p>}
+    {process.diagnostic && <p>{process.diagnostic}</p>}
     {process.inputPath && <p className="local-path">输入 · {process.inputPath}</p>}
     {step.command?.processFromAttemptId && <p>沿用上次尝试的命令和输出。</p>}
     {!process.startedAt && <p>{end ? '进程未启动' : '尚未收到进程启动事件'}</p>}

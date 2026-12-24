@@ -169,17 +169,20 @@ export type FileResponse = { execution: LocalExecution; output?: FileOutput; rep
 export type ArtifactRequest = TurnScope & { id: string; index: number; action: 'preview' | 'open' | 'reveal' };
 export type ArtifactPreview = { name: string; mime: string; bytes: Uint8Array };
 
-export type CommandTool = 'read' | 'count' | 'uppercase' | 'match' | 'wait' | 'git_status' | 'git_diff' | 'rg' | 'probe';
+export type ProjectCommandTool = 'npm_test' | 'npm_build' | 'npm_script' | 'node_script' | 'mcp_list' | 'mcp_call';
+export type CommandTool = 'read' | 'count' | 'uppercase' | 'match' | 'wait' | 'git_status' | 'git_diff' | 'rg' | 'probe' | ProjectCommandTool;
 export type CommandSpec = {
   tool: CommandTool;
   input: string;
   query?: string;
+  mcp?: { name: string; arguments: Record<string, unknown> };
   save?: { kind: 'create' | 'overwrite'; path: string };
   deletePath?: string;
 };
 export type CommandInvocation = TurnScope & { id: string; spec: CommandSpec };
 export type CommandRetry = TurnScope & { id: string; previousId: string };
-export type CommandCapability = { available: true; cwd: string } | { available: false; code: string; message: string };
+export type CommandCapability = { available: true; cwd: string; projectUnavailable?: string } |
+  { available: false; code: string; message: string };
 export type CommandEnd = 'exited' | 'nonzero' | 'signalled' | 'launch-failed' | 'timeout' | 'cancelled' |
   'sandbox-blocked' | 'sandbox-unavailable' | 'workspace-invalid' | 'interrupted' | 'cleanup-unconfirmed';
 export type CommandProcess = {
@@ -187,6 +190,8 @@ export type CommandProcess = {
   args: string[];
   inputPath?: string;
   cwd: string;
+  isolatedCwd?: string;
+  diagnostic?: string;
   startedAt?: string;
   finishedAt?: string;
   durationMs?: number;

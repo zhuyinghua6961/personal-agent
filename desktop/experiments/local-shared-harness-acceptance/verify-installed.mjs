@@ -260,6 +260,20 @@ try {
     for (const kind of mcpConnection ? ['network','skills','mcp'] : ['network','skills']) {
       assert.ok(tools.some(e=>e.kind===kind&&e.state==='succeeded'),JSON.stringify(tools));
     }
+    if (process.env.PA_QA_PROJECT_TOOLS) {
+      const step = page.locator('#local-step-'+tools.find(e=>e.kind==='skills').id);
+      await page.locator('.local-turn-process').last().locator(':scope > summary').click();
+      await step.click();
+      await step.locator('..').getByLabel('工具结果').waitFor();
+      assert.ok((await step.locator('..').getByLabel('工具结果').textContent())?.trim());
+      if (mcpConnection) {
+        const remote = page.locator('#local-step-'+tools.find(e=>e.kind==='mcp').id);
+        await remote.click();
+        await remote.locator('..').getByLabel('工具结果').waitFor();
+        assert.ok((await remote.locator('..').getByLabel('工具结果').textContent())?.trim());
+      }
+      log('actual tool previews in installed renderer',{skill:true,mcp:Boolean(mcpConnection)});
+    }
     await page.locator('.local-turn').last().getByRole('button',{name:'预览产物',exact:true}).click();
     await page.getByRole('dialog').getByText('# Brief',{exact:false}).waitFor();
     await page.screenshot({path:join(dir,'artifact-preview.png')});
@@ -291,7 +305,30 @@ try {
     assert.ok(!readFileSync(join(profile,'local/workspace.sqlite')).includes(Buffer.from(secret)));
     log('long output masked in installed process, clipboard and local history',{bytes:Buffer.byteLength(command.command.process.stdout)});
   }
-  let expectedTurns=process.env.PA_QA_EXTRA?7:4;
+  if (process.env.PA_QA_PROJECT_TOOLS) {
+    const next = (await runs()).turns.length;
+    writeFileSync(join(workspace,'package.json'),JSON.stringify({scripts:{test:'node smoke.cjs'}}));
+    writeFileSync(join(workspace,'smoke.cjs'),"console.log('harness ran the project test');");
+    writeFileSync(join(workspace,'stdio.cjs'),`const input=require('node:readline').createInterface({input:process.stdin});
+      input.on('line', line=>{ const req=JSON.parse(line);
+        if (!req.id) return;
+        const result=req.method==='initialize'
+          ? {protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'QA',version:'1'}}
+          : {content:[{type:'text',text:'harness-mcp-'+req.params.arguments.value}]};
+        console.log(JSON.stringify({jsonrpc:'2.0',id:req.id,result}));
+      });`);
+    await page.getByLabel('Skill',{exact:true}).selectOption('');
+    if (await page.getByLabel('MCP',{exact:true}).count()) await page.getByLabel('MCP',{exact:true}).selectOption('off');
+    await send([action('local_command',{tool:'npm_test',input:'.'}),
+      action('local_command',{tool:'mcp_call',input:'stdio.cjs',mcp:{name:'echo',arguments:{value:'installed'}}})]);
+    const local = await turn(next);
+    const commands = (await executions()).filter(e=>e.turnId===local.id&&e.command);
+    assert.ok(commands.find(e=>e.command.spec.tool==='npm_test')?.command.process.stdout.includes('harness ran the project test'));
+    assert.ok(commands.find(e=>e.command.spec.tool==='mcp_call')?.command.process.stdout.includes('harness-mcp-installed'));
+    assert.ok(commands.every(e=>e.state==='succeeded'));
+    log('shared harness issued node project test and local MCP',{commands:commands.map(e=>e.command.spec.tool)});
+  }
+  let expectedTurns=(process.env.PA_QA_EXTRA?7:4)+(process.env.PA_QA_PROJECT_TOOLS?1:0);
   if (process.env.PA_QA_RECOVERY) {
     await page.getByLabel('模型',{exact:true}).selectOption('mock-b/chat');
     await send([action('local_command',{tool:'uppercase',input:'input.txt',
