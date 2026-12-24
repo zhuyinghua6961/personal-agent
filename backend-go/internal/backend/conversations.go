@@ -365,6 +365,10 @@ func (s *Service) conversationDetail(r *request) error {
 		}
 		messages := make([]object, 0)
 		if !windowed || len(positions) > 0 {
+			stepsSQL := publicTurnStepsJSON
+			if localDevice(ctx) != "" {
+				stepsSQL = localTurnStepsJSON
+			}
 			bounds := ""
 			args := []any{id, r.account.ID}
 			if windowed {
@@ -382,7 +386,7 @@ func (s *Service) conversationDetail(r *request) error {
                     OR o.filename ~* '\.(pdf|txt|md|markdown)$','sourceKind',f.source_kind,'sourceMeta',f.source_meta))
               ORDER BY f.created_at,f.object_id),'[]'::jsonb)
               FROM conversation_files f JOIN stored_objects o ON o.id=f.object_id WHERE f.conversation_id=COALESCE(m.source_conversation,$1) AND f.message_id=m.id AND f.source_kind='email_attachment') END,
-            CASE WHEN m.role='assistant' THEN `+publicTurnStepsJSON+` END,
+            CASE WHEN m.role='assistant' THEN `+stepsSQL+` END,
             CASE WHEN m.role='assistant' THEN `+publicContextBudgetSQL+` END,
             CASE WHEN m.role='assistant' AND t.skill ? 'draft' THEN
               t.skill || jsonb_build_object('draftSaved',EXISTS(SELECT 1 FROM marketplace_skills s WHERE s.id=t.id))
@@ -778,11 +782,14 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 		instructions, valid := value["instructions"].(string)
 		files, hasFiles := value["files"].(bool)
 		commands, hasCommands := value["commands"].(bool)
-		if localDevice(r.Context()) == "" || !ok || !allowedFields(value, "instructions", "files", "commands") ||
+		project, hasProject := value["projectCommands"]
+		projectCommands, validProject := project.(bool)
+		if localDevice(r.Context()) == "" || !ok || !allowedFields(value, "instructions", "files", "commands", "projectCommands") ||
+			hasProject && (!validProject || projectCommands && !commands) ||
 			!valid || !hasFiles || !hasCommands || !validTextOrEmptyLocal(instructions) {
 			return submission, conversationInvalid
 		}
-		submission.localWorkspace = &localWorkspace{Instructions: instructions, Files: files, Commands: commands}
+		submission.localWorkspace = &localWorkspace{Instructions: instructions, Files: files, Commands: commands, ProjectCommands: projectCommands}
 	}
 	if (localDevice(r.Context()) != "") != (submission.localWorkspace != nil) ||
 		submission.localWorkspace != nil && (submission.projectID != "" || submission.export != nil || len(submission.attachments) != 0) {

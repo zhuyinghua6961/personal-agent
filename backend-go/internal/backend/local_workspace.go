@@ -23,9 +23,10 @@ const localReceiptLimit = 512 << 10
 var localToolClosed = problem(409, "LOCAL_TOOL_CLOSED", "本机操作已结束或过期。")
 
 type localWorkspace struct {
-	Instructions string `json:"instructions"`
-	Files        bool   `json:"files"`
-	Commands     bool   `json:"commands"`
+	Instructions    string `json:"instructions"`
+	Files           bool   `json:"files"`
+	Commands        bool   `json:"commands"`
+	ProjectCommands bool   `json:"projectCommands,omitempty"`
 }
 
 func localDevice(ctx context.Context) string {

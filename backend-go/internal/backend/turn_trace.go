@@ -20,6 +20,23 @@ const publicStep = `(CASE WHEN item->'activity'='null'::jsonb THEN item-'activit
 const publicTurnStepsJSON = `(SELECT COALESCE(jsonb_agg(` + publicStep + ` ORDER BY ord),'[]'::jsonb)
     FROM jsonb_array_elements(` + turnStepsJSON + `) WITH ORDINALITY AS steps(item,ord)
     WHERE NOT COALESCE((item#>>'{activity,childAgent}')::boolean,false))`
+
+// The originating desktop can read a bounded preview of an already committed
+// tool result from conversation detail. The raw result stays in the decision
+// record and never becomes part of the account event stream.
+const localTurnStepsJSON = `(SELECT COALESCE(jsonb_agg(
+    CASE WHEN preview.content IS NULL THEN item ELSE item || jsonb_build_object('localResultPreview',
+      jsonb_build_object('content',left(preview.content,6000),'truncated',char_length(preview.content)>6000)) END
+    ORDER BY ord),'[]'::jsonb)
+    FROM jsonb_array_elements(` + publicTurnStepsJSON + `) WITH ORDINALITY AS steps(item,ord)
+    LEFT JOIN LATERAL (
+      SELECT CASE item->>'kind' WHEN 'skill' THEN d.action_result#>>'{skill,content}'
+        WHEN 'mcp_tool' THEN d.action_result#>>'{mcp,result}' END AS content
+      FROM agent_decisions d WHERE d.turn_id=t.id AND d.attempt_id IS NULL AND d.action_result IS NOT NULL
+        AND item->>'status'='completed' AND (
+          item->>'kind'='skill' AND item->>'stepKey'='agent-skill:'||d.model_call_id::text OR
+          item->>'kind'='mcp_tool' AND item->>'stepKey'='agent-mcp:'||d.model_call_id::text)
+    ) preview ON true)`
 const turnStepsJSON = `(SELECT COALESCE(jsonb_agg(` + stepJSON + ` ORDER BY s.id),'[]'::jsonb) FROM conversation_turn_steps s WHERE s.turn_id=t.id)`
 
 type executionStep struct {
