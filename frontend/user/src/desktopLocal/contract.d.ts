@@ -170,7 +170,7 @@ export type ArtifactRequest = TurnScope & { id: string; index: number; action: '
 export type ArtifactPreview = { name: string; mime: string; bytes: Uint8Array };
 
 export type ProjectCommandTool = 'npm_test' | 'npm_build' | 'npm_script' | 'node_script' | 'mcp_list' | 'mcp_call';
-export type CommandTool = 'read' | 'count' | 'uppercase' | 'match' | 'wait' | 'git_status' | 'git_diff' | 'rg' | 'probe' | ProjectCommandTool;
+export type CommandTool = 'read' | 'count' | 'uppercase' | 'match' | 'wait' | 'git_status' | 'git_diff' | 'rg' | 'probe' | 'date' | ProjectCommandTool;
 export type CommandSpec = {
   tool: CommandTool;
   input: string;

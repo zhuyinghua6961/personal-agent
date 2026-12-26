@@ -31,7 +31,7 @@ export type ModelRun = TurnScope & LocalModelStatus & {
     cancelPending?: boolean;
     receipts: LocalToolReceipt[];
     mutations?: Record<string, string>;
-    workspace?: { instructions: string; files: boolean; commands: boolean; projectCommands?: boolean };
+    workspace?: { instructions: string; files: boolean; commands: boolean; projectCommands?: boolean; dateCommand?: boolean };
     skillId?: string;
     mcpMode?: 'off' | 'manual' | 'auto';
     mcpConnectionIds?: string[];

@@ -7,7 +7,7 @@ import { setImmediate } from 'node:timers/promises';
 import test, { type TestContext } from 'node:test';
 import type { CommandSpec, LocalExecution } from '../../frontend/user/src/desktopLocal/contract';
 import { describeCommand, type CommandRunner } from '../src/local-command-process';
-import { LocalCommands } from '../src/local-commands';
+import { LocalCommands, parseCommandSpec } from '../src/local-commands';
 import { LocalExecutions } from '../src/local-execution';
 import { prepareCommandSave } from '../src/local-files';
 import { COMMAND_OUTPUT_LIMIT, visibleExecution } from '../src/local-history';
@@ -67,6 +67,19 @@ function fixture(t: TestContext, run?: CommandRunner['run'], notify: (record: Lo
     },
   };
 }
+
+test('native date uses a fixed executable and accepts no file effects', async (t) => {
+  const f = fixture(t);
+  const spec = parseCommandSpec({ tool: 'date', input: '.' });
+  const started = await f.start(spec);
+  const done = await f.state(started.id, 'succeeded');
+  assert.equal(done.command?.process.executable, '/bin/date');
+  assert.deepEqual(done.command?.process.args, []);
+  assert.equal(done.command?.process.inputPath, undefined);
+  for (const args of [{ input: '-u' }, { deletePath: 'file' }, { save: { kind: 'create', path: 'file' } }, { query: 'unexpected' }]) {
+    assert.throws(() => parseCommandSpec({ tool: 'date', input: '.', ...args }), { code: 'INVALID' });
+  }
+});
 
 test('duplicate command submissions and denied deletion preserve the completed write on retry', async (t) => {
   const f = fixture(t);

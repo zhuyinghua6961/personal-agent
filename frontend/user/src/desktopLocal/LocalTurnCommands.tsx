@@ -3,6 +3,7 @@ import type { CommandCapability, CommandInvocation, CommandRetry, CommandSpec, C
   LocalExecution, LocalTurn } from './contract';
 
 const tools: Record<CommandTool, string> = {
+  date: '查看桌面时间（date）',
   read: '读取文件（cat）', count: '统计字节（wc）', uppercase: '转换 ASCII 大写（tr）',
   match: '搜索固定文本（grep）', git_status: '查看仓库状态（git status）',
   git_diff: '查看未暂存变更（git diff）', rg: '搜索项目文本（rg）', wait: '等待（sleep）', probe: '检查沙箱写入阻断',
@@ -83,8 +84,9 @@ export function LocalTurnCommands({ bridge, sessionId, turn, stopped, executions
     }
   }
 
-  const canSave = tool !== 'wait' && tool !== 'probe';
-  const usesRoot = tool === 'git_status' || tool === 'npm_test' || tool === 'npm_build';
+  const canDelete = tool !== 'probe' && tool !== 'date';
+  const canSave = canDelete && tool !== 'wait';
+  const usesRoot = tool === 'date' || tool === 'git_status' || tool === 'npm_test' || tool === 'npm_build';
   const needsQuery = tool === 'match' || tool === 'rg';
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -102,7 +104,7 @@ export function LocalTurnCommands({ bridge, sessionId, turn, stopped, executions
     void send({
       tool, input: usesRoot ? '.' : input, query: needsQuery ? query : undefined, mcp,
       save: canSave && saveKind ? { kind: saveKind, path: savePath } : undefined,
-      deletePath: tool !== 'probe' && deletePath.trim() ? deletePath : undefined,
+      deletePath: canDelete && deletePath.trim() ? deletePath : undefined,
     });
   }
 
@@ -141,7 +143,7 @@ export function LocalTurnCommands({ bridge, sessionId, turn, stopped, executions
           </select></label>}
           {canSave && saveKind && <label>保存路径<input required value={savePath} maxLength={4096}
             onChange={(event) => setSavePath(event.target.value)} /></label>}
-          {tool !== 'probe' && <label>最后删除的路径（可选）<input value={deletePath} maxLength={4096}
+          {canDelete && <label>最后删除的路径（可选）<input value={deletePath} maxLength={4096}
             onChange={(event) => setDeletePath(event.target.value)} /></label>}
           <button className="primary" type="submit"
             disabled={Boolean(capability?.available && capability.projectUnavailable && isolatedTools.has(tool))}>{busy ? '正在提交…' : '运行命令'}</button>

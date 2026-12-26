@@ -127,6 +127,13 @@ static void worker(const char *tool, const char *input, const char *query, int r
         _exit(125);
     }
 
+    if (!strcmp(tool, "date")) {
+        if (strcmp(input, ".") || query[0]) _exit(125);
+        const char *binary = "/bin/date";
+        const char *args[] = {binary, NULL};
+        exec_command(binary, args, ready);
+    }
+
     if (project_tool) {
         int null_fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
         if (null_fd < 0 || dup2(null_fd, STDIN_FILENO) < 0) _exit(125);
@@ -198,7 +205,7 @@ static void launch_event(int fd) {
 int main(int argc, char **argv) {
     if (argc != 8 || (strcmp(argv[5], "read") && strcmp(argv[5], "count") &&
         strcmp(argv[5], "uppercase") && strcmp(argv[5], "match") && strcmp(argv[5], "wait") && strcmp(argv[5], "probe") &&
-        strcmp(argv[5], "git_status") && strcmp(argv[5], "git_diff") && strcmp(argv[5], "rg"))) return 125;
+        strcmp(argv[5], "git_status") && strcmp(argv[5], "git_diff") && strcmp(argv[5], "rg") && strcmp(argv[5], "date"))) return 125;
     int directory = open(argv[1], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     struct stat st;
     // Hold the original directory open while starting the command.

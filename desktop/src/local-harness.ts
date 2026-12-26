@@ -196,10 +196,12 @@ export class LocalHarness {
   private async execute(run: ModelRun, signal: AbortSignal) {
     const binding = run.harness!;
     let projectCommands = false;
+    let dateCommand = false;
     if (!run.accountId || !binding.workspace) {
-      const profile = await this.json<{ accountId?: string; localProjectCommands?: boolean }>(run, '/v1/profile', signal);
+      const profile = await this.json<{ accountId?: string; localProjectCommands?: boolean; localDateCommand?: boolean }>(run, '/v1/profile', signal);
       if (!profile.accountId) throw new LocalInputError('当前服务器版本不支持桌面本地会话。');
       projectCommands = profile.localProjectCommands === true;
+      dateCommand = profile.localDateCommand === true;
       run.accountId = profile.accountId;
       this.store.saveModelRun(run);
     }
@@ -209,7 +211,8 @@ export class LocalHarness {
       if (!binding.workspace) {
         const capability = await this.commands.capability(run);
         binding.workspace = { instructions: context.instructions, files: true, commands: capability.available,
-          ...(projectCommands && capability.available && !capability.projectUnavailable && { projectCommands: true }) };
+          ...(projectCommands && capability.available && !capability.projectUnavailable && { projectCommands: true }),
+          ...(dateCommand && capability.available && { dateCommand: true }) };
         this.store.saveModelRun(run);
       }
       const session = this.store.harnessSession(run.sessionId, run.origin);
