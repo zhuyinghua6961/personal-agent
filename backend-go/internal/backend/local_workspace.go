@@ -28,6 +28,17 @@ type localWorkspace struct {
 	Commands        bool   `json:"commands"`
 	ProjectCommands bool   `json:"projectCommands,omitempty"`
 	DateCommand     bool   `json:"dateCommand,omitempty"`
+	Bound           *bool  `json:"bound,omitempty"`
+}
+
+func (w *localWorkspace) isBound() bool {
+	if w == nil {
+		return false
+	}
+	if w.Bound != nil {
+		return *w.Bound
+	}
+	return w.Files || w.Commands
 }
 
 func localDevice(ctx context.Context) string {
@@ -222,7 +233,12 @@ func validTextOrEmptyLocal(text string) bool {
 }
 
 func sameLocalWorkspace(a, b *localWorkspace) bool {
-	return a == nil && b == nil || a != nil && b != nil && *a == *b
+	if a == nil || b == nil {
+		return a == b
+	}
+	sameBound := (a.Bound == nil && b.Bound == nil) || (a.Bound != nil && b.Bound != nil && *a.Bound == *b.Bound)
+	return a.Instructions == b.Instructions && a.Files == b.Files && a.Commands == b.Commands &&
+		a.ProjectCommands == b.ProjectCommands && a.DateCommand == b.DateCommand && sameBound
 }
 
 func validAgentToolArgs(tool *toolRequest) bool {

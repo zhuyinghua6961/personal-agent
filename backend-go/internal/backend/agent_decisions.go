@@ -222,6 +222,7 @@ func (e agentDecisionRun) nextDecision(ctx context.Context, position int, cursor
 	}
 
 	var progress func(string) error
+	var mainReasoning string
 	if e.attempt != nil {
 		var previous string
 		progress = func(summary string) error {
@@ -233,6 +234,16 @@ func (e agentDecisionRun) nextDecision(ctx context.Context, position int, cursor
 			return (agentTaskStore{e.db}).recordReportProgress(ctx, e.turn, e.attempt, "reasoning", object{
 				"callId": decision.CallID, "modelId": input.ModelID, "summary": summary,
 			})
+		}
+	} else {
+		progress = func(summary string) error {
+			summary = strings.TrimSpace(strings.ReplaceAll(toolSummary(summary), "\x00", ""))
+			if summary == "" || summary == mainReasoning {
+				return nil
+			}
+			mainReasoning = summary
+			return recordStep(ctx, e.db, e.turn, executionStep{key: "agent-reasoning:" + decision.CallID, kind: "reasoning", model: input.ModelID},
+				"running", summary, "")
 		}
 	}
 	call, cancel := context.WithTimeout(ctx, timeouts.Current().AuxLLM)
@@ -295,6 +306,14 @@ func (e agentDecisionRun) nextDecision(ctx context.Context, position int, cursor
 			err = recordAgentEvent(ctx, tx, e.turn, e.attempt.Task, "model.completed", object{
 				"attemptId": e.attempt.ID, "callId": decision.CallID, "modelId": input.ModelID, "errorCode": decision.ErrorCode,
 			})
+		}
+		if err == nil && e.attempt == nil && mainReasoning != "" {
+			reasoningStatus := "completed"
+			if decision.ErrorCode != "" {
+				reasoningStatus = "failed"
+			}
+			err = writeStep(ctx, tx, e.turn, executionStep{key: "agent-reasoning:" + decision.CallID, kind: "reasoning", model: input.ModelID},
+				reasoningStatus, mainReasoning, "")
 		}
 		if err == nil && e.attempt == nil && e.turn.localWorkspace != nil {
 			status := "completed"

@@ -786,13 +786,22 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 		projectCommands, validProject := project.(bool)
 		date, hasDate := value["dateCommand"]
 		dateCommand, validDate := date.(bool)
-		if localDevice(r.Context()) == "" || !ok || !allowedFields(value, "instructions", "files", "commands", "projectCommands", "dateCommand") ||
+		rawBound, hasBound := value["bound"]
+		boundValue, validBound := rawBound.(bool)
+		if localDevice(r.Context()) == "" || !ok || !allowedFields(value, "instructions", "files", "commands", "projectCommands", "dateCommand", "bound") ||
 			hasProject && (!validProject || projectCommands && !commands) ||
 			hasDate && (!validDate || dateCommand && !commands) ||
+			hasBound && (!validBound || commands && !boundValue) ||
 			!valid || !hasFiles || !hasCommands || !validTextOrEmptyLocal(instructions) {
 			return submission, conversationInvalid
 		}
-		submission.localWorkspace = &localWorkspace{Instructions: instructions, Files: files, Commands: commands, ProjectCommands: projectCommands, DateCommand: dateCommand}
+		var bound *bool
+		if hasBound {
+			bound = &boundValue
+		}
+		submission.localWorkspace = &localWorkspace{
+			Instructions: instructions, Files: files, Commands: commands, ProjectCommands: projectCommands, DateCommand: dateCommand, Bound: bound,
+		}
 	}
 	if (localDevice(r.Context()) != "") != (submission.localWorkspace != nil) ||
 		submission.localWorkspace != nil && (submission.projectID != "" || submission.export != nil || len(submission.attachments) != 0) {
