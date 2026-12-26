@@ -39,6 +39,12 @@ function field(value: unknown, label: string, max: number): string {
 export function parseCommandSpec(raw: unknown): CommandSpec {
   if (!raw || typeof raw !== 'object') throw new LocalExecutionError('INVALID', '命令参数无效。');
   const { tool, input, query, save, deletePath, mcp } = raw as Partial<CommandSpec>;
+  if (tool === 'date') {
+    if (input !== '.' || Object.entries(raw).some(([key, value]) => key !== 'tool' && key !== 'input' && value !== undefined)) {
+      throw new LocalExecutionError('INVALID', 'date 的参数固定为工具名和工作区根目录。');
+    }
+    return { tool, input };
+  }
   const project = typeof tool === 'string' && projectCommand(tool, '');
   if (tool !== 'read' && tool !== 'count' && tool !== 'uppercase' && tool !== 'match' && tool !== 'wait' && tool !== 'probe' &&
     tool !== 'git_status' && tool !== 'git_diff' && tool !== 'rg' && !project) {

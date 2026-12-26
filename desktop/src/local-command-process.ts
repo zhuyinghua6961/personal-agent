@@ -18,6 +18,7 @@ export function describeCommand(spec: CommandSpec, cwd: string): CommandProcess 
     count: ['/usr/bin/wc', '-c'],
     match: ['/usr/bin/grep', '-F', '-e', spec.query ?? ''],
     wait: ['/bin/sleep', spec.input],
+    date: ['/bin/date'],
     git_status: ['/Library/Developer/CommandLineTools/usr/bin/git', '--no-optional-locks', '-c', 'core.fsmonitor=false', 'status', '--short', '--ignore-submodules=all'],
     git_diff: ['/Library/Developer/CommandLineTools/usr/bin/git', '--no-optional-locks', '-c', 'core.fsmonitor=false', 'diff', '--no-ext-diff',
       '--no-textconv', '--no-color', '--ignore-submodules=all', '--', spec.input],
@@ -27,7 +28,7 @@ export function describeCommand(spec: CommandSpec, cwd: string): CommandProcess 
   const project = projectCommand(spec.tool, spec.input);
   const command = project ?? standard[spec.tool]!;
   const [executable, ...args] = command;
-  return { executable, args, inputPath: spec.tool === 'wait' || spec.tool === 'git_status' ? undefined : spec.input, cwd,
+  return { executable, args, inputPath: spec.tool === 'wait' || spec.tool === 'git_status' || spec.tool === 'date' ? undefined : spec.input, cwd,
     ...(project && { isolatedCwd: '/workspace' }),
     stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false, stdoutUtf8: true,
     exitCode: null, signal: null };
