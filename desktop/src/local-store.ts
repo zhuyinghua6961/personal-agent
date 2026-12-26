@@ -9,7 +9,11 @@ import { historyExecution, historyModelRun } from './local-history';
 import { LocalInputError } from './local-workspace';
 
 type ProjectRow = Omit<LocalProject, 'sessions' | 'archived'> & { archived: number };
-type SessionRow = Omit<LocalSession, 'archived'> & { archived: number };
+type SessionRow = Omit<LocalSession, 'archived' | 'cloudSessionId' | 'lastActiveAt'> & {
+  archived: number;
+  cloudSessionId: string | null;
+  lastActiveAt: string | null;
+};
 type TurnRow = Omit<LocalTurn, 'messages' | 'cancelled' | 'modelRun' | 'modelAttempts'> & { seq: number; cancelled: number };
 type MessageRow = LocalTurn['messages'][number] & { turnId: string };
 
@@ -126,9 +130,18 @@ export class LocalStore {
       ...project, archived: Boolean(project.archived), sessions: [],
     }));
     const projectsById = new Map(projects.map((project) => [project.id, project]));
-    const sessions = this.db.prepare('SELECT s.id, s.project_id AS projectId, s.title, s.archived, h.remote_id AS cloudSessionId FROM sessions s LEFT JOIN harness_sessions h ON h.session_id=s.id ORDER BY s.rowid').all() as SessionRow[];
-    for (const session of sessions) {
-      projectsById.get(session.projectId)?.sessions.push({ ...session, archived: Boolean(session.archived) });
+    const sessions = this.db.prepare(`
+      SELECT s.id, s.project_id AS projectId, s.title, s.archived, h.remote_id AS cloudSessionId,
+        (SELECT MAX(t.created_at) FROM turns t WHERE t.session_id = s.id) AS lastActiveAt
+      FROM sessions s LEFT JOIN harness_sessions h ON h.session_id = s.id ORDER BY s.rowid
+    `).all() as unknown as SessionRow[];
+    for (const { cloudSessionId, lastActiveAt, archived, ...session } of sessions) {
+      projectsById.get(session.projectId)?.sessions.push({
+        ...session,
+        archived: Boolean(archived),
+        ...(cloudSessionId ? { cloudSessionId } : {}),
+        ...(lastActiveAt ? { lastActiveAt } : {}),
+      });
     }
     const { projectId, sessionId } = this.db.prepare(`
       SELECT p.id AS projectId, s.id AS sessionId
@@ -164,11 +177,25 @@ export class LocalStore {
     const modelRuns = this.db.prepare(`
       SELECT r.id, r.turn_id AS turnId, r.status, json_extract(r.record, '$.modelId') AS modelId,
         json_extract(r.record, '$.previousId') AS previousId, json_extract(r.record, '$.message') AS message,
-        json_extract(r.record, '$.code') AS code, json_extract(r.record, '$.startedAt') AS startedAt, json_extract(r.record, '$.finishedAt') AS finishedAt
+        json_extract(r.record, '$.code') AS code, json_extract(r.record, '$.startedAt') AS startedAt,
+        json_extract(r.record, '$.finishedAt') AS finishedAt,
+        json_extract(r.record, '$.harness.remoteTurnId') AS remoteTurnId,
+        json_extract(r.record, '$.clarification') AS clarificationJson,
+        json_extract(r.record, '$.harness.clarificationReply.turnId') AS clarificationReplyTo
       FROM local_model_runs r JOIN turns t ON t.id = r.turn_id
       WHERE t.session_id = ? AND t.seq <= ? ORDER BY r.seq
-    `).all(session.id, through) as (NonNullable<LocalTurn['modelRun']> & { turnId: string })[];
-    for (const { turnId: key, ...modelRun } of modelRuns) {
+    `).all(session.id, through) as unknown as (NonNullable<LocalTurn['modelRun']> & {
+      turnId: string;
+      clarificationJson?: string | null;
+    })[];
+    for (const { turnId: key, clarificationJson, ...modelRun } of modelRuns) {
+      if (typeof clarificationJson === 'string' && clarificationJson) {
+        try {
+          modelRun.clarification = JSON.parse(clarificationJson);
+        } catch {
+          // Ignore malformed legacy clarification records.
+        }
+      }
       const current = byTurn.get(key)!;
       (current.modelAttempts ??= []).push(modelRun);
       current.modelRun = modelRun;

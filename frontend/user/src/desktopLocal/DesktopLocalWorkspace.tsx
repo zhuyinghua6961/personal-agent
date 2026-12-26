@@ -1,16 +1,25 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
-import { Cloud, FolderOpen, Laptop, PanelLeft, Plus, SquarePen } from 'lucide-react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
+import {
+  AlertTriangle, ArrowUp, Check, ChevronDown, Copy, FileText, FolderOpen, PanelLeft, Plus, Shield, ShieldAlert, Square, SquarePen, X,
+} from 'lucide-react';
 import { AnswerMarkdown } from '../AnswerMarkdown';
+import { ClarificationPanel } from '../ClarificationPanel';
 import { readSkillCommand } from '../skillCommand';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { keepDrawerFocus } from '../drawerFocus';
 import { SidebarResize, useSidebarWidths } from '../SidebarResize';
 import { LocalMCPConfirmations } from './LocalMCPConfirmations';
 import { LocalTurnProcess } from './LocalTurnProcess';
-import { LocalTurnArtifacts, LocalTurnFiles } from './LocalTurnFiles';
+import { ArtifactCard, LocalTurnApprovals, LocalTurnFiles } from './LocalTurnFiles';
 import { LocalEditorDialog } from './LocalEditorDialog';
 import { LocalProjectSidebar, type LocalEditor, type OpenEditor } from './LocalProjectSidebar';
-import type { DesktopLocalBridge, LocalAction, LocalExecution, LocalModelCatalog, LocalModelProgress, LocalResult, LocalTurn, LocalView, WorkspaceStatus } from './contract';
+import { listTraceAttempts } from './localTraceModel';
+import {
+  collectSessionArtifacts, formatClockTime, formatCompactTokens, formatEffortLabel, summarizeExecutionsUsage, workspaceShortLabel,
+} from './localUiHelpers';
+import type {
+  DesktopLocalBridge, LocalAction, LocalClarificationAnswer, LocalExecution, LocalModelCatalog, LocalModelProgress, LocalResult, LocalTurn, LocalView, WorkspaceStatus,
+} from './contract';
 import './local.css';
 
 declare global {
@@ -22,13 +31,15 @@ declare global {
 const narrowWindow = window.matchMedia('(max-width: 920px)');
 const pathStatusText: Record<WorkspaceStatus | 'checking', string> = {
   unbound: '未绑定工作区',
-  ready: '工作区',
+  ready: '工作区就绪',
   missing: '目录不存在或已移动',
   'not-directory': '该路径已不是一个目录',
   'permission-denied': '系统拒绝访问该目录',
   unavailable: '当前无法访问该目录',
   checking: '正在检查工作区…',
 };
+
+type LocalMainTab = 'chat' | 'artifacts';
 
 type Confirmation = {
   action: LocalAction;
@@ -38,6 +49,24 @@ type Confirmation = {
   trigger: HTMLElement;
 };
 
+function localDebugToolsEnabled() {
+  try {
+    return new URLSearchParams(window.location.search).get('debugTools') === '1'
+      || localStorage.getItem('desktop-local-debug-tools') === '1';
+  } catch {
+    return false;
+  }
+}
+
+function closePopover(el: HTMLElement | null) {
+  if (!el) return;
+  try {
+    el.hidePopover?.();
+  } catch {
+    // Ignore when already closed or unsupported.
+  }
+}
+
 export default function DesktopLocalWorkspace() {
   const bridge = window.personalAgentLocal;
   const [view, setView] = useState<LocalView>();
@@ -46,18 +75,56 @@ export default function DesktopLocalWorkspace() {
   const [dialogError, setDialogError] = useState('');
   const [editor, setEditor] = useState<LocalEditor>();
   const [confirm, setConfirm] = useState<Confirmation>();
+  const [activeTab, setActiveTab] = useState<LocalMainTab>('chat');
+  const [copiedTurnId, setCopiedTurnId] = useState('');
+  const copyTimer = useRef<number>(0);
   const editorTrigger = useRef<HTMLButtonElement>(null);
+  const wsTriggerRef = useRef<HTMLButtonElement>(null);
+  const wsPopoverRef = useRef<HTMLDivElement>(null);
+  const toolsPopoverRef = useRef<HTMLDivElement>(null);
+  const permPopoverRef = useRef<HTMLDivElement>(null);
+  const modelPopoverRef = useRef<HTMLDivElement>(null);
+  const chatTabRef = useRef<HTMLButtonElement>(null);
+  const artifactsTabRef = useRef<HTMLButtonElement>(null);
+  const baseId = useId();
+  const wsPopoverId = `${baseId}-ws-popover`;
+  const toolsPopoverId = `${baseId}-tools-popover`;
+  const permPopoverId = `${baseId}-perm-popover`;
+  const modelPopoverId = `${baseId}-model-popover`;
+
   const operationPending = useRef(false);
   const project = view?.projects.find(({ id }) => id === view.projectId);
   const session = project?.sessions.find(({ id }) => id === view?.sessionId);
   const { executions, refresh: refreshExecutions, error: executionError } = useExecutions(bridge, session?.id);
-  const byTurn = new Map<string, LocalExecution[]>();
-  for (const execution of executions) {
-    const list = byTurn.get(execution.turnId);
-    if (list) list.push(execution);
-    else byTurn.set(execution.turnId, [execution]);
-  }
-  const pendingApprovals = executions.filter(({ state, command }) => state === 'pending' && !command).length;
+  const byTurn = useMemo(() => {
+    const map = new Map<string, LocalExecution[]>();
+    for (const execution of executions) {
+      const list = map.get(execution.turnId);
+      if (list) list.push(execution);
+      else map.set(execution.turnId, [execution]);
+    }
+    return map;
+  }, [executions]);
+
+  const pendingApprovalList = useMemo(
+    () => executions.filter(({ state, command }) => state === 'pending' && !command),
+    [executions],
+  );
+  const pendingApprovals = pendingApprovalList.length;
+  const sessionArtifacts = useMemo(
+    () => collectSessionArtifacts(view?.turns ?? [], byTurn),
+    [view?.turns, byTurn],
+  );
+  const sessionUsage = useMemo(() => summarizeExecutionsUsage(executions), [executions]);
+  const sessionStepCount = useMemo(() => {
+    let total = 0;
+    for (const turn of view?.turns ?? []) {
+      const attempts = listTraceAttempts(turn, byTurn.get(turn.id) ?? []);
+      total += attempts.reduce((sum, attempt) => sum + attempt.visibleSteps.length, 0);
+    }
+    return total;
+  }, [view?.turns, byTurn]);
+
   const [narrow, setNarrow] = useState(narrowWindow.matches);
   const [sidebarOpen, setSidebarOpen] = useState(!narrowWindow.matches);
   const drawer = narrow && sidebarOpen;
@@ -82,21 +149,56 @@ export default function DesktopLocalWorkspace() {
   const [catalog, setCatalog] = useState<LocalModelCatalog>();
   const [catalogError, setCatalogError] = useState('');
   const [catalogRevision, refreshCatalog] = useState(0);
-  const active = view?.turns.some(({ modelRun }) => modelRun?.status === 'running');
+  const [stoppingTurnId, setStoppingTurnId] = useState('');
+  const [clarificationTarget, setClarificationTarget] = useState<string>();
+  const debugTools = localDebugToolsEnabled();
+  const activeTurn = view?.turns.find((turn) =>
+    turn.modelRun?.status === 'running' ||
+    (byTurn.get(turn.id) ?? []).some(({ state }) => ['started', 'running', 'pending', 'allowed', 'stopping'].includes(state)),
+  );
+  const active = Boolean(activeTurn);
+  const answeredClarifications = new Set(
+    (view?.turns ?? []).flatMap((turn) => turn.modelRun?.clarificationReplyTo ? [turn.modelRun.clarificationReplyTo] : []),
+  );
+  const latestClarificationTurn = [...(view?.turns ?? [])].reverse().find((turn) =>
+    turn.modelRun?.status === 'succeeded' && turn.modelRun.remoteTurnId &&
+    turn.modelRun.clarification?.questions?.length && !answeredClarifications.has(turn.modelRun.remoteTurnId),
+  );
+  const activeClarificationId = clarificationTarget && latestClarificationTurn?.modelRun?.remoteTurnId === clarificationTarget
+    ? clarificationTarget : undefined;
   const currentModel = catalog?.models.find(({ id }) => id === modelId) ?? catalog?.models[0];
   const chosenModel = currentModel?.id ?? '';
   const mode = currentModel?.thinking?.modes?.includes(thinkingMode) ? thinkingMode : 'default';
   const efforts = (currentModel?.thinking?.efforts ?? []).filter(value => mode !== 'enabled' || value !== 'none');
   const effort = efforts.includes(thinkingEffort) ? thinkingEffort : '';
+  const hasThinkingConfig = Boolean(currentModel?.thinking?.modes?.length || efforts.length);
+  const thinkingBadgeLabel = mode === 'disabled' ? '不思考'
+    : effort ? formatEffortLabel(effort)
+      : mode === 'enabled' ? '思考'
+        : '默认';
+  const enabledMCP = useMemo(() => (catalog?.mcp ?? []).filter((item) => item.enabled), [catalog?.mcp]);
+  const hasToolOptions = Boolean(chosenModel && ((catalog?.skills.length ?? 0) > 0 || enabledMCP.length > 0));
+  const activeSkillName = catalog?.skills.find((item) => item.id === skillId)?.name;
+
   const refreshPending = useRef(false);
   const turnRequest = useRef(0);
   const widths = useSidebarWidths();
   const workspaceStatus = useWorkspaceStatus(bridge, project?.id, project?.workspacePath, pathRevision);
+  const workspaceHasIssue = Boolean(project?.workspacePath && workspaceStatus !== 'ready' && workspaceStatus !== 'checking');
   const failedQuote = view?.turns.filter(({ modelRun }) => modelRun?.code === 'BILLING_PRICE_CHANGED' ||
     modelRun?.code === 'MODEL_NOT_FOUND').at(-1)?.modelRun?.id;
+
   useEffect(() => {
     if (failedQuote) refreshCatalog(revision => revision + 1);
   }, [failedQuote]);
+
+  useEffect(() => {
+    setActiveTab('chat');
+  }, [session?.id]);
+
+  useEffect(() => () => {
+    if (copyTimer.current) window.clearTimeout(copyTimer.current);
+  }, []);
 
   const run = useCallback(async (work: () => Promise<LocalResult<LocalView | null>>, modal = false) => {
     if (operationPending.current) return false;
@@ -249,19 +351,19 @@ export default function DesktopLocalWorkspace() {
 
   function askArchive() {
     if (!editor || editor.type === 'create-project') return;
-    const session = editor.type === 'manage-session';
+    const isSession = editor.type === 'manage-session';
     setDialogError('');
     setConfirm({
-      action: { type: session ? 'archive-session' : 'archive-project', id: editor.id },
-      title: session ? '归档会话' : '归档项目',
-      message: session ? `归档「${editor.title}」并保留消息历史。可从「已归档」恢复。`
+      action: { type: isSession ? 'archive-session' : 'archive-project', id: editor.id },
+      title: isSession ? '归档会话' : '归档项目',
+      message: isSession ? `归档「${editor.title}」并保留消息历史。可从「已归档」恢复。`
         : `归档「${editor.name}」及其会话，保留工作区目录和文件。可从「已归档」恢复。`,
       label: '归档',
       trigger: document.activeElement as HTMLElement,
     });
   }
 
-  function askUnbind(trigger: HTMLButtonElement) {
+  function askUnbind(trigger: HTMLElement) {
     if (!project) return;
     setDialogError('');
     setConfirm({
@@ -285,14 +387,49 @@ export default function DesktopLocalWorkspace() {
     setConfirm(undefined);
     setDialogError('');
     if (editor) closeEditor();
-    else restoreFocus(() => document.getElementById('local-pick-workspace'));
+    else restoreFocus(() => wsTriggerRef.current ?? document.getElementById('local-pick-workspace'));
   }
 
-  async function pickWorkspace(trigger: HTMLButtonElement) {
+  async function pickWorkspace(trigger: HTMLElement | null) {
     if (!project || !bridge || operationPending.current) return;
     await run(() => bridge.pickWorkspace(project.id));
     setPathRevision((revision) => revision + 1);
-    restoreFocus(() => trigger.isConnected ? trigger : null);
+    restoreFocus(() => (trigger?.isConnected ? trigger : wsTriggerRef.current));
+  }
+
+  async function copyTurnReply(turnId: string, text: string) {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedTurnId(turnId);
+      if (copyTimer.current) window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopiedTurnId(''), 1500);
+    } catch {
+      setError('无法复制回复内容，请手动选中复制。');
+    }
+  }
+
+  function handleTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') return;
+    event.preventDefault();
+    let next: LocalMainTab = activeTab;
+    if (event.key === 'Home') next = 'chat';
+    else if (event.key === 'End') next = 'artifacts';
+    else next = activeTab === 'chat' ? 'artifacts' : 'chat';
+    setActiveTab(next);
+    (next === 'chat' ? chatTabRef : artifactsTabRef).current?.focus();
+  }
+
+  function jumpToPendingApproval() {
+    closePopover(permPopoverRef.current);
+    setActiveTab('chat');
+    const first = pendingApprovalList[0];
+    if (!first) return;
+    requestAnimationFrame(() => {
+      const target = document.getElementById('local-approval-' + first.id);
+      target?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      target?.focus();
+    });
   }
 
   async function saveTurn(event: FormEvent) {
@@ -304,7 +441,9 @@ export default function DesktopLocalWorkspace() {
       setError('请选择已启用的技能并填写任务。');
       return;
     }
+    setActiveTab('chat');
     const content = draft.trim();
+    const replyTurnId = activeClarificationId;
     const previous = pendingTurn.current;
     const pending = previous?.sessionId === session.id && previous.content === content && previous.modelId === chosenModel
       ? previous : { sessionId: session.id, content, modelId: chosenModel, turnId: crypto.randomUUID(), attemptId: crypto.randomUUID() };
@@ -312,39 +451,190 @@ export default function DesktopLocalWorkspace() {
     const ok = chosenModel
       ? await run(() => bridge.startModel({
         id: pending.attemptId, turnId: pending.turnId, sessionId: session.id, content,
-        modelId: chosenModel, skillId: command?.skill?.id ?? (skillId || undefined), mcpMode,
-        mcpConnectionIds: mcpMode === 'manual' ? mcpConnectionIds : undefined,
+        modelId: chosenModel,
+        ...(replyTurnId
+          ? { clarificationReply: { turnId: replyTurnId } }
+          : {
+              skillId: command?.skill?.id ?? (skillId || undefined), mcpMode,
+              mcpConnectionIds: mcpMode === 'manual' ? mcpConnectionIds : undefined,
+            }),
         billingQuoteVersion: currentModel?.billingQuote?.version,
         thinkingMode: mode !== 'default' ? mode : undefined, thinkingEffort: effort || undefined,
       }))
       : await update({ type: 'append-turn', id: pending.turnId, sessionId: session.id, content });
     if (ok) {
       pendingTurn.current = null;
+      if (replyTurnId) setClarificationTarget(undefined);
       setDrafts((current) => ({ ...current, [session.id]: current[session.id] === draft ? '' : current[session.id] }));
     }
     restoreFocus(() => composer.current);
   }
 
+  async function submitClarificationAnswers(turn: LocalTurn, answers: LocalClarificationAnswer[]): Promise<string | undefined> {
+    if (!bridge || !session || !chosenModel || !turn.modelRun?.remoteTurnId || active) {
+      return '当前无法提交补充信息，请稍后重试。';
+    }
+    const questions = turn.modelRun.clarification?.questions ?? [];
+    const summary = answers.map((answer) => {
+      const question = questions.find((q) => q.id === answer.questionId);
+      const option = question?.options?.find((o) => o.id === answer.optionId);
+      const val = answer.skipped ? '已跳过' : [option?.label ?? answer.optionId, answer.text].filter(Boolean).join(' · ');
+      return question ? `${question.prompt}：${val}` : val;
+    }).filter(Boolean).join('\n');
+    const result = await bridge.startModel({
+      id: crypto.randomUUID(),
+      turnId: crypto.randomUUID(),
+      sessionId: session.id,
+      modelId: chosenModel,
+      content: summary || '已提交补充信息',
+      clarificationReply: { turnId: turn.modelRun.remoteTurnId, answers },
+      billingQuoteVersion: currentModel?.billingQuote?.version,
+      thinkingMode: mode !== 'default' ? mode : undefined,
+      thinkingEffort: effort || undefined,
+    });
+    if (!result.ok) return result.message;
+    setView(result.value);
+    setClarificationTarget(undefined);
+    return undefined;
+  }
+
   async function retryModel(turn: LocalTurn) {
     if (!bridge || !session || !turn.modelRun || active) return;
-    const { id: previousId, modelId } = turn.modelRun;
-    await run(() => bridge.startModel({ sessionId: session.id, turnId: turn.id, modelId, previousId, id: crypto.randomUUID(),
-      billingQuoteVersion: catalog?.models.find(model => model.id === modelId)?.billingQuote?.version }));
+    const { id: previousId, modelId: retryModelId } = turn.modelRun;
+    await run(() => bridge.startModel({ sessionId: session.id, turnId: turn.id, modelId: retryModelId, previousId, id: crypto.randomUUID(),
+      billingQuoteVersion: catalog?.models.find(model => model.id === retryModelId)?.billingQuote?.version }));
     restoreFocus(() => composer.current);
   }
 
+  async function stopTurn(turnId: string) {
+    if (!bridge || !session || stoppingTurnId) return;
+    setStoppingTurnId(turnId);
+    setError('');
+    try {
+      const answer = await bridge.cancelTurn({ sessionId: session.id, turnId });
+      if (!answer.ok) setError(answer.message);
+    } catch {
+      setError('无法连接桌面本地服务，请重试。');
+    } finally {
+      setStoppingTurnId('');
+      refreshExecutions();
+      void refreshTurns();
+    }
+  }
+
+  const wsShortName = project ? workspaceShortLabel(project.workspacePath, project.workspacePath ? project.name : '未绑定工作区') : '';
+  const pickWorkspaceLabel = !project?.workspacePath
+    ? '绑定目录'
+    : workspaceStatus === 'ready' || workspaceStatus === 'checking' ? '更换目录' : '重新定位';
+
   return <div className="workspace desktop-local" data-history-open={sidebarOpen} style={{ '--left-width': widths.left + 'px' } as CSSProperties}>
-    <header className="top" inert={drawer}>
-      <button ref={sidebarToggle} className="icon-button history-toggle" type="button" aria-label="项目与会话"
-        aria-controls="conversation-history" aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(!sidebarOpen)}>
-        <PanelLeft size={18} />
-      </button>
-      <h1 title={session?.title ?? project?.name}>{session?.title ?? project?.name ?? '本地模式'}</h1>
-      <div className="tools">
-        <span className="archived-status"><Laptop size={15} aria-hidden="true" />本机运行</span>
-        <a className="desktop-local-link" href="/"><Cloud size={16} aria-hidden="true" />云端对话</a>
+    <header className="top local-top" inert={drawer}>
+      <div className="local-top-row">
+        <button ref={sidebarToggle} className="icon-button history-toggle" type="button" aria-label="项目与会话"
+          aria-controls="conversation-history" aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(!sidebarOpen)}>
+          <PanelLeft size={18} />
+        </button>
+        <h1 className="local-top-title" title={session?.title ?? project?.name}>{session?.title ?? project?.name ?? '本地模式'}</h1>
+        {project && <>
+          <button
+            ref={wsTriggerRef}
+            id="local-pick-workspace"
+            type="button"
+            className="local-ws-pill local-anchor-ws"
+            data-warning={workspaceHasIssue || undefined}
+            popoverTarget={wsPopoverId}
+            title={project.workspacePath ?? '点击绑定本地工作区目录'}
+          >
+            {workspaceHasIssue ? <AlertTriangle size={13} aria-hidden="true" /> : <FolderOpen size={13} aria-hidden="true" />}
+            <span>{workspaceHasIssue ? pathStatusText[workspaceStatus] : wsShortName}</span>
+            <ChevronDown size={12} aria-hidden="true" />
+          </button>
+
+          <div
+            ref={wsPopoverRef}
+            id={wsPopoverId}
+            popover="auto"
+            className="local-popover local-popover-ws"
+            data-placement="bottom-start"
+          >
+            <div className="local-popover-head">
+              <strong title={project.name}>{project.name}</strong>
+              <span
+                className="local-ws-status-tag"
+                data-tone={workspaceHasIssue ? 'danger' : workspaceStatus === 'ready' ? 'success' : 'neutral'}
+              >
+                {pathStatusText[workspaceStatus]}
+              </span>
+            </div>
+            {project.workspacePath ? (
+              <p className="local-ws-popover-path" title={project.workspacePath}>{project.workspacePath}</p>
+            ) : (
+              <p className="local-popover-note">绑定目录后，助手可直接读写该目录内的文件并运行沙箱命令。</p>
+            )}
+            {session?.cloudSessionId && (
+              <div className="local-popover-kv">
+                <span>会话 ID</span>
+                <code title={session.cloudSessionId}>{session.cloudSessionId}</code>
+              </div>
+            )}
+            <div className="local-popover-actions">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  closePopover(wsPopoverRef.current);
+                  void pickWorkspace(wsTriggerRef.current);
+                }}
+              >
+                {pickWorkspaceLabel}
+              </button>
+              {project.workspacePath && (
+                <button
+                  type="button"
+                  className="danger-button"
+                  disabled={busy}
+                  onClick={() => {
+                    closePopover(wsPopoverRef.current);
+                    askUnbind(wsTriggerRef.current ?? document.body);
+                  }}
+                >
+                  解绑
+                </button>
+              )}
+            </div>
+          </div>
+        </>}
       </div>
+
+      {project && session && (
+        <div className="local-tabs" role="tablist" aria-label="视图切换" onKeyDown={handleTabKeyDown}>
+          <button
+            ref={chatTabRef}
+            id="local-tab-chat"
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'chat'}
+            tabIndex={activeTab === 'chat' ? 0 : -1}
+            onClick={() => setActiveTab('chat')}
+          >
+            对话
+          </button>
+          <button
+            ref={artifactsTabRef}
+            id="local-tab-artifacts"
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'artifacts'}
+            tabIndex={activeTab === 'artifacts' ? 0 : -1}
+            onClick={() => setActiveTab('artifacts')}
+          >
+            产物
+            {sessionArtifacts.length > 0 && <span className="local-tab-count">{sessionArtifacts.length}</span>}
+          </button>
+        </div>
+      )}
     </header>
+
     <LocalProjectSidebar view={view} visible={sidebarOpen} drawer={narrow} busy={busy} error={drawer && view ? error : ''} run={update}
       restoreFocus={restoreFocus} edit={openEditor} createSession={(id) => void createSession(id)} selectSession={(id) => void selectSession(id)}
       close={closeSidebar} closeRef={sidebarClose} onKeyDown={(event) => {
@@ -354,25 +644,8 @@ export default function DesktopLocalWorkspace() {
     {!narrow && sidebarOpen && <SidebarResize side="left" width={widths.left} maximum={widths.limit('left')}
       change={(width) => widths.set('left', width)} />}
     {drawer && <button className="drawer-backdrop" type="button" tabIndex={-1} aria-hidden="true" onClick={closeSidebar} />}
+
     <main id="workspace-main" ref={main} className="main" tabIndex={-1} inert={drawer}>
-      {project && <div className="local-workspace-bar" aria-label="当前项目与工作区">
-        <div className="local-workspace-info">
-          <p><strong>{project.name}</strong></p>
-          {session?.cloudSessionId && <p className="muted local-path">会话 ID {session.cloudSessionId}</p>}
-          <p className="local-mode" aria-live="polite">默认权限{session && ` · ${pendingApprovals ? pendingApprovals + ' 项待审批' : '无待审批'}`}</p>
-          <p role="status" className={project.workspacePath && workspaceStatus !== 'ready' && workspaceStatus !== 'checking' ? 'local-path-warning' : 'muted'}>
-            <FolderOpen size={15} aria-hidden="true" />
-            <span>{pathStatusText[workspaceStatus]}</span>
-          </p>
-          {project.workspacePath && <p className="local-path" title={project.workspacePath}>{project.workspacePath}</p>}
-        </div>
-        <div className="local-workspace-actions">
-          <button id="local-pick-workspace" type="button" disabled={busy} onClick={(event) => void pickWorkspace(event.currentTarget)}>
-            {!project.workspacePath ? '绑定目录' : workspaceStatus === 'ready' || workspaceStatus === 'checking' ? '更换目录' : '重新定位'}
-          </button>
-          {project.workspacePath && <button type="button" disabled={busy} onClick={(event) => askUnbind(event.currentTarget)}>解绑</button>}
-        </div>
-      </div>}
       {error && (!drawer || !view) && <p className="workspace-error error" role="alert">{error}</p>}
       {executionError && <div className="workspace-error error" role="alert">{executionError}
         <button type="button" onClick={refreshExecutions}>重试读取执行记录</button></div>}
@@ -393,40 +666,143 @@ export default function DesktopLocalWorkspace() {
           <h2>{project.sessions.some((item) => !item.archived) ? '选择或新建会话' : '这个项目还没有活跃会话'}</h2>
           <button className="primary" type="button" disabled={busy} onClick={() => void createSession(project.id)}>新建会话</button>
         </div> : <>
-          <div className="message-scroll" ref={messageScroll} aria-label="本地会话历史" tabIndex={0} onScroll={({ currentTarget }) => {
-            followOutput.current = currentTarget.scrollHeight - currentTarget.clientHeight - currentTarget.scrollTop < 32;
-          }}>
-            <div className="messages">
-              {!view.turns.length && <p className="muted">这个会话还没有消息</p>}
-              {view.turns.map((turn) => <section key={turn.id} className="local-turn">
-                <details className="local-turn-workspace">
-                  <summary>本轮工作区</summary>
-                  <p>{turn.workspacePath ?? '未绑定工作区'}</p>
-                </details>
-                {turn.messages.map((message) => <article key={message.id} className={message.role} aria-label={message.role === 'user' ? '你的消息' : '助手回复'}>
-                  {message.role === 'assistant' ? <AnswerMarkdown content={message.content} externalOnly /> : <p>{message.content}</p>}
-                </article>)}
-                {turn.modelRun?.status === 'running' && <>
-                  {currentProgress?.attemptId === turn.modelRun.id && currentProgress.text && <article className="assistant" aria-label="助手正在回复">
-                    <p>{currentProgress.text}</p>
-                  </article>}
-                </>}
-                {turn.modelRun?.message && <div className="local-model-result">
-                  <p className="muted" role="status">{turn.modelRun.message}</p>
-                  {!turn.cancelled && ['failed', 'interrupted'].includes(turn.modelRun.status) &&
-                    <button type="button" disabled={busy || active} onClick={() => void retryModel(turn)}>继续本轮</button>}
-                </div>}
-                {turn.modelRun?.status === 'running' && <LocalMCPConfirmations bridge={bridge} sessionId={session.id} turnId={turn.id} />}
-                <LocalTurnArtifacts bridge={bridge} records={byTurn.get(turn.id) ?? []} />
-                <LocalTurnProcess bridge={bridge} turn={turn} records={byTurn.get(turn.id) ?? []} />
-                <LocalTurnFiles bridge={bridge} sessionId={session.id} turn={turn}
-                  executions={byTurn.get(turn.id) ?? []} refresh={refreshExecutions} />
-              </section>)}
+          <div
+            role="tabpanel"
+            aria-labelledby="local-tab-chat"
+            className="local-tabpanel"
+            hidden={activeTab !== 'chat'}
+          >
+            <div className="message-scroll" ref={messageScroll} aria-label="本地会话历史" tabIndex={0} onScroll={({ currentTarget }) => {
+              followOutput.current = currentTarget.scrollHeight - currentTarget.clientHeight - currentTarget.scrollTop < 32;
+            }}>
+              <div className="messages">
+                {!view.turns.length && (
+                  <p className="muted local-empty-hint">
+                    {project.workspacePath ? `开始在「${wsShortName}」中提问，或输入 / 调用技能` : '这个会话还没有消息'}
+                  </p>
+                )}
+                {view.turns.map((turn) => {
+                  const turnExecutions = byTurn.get(turn.id) ?? [];
+                  const userMessages = turn.messages.filter(({ role }) => role === 'user');
+                  const assistantMessages = turn.messages.filter(({ role }) => role === 'assistant');
+                  const combinedReply = assistantMessages.map(({ content }) => content).join('\n\n');
+                  const turnUsage = summarizeExecutionsUsage(turnExecutions);
+                  const turnTimestamp = turn.modelRun?.finishedAt ?? turn.createdAt;
+                  const turnTime = formatClockTime(turnTimestamp);
+                  const showReplyMeta = assistantMessages.length > 0 && turn.modelRun?.status !== 'running';
+
+                  return <section key={turn.id} className="local-turn">
+                    {turn.workspacePath !== project.workspacePath && <p className="local-turn-workspace-note">
+                      本轮工作区：{turn.workspacePath ?? '未绑定工作区'}
+                    </p>}
+                    {userMessages.map((message) => <article key={message.id} className="user" aria-label="你的消息">
+                      <p>{message.content}</p>
+                    </article>)}
+                    <LocalTurnProcess bridge={bridge} turn={turn} records={turnExecutions} />
+                    <LocalTurnApprovals executions={turnExecutions} bridge={bridge} refresh={refreshExecutions} />
+                    {turn.modelRun?.status === 'running' && <LocalMCPConfirmations bridge={bridge} sessionId={session.id} turnId={turn.id} />}
+                    {assistantMessages.map((message) => <article key={message.id} className="assistant" aria-label="助手回复">
+                      <AnswerMarkdown content={message.content} externalOnly />
+                    </article>)}
+                    {showReplyMeta && (
+                      <div className="local-reply-meta">
+                        <button
+                          type="button"
+                          className="local-reply-action"
+                          onClick={() => void copyTurnReply(turn.id, combinedReply)}
+                        >
+                          {copiedTurnId === turn.id ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                          <span>{copiedTurnId === turn.id ? '已复制' : '复制'}</span>
+                        </button>
+                        {turnUsage && <>
+                          <span className="local-meta-dot" aria-hidden="true">·</span>
+                          <span className="local-meta-usage">用量 {formatCompactTokens(turnUsage.total)} tok</span>
+                        </>}
+                        {turnTime && <>
+                          <span className="local-meta-dot" aria-hidden="true">·</span>
+                          <time dateTime={turnTimestamp}>{turnTime}</time>
+                        </>}
+                      </div>
+                    )}
+                    {turn.modelRun?.clarification?.questions?.length ? <>
+                      <ul className="local-clarification-list">
+                        {turn.modelRun.clarification.questions.map((question) => (
+                          <li key={question.id}>{question.prompt}</li>
+                        ))}
+                      </ul>
+                      {latestClarificationTurn?.id === turn.id && turn.modelRun.remoteTurnId && (
+                        <ClarificationPanel
+                          turnId={turn.modelRun.remoteTurnId}
+                          request={turn.modelRun.clarification}
+                          autoOpen={false}
+                          available={!busy && !active && Boolean(chosenModel)}
+                          typing={activeClarificationId === turn.modelRun.remoteTurnId}
+                          onType={() => {
+                            setClarificationTarget(turn.modelRun!.remoteTurnId);
+                            requestAnimationFrame(() => composer.current?.focus());
+                          }}
+                          stopTyping={() => setClarificationTarget(undefined)}
+                          onAnswer={(answers) => submitClarificationAnswers(turn, answers)}
+                        />
+                      )}
+                    </> : null}
+                    {turn.modelRun?.status === 'running' && currentProgress?.attemptId === turn.modelRun.id && currentProgress.text &&
+                      <article className="assistant" aria-label="助手正在回复">
+                        <AnswerMarkdown content={currentProgress.text} externalOnly highlightCode={false} />
+                      </article>}
+                    {turn.modelRun?.message && <div className="local-model-result">
+                      <p className="muted" role="status">{turn.modelRun.message}</p>
+                      {!turn.cancelled && ['failed', 'interrupted'].includes(turn.modelRun.status) &&
+                        <button type="button" disabled={busy || active} onClick={() => void retryModel(turn)}>继续本轮</button>}
+                    </div>}
+                    {debugTools && <LocalTurnFiles bridge={bridge} sessionId={session.id} turn={turn}
+                      executions={turnExecutions} refresh={refreshExecutions} />}
+                  </section>;
+                })}
+              </div>
             </div>
           </div>
-          <form className="composer-area" onSubmit={(event) => void saveTurn(event)}>
-            <div className="composer">
-              <textarea ref={composer} value={draft} maxLength={100000} aria-label="本地会话消息" placeholder="输入消息"
+
+          <div
+            role="tabpanel"
+            aria-labelledby="local-tab-artifacts"
+            className="local-tabpanel"
+            hidden={activeTab !== 'artifacts'}
+          >
+            <div className="message-scroll" aria-label="本会话产物列表" tabIndex={0}>
+              <div className="local-artifacts-view">
+                {sessionArtifacts.length === 0 ? (
+                  <div className="local-artifacts-empty">
+                    <FileText size={24} aria-hidden="true" />
+                    <p>本会话还没有生成文件产物</p>
+                    <p className="muted">助手在当前会话中新建或修改的文件会汇总在这里。</p>
+                  </div>
+                ) : <>
+                  <p className="local-artifacts-count">本会话创建或修改的文件产物（{sessionArtifacts.length} 项）</p>
+                  <div className="local-artifacts-list">
+                    {sessionArtifacts.map((item) => {
+                      const timeText = formatClockTime(item.at);
+                      const subtitle = [item.kindLabel, timeText].filter(Boolean).join(' · ');
+                      return (
+                        <ArtifactCard
+                          key={item.path}
+                          execution={item.execution}
+                          index={item.index}
+                          name={item.name}
+                          subtitle={subtitle}
+                          bridge={bridge}
+                        />
+                      );
+                    })}
+                  </div>
+                </>}
+              </div>
+            </div>
+          </div>
+
+          <form className="composer-area local-composer-area" onSubmit={(event) => void saveTurn(event)}>
+            <div className="composer local-composer">
+              <textarea ref={composer} value={draft} maxLength={100000} aria-label="本地会话消息" placeholder="输入消息，/ 调用技能…"
                 onChange={(event) => {
                   const content = event.target.value;
                   setDrafts((current) => ({ ...current, [session.id]: content }));
@@ -437,54 +813,296 @@ export default function DesktopLocalWorkspace() {
                     event.currentTarget.form?.requestSubmit();
                   }
                 }} />
-              <div className="composer-actions">
-                <div className="local-model-options">
-                  {catalog?.models.length ? <label>模型 <select aria-label="模型" value={chosenModel} disabled={busy || active}
-                    onChange={(event) => {
-                      setModelId(event.target.value);
-                      localStorage.setItem('desktop-local-model', event.target.value);
-                    }}>
-                    {catalog.models.map((model) => <option key={model.id} value={model.id}>
-                      {model.name} · {model.providerName}{model.billingQuote &&
-                        ` · ${model.billingQuote.currency} ${model.billingQuote.input} 输入 / ${model.billingQuote.output} 输出（每百万 token）`}
-                    </option>)}
-                  </select></label> : <p className="local-composer-status muted" role="status">
+
+              <div className="local-composer-bar">
+                <div className="local-composer-left">
+                  {hasToolOptions && <>
+                    <button
+                      type="button"
+                      className="local-composer-plus local-anchor-tools"
+                      popoverTarget={toolsPopoverId}
+                      aria-label="Skill 与 MCP 设置"
+                      title="Skill 与 MCP 设置"
+                      disabled={busy || active}
+                    >
+                      <Plus size={15} aria-hidden="true" />
+                    </button>
+
+                    <div
+                      ref={toolsPopoverRef}
+                      id={toolsPopoverId}
+                      popover="auto"
+                      className="local-popover local-popover-tools"
+                      data-placement="top-start"
+                    >
+                      {Boolean(catalog?.skills.length) && (
+                        <div className="local-popover-section">
+                          <p className="local-popover-label">Skill</p>
+                          <div className="local-option-grid">
+                            <button
+                              type="button"
+                              className="local-option-btn"
+                              aria-pressed={skillId === ''}
+                              disabled={busy || active}
+                              onClick={() => setSkillId('')}
+                            >
+                              自动
+                            </button>
+                            {catalog?.skills.map((skill) => (
+                              <button
+                                key={skill.id}
+                                type="button"
+                                className="local-option-btn"
+                                aria-pressed={skillId === skill.id}
+                                disabled={busy || active}
+                                title={skill.description || skill.name}
+                                onClick={() => setSkillId(skill.id)}
+                              >
+                                {skill.name}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {enabledMCP.length > 0 && (
+                        <div className="local-popover-section">
+                          <p className="local-popover-label">MCP 工具</p>
+                          <div className="local-segment-group" role="group" aria-label="MCP 模式">
+                            {([
+                              ['auto', '自动匹配'],
+                              ['manual', '手动选择'],
+                              ['off', '本轮关闭'],
+                            ] as const).map(([value, label]) => (
+                              <button
+                                key={value}
+                                type="button"
+                                className="local-segment-btn"
+                                aria-pressed={mcpMode === value}
+                                disabled={busy || active}
+                                onClick={() => setMCPMode(value)}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                          {mcpMode === 'manual' && (
+                            <div className="local-mcp-checklist">
+                              {enabledMCP.map(({ id, name }) => (
+                                <label key={id} className="local-mcp-check">
+                                  <input
+                                    type="checkbox"
+                                    checked={mcpConnectionIds.includes(id)}
+                                    disabled={busy || active || (mcpConnectionIds.length >= 3 && !mcpConnectionIds.includes(id))}
+                                    onChange={(event) => setMCPConnectionIds((current) =>
+                                      event.target.checked ? [...current, id] : current.filter((value) => value !== id),
+                                    )}
+                                  />
+                                  <span>{name}</span>
+                                </label>
+                              ))}
+                              <p className="local-popover-note">最多同时选择 3 个 MCP 连接。</p>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </>}
+
+                  {activeSkillName && (
+                    <span className="local-tool-chip">
+                      <span>Skill: {activeSkillName}</span>
+                      <button
+                        type="button"
+                        aria-label="重置 Skill 为自动"
+                        disabled={busy || active}
+                        onClick={() => setSkillId('')}
+                      >
+                        <X size={12} aria-hidden="true" />
+                      </button>
+                    </span>
+                  )}
+
+                  {mcpMode !== 'auto' && enabledMCP.length > 0 && (
+                    <span className="local-tool-chip">
+                      <span>{mcpMode === 'off' ? 'MCP: 关闭' : `MCP: 手动（${mcpConnectionIds.length}）`}</span>
+                      <button
+                        type="button"
+                        aria-label="重置 MCP 为自动匹配"
+                        disabled={busy || active}
+                        onClick={() => setMCPMode('auto')}
+                      >
+                        <X size={12} aria-hidden="true" />
+                      </button>
+                    </span>
+                  )}
+
+                  <button
+                    type="button"
+                    className="local-composer-pill local-anchor-perm"
+                    data-pending={pendingApprovals > 0 || undefined}
+                    popoverTarget={permPopoverId}
+                  >
+                    {pendingApprovals > 0 ? <ShieldAlert size={13} aria-hidden="true" /> : <Shield size={13} aria-hidden="true" />}
+                    <span>{pendingApprovals > 0 ? `默认权限 · ${pendingApprovals} 项待审批` : '默认权限 · 无待审批'}</span>
+                  </button>
+
+                  <div
+                    ref={permPopoverRef}
+                    id={permPopoverId}
+                    popover="auto"
+                    className="local-popover local-popover-perm"
+                    data-placement="top-start"
+                  >
+                    <p className="local-popover-title">默认权限说明</p>
+                    <p className="local-popover-note">
+                      可直接读取文件及修改当前工作区内文件；写入工作区外或删除文件会弹出单次审批。
+                    </p>
+                    {pendingApprovals > 0 ? (
+                      <div className="local-perm-pending">
+                        <span>当前有 {pendingApprovals} 项操作等待审批</span>
+                        <button type="button" onClick={jumpToPendingApproval}>查看待审批</button>
+                      </div>
+                    ) : (
+                      <p className="local-perm-ok">当前无待审批操作</p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="local-composer-right">
+                  {catalog?.models.length ? <>
+                    <button
+                      type="button"
+                      className="local-composer-pill local-model-trigger local-anchor-model"
+                      popoverTarget={modelPopoverId}
+                      disabled={busy || active}
+                      title={currentModel ? `${currentModel.name} · ${currentModel.providerName}` : '选择模型'}
+                    >
+                      {hasThinkingConfig && <span className="local-effort-badge">{thinkingBadgeLabel}</span>}
+                      <span className="local-model-name">{currentModel?.name}</span>
+                      <ChevronDown size={12} aria-hidden="true" />
+                    </button>
+
+                    <div
+                      ref={modelPopoverRef}
+                      id={modelPopoverId}
+                      popover="auto"
+                      className="local-popover local-popover-model"
+                      data-placement="top-end"
+                    >
+                      <div className="local-popover-section">
+                        <p className="local-popover-label">选择模型</p>
+                        <div className="local-model-list">
+                          {catalog.models.map((model) => {
+                            const selected = model.id === chosenModel;
+                            const quote = model.billingQuote
+                              ? ` · ${model.billingQuote.currency} ${model.billingQuote.input} 输入 / ${model.billingQuote.output} 输出`
+                              : '';
+                            return (
+                              <button
+                                key={model.id}
+                                type="button"
+                                className="local-model-option"
+                                aria-pressed={selected}
+                                disabled={busy || active}
+                                onClick={() => {
+                                  setModelId(model.id);
+                                  localStorage.setItem('desktop-local-model', model.id);
+                                }}
+                              >
+                                <span className="local-model-option-head">
+                                  <strong>{model.name}</strong>
+                                  {selected && <Check size={13} aria-hidden="true" />}
+                                </span>
+                                <span className="local-model-option-sub">{model.providerName}{quote}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {!!currentModel?.thinking?.modes?.length && (
+                        <div className="local-popover-section">
+                          <p className="local-popover-label">思考模式</p>
+                          <div className="local-segment-group" role="group" aria-label="思考模式">
+                            {['default', ...currentModel.thinking.modes.filter((value) => value !== 'default')].map((value) => (
+                              <button
+                                key={value}
+                                type="button"
+                                className="local-segment-btn"
+                                aria-pressed={mode === value}
+                                disabled={busy || active}
+                                onClick={() => setThinkingMode(value)}
+                              >
+                                {value === 'default' ? '默认' : value === 'enabled' ? '开启' : '关闭'}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {!!efforts.length && (
+                        <div className="local-popover-section">
+                          <p className="local-popover-label">思考强度</p>
+                          <div className="local-segment-group" role="group" aria-label="思考强度">
+                            {['', ...efforts].map((value) => (
+                              <button
+                                key={value || 'default'}
+                                type="button"
+                                className="local-segment-btn"
+                                aria-pressed={effort === value}
+                                disabled={busy || active}
+                                onClick={() => setThinkingEffort(value)}
+                              >
+                                {formatEffortLabel(value)}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </> : <p className="local-composer-status muted" role="status">
                     {catalogError || (catalog ? '账号没有可用模型。' : '正在读取模型目录…')}
                     {(catalogError || catalog) && <> <a href="/">登录或检查账号</a>{' '}
                       <button type="button" onClick={() => refreshCatalog((value) => value + 1)}>刷新模型</button></>}
                   </p>}
-                  {Boolean(chosenModel && catalog?.skills.length) && <label>Skill <select aria-label="Skill" value={skillId}
-                    disabled={busy || active} onChange={(event) => setSkillId(event.target.value)}>
-                    <option value="">自动</option>
-                    {catalog?.skills.map((skill) => <option key={skill.id} value={skill.id}>{skill.name}</option>)}
-                  </select></label>}
-                  {!!currentModel?.thinking?.modes?.length && <label>思考模式 <select value={mode} disabled={busy || active}
-                    onChange={event => setThinkingMode(event.target.value)}>
-                    <option value="default">默认</option>
-                    {currentModel.thinking.modes.filter(value => value !== 'default').map(value =>
-                      <option key={value} value={value}>{value === 'enabled' ? '开启' : '关闭'}</option>)}
-                  </select></label>}
-                  {!!efforts.length && <label>思考强度 <select value={effort} disabled={busy || active}
-                    onChange={event => setThinkingEffort(event.target.value)}>
-                    <option value="">默认</option>{efforts.map(value => <option key={value} value={value}>{value}</option>)}
-                  </select></label>}
-                  {Boolean(chosenModel && catalog?.mcp.some(({ enabled }) => enabled)) && <>
-                    <label>MCP <select aria-label="MCP" value={mcpMode} disabled={busy || active}
-                      onChange={event => setMCPMode(event.target.value as typeof mcpMode)}>
-                      <option value="auto">自动匹配</option><option value="manual">手动选择</option><option value="off">本轮关闭</option>
-                    </select></label>
-                    {mcpMode === 'manual' && catalog?.mcp.filter(item => item.enabled).map(({ id, name }) =>
-                      <label key={id}><input type="checkbox" checked={mcpConnectionIds.includes(id)}
-                        disabled={busy || active || mcpConnectionIds.length >= 3 && !mcpConnectionIds.includes(id)}
-                        onChange={event => setMCPConnectionIds(current => event.target.checked ? [...current, id] : current.filter(value => value !== id))} />
-                        {name}</label>)}
-                  </>}
 
-                </div>
-                <div className="composer-submit-actions">
-                  <button type="submit" className="primary" disabled={busy || active || !draft.trim() || !catalog && !catalogError}>{active ? '执行中…' : chosenModel ? '发送' : '保存消息'}</button>
+                  {activeTurn ? (
+                    <button
+                      type="button"
+                      className="primary local-send-btn is-stop"
+                      disabled={stoppingTurnId === activeTurn.id}
+                      aria-label="停止本轮执行"
+                      title={stoppingTurnId === activeTurn.id ? '正在停止…' : '停止本轮执行'}
+                      onClick={() => void stopTurn(activeTurn.id)}
+                    >
+                      <Square size={13} aria-hidden="true" />
+                    </button>
+                  ) : (
+                    <button
+                      type="submit"
+                      className="primary local-send-btn"
+                      disabled={busy || !draft.trim() || (!catalog && !catalogError)}
+                      aria-label={chosenModel ? '发送消息' : '保存消息'}
+                      title={chosenModel ? '发送消息' : '保存消息'}
+                    >
+                      <ArrowUp size={16} aria-hidden="true" />
+                    </button>
+                  )}
                 </div>
               </div>
+            </div>
+
+            <div className="local-footer-status">
+              {view.turns.length > 0 && <span>{view.turns.length} 轮{sessionStepCount > 0 ? ` · ${sessionStepCount} 步` : ''}</span>}
+              {sessionUsage && <>
+                {view.turns.length > 0 && <span aria-hidden="true">·</span>}
+                <span className="local-meta-usage">{formatCompactTokens(sessionUsage.total)} tok</span>
+              </>}
+              {(view.turns.length > 0 || sessionUsage) && <span aria-hidden="true">·</span>}
+              <span className="local-footer-ws" title={project.workspacePath ?? undefined}>
+                {project.workspacePath ? `工作区：${wsShortName}` : '未绑定工作区'}
+              </span>
             </div>
           </form>
         </>}

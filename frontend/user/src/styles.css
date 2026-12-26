@@ -250,6 +250,44 @@ button[aria-pressed="true"] { background: var(--accent-soft); color: var(--ink);
 .history-heading .workspace-mark { width: 26px; height: 26px; border-radius: 7px; }
 .history-heading .icon-button { display: none; }
 
+.desktop-mode-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid var(--divider);
+  background: var(--surface-hover);
+}
+.desktop-mode-option {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-block-size: 30px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  color: var(--secondary);
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+.desktop-mode-option:hover {
+  color: var(--ink);
+}
+.desktop-mode-option[aria-current="page"] {
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+.desktop-mode-option:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
 .history-start { display: grid; gap: 8px; }
 .new-chat {
   min-height: 38px;

@@ -13,7 +13,7 @@ const actions = {
   modify: '修改文本', overwrite: '覆盖文件', delete: '删除',
 } satisfies Record<LocalFileAction['kind'], string>;
 const labels: Record<ExecutionKind, string> = {
-  ...actions, command: '启动命令', network: '联网', model: '调用模型', skills: 'Skills', mcp: 'MCP',
+  ...actions, command: '启动命令', network: '联网', model: '调用模型', reasoning: '思考', skills: 'Skills', mcp: 'MCP',
 };
 const states: Record<ExecutionState, string> = {
   started: '已发起', pending: '待审批', allowed: '已允许', denied: '已拒绝', expired: '已失效',
@@ -159,11 +159,19 @@ export function LocalTurnFiles({ bridge, sessionId, turn, executions, refresh }:
     </details>
     {!stopped && <button ref={cancelTrigger} type="button"
       onClick={() => { setCancelError(''); setConfirmCancel(true); }}>取消本轮执行</button>}
-    {executions.filter(({ events }) => events.some(({ approval }) => approval === 'requested')).map((execution) => <ApprovalCard key={execution.id} execution={execution} bridge={bridge} refresh={refresh} />)}
     <ConfirmDialog open={confirmCancel} title="取消本轮执行" message="本轮的模型、联网和本机操作将停止，待审批操作将失效。已完成的文件操作仍保留。"
       confirmLabel="取消本轮" cancelLabel="返回" danger busy={cancelling} error={cancelError}
       onCancel={() => { setConfirmCancel(false); requestAnimationFrame(() => cancelTrigger.current?.focus()); }}
       onConfirm={() => void cancel()} />
+  </>;
+}
+
+export function LocalTurnApprovals({ executions, bridge, refresh }: {
+  executions: LocalExecution[]; bridge: DesktopLocalBridge; refresh: () => void;
+}) {
+  return <>
+    {executions.filter(({ events }) => events.some(({ approval }) => approval === 'requested'))
+      .map((execution) => <ApprovalCard key={execution.id} execution={execution} bridge={bridge} refresh={refresh} />)}
   </>;
 }
 
@@ -247,8 +255,8 @@ export function LocalTurnArtifacts({ records, bridge }: { records: LocalExecutio
   </section> : null;
 }
 
-export function ArtifactCard({ execution, index, name, bridge }: {
-  execution: LocalExecution; index: number; name: string; bridge: DesktopLocalBridge;
+export function ArtifactCard({ execution, index, name, bridge, subtitle }: {
+  execution: LocalExecution; index: number; name: string; bridge: DesktopLocalBridge; subtitle?: string;
 }) {
   const [preview, setPreview] = useState(false);
   const [file, setFile] = useState<ArtifactPreview>();
@@ -277,7 +285,10 @@ export function ArtifactCard({ execution, index, name, bridge }: {
   }
 
   return <div className="local-artifact">
-    <strong>{name}</strong>
+    <div className="local-artifact-meta">
+      <strong title={name}>{name}</strong>
+      {subtitle && <span className="local-artifact-subtitle">{subtitle}</span>}
+    </div>
     <div className="local-file-buttons">
       <button type="button" ref={previewTrigger} disabled={busy} onClick={() => void access('preview')}>{execution.kind === 'read' ? '预览文件' : '预览产物'}</button>
       <button type="button" disabled={busy} onClick={() => void access('open')}>系统打开</button>

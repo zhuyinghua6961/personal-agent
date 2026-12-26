@@ -1,5 +1,7 @@
 import type { LocalToolReceipt } from './local-harness';
-import type { ExecutionKind, ModelReference, LocalModelStatus, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
+import type {
+  ExecutionKind, LocalClarificationReply, LocalModelStatus, ModelReference, TurnScope,
+} from '../../frontend/user/src/desktopLocal/contract';
 
 export type ModelCall = { id: string; name: string; arguments: string };
 export type ModelDefinition = { name: string; description: string; schema: Record<string, unknown> };
@@ -31,13 +33,14 @@ export type ModelRun = TurnScope & LocalModelStatus & {
     cancelPending?: boolean;
     receipts: LocalToolReceipt[];
     mutations?: Record<string, string>;
-    workspace?: { instructions: string; files: boolean; commands: boolean; projectCommands?: boolean; dateCommand?: boolean };
+    workspace?: { instructions: string; files: boolean; commands: boolean; projectCommands?: boolean; dateCommand?: boolean; bound?: boolean };
     skillId?: string;
     mcpMode?: 'off' | 'manual' | 'auto';
     mcpConnectionIds?: string[];
     billingQuoteVersion?: string;
     thinkingMode?: string;
     thinkingEffort?: string;
+    clarificationReply?: LocalClarificationReply;
   };
   origin: string;
   skillId?: string;

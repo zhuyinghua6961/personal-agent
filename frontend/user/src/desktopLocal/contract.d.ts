@@ -13,6 +13,7 @@ export type LocalSession = {
   title: string;
   archived: boolean;
   cloudSessionId?: string;
+  lastActiveAt?: string;
 };
 
 export type LocalTurn = {
@@ -75,6 +76,30 @@ export type LocalModelCatalog = {
   skills: { id: string; version: string; name: string; description: string; inputHint: string }[];
   mcp: { id: string; name: string; enabled: boolean }[];
 };
+export type LocalClarificationQuestion = {
+  id: string;
+  prompt: string;
+  required: boolean;
+  options?: { id: string; label: string }[];
+  recommended?: string;
+  recommendationReason?: string;
+};
+export type LocalClarification = {
+  rootTurnId: string;
+  round: number;
+  questions: LocalClarificationQuestion[];
+  deferred?: boolean;
+};
+export type LocalClarificationAnswer = {
+  questionId: string;
+  optionId?: string;
+  text?: string;
+  skipped?: boolean;
+};
+export type LocalClarificationReply = {
+  turnId: string;
+  answers?: LocalClarificationAnswer[];
+};
 export type LocalModelState = 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
 export type LocalModelStatus = {
   id: string;
@@ -85,6 +110,9 @@ export type LocalModelStatus = {
   code?: string;
   startedAt?: string;
   finishedAt?: string;
+  remoteTurnId?: string;
+  clarification?: LocalClarification;
+  clarificationReplyTo?: string;
 };
 export type LocalModelInvocation = TurnScope & {
   id: string;
@@ -98,6 +126,7 @@ export type LocalModelInvocation = TurnScope & {
   thinkingMode?: string;
   thinkingEffort?: string;
   previousId?: string;
+  clarificationReply?: LocalClarificationReply;
 };
 export type LocalModelProgress = TurnScope & { attemptId: string; text: string };
 export type TurnScope = { sessionId: string; turnId: string };
@@ -110,7 +139,7 @@ export type LocalFileAction =
   | { kind: 'modify'; path: string; find: string; content: string }
   | { kind: 'delete'; paths: string[]; recursive: boolean };
 
-export type ExecutionKind = LocalFileAction['kind'] | 'command' | 'network' | 'model' | 'skills' | 'mcp';
+export type ExecutionKind = LocalFileAction['kind'] | 'command' | 'network' | 'model' | 'reasoning' | 'skills' | 'mcp';
 export type ExecutionState = 'started' | 'pending' | 'allowed' | 'denied' | 'expired' | 'succeeded' | 'failed' | 'running' | 'stopping' | 'cancelled' | 'interrupted';
 export type ExecutionTarget = { path: string; requested?: string; effect: string };
 export type ExecutionEvent = {
@@ -144,6 +173,8 @@ export type LocalExecution = TurnScope & {
   modelCallId?: string;
   call?: {
     name: string;
+    stage?: string;
+    summary?: string;
     id?: string;
     executionId?: string;
     durationMs?: number;
