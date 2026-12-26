@@ -10,6 +10,7 @@ import type {
   ExecutionTarget, FileCheckpoint, FileEntry, FileOutput, LocalArtifact, LocalFileAction, TargetResult,
 } from '../../frontend/user/src/desktopLocal/contract';
 import { LocalExecutionError, localFailure, type ExecutionPlan } from './local-execution';
+import { extractLocalDocumentText, isSupportedDocumentPath } from './local-documents';
 import { workspaceIdentity, type WorkspaceSnapshot } from './local-permissions';
 
 const MAX_TEXT = 1024 * 1024;
@@ -456,6 +457,14 @@ export async function prepareFile(workspace: WorkspaceSnapshot, action: LocalFil
         if (action.kind !== 'read') {
           return { output: await browse(actual, action.kind === 'search' ? action.query.toLowerCase() : '', executionSignal),
             results: [{ path: actual, effect: 'read' }] };
+        }
+        if (isSupportedDocumentPath(actual)) {
+          const { bytes, truncated: fileTooLarge, identity } = await readBytes(actual, MAX_PREVIEW, executionSignal);
+          if (fileTooLarge) fail('TOO_LARGE', '文档超过 20 MiB 读取限制。');
+          const extracted = await extractLocalDocumentText(actual, bytes, MAX_TEXT, executionSignal);
+          return { output: { path: actual, text: extracted.text, truncated: extracted.truncated },
+            results: [{ path: actual, effect: 'read' }],
+            artifacts: [{ path: actual, name: path.basename(actual), identity }] };
         }
         const { bytes, truncated, identity } = await readBytes(actual, MAX_TEXT, executionSignal);
         return { output: { path: actual, text: decodeText(bytes, truncated), truncated },

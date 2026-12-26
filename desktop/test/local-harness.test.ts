@@ -1,0 +1,234 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import test from 'node:test';
+import { LocalCommands } from '../src/local-commands';
+import { LocalExecutions } from '../src/local-execution';
+import { LocalHarness } from '../src/local-harness';
+import { LocalStore } from '../src/local-store';
+
+async function until<T>(read: () => T | undefined) {
+  for (let i = 0; i < 300; i++) {
+    const value = read();
+    if (value !== undefined) return value;
+    await delay(5);
+  }
+  assert.fail('Expected harness run to advance');
+}
+
+test('LocalHarness preserves reasoning kind, cloud stage, summary, and usage', async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'desktop-harness-')));
+  const store = new LocalStore(join(root, 'workspace.sqlite'));
+  const files = new LocalExecutions(store, () => {});
+  const commands = new LocalCommands(store, files, {
+    unavailable: async () => 'unsupported',
+    run: async () => assert.fail('Command should not run'),
+  }, () => {});
+  const projectId = randomUUID();
+  const sessionId = randomUUID();
+  const turnId = randomUUID();
+  const remoteSessionId = randomUUID();
+  const remoteTurnId = randomUUID();
+  store.update({ type: 'create-project', id: projectId, name: 'Trace', instructions: '' });
+  store.update({ type: 'create-session', id: sessionId, projectId, title: 'Trace' });
+
+  const harness = new LocalHarness(
+    store,
+    files,
+    commands,
+    async (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === '/v1/profile') return Response.json({ accountId: 'acc-1' });
+      if (path === '/v1/conversations') return Response.json({ id: remoteSessionId, turnId: remoteTurnId });
+      if (path === '/v1/conversations/' + remoteSessionId) {
+        return Response.json({
+          lastEventId: '1',
+          messages: [{
+            id: randomUUID(),
+            turnId: remoteTurnId,
+            role: 'assistant',
+            content: '完成。',
+            status: 'completed',
+            executionSteps: [
+              {
+                id: 'step-intent',
+                stepKey: 'intent',
+                kind: 'intent',
+                status: 'completed',
+                startedAt: '2026-12-24T09:00:00.000Z',
+                finishedAt: '2026-12-24T09:00:00.100Z',
+                durationMs: 100,
+              },
+              {
+                id: 'step-reasoning',
+                stepKey: 'reasoning',
+                kind: 'reasoning',
+                status: 'completed',
+                summary: 'Checking workspace tar checksum with token=sk-secret1234567890',
+                startedAt: '2026-12-24T09:00:00.100Z',
+                finishedAt: '2026-12-24T09:00:01.100Z',
+                durationMs: 1000,
+              },
+              {
+                id: 'step-model',
+                stepKey: 'model',
+                kind: 'model',
+                status: 'completed',
+                modelId: 'deepseek/chat',
+                startedAt: '2026-12-24T09:00:01.100Z',
+                finishedAt: '2026-12-24T09:00:02.000Z',
+                durationMs: 900,
+                activity: { usage: { inputTokens: 120, outputTokens: 45 } },
+              },
+            ],
+          }],
+        });
+      }
+      return Response.json({});
+    },
+    () => {},
+    () => {},
+    () => 'https://example.test',
+  );
+
+  t.after(async () => {
+    await harness.shutdown();
+    await commands.shutdown();
+    files.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const attemptId = randomUUID();
+  harness.start({ id: attemptId, sessionId, turnId, modelId: 'deepseek/chat', content: '检查一下' }, 'https://example.test');
+  await until(() => store.modelRun(attemptId)?.status === 'succeeded' ? true : undefined);
+
+  const records = store.executions(sessionId);
+  const reasoning = records.find((item) => item.kind === 'reasoning');
+  assert.ok(reasoning, 'Expected reasoning step to keep kind=reasoning');
+  assert.equal(reasoning.call?.stage, 'reasoning');
+  assert.equal(reasoning.call?.summary, 'Checking workspace tar checksum with token=[已脱敏]');
+
+  const intent = records.find((item) => item.call?.stage === 'intent');
+  assert.ok(intent);
+  assert.equal(intent.kind, 'model');
+
+  const model = records.find((item) => item.call?.stage === 'model');
+  assert.ok(model);
+  assert.deepEqual(model.call?.usage, { inputTokens: 120, outputTokens: 45 });
+});
+
+test('LocalHarness sends bound status, syncs offline turns, and completes clarification replies', async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'desktop-harness-bound-')));
+  const workspaceDir = join(root, 'resume-dir');
+  mkdirSync(workspaceDir);
+  const store = new LocalStore(join(root, 'workspace.sqlite'));
+  const files = new LocalExecutions(store, () => {});
+  const commands = new LocalCommands(store, files, {
+    unavailable: async () => 'unsupported',
+    run: async () => assert.fail('Command should not run'),
+  }, () => {});
+  const projectId = randomUUID();
+  const sessionId = randomUUID();
+  const offlineTurnId = randomUUID();
+  const turn1Id = randomUUID();
+  const turn2Id = randomUUID();
+  const remoteSessionId = randomUUID();
+  const remoteTurn1Id = randomUUID();
+  const remoteTurn2Id = randomUUID();
+  store.update({ type: 'create-project', id: projectId, name: 'Resume', instructions: '中文回答。' });
+  store.setWorkspace(projectId, workspaceDir);
+  store.update({ type: 'create-session', id: sessionId, projectId, title: 'Resume' });
+  store.update({ type: 'append-turn', id: offlineTurnId, sessionId, content: '离线先记一下：重点看后端经历' });
+
+  const postedBodies: Record<string, unknown>[] = [];
+  let turnIndex = 0;
+
+  const harness = new LocalHarness(
+    store,
+    files,
+    commands,
+    async (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === '/v1/profile') return Response.json({ accountId: 'acc-1', localWorkspaceBound: true });
+      if (request.method === 'POST' && (path === '/v1/conversations' || path === `/v1/conversations/${remoteSessionId}/turns`)) {
+        const body = await request.json() as Record<string, unknown>;
+        postedBodies.push(body);
+        turnIndex++;
+        return turnIndex === 1
+          ? Response.json({ id: remoteSessionId, turnId: remoteTurn1Id })
+          : Response.json({ turnId: remoteTurn2Id });
+      }
+      if (path === '/v1/conversations/' + remoteSessionId) {
+        return Response.json({
+          lastEventId: String(turnIndex),
+          messages: turnIndex === 1
+            ? [{
+                id: randomUUID(),
+                turnId: remoteTurn1Id,
+                role: 'assistant',
+                content: '请补充以下信息。',
+                status: 'completed',
+                clarification: {
+                  rootTurnId: remoteTurn1Id,
+                  round: 1,
+                  questions: [{ id: 'scope', prompt: '要筛选哪类岗位？', required: true }],
+                },
+              }]
+            : [{
+                id: randomUUID(),
+                turnId: remoteTurn2Id,
+                role: 'assistant',
+                content: '已按后端岗位整理完毕。',
+                status: 'completed',
+              }],
+        });
+      }
+      return Response.json({});
+    },
+    () => {},
+    () => {},
+    () => 'https://example.test',
+  );
+
+  t.after(async () => {
+    await harness.shutdown();
+    await commands.shutdown();
+    files.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const att1 = randomUUID();
+  harness.start({ id: att1, sessionId, turnId: turn1Id, modelId: 'deepseek/chat', content: '这里面都有什么文件', mcpMode: 'auto' }, 'https://example.test');
+  await until(() => store.modelRun(att1)?.status === 'succeeded' ? true : undefined);
+
+  const firstBody = postedBodies[0] as { localWorkspace?: { bound?: boolean; files: boolean; commands: boolean; instructions: string } };
+  assert.equal(firstBody.localWorkspace?.bound, true);
+  assert.equal(firstBody.localWorkspace?.files, true);
+  assert.equal(firstBody.localWorkspace?.commands, false);
+  assert.match(firstBody.localWorkspace?.instructions ?? '', /重点看后端经历/);
+
+  const viewAfter1 = store.view();
+  const savedTurn1 = viewAfter1.turns.find((item) => item.id === turn1Id);
+  assert.equal(savedTurn1?.modelRun?.remoteTurnId, remoteTurn1Id);
+  assert.equal(savedTurn1?.modelRun?.clarification?.questions[0].prompt, '要筛选哪类岗位？');
+
+  const att2 = randomUUID();
+  harness.start({
+    id: att2, sessionId, turnId: turn2Id, modelId: 'deepseek/chat', content: '要筛选哪类岗位？：后端',
+    clarificationReply: { turnId: remoteTurn1Id, answers: [{ questionId: 'scope', text: '后端' }] },
+    mcpMode: 'auto',
+  }, 'https://example.test');
+  await until(() => store.modelRun(att2)?.status === 'succeeded' ? true : undefined);
+
+  const secondBody = postedBodies[1] as Record<string, unknown>;
+  assert.equal(secondBody.content, '');
+  assert.equal(secondBody.mcpMode, undefined);
+  assert.deepEqual(secondBody.clarificationReply, { turnId: remoteTurn1Id, answers: [{ questionId: 'scope', text: '后端' }] });
+  const savedTurn2 = store.view().turns.find((item) => item.id === turn2Id);
+  assert.equal(savedTurn2?.modelRun?.clarificationReplyTo, remoteTurn1Id);
+});

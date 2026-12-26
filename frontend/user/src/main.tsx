@@ -7,6 +7,7 @@ import { readSkillCommand } from './skillCommand';
 import { createAnnouncementsClient, type Announcement } from './features/announcements/index.mts';
 import { Login } from './Login';
 import { Brand } from './Brand';
+import { DesktopModeSwitch } from './desktopLocal/DesktopModeSwitch';
 import { ConversationMessages } from './ConversationMessages';
 import { FileReader } from './FileReader';
 import { FileLibrary } from './FileLibrary';
@@ -667,12 +668,12 @@ function Workspace({ signOut, authFailed, passwordChanged, selfServiceEnabled }:
         <Brand />
         <button ref={historyClose} className="icon-button" type="button" aria-label="收起会话列表" onClick={closeHistory}><X size={18} /></button>
       </div>
+      {isDesktop && <DesktopModeSwitch mode="cloud" />}
       <div className="history-start">
         <button className="new-chat primary" disabled={sending} onClick={() => { setFailure(''); openConversation(''); }}>
           <SquarePen size={16} aria-hidden="true" /><span>新建对话</span><kbd className="shortcut-hint" aria-hidden="true">⌘⇧O</kbd>
         </button>
         <div className="history-features">
-          {isDesktop && <a className="history-schedules desktop-local-link" href={desktopLocalPath}><FolderOpen size={16} aria-hidden="true" /> 本地模式</a>}
           {(scheduledTasksEnabled || hasScheduledTasks || workspacePage === 'tasks') && <button type="button" className="history-schedules" aria-current={workspacePage === 'tasks' ? 'page' : undefined}
             onClick={() => {
               setCreatingTask(false);

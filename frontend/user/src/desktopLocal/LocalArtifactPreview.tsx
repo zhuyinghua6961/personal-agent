@@ -39,7 +39,7 @@ export function LocalArtifactPreview({ file, loading, error, name, close }: {
       : error || previewError ? <p className="file-reader-state" role="alert">{error || previewError}</p>
       : file?.mime === 'application/pdf' ? <Suspense fallback={<p className="file-reader-state" role="status">正在加载 PDF…</p>}>
         <PDFFileReader data={file.bytes} loading="正在加载 PDF…" onError={setPreviewError} />
-      </Suspense> : file?.mime === 'text/plain' ? <pre className="local-preview-text" tabIndex={0}>{new TextDecoder().decode(file.bytes)}</pre>
+      </Suspense> : file?.mime.startsWith('text/') ? <pre className="local-preview-text" tabIndex={0}>{new TextDecoder().decode(file.bytes)}</pre>
       : imageURL && <img className="local-preview-image" src={imageURL} alt={name} onError={() => setPreviewError('无法预览此图片。')} />}
   </dialog>;
 }

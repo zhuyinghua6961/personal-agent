@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { release, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { realpathSync } from 'node:fs';
 import type { CommandEnd, CommandProcess, CommandSpec } from '../../frontend/user/src/desktopLocal/contract';
@@ -47,10 +47,6 @@ export class CommandRunner {
         ? '当前 Windows 安装包尚未验证文件隔离和进程树回收。'
         : '当前平台的安装包尚未验证文件隔离和进程树回收。');
     }
-    if (process.arch !== 'arm64' || release() !== '25.5.0' || this.systemVersion !== '26.5.1') {
-      return Promise.resolve('当前 macOS 版本或架构尚未通过安装包命令隔离验收。');
-    }
-    if (!this.packaged) return Promise.resolve('请使用通过验收的 macOS 安装包运行受控命令。');
     return this.qualification ??= this.check();
   }
 
