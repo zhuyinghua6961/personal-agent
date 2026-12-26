@@ -235,7 +235,7 @@ func dateTool(name string, raw json.RawMessage, now time.Time, userZone string) 
 			return nil, err
 		}
 		current := now.In(loc)
-		return object{"time": current.Format(time.RFC3339), "date": current.Format(time.DateOnly), "zone": loc.String()}, nil
+		return object{"time": current.Format(time.RFC3339), "date": current.Format(time.DateOnly), "weekday": current.Weekday().String(), "zone": loc.String()}, nil
 	case "date_add":
 		var a struct {
 			Date   string `json:"date"`

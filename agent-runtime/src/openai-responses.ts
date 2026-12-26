@@ -59,7 +59,7 @@ function responseText(response: z.infer<typeof responseSchema>, structured = fal
     return message.data.content.flatMap((part) => {
       const text = outputText.safeParse(part);
       if (!text.success) return [];
-      if (structured && text.data.type === 'refusal') throw new ModelOutputError('MODEL_OUTPUT_INVALID');
+      if (structured && text.data.type === 'refusal') throw new ModelOutputError('MODEL_OUTPUT_INVALID', 'refusal');
       return text.data.type === 'output_text' ? text.data.text : text.data.refusal;
     });
   }).join('');
@@ -169,7 +169,7 @@ export type ResponsesStreamPart =
   | { type: 'text-delta'; delta: string }
   | { type: 'reasoning-summary'; summary: string }
   | { type: 'web'; activity: ReturnType<typeof webActivity> }
-  | { type: 'responses-completed'; usage: Usage | null; billingUsage?: Usage | null; refused?: boolean };
+  | { type: 'responses-completed'; usage: Usage | null; billingUsage?: Usage | null; refused?: boolean; finalText?: string };
 
 export async function streamResponses(model: ConfiguredModel, policy: OutboundPolicy, messages: ChatMessage[],
   system: string | undefined, signal: AbortSignal, webEnabled: boolean, reasoning?: Reasoning, cache = {}, measurement?: ModelMeasurement,
@@ -232,13 +232,14 @@ export async function streamResponses(model: ConfiguredModel, policy: OutboundPo
               refusal = true;
             }
           }
-          if (!sentText && text.trim()) controller.enqueue({ type: 'text-delta', delta: text });
+          if (!structured && !sentText && text.trim()) controller.enqueue({ type: 'text-delta', delta: text });
           else if (!sentText && !structured) throw new ResponsesError();
           if (webEnabled) {
             const activity = webActivity(result.output ?? []);
             if (activity.calls.length || activity.sources.length) controller.enqueue({ type: 'web', activity });
           }
-          controller.enqueue({ type: 'responses-completed', usage: completeUsage(usage), billingUsage, refused: refusal });
+          controller.enqueue({ type: 'responses-completed', usage: completeUsage(usage), billingUsage, refused: refusal,
+            ...(structured && text.trim() && { finalText: text }) });
           controller.terminate();
           break;
         }

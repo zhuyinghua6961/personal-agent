@@ -4,12 +4,129 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"personal-agent/backend-go/internal/timeouts"
 )
+
+func TestLocalWorkspaceIntentPreservesBuiltinsAndRoutesDecisions(t *testing.T) {
+	for _, tc := range []struct {
+		name, question, intent               string
+		wantDecision, wantClock, rejectRetry bool
+	}{
+		{"greeting", "你好", `"needsLocalWorkspace":false`, false, false, false},
+		{"weekday", "今天是星期几", `"needsLocalWorkspace":false,"tools":[{"name":"current_time","args":{}}]`, false, true, false},
+		{"mixed", "今天是星期几，顺便列一下项目文件", `"needsLocalWorkspace":true,"tools":[{"name":"current_time","args":{}}]`, true, true, false},
+		{"older intent", "列一下项目文件", `"tools":[]`, true, false, false},
+		{"two rejected decisions", "日期和项目文件", `"needsLocalWorkspace":true,"tools":[{"name":"current_time","args":{}}]`, true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := integrationDB(t)
+			turn := startAgentTestTurn(t, db, insertAgentTestConversation(t, db))
+			deadline := turn.agentDeadline
+			turn.agentDeadline = nil
+			turn.queuedAt = time.Date(2026, 12, 25, 17, 0, 0, 0, time.UTC)
+			turn.timeZone = "Asia/Shanghai"
+			turn.localWorkspace = &localWorkspace{Files: true, Commands: true}
+			turn.mcpMode = "auto"
+			if _, err := db.Exec(t.Context(), "UPDATE conversation_messages SET content=$2 WHERE id=$1", turn.UserID, tc.question); err != nil {
+				t.Fatal(err)
+			}
+			var decisions atomic.Int32
+			runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/internal/v1/models":
+					_, _ = fmt.Fprint(w, `{"models":[{"id":"mock/chat","name":"Chat","providerId":"mock","providerName":"Mock","intentPriority":1}]}`)
+				case "/internal/v1/llm/context":
+					_, _ = fmt.Fprint(w, `{"contextWindow":32000,"outputReserve":1024,"tokenizer":"utf8","upstreamModel":"chat","systemPrompt":"system","summaryPrompt":"summary"}`)
+				case "/internal/v1/llm/intent":
+					var request intentQuestion
+					if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.LocalWorkspace == nil ||
+						!request.LocalWorkspace.Files || !request.LocalWorkspace.Commands || request.TimeZone != turn.timeZone {
+						t.Errorf("missing desktop intent context: %+v, %v", request.LocalWorkspace, err)
+					}
+					_ = json.NewEncoder(w).Encode(object{"text": `{"web":"none","attachment":false,"clarify":false,"links":[],"topic":"",` + tc.intent + "}"})
+				case "/internal/v1/llm/stream":
+					var request chatInput
+					if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.AgentStep == nil {
+						t.Errorf("missing desktop decision request: %v", err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					if !strings.Contains(request.AgentStep.Instructions, "- current_time:") {
+						t.Error("desktop decision does not describe the built-in clock")
+					}
+					retry := decisions.Add(1) > 1
+					if retry && !strings.Contains(request.AgentStep.Instructions, "previous decision was rejected") {
+						t.Error("the retry lacks the correction instruction")
+					}
+					if !retry || tc.rejectRetry {
+						w.Header().Set("Content-Type", "text/event-stream")
+						_, _ = fmt.Fprint(w, "event: error\ndata: {\"code\":\"MODEL_OUTPUT_INVALID\"}\n\n")
+						return
+					}
+					writeAgentSkillFixtureReply(w, `{"kind":"finalize"}`)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer runtime.Close()
+
+			client := &runtimeClient{base: runtime.URL, token: "fixture", timeout: timeouts.Current().Control}
+			input, err := buildTurnContext(t.Context(), db, client, turn, nil)
+			if err != nil || (input.agentFiles != nil) != tc.wantDecision {
+				t.Fatalf("desktop decision route: got %t, want %t, err %v", input.agentFiles != nil, tc.wantDecision, err)
+			}
+			hasClock := func(messages []message) bool {
+				return slices.ContainsFunc(messages, func(msg message) bool {
+					return strings.Contains(msg.Content, toolContextPrefix) && strings.Contains(msg.Content, `"date":"2026-12-26"`) &&
+						strings.Contains(msg.Content, `"weekday":"Saturday"`) && strings.Contains(msg.Content, `"zone":"Asia/Shanghai"`)
+				})
+			}
+			if hasClock(input.Messages) != tc.wantClock {
+				t.Fatalf("built-in clock evidence = %t, want %t", hasClock(input.Messages), tc.wantClock)
+			}
+			if !tc.wantDecision {
+				return
+			}
+			turn.agentDeadline = deadline
+			ctx, stop := context.WithDeadline(t.Context(), *deadline)
+			defer stop()
+			result, err := (agentDecisionRun{turnExecution: turnExecution{db: db, turn: turn, client: client}}).
+				runAgentDecisions(ctx, input, input.agentBudget, input.agentFiles)
+			if err != nil || decisions.Load() != 2 || hasClock(result.input.Messages) != tc.wantClock {
+				t.Fatalf("desktop decision retry: calls=%d clock=%t err=%v", decisions.Load(), hasClock(result.input.Messages), err)
+			}
+			if tc.rejectRetry && !slices.ContainsFunc(result.input.Messages, func(msg message) bool {
+				return strings.Contains(msg.Content, "requested local operations did not run")
+			}) {
+				t.Fatal("the fallback answer lacks the disclosure of unexecuted local operations")
+			}
+		})
+	}
+}
+
+func TestLocalDateCommandRequiresDesktopCapabilityAndFixedArguments(t *testing.T) {
+	workspace := &localWorkspace{Commands: true, DateCommand: true}
+	date := toolRequest{Name: "local_command", Args: json.RawMessage(`{"tool":"date","input":"."}`)}
+	if !workspace.allowsCall(date) || (&localWorkspace{Commands: true}).allowsCall(date) || (&localWorkspace{DateCommand: true}).allowsCall(date) {
+		t.Fatal("desktop date capability was not enforced")
+	}
+	for _, args := range []string{`{"tool":"date","input":"-u"}`, `{"tool":"date","input":".","deletePath":"file"}`} {
+		date.Args = json.RawMessage(args)
+		if workspace.allowsCall(date) {
+			t.Fatalf("accepted unsupported date arguments: %s", args)
+		}
+	}
+}
 
 func TestLocalWorkspaceRoutesReceiptsAndTraceByDevice(t *testing.T) {
 	db := integrationDB(t)

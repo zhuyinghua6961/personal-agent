@@ -72,6 +72,13 @@ type intentQuestion struct {
 	Skills            []skillCandidate      `json:"skills,omitempty"`
 	PriorSkill        string                `json:"priorSkill,omitempty"`
 	RequestedSkill    string                `json:"requestedSkill,omitempty"`
+
+	LocalWorkspace *localIntentCapabilities `json:"localWorkspace,omitempty"`
+}
+
+type localIntentCapabilities struct {
+	Files    bool `json:"files"`
+	Commands bool `json:"commands"`
 }
 
 type turnIntent struct {
@@ -93,6 +100,8 @@ type turnIntent struct {
 	EvidenceQuery string                  `json:"evidenceQuery,omitempty"`
 	Tools         []toolRequest           `json:"tools,omitempty"`
 	Vision        []visionRequest         `json:"vision,omitempty"`
+
+	NeedsLocalWorkspace *bool `json:"needsLocalWorkspace,omitempty"`
 }
 
 func normalizeWebURL(raw string) string {
@@ -160,7 +169,7 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 		return i, invalidIntent
 	}
 	fields := map[string]any{"web": &i.Web, "attachment": &i.Attachment, "clarify": &i.Clarify, "links": &i.Links, "topic": &i.Topic}
-	optional := map[string]any{"delegate": &i.Delegate, "attachmentIds": &i.AttachmentIDs, "messageIds": &i.MessageIDs, "imageSearch": &i.ImageSearch, "recallQuery": &i.RecallQuery, "evidenceQuery": &i.EvidenceQuery, "tools": &i.Tools, "vision": &i.Vision, "skill": &i.Skill, "export": &i.Export, "questions": &i.Questions, "mcp": &i.MCP, "mcpNeeded": &i.MCPNeeded}
+	optional := map[string]any{"delegate": &i.Delegate, "needsLocalWorkspace": &i.NeedsLocalWorkspace, "attachmentIds": &i.AttachmentIDs, "messageIds": &i.MessageIDs, "imageSearch": &i.ImageSearch, "recallQuery": &i.RecallQuery, "evidenceQuery": &i.EvidenceQuery, "tools": &i.Tools, "vision": &i.Vision, "skill": &i.Skill, "export": &i.Export, "questions": &i.Questions, "mcp": &i.MCP, "mcpNeeded": &i.MCPNeeded}
 	for decoder.More() {
 		key, err := decoder.Token()
 		if err != nil {
@@ -312,6 +321,9 @@ func (e turnExecution) recognizeIntent(ctx context.Context, question intentQuest
 		// The outbound topic may contain sensitive user data. Trace its length only.
 		summary := object{"web": intent.Web, "attachment": intent.Attachment,
 			"clarify": intent.Clarify, "delegate": intent.Delegate, "links": intent.Links, "topicLength": utf8.RuneCountInString(intent.Topic), "toolCount": len(intent.Tools), "visionCount": len(intent.Vision)}
+		if intent.NeedsLocalWorkspace != nil && question.LocalWorkspace != nil {
+			summary["needsLocalWorkspace"] = *intent.NeedsLocalWorkspace
+		}
 		if modelIDPattern.MatchString(result.ModelID) && result.ModelID != input.ModelID {
 			summary["actualModelId"] = result.ModelID
 		}
@@ -428,9 +440,14 @@ func (e turnExecution) classifyTurn(ctx context.Context, question string, eviden
 	if e.turn.exportPlan != nil {
 		exportRange = e.turn.exportPlan.Table
 	}
+	var local *localIntentCapabilities
+	if workspace := e.turn.localWorkspace; workspace != nil {
+		local = &localIntentCapabilities{Files: workspace.Files, Commands: workspace.Commands}
+	}
 	intent, err := e.recognizeIntent(intentCtx, intentQuestion{
-		CanDelegate: e.turn.dispatchKind == "interactive",
-		MCP:         mcpTools, MCPAuto: mcpAuto,
+		LocalWorkspace: local,
+		CanDelegate:    e.turn.dispatchKind == "interactive",
+		MCP:            mcpTools, MCPAuto: mcpAuto,
 		ExportFormats: formats, ExportRange: exportRange, HasExportSource: hasSource, PriorExportFormat: priorExportFormat, Clarification: clarification,
 		Question: question, HasAttachments: len(evidence.files) > 0, WebAllowed: !noWeb.MatchString(quotedText.ReplaceAllString(question, "")) && clarificationAllowsWeb(clarification),
 		Skills: skillCatalog, RequestedSkill: e.turn.requestedSkill, PriorSkill: prior,

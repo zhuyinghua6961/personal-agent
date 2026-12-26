@@ -784,12 +784,15 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 		commands, hasCommands := value["commands"].(bool)
 		project, hasProject := value["projectCommands"]
 		projectCommands, validProject := project.(bool)
-		if localDevice(r.Context()) == "" || !ok || !allowedFields(value, "instructions", "files", "commands", "projectCommands") ||
+		date, hasDate := value["dateCommand"]
+		dateCommand, validDate := date.(bool)
+		if localDevice(r.Context()) == "" || !ok || !allowedFields(value, "instructions", "files", "commands", "projectCommands", "dateCommand") ||
 			hasProject && (!validProject || projectCommands && !commands) ||
+			hasDate && (!validDate || dateCommand && !commands) ||
 			!valid || !hasFiles || !hasCommands || !validTextOrEmptyLocal(instructions) {
 			return submission, conversationInvalid
 		}
-		submission.localWorkspace = &localWorkspace{Instructions: instructions, Files: files, Commands: commands, ProjectCommands: projectCommands}
+		submission.localWorkspace = &localWorkspace{Instructions: instructions, Files: files, Commands: commands, ProjectCommands: projectCommands, DateCommand: dateCommand}
 	}
 	if (localDevice(r.Context()) != "") != (submission.localWorkspace != nil) ||
 		submission.localWorkspace != nil && (submission.projectID != "" || submission.export != nil || len(submission.attachments) != 0) {

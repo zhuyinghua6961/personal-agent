@@ -131,6 +131,7 @@ export const intentOutput = z.strictObject({
   .refine((intent) => linkRoutes.has(intent.web) || intent.links.length === 0)
   .refine((intent) => !intent.questions?.length || intent.clarify);
 export type IntentOutput = z.infer<typeof intentOutput>;
+export const desktopIntentOutput = intentOutput.safeExtend({ needsLocalWorkspace: z.boolean() });
 
 // Scheduled task drafts are either a single clarification string or a complete
 // draft. Strict schedule variants keep type-specific fields from crossing.
