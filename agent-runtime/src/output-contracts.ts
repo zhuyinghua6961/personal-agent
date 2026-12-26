@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { agentOutputRequest, agentOutputSchema } from './output-agent.js';
-import { documentFactsOutput, emailBatchSummaryOutput, emailPlanOutput, intentOutput, researchPlanOutput, scheduleDraftOutput } from './output-auxiliary.js';
+import { desktopIntentOutput, documentFactsOutput, emailBatchSummaryOutput, emailPlanOutput, intentOutput, researchPlanOutput, scheduleDraftOutput } from './output-auxiliary.js';
 import { rangeReviewOutput, skillDraftOutput, workbookOutput } from './output-deliverables.js';
 import { tableMappingOutput } from './output-mapping.js';
 import type { OutputContract } from './model-output.js';
@@ -14,6 +14,7 @@ export const streamOutputRequest = z.union([agentOutputRequest, z.strictObject({
 
 const registry = {
   intent: intentOutput,
+  desktop_intent: desktopIntentOutput,
   schedule_draft: scheduleDraftOutput,
   export_workbook: workbookOutput,
   export_range_review: rangeReviewOutput,

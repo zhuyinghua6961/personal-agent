@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createRuntimeApp } from '../src/app.js';
+import { createRuntimeApp, type RuntimeLog } from '../src/app.js';
 import { compileModelCatalog } from '../src/config.js';
 import type { OutboundPolicy } from '../src/outbound.js';
 
@@ -23,7 +23,9 @@ type WireFormat = { type: string; schema?: object; name?: string; strict?: boole
 type WireRequest = { stream: boolean; max_output_tokens?: number; max_tokens?: number; response_format?: WireFormat; text?: { format: WireFormat } };
 const calls: { url: string; body: WireRequest }[] = [];
 const billingEvents: object[] = [];
+const logs: RuntimeLog[] = [];
 let text = '';
+let deltaText: string | undefined;
 let terminal: 'success' | 'length' | 'missing' | 'refused-format' = 'success';
 const outbound: OutboundPolicy = {
   validateBaseUrl: (value) => new URL(value),
@@ -35,8 +37,9 @@ const outbound: OutboundPolicy = {
     if (terminal === 'refused-format') return Response.json({ error: {
       message: 'Unsupported format parameter (response_format or text.format) with private diagnostics',
     } }, { status: 400 });
-    const cut = Math.floor(text.length / 2);
-    const parts = [text.slice(0, cut), text.slice(cut)];
+    const wireText = deltaText ?? text;
+    const cut = Math.floor(wireText.length / 2);
+    const parts = [wireText.slice(0, cut), wireText.slice(cut)];
     const reason = terminal === 'length' ? 'length' : 'stop';
     const response = { status: terminal === 'length' ? 'incomplete' : 'completed', usage: { input_tokens: 5, output_tokens: 3 },
       output: [{ role: 'assistant', type: 'message', content: [{ type: 'output_text', text }] }] };
@@ -55,6 +58,7 @@ const outbound: OutboundPolicy = {
   },
 };
 const app = createRuntimeApp({ serviceToken: token, yamlCatalog: compileModelCatalog(config, outbound), outbound,
+  log: entry => logs.push(entry),
   resolveConfigVersion: async () => config, resolveBuiltinKey: async () => token,
   resolvePrompts: async () => ({ 'system.txt': 'System', 'context-summary.txt': 'Summary prompt', 'conversation-title.txt': 'Title prompt',
     'intent.txt': 'Intent prompt', 'ocr.txt': 'OCR prompt', 'follow-up-questions.txt': 'Follow-up prompt' }),
@@ -78,6 +82,9 @@ const cases = [
   { id: 'agent_report', path: 'stream', input: { agentStep: report, outputContract: { id: 'agent_report', reportKind: 'json', reportFields: ['count'], reportFieldTypes: { count: 'number' } } }, reply: reportBody },
   { id: 'answer_recovery', path: 'stream', input: { agentStep: decide, outputContract: { id: 'answer_recovery' } }, reply: { kind: 'keep' } },
   { id: 'intent', path: 'intent', input: intent, reply: { web: 'none', attachment: false, clarify: false, links: [], topic: '' } },
+  { id: 'desktop_intent', path: 'intent', input: { ...intent, localWorkspace: { files: true, commands: true } },
+    reply: { web: 'none', attachment: false, clarify: false, links: [], topic: '', needsLocalWorkspace: false,
+      tools: [{ name: 'current_time', args: {} }] } },
   { id: 'schedule_draft', path: 'intent', input: { ...intent, scheduleDraft: true }, reply: { name: 'Check', instruction: 'Check the inbox', schedule: { type: 'calendar', timeZone: 'UTC', frequency: 'daily', times: [{ time: '09:00' }] } } },
   { id: 'export_workbook', path: 'stream', input: { outputContract: { id: 'export_workbook' } }, reply: workbook },
   { id: 'export_range_review', path: 'stream', input: { outputContract: { id: 'export_range_review' } }, reply: workbook },
@@ -128,6 +135,35 @@ for (const modelId of [responsesId, builtinId]) {
 const decision = streamInput({ agentStep: decide, outputContract: { id: 'agent_decision' } });
 const localProjectDecision = streamInput({ agentStep: decide,
   outputContract: { id: 'agent_decision', scope: 'main', localCommands: true, projectCommands: true } });
+const localDateDecision = streamInput({ agentStep: decide,
+  outputContract: { id: 'agent_decision', scope: 'main', localCommands: true, dateCommand: true } });
+text = '{"kind":"tool","tool":{"name":"local_command","args":{"tool":"date","input":"."}}}';
+for (const modelId of [responsesId, legacyId]) {
+  assert.match(await (await post('stream', modelId, localDateDecision)).text(), /event: done/);
+  assert.match(await (await post('stream', modelId, localProjectDecision)).text(), /MODEL_OUTPUT_INVALID/);
+}
+text = '{"kind":"tool","tool":{"name":"local_command","args":{"tool":"date","input":".","deletePath":"file"}}}';
+assert.match(await (await post('stream', responsesId, localDateDecision)).text(), /MODEL_OUTPUT_INVALID/);
+text = '{"kind":"tool","tool":{"name":"current_time","args":{}}}';
+assert.match(await (await post('stream', responsesId, localDateDecision)).text(), /event: done/);
+for (const [reply, reason] of [['', 'empty'], ['fixture-secret non-JSON', 'json_syntax'], ['{"kind":"fixture-secret"}', 'schema']]) {
+  text = reply;
+  const frames = await (await post('stream', responsesId, localDateDecision)).text();
+  assert.match(frames, /MODEL_OUTPUT_INVALID/);
+  assert.doesNotMatch(frames, /fixture-secret|event: (delta|done)/);
+  const log = logs.at(-1);
+  assert.equal(log?.stage, 'decision');
+  assert.equal(log?.outputContract, 'agent_decision');
+  assert.equal(log?.source, 'model_output');
+  assert.equal(log?.status === 'error' && log.outputFailure, reason);
+  assert.doesNotMatch(JSON.stringify(log), /fixture-secret/);
+}
+text = '```json\n{"kind":"finalize"}\n```';
+deltaText = '{"kind":';
+const corrected = await (await post('stream', responsesId, localDateDecision)).text();
+assert.match(corrected, /event: done/);
+assert.ok(corrected.includes(JSON.stringify({ text: '{"kind":"finalize"}' })));
+deltaText = undefined;
 for (const args of [{ tool: 'npm_test', input: '.' },
   { tool: 'mcp_call', input: 'server.cjs', mcp: { name: 'echo', arguments: { count: 1 } } }]) {
   text = JSON.stringify({ kind: 'tool', tool: { name: 'local_command', args } });
@@ -203,4 +239,4 @@ for (const input of [streamInput({}), streamInput({ agentStep: { kind: 'report',
 assert.equal((await post('title', responsesId, { content: 'Conversation', defaultPromptVersion: promptVersion })).status, 200);
 assert.equal(calls.at(-1)?.body.text, undefined);
 assert.equal((await post('stream', responsesId, streamInput({ outputContract: { id: 'ocr', schema: {} } }))).status, 400);
-console.log('PASS all 15 structured routes: Chat Completions and Responses, legacy wire modes, local validation, completion, and billing');
+console.log('PASS structured routes: Chat Completions and Responses, legacy wire modes, local validation, completion, and billing');

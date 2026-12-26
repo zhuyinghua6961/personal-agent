@@ -9,7 +9,7 @@ import { intentThinkingMode, thinkingParameters, usesLucooFlash, type ThinkingMo
 import { generateResponsesText, ResponsesError, streamResponses } from './openai-responses.js';
 import { openDeepSeekWebStream } from './deepseek-web.js';
 import { completeUsage, mergeUsage, openAICacheParameters, providerUsage, reportsCacheHit, type ModelMeasurement } from './model-usage.js';
-import { ModelOutputError, providerOutputFormat, validateModelOutput, type OutputContract, type ProviderOutputFormat } from './model-output.js';
+import { ModelOutputError, providerOutputFormat, validateModelOutput, type OutputContract, type OutputFailure, type ProviderOutputFormat } from './model-output.js';
 
 // Bound buffering to the largest application payload (generated XLSX spec).
 const maxStructuredBytes = 2 * 1024 * 1024;
@@ -77,10 +77,10 @@ async function generateText(model: ConfiguredModel, policy: OutboundPolicy, syst
       text = result.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('');
     }
     if (output) {
-      if (Buffer.byteLength(text) > maxStructuredBytes) throw new ModelOutputError('MODEL_OUTPUT_INVALID');
+      if (Buffer.byteLength(text) > maxStructuredBytes) throw new ModelOutputError('MODEL_OUTPUT_INVALID', 'size_limit');
       // The text-only OCR path historically accepted a single fenced object.
       if (output.id === 'ocr' && !format) text = text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1');
-      validateModelOutput(output, text);
+      text = validateModelOutput(output, text);
     }
     return text;
   } catch (error) {
@@ -159,7 +159,7 @@ export function createModelProbe(policy: OutboundPolicy, timeoutMs: number) {
 
 type StreamOutcome =
   | { status: 'done'; usage: Usage | null; billingUsage?: Usage | null }
-  | { status: 'error'; code: UpstreamErrorCode; providerCompleted?: boolean; billingUsage?: Usage | null }
+  | { status: 'error'; code: UpstreamErrorCode; outputFailure?: OutputFailure; providerCompleted?: boolean; billingUsage?: Usage | null }
   | { status: 'cancelled' };
 
 export interface ModelStreamOptions {
@@ -233,10 +233,13 @@ function structuredStreamBuffer() {
       bytes += Buffer.byteLength(delta);
       if (bytes <= maxStructuredBytes) parts.push(delta);
     },
-    *acceptedChunks(output: OutputContract) {
-      if (bytes > maxStructuredBytes) throw new ModelOutputError('MODEL_OUTPUT_INVALID');
-      const text = parts.join('');
-      validateModelOutput(output, text);
+    *acceptedChunks(output: OutputContract, finalText?: string) {
+      // A Responses completion may carry the full text even when its deltas
+      // were incomplete. Chat Completions supplies only deltas.
+      if ((finalText === undefined ? bytes : Buffer.byteLength(finalText)) > maxStructuredBytes) {
+        throw new ModelOutputError('MODEL_OUTPUT_INVALID', 'size_limit');
+      }
+      const text = validateModelOutput(output, finalText ?? parts.join(''));
       // Keep the existing bounded SSE frames, without splitting a Unicode pair.
       for (let i = 0; i < text.length;) {
         let next = Math.min(text.length, i + 32768);
@@ -365,9 +368,13 @@ export async function openModelStream(options: ModelStreamOptions) {
               if (!providerCompleted || truncated) throw new ModelOutputError('MODEL_OUTPUT_INCOMPLETE');
               if ((value.type === 'finish' && value.finishReason.unified !== 'stop') ||
                   (value.type === 'responses-completed' && value.refused)) {
-                throw new ModelOutputError('MODEL_OUTPUT_INVALID');
+                const reason = value.type === 'responses-completed' || value.finishReason.unified === 'content-filter'
+                  ? 'refusal' : 'finish_reason';
+                throw new ModelOutputError('MODEL_OUTPUT_INVALID', reason);
               }
-              for (const text of outputBuffer.acceptedChunks(output)) controller.enqueue(event('delta', { text }));
+              for (const text of outputBuffer.acceptedChunks(output, value.type === 'responses-completed' ? value.finalText : undefined)) {
+                controller.enqueue(event('delta', { text }));
+              }
             }
             await end({ status: 'done', usage, billingUsage: stopBillingUsage });
             controller.enqueue(event('done', { usage, ...(truncated && { truncated: true }) }));
@@ -385,7 +392,9 @@ export async function openModelStream(options: ModelStreamOptions) {
           ? 'MODEL_OUTPUT_INCOMPLETE' : upstreamErrorCode(error, deadline, model.budget.minimumInputTokens, Boolean(format));
         controller.enqueue(event('error', apiError(code, requestId)));
         controller.close();
-        await end({ status: 'error', code, ...(providerCompleted && { providerCompleted, billingUsage: stopBillingUsage }) });
+        await end({ status: 'error', code,
+          ...(error instanceof ModelOutputError && error.reason && { outputFailure: error.reason }),
+          ...(providerCompleted && { providerCompleted, billingUsage: stopBillingUsage }) });
       }
     },
     cancel() {

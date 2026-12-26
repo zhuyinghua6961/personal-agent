@@ -294,7 +294,13 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	}
 	input.exportRangeReview = e.turn.dispatchKind == "interactive" && !input.createSkill &&
 		e.turn.exportPlan != nil && e.turn.exportPlan.Table != nil && (len(intent.MCP) > 0 || intent.MCPNeeded || e.turn.agentDeadline != nil)
-	agentCapabilityChain := e.turn.localWorkspace != nil && (e.turn.localWorkspace.Files || e.turn.localWorkspace.Commands) || agentFileChain || agentSkillChain || agentCreatorChain || agentTableChain || input.exportRangeReview
+	localWorkspace := e.turn.localWorkspace
+	// An absent decision preserves desktop tool discovery when intent is unavailable
+	// or an older Runtime did not return the field. MCP still uses the agent path.
+	localAgentChain := localWorkspace != nil &&
+		(localWorkspace.Files || localWorkspace.Commands) &&
+		(intent.NeedsLocalWorkspace == nil || *intent.NeedsLocalWorkspace || len(intent.MCP) > 0 || intent.MCPNeeded)
+	agentCapabilityChain := localAgentChain || agentFileChain || agentSkillChain || agentCreatorChain || agentTableChain || input.exportRangeReview
 	if !agentCapabilityChain && (definition.ID != "" || intent.Skill != nil || e.turn.exportPlan != nil) && len(intent.MCP) > 0 {
 		if err := h.noteMCPFailure(ctx, budget, input, background, "MCP_SKILL_UNSUPPORTED"); err != nil {
 			return err
@@ -413,7 +419,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 				return err
 			}
 		}
-		if !delegated {
+		if !delegated || localWorkspace != nil {
 			if err := h.runTools(ctx, budget, input, background, evidence.files, intent.Tools, questionToolZone(question.Content, h.turn.timeZone)); err != nil {
 				return err
 			}

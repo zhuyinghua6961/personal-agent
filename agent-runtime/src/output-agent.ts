@@ -142,7 +142,7 @@ const localFileTool = z.discriminatedUnion('name', [
     paths: z.array(localPath).min(1).max(20), recursive: z.boolean().optional(),
   }) }),
 ]);
-function localCommandTool(projectCommands: boolean) {
+function localCommandTool(projectCommands: boolean, dateCommand: boolean) {
   const common = {
     input: validText(4096),
     save: z.strictObject({ kind: z.enum(['create', 'overwrite']), path: localPath }).optional(),
@@ -158,7 +158,9 @@ function localCommandTool(projectCommands: boolean) {
     ...common, tool: z.literal('mcp_call'),
     mcp: z.strictObject({ name: z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/), arguments: jsonObject }),
   });
-  return z.strictObject({ name: z.literal('local_command'), args: projectCommands ? z.union([native, project, localMCP]) : native });
+  const date = z.strictObject({ tool: z.literal('date'), input: z.literal('.') });
+  const commands = [native, ...(projectCommands ? [project, localMCP] : []), ...(dateCommand ? [date] : [])];
+  return z.strictObject({ name: z.literal('local_command'), args: commands.length === 1 ? native : z.union(commands) });
 }
 const skillAction = z.strictObject({ kind: z.literal('skill'), skill: skillRequest });
 const reportAction = z.strictObject({ kind: z.literal('report') });
@@ -171,14 +173,15 @@ function mcpAction(names: string[]) {
 // The main and child scopes mirror agentDecisionRun.allowedAgentAction. MCP is
 // exposed only by the authorized catalog names; its arguments remain validated
 // against the Go MCP schema and secret checks.
-function decisionOutput(scope: 'main' | 'child', mcpTools: string[], localFiles = false, localCommands = false, projectCommands = false): z.ZodType {
+function decisionOutput(scope: 'main' | 'child', mcpTools: string[], localFiles = false, localCommands = false,
+  projectCommands = false, dateCommand = false): z.ZodType {
   const mcp = mcpTools.length > 0 ? mcpAction(mcpTools) : undefined;
   if (scope === 'child') {
     return mcp
       ? z.discriminatedUnion('kind', [toolAction, mcp, skillAction, reportAction])
       : z.discriminatedUnion('kind', [toolAction, skillAction, reportAction]);
   }
-  const tools = [builtinTool, ...(localFiles ? [localFileTool] : []), ...(localCommands ? [localCommandTool(projectCommands)] : [])] as const;
+  const tools = [builtinTool, ...(localFiles ? [localFileTool] : []), ...(localCommands ? [localCommandTool(projectCommands, dateCommand)] : [])] as const;
   const mainTool = localFiles || localCommands ? z.strictObject({ kind: z.literal('tool'), tool: z.union(tools) }) : toolAction;
   return mcp
     ? z.discriminatedUnion('kind', [createAction, wakeAction, updateAction, hintAction, retryAction, interruptAction,
@@ -194,6 +197,7 @@ export const agentOutputRequest = z.discriminatedUnion('id', [
     localFiles: z.boolean().optional(),
     localCommands: z.boolean().optional(),
     projectCommands: z.boolean().optional(),
+    dateCommand: z.boolean().optional(),
     mcpTools: z.array(validText(64)).max(12).refine((names) => new Set(names).size === names.length).optional(),
   }),
   z.strictObject({
@@ -261,7 +265,7 @@ export function agentOutputSchema(request: z.infer<typeof agentOutputRequest>): 
   const parsed = agentOutputRequest.parse(request);
   switch (parsed.id) {
     case 'agent_decision':
-      return decisionOutput(parsed.scope ?? 'main', parsed.mcpTools ?? [], parsed.localFiles, parsed.localCommands, parsed.projectCommands);
+      return decisionOutput(parsed.scope ?? 'main', parsed.mcpTools ?? [], parsed.localFiles, parsed.localCommands, parsed.projectCommands, parsed.dateCommand);
     case 'answer_recovery':
       return z.strictObject({ kind: z.enum(['keep', 'regenerate']) });
     case 'agent_report':

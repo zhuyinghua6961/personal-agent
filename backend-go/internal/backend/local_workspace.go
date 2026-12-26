@@ -27,6 +27,7 @@ type localWorkspace struct {
 	Files           bool   `json:"files"`
 	Commands        bool   `json:"commands"`
 	ProjectCommands bool   `json:"projectCommands,omitempty"`
+	DateCommand     bool   `json:"dateCommand,omitempty"`
 }
 
 func localDevice(ctx context.Context) string {
@@ -76,6 +77,13 @@ func (w *localWorkspace) allowsCall(tool toolRequest) bool {
 	}
 	if json.Unmarshal(tool.Args, &cmd) != nil {
 		return false
+	}
+	if cmd.Tool == "date" {
+		var date struct {
+			Tool  string `json:"tool"`
+			Input string `json:"input"`
+		}
+		return w.DateCommand && decodeToolArgs(tool.Args, &date) == nil && date.Input == "."
 	}
 	if oneOf(cmd.Tool, "read", "count", "uppercase", "match", "wait", "git_status", "git_diff", "rg") {
 		return true

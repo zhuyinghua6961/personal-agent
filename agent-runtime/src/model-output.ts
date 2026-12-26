@@ -59,17 +59,29 @@ export function providerOutputFormat(model: ConfiguredModel, contract?: OutputCo
   return jsonObject ? { type: 'json_object' } : undefined;
 }
 
+export type OutputFailure = 'empty' | 'json_syntax' | 'schema' | 'size_limit' | 'refusal' | 'finish_reason';
+
 export class ModelOutputError extends Error {
-  constructor(readonly code: 'MODEL_OUTPUT_INVALID' | 'MODEL_OUTPUT_INCOMPLETE' | 'MODEL_FORMAT_REJECTED') {
+  constructor(readonly code: 'MODEL_OUTPUT_INVALID' | 'MODEL_OUTPUT_INCOMPLETE' | 'MODEL_FORMAT_REJECTED',
+    readonly reason?: OutputFailure) {
     super(code);
   }
 }
 
-export function validateModelOutput(contract: OutputContract, text: string): void {
+export function validateModelOutput(contract: OutputContract, text: string): string {
+  if (!text.trim()) throw new ModelOutputError('MODEL_OUTPUT_INVALID', 'empty');
+  // Some providers wrap a structured action in Markdown. Accept a single
+  // complete fence, then apply the same JSON and action-schema checks.
+  const fenced = contract.id === 'agent_decision'
+    ? /^\x60{3}(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n\x60{3}$/i.exec(text.trim()) : null;
+  const json = fenced?.[1] ?? text;
+  let value: unknown;
   try {
-    contract.schema.parse(JSON.parse(text));
+    value = JSON.parse(json);
   } catch {
-    // Validation details may contain model output. Keep error reporting generic.
-    throw new ModelOutputError('MODEL_OUTPUT_INVALID');
+    throw new ModelOutputError('MODEL_OUTPUT_INVALID', 'json_syntax');
   }
+  // Zod issues may contain model output. Return only a stable category.
+  if (!contract.schema.safeParse(value).success) throw new ModelOutputError('MODEL_OUTPUT_INVALID', 'schema');
+  return json;
 }
