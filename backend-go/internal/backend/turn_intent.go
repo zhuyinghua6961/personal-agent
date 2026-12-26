@@ -77,6 +77,7 @@ type intentQuestion struct {
 }
 
 type localIntentCapabilities struct {
+	Bound    bool `json:"bound"`
 	Files    bool `json:"files"`
 	Commands bool `json:"commands"`
 }
@@ -207,10 +208,10 @@ func parseTurnIntent(raw string, question intentQuestion) (turnIntent, error) {
 		slices.ContainsFunc(i.Questions, func(item clarificationQuestion) bool { return item.ID == "session_image" })) {
 		i.Questions = []clarificationQuestion{}
 	}
-	if question.ExportRange != nil {
-		// The submitted range takes precedence over classifier proposals.
+	if question.ExportRange != nil || question.LocalWorkspace != nil {
+		// The submitted range or desktop local workspace takes precedence over cloud export proposals.
 		i.Export = nil
-		if i.Skill != nil && i.Skill.ID == skills.TableTransformID && question.RequestedSkill != skills.TableTransformID {
+		if question.ExportRange != nil && i.Skill != nil && i.Skill.ID == skills.TableTransformID && question.RequestedSkill != skills.TableTransformID {
 			i.Skill = nil
 		}
 	}
@@ -403,7 +404,7 @@ func (e turnExecution) classifyTurn(ctx context.Context, question string, eviden
 		prior = *previous
 	}
 	var formats []string
-	if e.turn.dispatchKind == "interactive" && (e.turn.exportPlan == nil || e.turn.exportPlan.Format == "xlsx" && e.turn.exportPlan.Table == nil) {
+	if e.turn.localWorkspace == nil && e.turn.dispatchKind == "interactive" && (e.turn.exportPlan == nil || e.turn.exportPlan.Format == "xlsx" && e.turn.exportPlan.Table == nil) {
 		formats, err = availableExportFormats(ctx, e.db)
 		if err != nil {
 			return turnIntent{}, nil, false, err
@@ -442,7 +443,11 @@ func (e turnExecution) classifyTurn(ctx context.Context, question string, eviden
 	}
 	var local *localIntentCapabilities
 	if workspace := e.turn.localWorkspace; workspace != nil {
-		local = &localIntentCapabilities{Files: workspace.Files, Commands: workspace.Commands}
+		local = &localIntentCapabilities{
+			Bound:    workspace.isBound(),
+			Files:    workspace.Files,
+			Commands: workspace.Commands,
+		}
 	}
 	intent, err := e.recognizeIntent(intentCtx, intentQuestion{
 		LocalWorkspace: local,
@@ -455,7 +460,7 @@ func (e turnExecution) classifyTurn(ctx context.Context, question string, eviden
 		SessionFiles: evidence.history, SessionMessages: evidence.intentMessages(), SessionSummary: evidence.summary, SessionRefined: evidence.refined,
 	}, models)
 	if err == nil {
-		if e.turn.exportPlan == nil {
+		if e.turn.localWorkspace == nil && e.turn.exportPlan == nil {
 			resolveExportRequest(question, formats, &intent)
 			if shouldInheritPriorExport(question, e.turn.requestedSkill, priorExportFormat, intent) {
 				intent.Export = &intentExport{Format: priorExportFormat, Target: "current", Compose: priorExportFormat == "xlsx"}

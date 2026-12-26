@@ -26,7 +26,7 @@ export type StreamImage = z.infer<typeof streamImage>;
 
 const agentStep = z.strictObject({
   kind: z.enum(['decision', 'report']),
-  instructions: z.string().trim().min(1).max(8192),
+  instructions: z.string().trim().min(1).max(16384),
   maxOutputTokens: z.number().int().positive(),
   reportEnvelope: z.literal(true).optional(),
 }).refine(({ kind, reportEnvelope }) => !reportEnvelope || kind === 'report');
@@ -41,7 +41,7 @@ export const streamRequest = z.strictObject({
   webEnabled: z.boolean().optional(),
   conversationId: z.uuid().optional(),
   skillInstructions: z.string().min(1).max(8192).optional(),
-  projectInstructions: z.string().min(1).max(4608).optional(),
+  projectInstructions: z.string().min(1).max(24576).optional(),
   thinkingMode: thinkingMode.optional(),
   thinkingEffort: thinkingEffort.optional(),
   intent: z.enum(['chat', 'attachment', 'search', 'read']).optional(),

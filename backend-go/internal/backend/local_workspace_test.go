@@ -270,3 +270,49 @@ func TestLocalToolResultPreviewInConversationDetail(t *testing.T) {
 		t.Fatalf("missing local result previews: %d", count)
 	}
 }
+
+func TestLocalWorkspaceBoundEqualityAndOutputContract(t *testing.T) {
+	yes, no := true, false
+	legacy := &localWorkspace{Files: true, Commands: false}
+	boundTrue := &localWorkspace{Files: true, Commands: false, Bound: &yes}
+	boundFalse := &localWorkspace{Files: true, Commands: false, Bound: &no}
+
+	if !legacy.isBound() || !boundTrue.isBound() || boundFalse.isBound() {
+		t.Fatalf("unexpected isBound: legacy=%v boundTrue=%v boundFalse=%v", legacy.isBound(), boundTrue.isBound(), boundFalse.isBound())
+	}
+	yesCopy := true
+	if !sameLocalWorkspace(boundTrue, &localWorkspace{Files: true, Commands: false, Bound: &yesCopy}) {
+		t.Fatal("sameLocalWorkspace failed on distinct bool pointers with equal value")
+	}
+	if sameLocalWorkspace(boundTrue, boundFalse) || sameLocalWorkspace(boundTrue, legacy) {
+		t.Fatal("sameLocalWorkspace matched distinct bound states")
+	}
+
+	run := agentDecisionRun{
+		turnExecution: turnExecution{
+			turn: &turn{
+				localWorkspace: &localWorkspace{Files: true, Commands: true, ProjectCommands: true, Bound: &yes},
+			},
+		},
+		mcpCatalog: map[string]mcpInvocation{
+			"mcp_1": {Tool: mcpTool{Name: "lookup"}},
+		},
+	}
+	contract := run.decisionOutputContract(agentDecisionScopeMain)
+	if !contract.LocalFiles || !contract.LocalCommands || !contract.ProjectCommands || len(contract.MCPTools) != 1 {
+		t.Fatalf("decisionOutputContract lost local capabilities after MCP catalog update: %+v", contract)
+	}
+
+	raw := `{"web":"none","attachment":false,"clarify":false,"links":[],"topic":"","export":{"format":"pdf","target":"current"}}`
+	got, err := parseTurnIntent(raw, intentQuestion{
+		Question:       "帮我把目录里的简历整理成 PDF",
+		ExportFormats:  []string{"pdf"},
+		LocalWorkspace: &localIntentCapabilities{Bound: true, Files: true, Commands: false},
+	})
+	if err != nil {
+		t.Fatalf("parseTurnIntent rejected local workspace request: %v", err)
+	}
+	if got.Export != nil {
+		t.Fatalf("local workspace intent unexpectedly kept cloud export plan: %+v", got.Export)
+	}
+}

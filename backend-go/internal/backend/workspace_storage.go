@@ -57,6 +57,7 @@ type profile struct {
 	AccountID            string `json:"accountId,omitempty"`
 	LocalProjectCommands bool   `json:"localProjectCommands,omitempty"`
 	LocalDateCommand     bool   `json:"localDateCommand,omitempty"`
+	LocalWorkspaceBound  bool   `json:"localWorkspaceBound,omitempty"`
 }
 
 func (s *Service) getProfile(r *request) error {
@@ -65,6 +66,7 @@ func (s *Service) getProfile(r *request) error {
 		result.AccountID = r.account.ID
 		result.LocalProjectCommands = true
 		result.LocalDateCommand = true
+		result.LocalWorkspaceBound = true
 	}
 	var avatar *string
 	err := s.db.QueryRow(r.Context(), `SELECT COALESCE(p.nickname,a.login_name,a.id),p.avatar_id

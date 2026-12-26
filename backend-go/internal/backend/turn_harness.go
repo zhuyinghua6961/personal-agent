@@ -207,6 +207,12 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 		// The demonstrative refers to the single uploaded attachment.
 		intent.Web, intent.Attachment, intent.Clarify, intent.Questions = "none", true, false, nil
 	}
+	if e.turn.localWorkspace != nil && e.turn.localWorkspace.Files && sourceQuestion == nil && answers == nil &&
+		intent.Clarify && intent.Web == "none" && len(intent.Links) == 0 && len(intent.MCP) == 0 && !intent.MCPNeeded {
+		// Let the desktop local agent inspect the bound workspace (or tell the user
+		// to bind one) instead of blocking the turn with a cloud-attachment prompt.
+		intent.Clarify, intent.Questions = false, nil
+	}
 	if e.turn.dispatchKind == "interactive" && !input.createSkill {
 		if answers != nil && oneOf(intent.Web, "", "unknown") {
 			intent.Questions = answers.Pending
