@@ -356,6 +356,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
       bound: z.boolean().optional(),
       files: z.boolean(),
       commands: z.boolean(),
+      browserRead: z.boolean().optional(),
     }).optional(),
     mcpTools: z.array(z.strictObject({ id: z.string().max(16), source: z.string().max(128), name: z.string().max(256), description: z.string().max(560).optional(), schema: z.record(z.string(), z.unknown()) })).max(12).optional(),
     skills: z.array(z.strictObject({ id: z.string().max(64), description: z.string().max(512) })).max(10).optional(),
@@ -484,6 +485,9 @@ export function createRuntimeApp(options: RuntimeOptions) {
         }
         if (!scheduleDraft && 'localWorkspace' in payload && payload.localWorkspace) {
           const bound = payload.localWorkspace.bound ?? (payload.localWorkspace.files || payload.localWorkspace.commands);
+          if (payload.localWorkspace.browserRead && payload.webAllowed) {
+            system += '\nThis desktop turn can use an in-app browser for public websites without a bound folder. Use the usual web intent for public research. If the user asks to open a supplied public web link in the browser, choose web=read and select the link. If they only want to revisit an earlier version, select the saved snapshot. The main agent chooses the actual web tool.';
+          }
           system += bound
             ? '\nThe user has bound a local desktop workspace folder (localWorkspace.bound=true). The agent step can directly list, search, read (including UTF-8 text, PDF, DOCX, PPTX, and XLSX), and edit files inside that directory. When the user asks what files are here, asks to inspect or modify files in the folder/workspace, or refers to documents inside it, leave clarify=false, attachment=false, and questions=[] so the agent can inspect the local workspace directly. Never ask the user to upload attachments or supply the already-bound folder path.'
             : '\nThe user is in desktop local mode without a bound workspace folder (localWorkspace.bound=false). Leave clarify=false and questions=[] for local-folder questions so the agent can answer directly or guide the user to bind a local directory.';

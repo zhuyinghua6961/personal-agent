@@ -28,6 +28,7 @@ type modelOutputContract struct {
 	LocalCommands    bool              `json:"localCommands,omitempty"`
 	ProjectCommands  bool              `json:"projectCommands,omitempty"`
 	DateCommand      bool              `json:"dateCommand,omitempty"`
+	LocalBrowserRead bool              `json:"localBrowserRead,omitempty"`
 	MCPTools         []string          `json:"mcpTools,omitempty"`
 	ReportKind       string            `json:"reportKind,omitempty"`
 	ReportFields     []string          `json:"reportFields,omitempty"`

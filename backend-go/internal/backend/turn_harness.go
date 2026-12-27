@@ -306,7 +306,14 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	localAgentChain := localWorkspace != nil &&
 		(localWorkspace.Files || localWorkspace.Commands) &&
 		(intent.NeedsLocalWorkspace == nil || *intent.NeedsLocalWorkspace || len(intent.MCP) > 0 || intent.MCPNeeded)
-	agentCapabilityChain := localAgentChain || agentFileChain || agentSkillChain || agentCreatorChain || agentTableChain || input.exportRangeReview
+	browserDevice := localWorkspace.allows(localBrowserTool)
+	webPermitted := !prohibitsWeb(question.Content) && clarificationAllowsWeb(answers)
+	browserCapable := browserDevice && webPermitted
+	refresh := intent.Web == "refresh_snapshot" || intent.Web == "supplement_snapshot" &&
+		len(intent.Links) == 1 && intent.Links[0] > 0 && intent.Links[0] <= len(links) &&
+		links[intent.Links[0]-1].SnapshotKind == "search_summary"
+	browserChain := browserCapable && (intent.searches() || intent.reads() || refresh)
+	agentCapabilityChain := localAgentChain || browserChain || agentFileChain || agentSkillChain || agentCreatorChain || agentTableChain || input.exportRangeReview
 	if !agentCapabilityChain && (definition.ID != "" || intent.Skill != nil || e.turn.exportPlan != nil) && len(intent.MCP) > 0 {
 		if err := h.noteMCPFailure(ctx, budget, input, background, "MCP_SKILL_UNSUPPORTED"); err != nil {
 			return err
@@ -391,11 +398,13 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 			return err
 		}
 	}
+	browserAgent := false
 	if terminal == "answer" {
 		// Tool results are obtained in the execution loop for delegated turns.
 		// Existing skill/export and web preparation retain their own entry paths.
 		delegated := agentCapabilityChain || intent.Delegate && input.SkillInstructions == "" &&
 			!intent.usesSnapshot() && e.turn.exportPlan == nil
+		browserAgent = delegated && browserCapable
 		if delegated {
 			if input.exportRangeReview {
 				e.turn.exportFromAnswer, e.turn.exportCanKeepAnswer = false, false
@@ -406,7 +415,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 					input.agentMCPPlan = append(input.agentMCPPlan, call)
 				}
 			}
-			if !prohibitsWeb(question.Content) && clarificationAllowsWeb(answers) {
+			if webPermitted {
 				e.turn.agentWeb = &agentWebScope{links: links}
 			}
 			input.agentClarification, input.agentClarificationAnswers = prior, answers
@@ -449,7 +458,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 		h.sources = append(h.sources, source)
 	}
 	fetchSnapshot := snapshot && (intent.Web == "refresh_snapshot" || (intent.Web == "supplement_snapshot" && h.sources[0].Kind == "search_summary"))
-	if search || read || fetchSnapshot {
+	if !browserAgent && (!browserDevice || webPermitted) && (search || read || fetchSnapshot) {
 		configured, err := builtinCredentialStatus(ctx, e.db)
 		if err != nil {
 			return err
@@ -462,7 +471,7 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 			h.reasons = append(h.reasons, "missing_key")
 		}
 	}
-	if fetchSnapshot && len(h.sources) == 1 {
+	if !browserAgent && fetchSnapshot && len(h.sources) == 1 {
 		issue := "snapshot_unverified"
 		if intent.Web == "refresh_snapshot" {
 			issue = "latest_unverified"

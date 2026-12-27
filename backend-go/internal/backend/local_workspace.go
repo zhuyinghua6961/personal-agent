@@ -28,6 +28,7 @@ type localWorkspace struct {
 	Commands        bool   `json:"commands"`
 	ProjectCommands bool   `json:"projectCommands,omitempty"`
 	DateCommand     bool   `json:"dateCommand,omitempty"`
+	BrowserRead     bool   `json:"browserRead,omitempty"`
 	Bound           *bool  `json:"bound,omitempty"`
 }
 
@@ -66,6 +67,9 @@ func (w *localWorkspace) allows(name string) bool {
 	if w == nil {
 		return false
 	}
+	if name == localBrowserTool {
+		return w.BrowserRead
+	}
 	if name == "local_command" {
 		return w.Commands
 	}
@@ -73,7 +77,7 @@ func (w *localWorkspace) allows(name string) bool {
 }
 
 func isLocalTool(name string) bool {
-	return (&localWorkspace{Files: true, Commands: true}).allows(name)
+	return (&localWorkspace{Files: true, Commands: true, BrowserRead: true}).allows(name)
 }
 
 func (w *localWorkspace) allowsCall(tool toolRequest) bool {
@@ -148,13 +152,15 @@ func (s *Service) submitLocalToolReceipt(r *request, conversationID, turnID stri
 	_, err = transaction(ctx, s.db, pgx.TxOptions{}, func(tx pgx.Tx) (struct{}, error) {
 		var empty struct{}
 		var acceptsReceipt, same bool
+		var tool string
+		var browserClaimed bool
 		var received *bool
-		err := tx.QueryRow(ctx, `SELECT (t.status='generating' AND c.expires_at>clock_timestamp()) OR t.status='failed',
-			c.receipt IS NOT NULL,c.receipt=$5::jsonb
+		err := tx.QueryRow(ctx, `SELECT (t.status='generating' AND c.expires_at>clock_timestamp()) OR (t.status='failed' AND c.tool<>$7),
+			c.receipt IS NOT NULL,c.receipt=$5::jsonb,c.tool,c.browser_claimed_at IS NOT NULL
 			FROM agent_local_tool_calls c JOIN conversation_turns t ON t.id=c.turn_id
 			JOIN conversations v ON v.id=t.conversation_id
 			WHERE c.call_id=$1 AND t.id=$2 AND v.id=$3 AND v.account_id=$4 AND v.local_device_id=$6::uuid
-			FOR UPDATE OF t,c`, receipt.CallID, turnID, conversationID, r.account.ID, receipt, localDevice(ctx)).Scan(&acceptsReceipt, &same, &received)
+			FOR UPDATE OF t,c`, receipt.CallID, turnID, conversationID, r.account.ID, receipt, localDevice(ctx), localBrowserTool).Scan(&acceptsReceipt, &same, &received, &tool, &browserClaimed)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return empty, conversationMissing
 		}
@@ -163,6 +169,14 @@ func (s *Service) submitLocalToolReceipt(r *request, conversationID, turnID stri
 		}
 		if same && received != nil && *received {
 			return empty, nil
+		}
+		if tool == localBrowserTool && receipt.Status == "succeeded" {
+			if !browserClaimed {
+				return empty, localToolClosed
+			}
+			if _, valid := readBrowserReceipt(receipt.Result); !valid {
+				return empty, conversationInvalid
+			}
 		}
 		// A late receipt after failure is still audit evidence for work the
 		// desktop may already have performed. It never reopens the turn.
@@ -208,6 +222,11 @@ func (e agentDecisionRun) executeLocalTool(ctx context.Context, callID string, t
 	if err != nil {
 		return result, err
 	}
+	return e.awaitLocalTool(ctx, callID, tool.Name)
+}
+
+func (e agentDecisionRun) awaitLocalTool(ctx context.Context, callID, name string) (toolResult, error) {
+	result := toolResult{Name: name, Status: "failed"}
 	for {
 		var receipt *localToolReceipt
 		var pending bool
@@ -238,7 +257,7 @@ func sameLocalWorkspace(a, b *localWorkspace) bool {
 	}
 	sameBound := (a.Bound == nil && b.Bound == nil) || (a.Bound != nil && b.Bound != nil && *a.Bound == *b.Bound)
 	return a.Instructions == b.Instructions && a.Files == b.Files && a.Commands == b.Commands &&
-		a.ProjectCommands == b.ProjectCommands && a.DateCommand == b.DateCommand && sameBound
+		a.ProjectCommands == b.ProjectCommands && a.DateCommand == b.DateCommand && a.BrowserRead == b.BrowserRead && sameBound
 }
 
 func validAgentToolArgs(tool *toolRequest) bool {
