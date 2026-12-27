@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { basename, dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { LocalExecution, LocalProject, LocalSession, LocalTurn, LocalView, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
 import { workspaceIdentity, type WorkspaceSnapshot } from './local-permissions';
@@ -29,6 +29,12 @@ function id(value: unknown): string {
     throw new LocalInputError('本地记录标识无效。');
   }
   return value;
+}
+
+function folderDisplayName(directory: string): string {
+  const trimmed = directory.replace(/[\\/]+$/u, '');
+  const raw = basename(trimmed || directory).trim() || directory.trim() || '工作区';
+  return Array.from(raw).slice(0, 120).join('');
 }
 
 export class LocalStore {
@@ -336,7 +342,55 @@ export class LocalStore {
   setWorkspace(projectId: unknown, directory: string | null): LocalView {
     return this.transaction(() => {
       const project = this.activeProject(projectId);
-      this.db.prepare('UPDATE projects SET workspace_path = ? WHERE id = ?').run(directory, project.id);
+      const nextName = directory && project.workspacePath && project.name === folderDisplayName(project.workspacePath)
+        ? folderDisplayName(directory)
+        : project.name;
+      this.db.prepare('UPDATE projects SET workspace_path = ?, name = ? WHERE id = ?').run(directory, nextName, project.id);
+      return this.view();
+    });
+  }
+
+  openWorkspace(directory: string): LocalView {
+    const cleanDir = text(directory, '工作区路径', 4096);
+    const name = folderDisplayName(cleanDir);
+    return this.transaction(() => {
+      const existing = this.db.prepare(`
+        SELECT id, archived, selected_session_id AS selectedSessionId
+        FROM projects WHERE workspace_path = ? ORDER BY archived ASC, rowid DESC LIMIT 1
+      `).get(cleanDir) as { id: string; archived: number; selectedSessionId: string | null } | undefined;
+
+      let projectId: string;
+      let targetSessionId: string | null = null;
+      if (existing) {
+        projectId = existing.id;
+        if (existing.archived) {
+          this.db.prepare('UPDATE projects SET archived = 0 WHERE id = ?').run(projectId);
+        }
+        if (existing.selectedSessionId) {
+          const activeSelected = this.db.prepare(
+            'SELECT id FROM sessions WHERE id = ? AND project_id = ? AND archived = 0',
+          ).get(existing.selectedSessionId, projectId) as { id: string } | undefined;
+          if (activeSelected) targetSessionId = activeSelected.id;
+        }
+        if (!targetSessionId) {
+          const latestActive = this.db.prepare(
+            'SELECT id FROM sessions WHERE project_id = ? AND archived = 0 ORDER BY rowid DESC LIMIT 1',
+          ).get(projectId) as { id: string } | undefined;
+          if (latestActive) targetSessionId = latestActive.id;
+        }
+      } else {
+        projectId = randomUUID();
+        this.db.prepare('INSERT INTO projects(id, name, instructions, workspace_path, archived) VALUES (?, ?, ?, ?, 0)')
+          .run(projectId, name, '', cleanDir);
+      }
+
+      if (!targetSessionId) {
+        targetSessionId = randomUUID();
+        this.db.prepare('INSERT INTO sessions(id, project_id, title, archived) VALUES (?, ?, ?, 0)')
+          .run(targetSessionId, projectId, '新会话');
+      }
+      this.db.prepare('UPDATE projects SET selected_session_id = ? WHERE id = ?').run(targetSessionId, projectId);
+      this.selectProject(projectId);
       return this.view();
     });
   }

@@ -7,7 +7,8 @@ import {
 import { opendir, open, realpath, stat } from 'node:fs/promises';
 import * as path from 'node:path';
 import type {
-  ExecutionTarget, FileCheckpoint, FileEntry, FileOutput, LocalArtifact, LocalFileAction, TargetResult,
+  ArtifactPreview, ExecutionTarget, FileCheckpoint, FileEntry, FileOutput, LocalArtifact, LocalFileAction, TargetResult,
+  WorkspaceBrowseEntry, WorkspaceDirectoryListing,
 } from '../../frontend/user/src/desktopLocal/contract';
 import { LocalExecutionError, localFailure, type ExecutionPlan } from './local-execution';
 import { extractLocalDocumentText, isSupportedDocumentPath } from './local-documents';
@@ -502,4 +503,103 @@ export async function previewArtifact(artifact: LocalArtifact) {
   if (truncated) fail('TOO_LARGE', '文件超出预览大小限制，请使用系统应用打开。');
   if (mime === 'text/plain') decodeText(bytes);
   return { name: artifact.name, mime, bytes: new Uint8Array(bytes) };
+}
+
+export async function resolveInsideWorkspace(workspacePath: string | null, relativePath = '.'): Promise<{
+  rootReal: string;
+  targetReal: string;
+  relative: string;
+}> {
+  if (!workspacePath) fail('NO_WORKSPACE', '当前项目尚未绑定工作区目录。');
+  const trimmed = relativePath.trim();
+  const normalizedInput = trimmed === '' || trimmed === '.' ? '.' : filePath(trimmed);
+  if (normalizedInput !== '.' && path.isAbsolute(normalizedInput)) {
+    fail('OUTSIDE_WORKSPACE', '仅可浏览当前工作区目录内的文件。');
+  }
+  const rootReal = await realpath(workspacePath);
+  const rootInfo = await stat(rootReal);
+  if (!rootInfo.isDirectory()) fail('NOT_DIRECTORY', '绑定的工作区路径不是目录。');
+  const candidate = normalizedInput === '.' ? rootReal : path.join(rootReal, normalizedInput);
+  const targetReal = await realpath(candidate);
+  const rel = path.relative(rootReal, targetReal);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    fail('OUTSIDE_WORKSPACE', '仅可浏览当前工作区目录内的文件。');
+  }
+  return {
+    rootReal,
+    targetReal,
+    relative: rel ? rel.split(path.sep).join('/') : '.',
+  };
+}
+
+export async function listWorkspaceDirectory(workspacePath: string | null, relativePath = '.'): Promise<WorkspaceDirectoryListing> {
+  const { targetReal, relative } = await resolveInsideWorkspace(workspacePath, relativePath);
+  const info = await stat(targetReal);
+  if (!info.isDirectory()) fail('NOT_DIRECTORY', '目标路径不是目录。');
+  const entries: WorkspaceBrowseEntry[] = [];
+  let truncated = false;
+  const dir = await opendir(targetReal);
+  try {
+    for await (const dirent of dir) {
+      if (entries.length >= MAX_RESULTS) {
+        truncated = true;
+        break;
+      }
+      const childPath = path.join(targetReal, dirent.name);
+      const relPath = relative === '.' ? dirent.name : `${relative}/${dirent.name}`;
+      let kind: WorkspaceBrowseEntry['kind'] = 'other';
+      let size: number | undefined;
+      let mtimeMs: number | undefined;
+      try {
+        const linfo = lstatSync(childPath);
+        if (linfo.isSymbolicLink()) {
+          kind = 'link';
+        } else if (linfo.isDirectory()) {
+          kind = 'directory';
+          mtimeMs = linfo.mtimeMs;
+        } else if (linfo.isFile()) {
+          kind = 'file';
+          size = linfo.size;
+          mtimeMs = linfo.mtimeMs;
+        }
+      } catch {
+        kind = 'other';
+      }
+      entries.push({ name: dirent.name, path: relPath, kind, ...(size !== undefined && { size }), ...(mtimeMs !== undefined && { mtimeMs }) });
+    }
+  } finally {
+    await dir.close().catch(() => {});
+  }
+  entries.sort((a, b) => {
+    const aDir = a.kind === 'directory' ? 0 : 1;
+    const bDir = b.kind === 'directory' ? 0 : 1;
+    if (aDir !== bDir) return aDir - bDir;
+    return a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' });
+  });
+  return { path: relative, entries, truncated };
+}
+
+export async function previewWorkspaceFile(workspacePath: string | null, relativePath: string): Promise<ArtifactPreview> {
+  const { targetReal } = await resolveInsideWorkspace(workspacePath, relativePath);
+  const info = await stat(targetReal, { bigint: true });
+  if (!info.isFile()) fail('NOT_FILE', '仅支持预览单个文件。');
+  const fileIdentity = identity(info);
+  const name = path.basename(targetReal);
+  const ext = path.extname(targetReal).toLowerCase();
+  const knownMime = previewMime[ext];
+  if (knownMime) {
+    const { bytes, truncated } = await readBytes(targetReal, MAX_PREVIEW, undefined, fileIdentity);
+    if (truncated) fail('TOO_LARGE', '文件超出预览大小限制，请使用系统应用打开。');
+    return { name, mime: knownMime, bytes: new Uint8Array(bytes) };
+  }
+  if (isSupportedDocumentPath(targetReal)) {
+    const { bytes, truncated } = await readBytes(targetReal, MAX_PREVIEW, undefined, fileIdentity);
+    if (truncated) fail('TOO_LARGE', '文档超过 20 MiB 预览限制，请使用系统应用打开。');
+    const extracted = await extractLocalDocumentText(targetReal, bytes, MAX_TEXT, new AbortController().signal);
+    return { name, mime: 'text/plain', bytes: new TextEncoder().encode(extracted.text) };
+  }
+  const { bytes, truncated } = await readBytes(targetReal, MAX_TEXT, undefined, fileIdentity);
+  if (truncated) fail('TOO_LARGE', '文件超出 1 MiB 文本预览限制，请使用系统应用打开。');
+  decodeText(bytes);
+  return { name, mime: 'text/plain', bytes: new Uint8Array(bytes) };
 }

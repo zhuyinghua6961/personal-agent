@@ -5,7 +5,7 @@ import { LocalCommands } from './local-commands';
 import { CommandRunner } from './local-command-process';
 import { isAppUrl } from './config';
 import { LocalExecutionError, LocalExecutions, localFailure } from './local-execution';
-import { checkArtifact, parseFileAction, prepareFile, previewArtifact, requestedTargets } from './local-files';
+import { checkArtifact, listWorkspaceDirectory, parseFileAction, prepareFile, previewArtifact, previewWorkspaceFile, requestedTargets, resolveInsideWorkspace } from './local-files';
 import { visibleExecution, visibleFileOutput } from './local-history';
 import { LocalHarness } from './local-harness';
 import { LocalStore } from './local-store';
@@ -163,6 +163,78 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
     }
   });
   handle('workspace-status', (data, projectId) => inspectWorkspace(data.workspacePath(projectId)));
+  handle('workspace-browse', async (data, raw) => {
+    if (!raw || typeof raw !== 'object' || typeof (raw as { projectId?: unknown }).projectId !== 'string') {
+      throw new LocalInputError('项目标识无效。');
+    }
+    const { projectId, path: relPath } = raw as { projectId: string; path?: unknown };
+    if (relPath !== undefined && typeof relPath !== 'string') throw new LocalInputError('目录路径无效。');
+    try {
+      return await listWorkspaceDirectory(data.workspacePath(projectId), relPath ?? '.');
+    } catch (error) {
+      if (error instanceof LocalExecutionError || error instanceof LocalInputError) throw error;
+      const failure = localFailure(error);
+      throw new LocalExecutionError(failure.code, failure.message);
+    }
+  });
+  handle('workspace-preview', async (data, raw) => {
+    if (!raw || typeof raw !== 'object' ||
+      typeof (raw as { projectId?: unknown }).projectId !== 'string' ||
+      typeof (raw as { path?: unknown }).path !== 'string') {
+      throw new LocalInputError('文件预览参数无效。');
+    }
+    const { projectId, path: relPath } = raw as { projectId: string; path: string };
+    try {
+      return await previewWorkspaceFile(data.workspacePath(projectId), relPath);
+    } catch (error) {
+      if (error instanceof LocalExecutionError || error instanceof LocalInputError) throw error;
+      const failure = localFailure(error);
+      throw new LocalExecutionError(failure.code, failure.message);
+    }
+  });
+  handle('workspace-reveal', async (data, raw, win, event) => {
+    if (!raw || typeof raw !== 'object' || typeof (raw as { projectId?: unknown }).projectId !== 'string') {
+      throw new LocalInputError('定位文件参数无效。');
+    }
+    const { projectId, path: relPath } = raw as { projectId: string; path?: unknown };
+    if (relPath !== undefined && typeof relPath !== 'string') throw new LocalInputError('路径无效。');
+    try {
+      const { targetReal, relative } = await resolveInsideWorkspace(data.workspacePath(projectId), relPath ?? '.');
+      if (!allowed(event, win)) throw new LocalInputError('已离开本地会话。');
+      if (relative === '.') {
+        const error = await shell.openPath(targetReal);
+        if (error) throw new LocalExecutionError('OPEN_FAILED', `无法打开目录。${error}`);
+      } else {
+        shell.showItemInFolder(targetReal);
+      }
+    } catch (error) {
+      if (error instanceof LocalExecutionError || error instanceof LocalInputError) throw error;
+      const failure = localFailure(error);
+      throw new LocalExecutionError(failure.code, failure.message);
+    }
+  });
+  handle('open-workspace', async (data, _input, win, event) => {
+    if (picking) throw new LocalInputError('目录选择器已打开。');
+    picking = true;
+    try {
+      if (!allowed(event, win)) return null;
+      const result = await dialog.showOpenDialog(win, {
+        title: '打开工作区',
+        buttonLabel: '打开',
+        properties: ['openDirectory', 'createDirectory'],
+      });
+      if (result.canceled || !result.filePaths[0]) return null;
+      const directory = await resolveWorkspace(result.filePaths[0]);
+      if (!allowed(event, win)) return null;
+      const view = data.openWorkspace(directory);
+      executions(data).invalidateInactive();
+      commands(data).invalidateInactive();
+      models(data).invalidateInactive();
+      return view;
+    } finally {
+      picking = false;
+    }
+  });
   handle('pick-workspace', async (data, projectId, win, event) => {
     if (picking) throw new LocalInputError('目录选择器已打开。');
     picking = true;

@@ -71,6 +71,27 @@ export function formatCompactTokens(total: number): string {
   return `${m >= 100 ? Math.round(m) : Number(m.toFixed(1))}M`;
 }
 
+export function formatFileSize(bytes?: number): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function shortSessionId(id: string): string {
+  const trimmed = id.trim();
+  if (trimmed.length <= 16) return trimmed;
+  return `${trimmed.slice(0, 8)}…${trimmed.slice(-4)}`;
+}
+
+export function deriveSessionTitle(content: string, maxRunes = 24): string {
+  const singleLine = content.replace(/\s+/gu, ' ').trim();
+  if (!singleLine) return '新会话';
+  const runes = Array.from(singleLine);
+  if (runes.length <= maxRunes) return singleLine;
+  return `${runes.slice(0, maxRunes).join('').trimEnd()}…`;
+}
+
 export function summarizeExecutionsUsage(records: LocalExecution[]): TokenUsageSummary | undefined {
   let input = 0;
   let output = 0;
