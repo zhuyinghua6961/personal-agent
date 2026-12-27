@@ -71,6 +71,7 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === 'pe
     },
     load: () => ipcRenderer.invoke('desktop:local-load'),
     update: (action: LocalAction) => ipcRenderer.invoke('desktop:local-update', action),
+    openWorkspace: () => ipcRenderer.invoke('desktop:local-open-workspace'),
     pickWorkspace: (projectId: string) => ipcRenderer.invoke('desktop:local-pick-workspace', projectId),
     workspaceStatus: (projectId: string) => ipcRenderer.invoke('desktop:local-workspace-status', projectId),
     runFile: (input: FileInvocation) => ipcRenderer.invoke('desktop:local-run-file', input),
@@ -82,6 +83,9 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === 'pe
     confirmMCP: (input: Parameters<DesktopLocalBridge['confirmMCP']>[0]) => ipcRenderer.invoke('desktop:local-mcp-confirm', input),
     cancelTurn: (input: TurnScope) => ipcRenderer.invoke('desktop:local-cancel-turn', input),
     artifact: (input: ArtifactRequest) => ipcRenderer.invoke('desktop:local-artifact', input),
+    workspaceBrowse: (input: { projectId: string; path?: string }) => ipcRenderer.invoke('desktop:local-workspace-browse', input),
+    workspacePreview: (input: { projectId: string; path: string }) => ipcRenderer.invoke('desktop:local-workspace-preview', input),
+    workspaceReveal: (input: { projectId: string; path?: string }) => ipcRenderer.invoke('desktop:local-workspace-reveal', input),
     executions: (sessionId: string) => ipcRenderer.invoke('desktop:local-executions', sessionId),
     onExecutionChange: (listener: (sessionId: string) => void) => {
       const wrapped = (_event: Electron.IpcRendererEvent, sessionId: string) => listener(sessionId);

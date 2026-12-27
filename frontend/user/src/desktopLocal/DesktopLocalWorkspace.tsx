@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import {
-  AlertTriangle, ArrowUp, Check, ChevronDown, Copy, FileText, FolderOpen, PanelLeft, Plus, Shield, ShieldAlert, Square, SquarePen, X,
+  AlertTriangle, ArrowDown, ArrowUp, Check, ChevronDown, Copy, ExternalLink, FolderOpen, FolderPlus, PanelLeft, PanelRight,
+  Plus, Shield, ShieldAlert, Square, SquarePen, X,
 } from 'lucide-react';
 import { AnswerMarkdown } from '../AnswerMarkdown';
 import { ClarificationPanel } from '../ClarificationPanel';
@@ -8,17 +9,20 @@ import { readSkillCommand } from '../skillCommand';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { keepDrawerFocus } from '../drawerFocus';
 import { SidebarResize, useSidebarWidths } from '../SidebarResize';
+import { LocalDetailsSidebar } from './LocalDetailsSidebar';
 import { LocalMCPConfirmations } from './LocalMCPConfirmations';
 import { LocalTurnProcess } from './LocalTurnProcess';
-import { ArtifactCard, LocalTurnApprovals, LocalTurnFiles } from './LocalTurnFiles';
+import { LocalTurnApprovals, LocalTurnFiles } from './LocalTurnFiles';
 import { LocalEditorDialog } from './LocalEditorDialog';
 import { LocalProjectSidebar, type LocalEditor, type OpenEditor } from './LocalProjectSidebar';
 import { listTraceAttempts } from './localTraceModel';
 import {
-  collectSessionArtifacts, formatClockTime, formatCompactTokens, formatEffortLabel, summarizeExecutionsUsage, workspaceShortLabel,
+  collectSessionArtifacts, deriveSessionTitle, formatClockTime, formatCompactTokens, formatEffortLabel,
+  shortSessionId, summarizeExecutionsUsage, workspaceShortLabel,
 } from './localUiHelpers';
 import type {
-  DesktopLocalBridge, LocalAction, LocalClarificationAnswer, LocalExecution, LocalModelCatalog, LocalModelProgress, LocalResult, LocalTurn, LocalView, WorkspaceStatus,
+  DesktopLocalBridge, LocalAction, LocalClarificationAnswer, LocalExecution, LocalModelCatalog, LocalModelProgress,
+  LocalResult, LocalTurn, LocalView, WorkspaceStatus,
 } from './contract';
 import './local.css';
 
@@ -38,8 +42,6 @@ const pathStatusText: Record<WorkspaceStatus | 'checking', string> = {
   unavailable: '当前无法访问该目录',
   checking: '正在检查工作区…',
 };
-
-type LocalMainTab = 'chat' | 'artifacts';
 
 type Confirmation = {
   action: LocalAction;
@@ -75,17 +77,20 @@ export default function DesktopLocalWorkspace() {
   const [dialogError, setDialogError] = useState('');
   const [editor, setEditor] = useState<LocalEditor>();
   const [confirm, setConfirm] = useState<Confirmation>();
-  const [activeTab, setActiveTab] = useState<LocalMainTab>('chat');
-  const [copiedTurnId, setCopiedTurnId] = useState('');
+  const [copiedKey, setCopiedKey] = useState('');
+  const [highlightedTurnId, setHighlightedTurnId] = useState('');
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState('');
   const copyTimer = useRef<number>(0);
+  const highlightTimer = useRef<number>(0);
+  const titleInputRef = useRef<HTMLInputElement>(null);
   const editorTrigger = useRef<HTMLButtonElement>(null);
   const wsTriggerRef = useRef<HTMLButtonElement>(null);
   const wsPopoverRef = useRef<HTMLDivElement>(null);
   const toolsPopoverRef = useRef<HTMLDivElement>(null);
   const permPopoverRef = useRef<HTMLDivElement>(null);
   const modelPopoverRef = useRef<HTMLDivElement>(null);
-  const chatTabRef = useRef<HTMLButtonElement>(null);
-  const artifactsTabRef = useRef<HTMLButtonElement>(null);
   const baseId = useId();
   const wsPopoverId = `${baseId}-ws-popover`;
   const toolsPopoverId = `${baseId}-tools-popover`;
@@ -127,9 +132,14 @@ export default function DesktopLocalWorkspace() {
 
   const [narrow, setNarrow] = useState(narrowWindow.matches);
   const [sidebarOpen, setSidebarOpen] = useState(!narrowWindow.matches);
-  const drawer = narrow && sidebarOpen;
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const leftDrawer = narrow && sidebarOpen;
+  const rightDrawer = narrow && detailsOpen;
+  const anyDrawer = leftDrawer || rightDrawer;
   const sidebarToggle = useRef<HTMLButtonElement>(null);
   const sidebarClose = useRef<HTMLButtonElement>(null);
+  const detailsToggle = useRef<HTMLButtonElement>(null);
+  const detailsClose = useRef<HTMLButtonElement>(null);
   const main = useRef<HTMLElement>(null);
   const messageScroll = useRef<HTMLDivElement>(null);
   const followOutput = useRef(true);
@@ -193,11 +203,20 @@ export default function DesktopLocalWorkspace() {
   }, [failedQuote]);
 
   useEffect(() => {
-    setActiveTab('chat');
+    setEditingTitle(false);
+    setShowScrollBottom(false);
   }, [session?.id]);
+
+  useEffect(() => {
+    if (editingTitle) {
+      titleInputRef.current?.focus();
+      titleInputRef.current?.select();
+    }
+  }, [editingTitle]);
 
   useEffect(() => () => {
     if (copyTimer.current) window.clearTimeout(copyTimer.current);
+    if (highlightTimer.current) window.clearTimeout(highlightTimer.current);
   }, []);
 
   const run = useCallback(async (work: () => Promise<LocalResult<LocalView | null>>, modal = false) => {
@@ -279,13 +298,17 @@ export default function DesktopLocalWorkspace() {
     const change = () => {
       setNarrow(narrowWindow.matches);
       setSidebarOpen(!narrowWindow.matches);
+      if (narrowWindow.matches) setDetailsOpen(false);
     };
     narrowWindow.addEventListener('change', change);
     return () => narrowWindow.removeEventListener('change', change);
   }, []);
   useLayoutEffect(() => {
-    if (drawer) sidebarClose.current?.focus();
-  }, [drawer]);
+    if (leftDrawer) sidebarClose.current?.focus();
+  }, [leftDrawer]);
+  useLayoutEffect(() => {
+    if (rightDrawer) detailsClose.current?.focus();
+  }, [rightDrawer]);
   useLayoutEffect(() => {
     if (busy || !focusTarget) return;
     focusTarget()?.focus();
@@ -299,7 +322,10 @@ export default function DesktopLocalWorkspace() {
   const lastTurn = view?.turns.at(-1)?.id;
   useLayoutEffect(() => {
     const scroll = messageScroll.current;
-    if (scroll) scroll.scrollTop = scroll.scrollHeight;
+    if (scroll) {
+      scroll.scrollTop = scroll.scrollHeight;
+      setShowScrollBottom(false);
+    }
     followOutput.current = true;
   }, [session?.id, lastTurn]);
   const currentProgress = session ? partial[session.id] : undefined;
@@ -316,9 +342,30 @@ export default function DesktopLocalWorkspace() {
     return run(() => bridge.update(action), modal);
   }
 
+  function toggleLeftSidebar() {
+    setSidebarOpen((open) => {
+      const next = !open;
+      if (next && narrow) setDetailsOpen(false);
+      return next;
+    });
+  }
+
   function closeSidebar() {
     setSidebarOpen(false);
     restoreFocus(() => sidebarToggle.current);
+  }
+
+  function toggleDetailsSidebar() {
+    setDetailsOpen((open) => {
+      const next = !open;
+      if (next && narrow) setSidebarOpen(false);
+      return next;
+    });
+  }
+
+  function closeDetails() {
+    setDetailsOpen(false);
+    restoreFocus(() => detailsToggle.current);
   }
 
   function focusSession() {
@@ -345,33 +392,21 @@ export default function DesktopLocalWorkspace() {
     setDialogError('');
     restoreFocus(() => {
       const trigger = editorTrigger.current;
-      return trigger?.isConnected ? trigger : document.getElementById('local-new-project');
+      return trigger?.isConnected ? trigger : document.getElementById('local-add-workspace');
     });
   }
 
   function askArchive() {
-    if (!editor || editor.type === 'create-project') return;
+    if (!editor) return;
     const isSession = editor.type === 'manage-session';
     setDialogError('');
     setConfirm({
       action: { type: isSession ? 'archive-session' : 'archive-project', id: editor.id },
-      title: isSession ? '归档会话' : '归档项目',
+      title: isSession ? '归档会话' : '归档工作区',
       message: isSession ? `归档「${editor.title}」并保留消息历史。可从「已归档」恢复。`
-        : `归档「${editor.name}」及其会话，保留工作区目录和文件。可从「已归档」恢复。`,
+        : `归档「${editor.name}」及其会话，保留目录与文件。可从「已归档」恢复，或再次打开该目录自动恢复。`,
       label: '归档',
       trigger: document.activeElement as HTMLElement,
-    });
-  }
-
-  function askUnbind(trigger: HTMLElement) {
-    if (!project) return;
-    setDialogError('');
-    setConfirm({
-      action: { type: 'unbind-workspace', id: project.id },
-      title: '解绑工作区',
-      message: '解绑后可重新选择工作区。已有轮次继续保留各自的目录记录。',
-      label: '解绑',
-      trigger,
     });
   }
 
@@ -390,6 +425,22 @@ export default function DesktopLocalWorkspace() {
     else restoreFocus(() => wsTriggerRef.current ?? document.getElementById('local-pick-workspace'));
   }
 
+  async function openWorkspaceFolder(trigger: HTMLElement | null) {
+    if (!bridge?.openWorkspace || operationPending.current) return;
+    let opened = false;
+    const ok = await run(async () => {
+      const result = await bridge.openWorkspace!();
+      if (result.ok && result.value) opened = true;
+      return result;
+    });
+    if (ok && opened) {
+      setPathRevision((revision) => revision + 1);
+      focusSession();
+    } else {
+      restoreFocus(() => (trigger?.isConnected ? trigger : document.getElementById('local-add-workspace')));
+    }
+  }
+
   async function pickWorkspace(trigger: HTMLElement | null) {
     if (!project || !bridge || operationPending.current) return;
     await run(() => bridge.pickWorkspace(project.id));
@@ -397,32 +448,76 @@ export default function DesktopLocalWorkspace() {
     restoreFocus(() => (trigger?.isConnected ? trigger : wsTriggerRef.current));
   }
 
-  async function copyTurnReply(turnId: string, text: string) {
+  async function revealWorkspaceFolder() {
+    if (!project || !bridge?.workspaceReveal) return;
+    await bridge.workspaceReveal({ projectId: project.id, path: '.' }).catch(() => {});
+  }
+
+  async function copyText(key: string, text: string) {
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
-      setCopiedTurnId(turnId);
+      setCopiedKey(key);
       if (copyTimer.current) window.clearTimeout(copyTimer.current);
-      copyTimer.current = window.setTimeout(() => setCopiedTurnId(''), 1500);
+      copyTimer.current = window.setTimeout(() => setCopiedKey(''), 1500);
     } catch {
-      setError('无法复制回复内容，请手动选中复制。');
+      setError('无法复制到剪贴板，请手动选中复制。');
     }
   }
 
-  function handleTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') return;
-    event.preventDefault();
-    let next: LocalMainTab = activeTab;
-    if (event.key === 'Home') next = 'chat';
-    else if (event.key === 'End') next = 'artifacts';
-    else next = activeTab === 'chat' ? 'artifacts' : 'chat';
-    setActiveTab(next);
-    (next === 'chat' ? chatTabRef : artifactsTabRef).current?.focus();
+  function startInlineRename() {
+    if (!session || busy) return;
+    setTitleDraft(session.title);
+    setEditingTitle(true);
+  }
+
+  async function commitInlineRename() {
+    if (!editingTitle || !session) return;
+    const nextTitle = titleDraft.trim();
+    setEditingTitle(false);
+    if (!nextTitle || nextTitle === session.title) return;
+    await update({ type: 'rename-session', id: session.id, title: nextTitle });
+  }
+
+  function locateTurn(turnId: string) {
+    if (rightDrawer) setDetailsOpen(false);
+    requestAnimationFrame(() => {
+      const target = document.getElementById('local-turn-' + turnId);
+      if (!target) return;
+      target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      setHighlightedTurnId(turnId);
+      if (highlightTimer.current) window.clearTimeout(highlightTimer.current);
+      highlightTimer.current = window.setTimeout(() => setHighlightedTurnId(''), 1600);
+    });
+  }
+
+  function insertReference(relativePath: string) {
+    if (!session) return;
+    const token = `@${relativePath} `;
+    setDrafts((current) => {
+      const existing = current[session.id] ?? '';
+      const sep = existing && !/\s$/u.test(existing) ? ' ' : '';
+      return { ...current, [session.id]: existing + sep + token };
+    });
+    if (rightDrawer) setDetailsOpen(false);
+    requestAnimationFrame(() => {
+      const el = composer.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+  }
+
+  function scrollToBottom() {
+    const scroll = messageScroll.current;
+    if (!scroll) return;
+    followOutput.current = true;
+    scroll.scrollTo({ top: scroll.scrollHeight, behavior: 'smooth' });
+    setShowScrollBottom(false);
   }
 
   function jumpToPendingApproval() {
     closePopover(permPopoverRef.current);
-    setActiveTab('chat');
     const first = pendingApprovalList[0];
     if (!first) return;
     requestAnimationFrame(() => {
@@ -441,8 +536,9 @@ export default function DesktopLocalWorkspace() {
       setError('请选择已启用的技能并填写任务。');
       return;
     }
-    setActiveTab('chat');
     const content = draft.trim();
+    const targetSessionId = session.id;
+    const shouldAutoTitle = session.title === '新会话' && (view?.turns.length ?? 0) === 0;
     const replyTurnId = activeClarificationId;
     const previous = pendingTurn.current;
     const pending = previous?.sessionId === session.id && previous.content === content && previous.modelId === chosenModel
@@ -465,7 +561,17 @@ export default function DesktopLocalWorkspace() {
     if (ok) {
       pendingTurn.current = null;
       if (replyTurnId) setClarificationTarget(undefined);
-      setDrafts((current) => ({ ...current, [session.id]: current[session.id] === draft ? '' : current[session.id] }));
+      setDrafts((current) => ({ ...current, [targetSessionId]: current[targetSessionId] === draft ? '' : current[targetSessionId] }));
+      if (shouldAutoTitle) {
+        const autoTitle = deriveSessionTitle(content);
+        if (autoTitle && autoTitle !== '新会话') {
+          void bridge.update({ type: 'rename-session', id: targetSessionId, title: autoTitle }).then((renamed) => {
+            if (renamed.ok) {
+              setView((current) => current ? { ...current, projects: renamed.value.projects } : renamed.value);
+            }
+          }).catch(() => {});
+        }
+      }
     }
     restoreFocus(() => composer.current);
   }
@@ -527,154 +633,257 @@ export default function DesktopLocalWorkspace() {
     ? '绑定目录'
     : workspaceStatus === 'ready' || workspaceStatus === 'checking' ? '更换目录' : '重新定位';
 
-  return <div className="workspace desktop-local" data-history-open={sidebarOpen} style={{ '--left-width': widths.left + 'px' } as CSSProperties}>
-    <header className="top local-top" inert={drawer}>
-      <div className="local-top-row">
-        <button ref={sidebarToggle} className="icon-button history-toggle" type="button" aria-label="项目与会话"
-          aria-controls="conversation-history" aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(!sidebarOpen)}>
-          <PanelLeft size={18} />
-        </button>
-        <h1 className="local-top-title" title={session?.title ?? project?.name}>{session?.title ?? project?.name ?? '本地模式'}</h1>
-        {project && <>
-          <button
-            ref={wsTriggerRef}
-            id="local-pick-workspace"
-            type="button"
-            className="local-ws-pill local-anchor-ws"
-            data-warning={workspaceHasIssue || undefined}
-            popoverTarget={wsPopoverId}
-            title={project.workspacePath ?? '点击绑定本地工作区目录'}
-          >
-            {workspaceHasIssue ? <AlertTriangle size={13} aria-hidden="true" /> : <FolderOpen size={13} aria-hidden="true" />}
-            <span>{workspaceHasIssue ? pathStatusText[workspaceStatus] : wsShortName}</span>
-            <ChevronDown size={12} aria-hidden="true" />
-          </button>
+  return <div
+    className="workspace desktop-local"
+    data-history-open={sidebarOpen}
+    data-details-open={detailsOpen}
+    style={{ '--left-width': widths.left + 'px', '--right-width': widths.right + 'px' } as CSSProperties}
+  >
+    <header className="top local-top" inert={anyDrawer}>
+      <button ref={sidebarToggle} className="icon-button history-toggle" type="button" aria-label="工作区与会话"
+        aria-controls="conversation-history" aria-expanded={sidebarOpen} onClick={toggleLeftSidebar}>
+        <PanelLeft size={18} />
+      </button>
 
-          <div
-            ref={wsPopoverRef}
-            id={wsPopoverId}
-            popover="auto"
-            className="local-popover local-popover-ws"
-            data-placement="bottom-start"
+      {editingTitle && session ? (
+        <input
+          ref={titleInputRef}
+          className="local-title-input"
+          type="text"
+          value={titleDraft}
+          maxLength={80}
+          aria-label="编辑会话标题"
+          onChange={(event) => setTitleDraft(event.target.value)}
+          onBlur={() => void commitInlineRename()}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              void commitInlineRename();
+            } else if (event.key === 'Escape') {
+              event.preventDefault();
+              setEditingTitle(false);
+            }
+          }}
+        />
+      ) : session ? (
+        <h1 className="local-top-title">
+          <button
+            type="button"
+            className="local-title-btn"
+            title={`${session.title}（点击重命名）`}
+            disabled={busy}
+            onClick={startInlineRename}
           >
-            <div className="local-popover-head">
+            <span>{session.title}</span>
+          </button>
+        </h1>
+      ) : (
+        <h1 className="local-top-title" title={project?.name}>{project?.name ?? '本地模式'}</h1>
+      )}
+
+      {project && <>
+        <button
+          ref={wsTriggerRef}
+          id="local-pick-workspace"
+          type="button"
+          className="local-ws-pill local-anchor-ws"
+          data-warning={workspaceHasIssue || undefined}
+          popoverTarget={wsPopoverId}
+          title={project.workspacePath ? `${project.name} · ${project.workspacePath}` : '点击绑定本地工作区目录'}
+        >
+          {workspaceHasIssue ? (
+            <AlertTriangle size={13} aria-hidden="true" />
+          ) : (
+            <span
+              className="local-status-dot"
+              data-tone={workspaceStatus === 'ready' ? 'success' : 'neutral'}
+              aria-hidden="true"
+            />
+          )}
+          <FolderOpen size={13} aria-hidden="true" />
+          <span>{workspaceHasIssue ? pathStatusText[workspaceStatus] : wsShortName}</span>
+          <ChevronDown size={12} aria-hidden="true" />
+        </button>
+
+        <div
+          ref={wsPopoverRef}
+          id={wsPopoverId}
+          popover="auto"
+          className="local-popover local-popover-ws"
+          data-placement="bottom-start"
+        >
+          <div className="local-popover-head">
+            <div className="local-popover-identity">
               <strong title={project.name}>{project.name}</strong>
-              <span
-                className="local-ws-status-tag"
-                data-tone={workspaceHasIssue ? 'danger' : workspaceStatus === 'ready' ? 'success' : 'neutral'}
-              >
-                {pathStatusText[workspaceStatus]}
-              </span>
             </div>
-            {project.workspacePath ? (
+            <span
+              className="local-ws-status-tag"
+              data-tone={workspaceHasIssue ? 'danger' : workspaceStatus === 'ready' ? 'success' : 'neutral'}
+            >
+              {pathStatusText[workspaceStatus]}
+            </span>
+          </div>
+
+          {project.workspacePath ? (
+            <div className="local-ws-path-box">
               <p className="local-ws-popover-path" title={project.workspacePath}>{project.workspacePath}</p>
-            ) : (
-              <p className="local-popover-note">绑定目录后，助手可直接读写该目录内的文件并运行沙箱命令。</p>
-            )}
-            {session?.cloudSessionId && (
-              <div className="local-popover-kv">
-                <span>会话 ID</span>
-                <code title={session.cloudSessionId}>{session.cloudSessionId}</code>
-              </div>
-            )}
-            <div className="local-popover-actions">
               <button
                 type="button"
-                disabled={busy}
-                onClick={() => {
-                  closePopover(wsPopoverRef.current);
-                  void pickWorkspace(wsTriggerRef.current);
-                }}
+                className="icon-button local-copy-btn"
+                aria-label="复制工作区路径"
+                title={copiedKey === 'ws-path' ? '已复制' : '复制路径'}
+                onClick={() => void copyText('ws-path', project.workspacePath!)}
               >
-                {pickWorkspaceLabel}
+                {copiedKey === 'ws-path' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
               </button>
-              {project.workspacePath && (
+            </div>
+          ) : (
+            <p className="local-popover-note">绑定目录后，助手可直接读写该目录内的文件并运行沙箱命令。</p>
+          )}
+
+          {session?.cloudSessionId && (
+            <div className="local-popover-kv">
+              <span>会话 ID</span>
+              <div className="local-popover-kv-val">
+                <code title={session.cloudSessionId}>{shortSessionId(session.cloudSessionId)}</code>
                 <button
                   type="button"
-                  className="danger-button"
-                  disabled={busy}
-                  onClick={() => {
-                    closePopover(wsPopoverRef.current);
-                    askUnbind(wsTriggerRef.current ?? document.body);
-                  }}
+                  className="icon-button local-copy-btn"
+                  aria-label="复制会话 ID"
+                  title={copiedKey === 'ws-session' ? '已复制' : '复制完整会话 ID'}
+                  onClick={() => void copyText('ws-session', session.cloudSessionId!)}
                 >
-                  解绑
+                  {copiedKey === 'ws-session' ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
                 </button>
-              )}
+              </div>
             </div>
-          </div>
-        </>}
-      </div>
+          )}
 
-      {project && session && (
-        <div className="local-tabs" role="tablist" aria-label="视图切换" onKeyDown={handleTabKeyDown}>
-          <button
-            ref={chatTabRef}
-            id="local-tab-chat"
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'chat'}
-            tabIndex={activeTab === 'chat' ? 0 : -1}
-            onClick={() => setActiveTab('chat')}
-          >
-            对话
-          </button>
-          <button
-            ref={artifactsTabRef}
-            id="local-tab-artifacts"
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'artifacts'}
-            tabIndex={activeTab === 'artifacts' ? 0 : -1}
-            onClick={() => setActiveTab('artifacts')}
-          >
-            产物
-            {sessionArtifacts.length > 0 && <span className="local-tab-count">{sessionArtifacts.length}</span>}
-          </button>
+          <div className="local-popover-actions">
+            {project.workspacePath && workspaceStatus === 'ready' && bridge?.workspaceReveal && (
+              <button
+                type="button"
+                className="local-popover-action-subtle"
+                title="在访达中打开目录"
+                onClick={() => {
+                  closePopover(wsPopoverRef.current);
+                  void revealWorkspaceFolder();
+                }}
+              >
+                <ExternalLink size={13} aria-hidden="true" />
+                <span>打开</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="local-popover-action-primary"
+              disabled={busy}
+              onClick={() => {
+                closePopover(wsPopoverRef.current);
+                void pickWorkspace(wsTriggerRef.current);
+              }}
+            >
+              {pickWorkspaceLabel}
+            </button>
+          </div>
         </div>
-      )}
+      </>}
+
+      <div className="tools local-top-tools">
+        {project && (
+          <button
+            ref={detailsToggle}
+            type="button"
+            className={sessionArtifacts.length > 0 && !detailsOpen ? 'icon-button local-details-toggle has-badge' : 'icon-button local-details-toggle'}
+            aria-label="工作区文件与大纲"
+            aria-controls="conversation-sidebar"
+            aria-expanded={detailsOpen}
+            title="工作区文件与大纲"
+            onClick={toggleDetailsSidebar}
+          >
+            <PanelRight size={18} aria-hidden="true" />
+            {sessionArtifacts.length > 0 && !detailsOpen && (
+              <span className="local-details-badge" aria-label={`${sessionArtifacts.length} 项产物`}>{sessionArtifacts.length}</span>
+            )}
+          </button>
+        )}
+      </div>
     </header>
 
-    <LocalProjectSidebar view={view} visible={sidebarOpen} drawer={narrow} busy={busy} error={drawer && view ? error : ''} run={update}
-      restoreFocus={restoreFocus} edit={openEditor} createSession={(id) => void createSession(id)} selectSession={(id) => void selectSession(id)}
+    <LocalProjectSidebar view={view} visible={sidebarOpen} drawer={leftDrawer} busy={busy} error={leftDrawer && view ? error : ''} run={update}
+      restoreFocus={restoreFocus} edit={openEditor} openWorkspace={(trigger) => void openWorkspaceFolder(trigger)}
+      createSession={(id) => void createSession(id)} selectSession={(id) => void selectSession(id)}
       close={closeSidebar} closeRef={sidebarClose} onKeyDown={(event) => {
-        if (event.key === 'Escape' && drawer && !event.defaultPrevented) closeSidebar();
-        if (drawer) keepDrawerFocus(event);
+        if (event.key === 'Escape' && leftDrawer && !event.defaultPrevented) closeSidebar();
+        if (leftDrawer) keepDrawerFocus(event);
       }} />
     {!narrow && sidebarOpen && <SidebarResize side="left" width={widths.left} maximum={widths.limit('left')}
       change={(width) => widths.set('left', width)} />}
-    {drawer && <button className="drawer-backdrop" type="button" tabIndex={-1} aria-hidden="true" onClick={closeSidebar} />}
 
-    <main id="workspace-main" ref={main} className="main" tabIndex={-1} inert={drawer}>
-      {error && (!drawer || !view) && <p className="workspace-error error" role="alert">{error}</p>}
+    <LocalDetailsSidebar
+      bridge={bridge}
+      project={project}
+      session={session}
+      turns={view?.turns ?? []}
+      byTurn={byTurn}
+      artifacts={sessionArtifacts}
+      workspaceStatus={workspaceStatus}
+      sessionUsage={sessionUsage}
+      sessionStepCount={sessionStepCount}
+      hidden={!detailsOpen}
+      drawer={rightDrawer}
+      busy={busy}
+      close={closeDetails}
+      closeRef={detailsClose}
+      pickWorkspace={(trigger) => void pickWorkspace(trigger)}
+      editProject={(trigger) => {
+        if (project) openEditor({ type: 'edit-project', id: project.id, name: project.name, instructions: project.instructions }, trigger);
+      }}
+      locateTurn={locateTurn}
+      insertReference={insertReference}
+    />
+    {!narrow && detailsOpen && <SidebarResize side="right" width={widths.right} maximum={widths.limit('right')}
+      change={(width) => widths.set('right', width)} />}
+
+    {anyDrawer && <button className="drawer-backdrop" type="button" tabIndex={-1} aria-hidden="true"
+      onClick={() => { if (leftDrawer) closeSidebar(); else closeDetails(); }} />}
+
+    <main id="workspace-main" ref={main} className="main" tabIndex={-1} inert={anyDrawer}>
+      {error && (!leftDrawer || !view) && <p className="workspace-error error" role="alert">{error}</p>}
       {executionError && <div className="workspace-error error" role="alert">{executionError}
         <button type="button" onClick={refreshExecutions}>重试读取执行记录</button></div>}
       {!bridge ? <div className="empty-conversation"><p role="alert">无法连接桌面本地服务。请重新启动应用。</p></div>
         : !view ? <div className="empty-conversation">
-          {error ? <button type="button" disabled={busy} onClick={load}>重试加载</button> : <p role="status">正在读取本地项目…</p>}
+          {error ? <button type="button" disabled={busy} onClick={load}>重试加载</button> : <p role="status">正在读取本地工作区…</p>}
         </div> : !project ? <div className="empty-conversation local-empty">
           <FolderOpen size={26} aria-hidden="true" />
-          <h2>{view.projects.some((item) => !item.archived) ? '选择一个项目' : '创建本地项目'}</h2>
-          {view.projects.some((item) => !item.archived) && !sidebarOpen &&
-            <button type="button" onClick={() => setSidebarOpen(true)}>查看项目</button>}
-          <button type="button" className="primary" disabled={busy}
-            onClick={(event) => openEditor({ type: 'create-project', id: crypto.randomUUID() }, event.currentTarget)}>
-            <Plus size={16} aria-hidden="true" />新建项目
-          </button>
+          <h2>{view.projects.some((item) => !item.archived) ? '选择一个工作区' : '打开本地工作区'}</h2>
+          <p className="muted">选择本机文件夹后即可直接读写目录文件并开始对话</p>
+          <div className="local-empty-actions">
+            {view.projects.some((item) => !item.archived) && !sidebarOpen &&
+              <button type="button" onClick={() => setSidebarOpen(true)}>查看工作区</button>}
+            <button type="button" className="primary" disabled={busy}
+              onClick={(event) => void openWorkspaceFolder(event.currentTarget)}>
+              <FolderPlus size={16} aria-hidden="true" />打开工作区
+            </button>
+          </div>
         </div> : !session ? <div className="empty-conversation local-empty">
           <SquarePen size={26} aria-hidden="true" />
-          <h2>{project.sessions.some((item) => !item.archived) ? '选择或新建会话' : '这个项目还没有活跃会话'}</h2>
+          <h2>{project.sessions.some((item) => !item.archived) ? '选择或新建会话' : '这个工作区还没有活跃会话'}</h2>
           <button className="primary" type="button" disabled={busy} onClick={() => void createSession(project.id)}>新建会话</button>
         </div> : <>
-          <div
-            role="tabpanel"
-            aria-labelledby="local-tab-chat"
-            className="local-tabpanel"
-            hidden={activeTab !== 'chat'}
-          >
-            <div className="message-scroll" ref={messageScroll} aria-label="本地会话历史" tabIndex={0} onScroll={({ currentTarget }) => {
-              followOutput.current = currentTarget.scrollHeight - currentTarget.clientHeight - currentTarget.scrollTop < 32;
-            }}>
+          <div className="message-scroll-shell">
+            <div
+              className="message-scroll"
+              ref={messageScroll}
+              aria-label="本地会话历史"
+              tabIndex={0}
+              onScroll={({ currentTarget }) => {
+                const distance = currentTarget.scrollHeight - currentTarget.clientHeight - currentTarget.scrollTop;
+                followOutput.current = distance < 32;
+                setShowScrollBottom(distance > 180);
+              }}
+            >
               <div className="messages">
                 {!view.turns.length && (
                   <p className="muted local-empty-hint">
@@ -691,7 +900,12 @@ export default function DesktopLocalWorkspace() {
                   const turnTime = formatClockTime(turnTimestamp);
                   const showReplyMeta = assistantMessages.length > 0 && turn.modelRun?.status !== 'running';
 
-                  return <section key={turn.id} className="local-turn">
+                  return <section
+                    key={turn.id}
+                    id={'local-turn-' + turn.id}
+                    className="local-turn"
+                    data-highlighted={highlightedTurnId === turn.id || undefined}
+                  >
                     {turn.workspacePath !== project.workspacePath && <p className="local-turn-workspace-note">
                       本轮工作区：{turn.workspacePath ?? '未绑定工作区'}
                     </p>}
@@ -709,10 +923,10 @@ export default function DesktopLocalWorkspace() {
                         <button
                           type="button"
                           className="local-reply-action"
-                          onClick={() => void copyTurnReply(turn.id, combinedReply)}
+                          onClick={() => void copyText('reply-' + turn.id, combinedReply)}
                         >
-                          {copiedTurnId === turn.id ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-                          <span>{copiedTurnId === turn.id ? '已复制' : '复制'}</span>
+                          {copiedKey === 'reply-' + turn.id ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                          <span>{copiedKey === 'reply-' + turn.id ? '已复制' : '复制'}</span>
                         </button>
                         {turnUsage && <>
                           <span className="local-meta-dot" aria-hidden="true">·</span>
@@ -761,43 +975,17 @@ export default function DesktopLocalWorkspace() {
                 })}
               </div>
             </div>
-          </div>
-
-          <div
-            role="tabpanel"
-            aria-labelledby="local-tab-artifacts"
-            className="local-tabpanel"
-            hidden={activeTab !== 'artifacts'}
-          >
-            <div className="message-scroll" aria-label="本会话产物列表" tabIndex={0}>
-              <div className="local-artifacts-view">
-                {sessionArtifacts.length === 0 ? (
-                  <div className="local-artifacts-empty">
-                    <FileText size={24} aria-hidden="true" />
-                    <p>本会话还没有生成文件产物</p>
-                    <p className="muted">助手在当前会话中新建或修改的文件会汇总在这里。</p>
-                  </div>
-                ) : <>
-                  <p className="local-artifacts-count">本会话创建或修改的文件产物（{sessionArtifacts.length} 项）</p>
-                  <div className="local-artifacts-list">
-                    {sessionArtifacts.map((item) => {
-                      const timeText = formatClockTime(item.at);
-                      const subtitle = [item.kindLabel, timeText].filter(Boolean).join(' · ');
-                      return (
-                        <ArtifactCard
-                          key={item.path}
-                          execution={item.execution}
-                          index={item.index}
-                          name={item.name}
-                          subtitle={subtitle}
-                          bridge={bridge}
-                        />
-                      );
-                    })}
-                  </div>
-                </>}
-              </div>
-            </div>
+            {showScrollBottom && (
+              <button
+                type="button"
+                className="icon-button scroll-bottom-button"
+                aria-label="回到底部"
+                title="回到底部"
+                onClick={scrollToBottom}
+              >
+                <ArrowDown size={18} aria-hidden="true" />
+              </button>
+            )}
           </div>
 
           <form className="composer-area local-composer-area" onSubmit={(event) => void saveTurn(event)}>
@@ -942,9 +1130,10 @@ export default function DesktopLocalWorkspace() {
                     className="local-composer-pill local-anchor-perm"
                     data-pending={pendingApprovals > 0 || undefined}
                     popoverTarget={permPopoverId}
+                    title="查看本机文件权限策略"
                   >
                     {pendingApprovals > 0 ? <ShieldAlert size={13} aria-hidden="true" /> : <Shield size={13} aria-hidden="true" />}
-                    <span>{pendingApprovals > 0 ? `默认权限 · ${pendingApprovals} 项待审批` : '默认权限 · 无待审批'}</span>
+                    <span>{pendingApprovals > 0 ? `${pendingApprovals} 项待审批` : '默认权限'}</span>
                   </button>
 
                   <div

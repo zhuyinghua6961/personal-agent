@@ -54,6 +54,7 @@ export interface DesktopLocalBridge {
   onModelProgress(listener: (progress: LocalModelProgress) => void): () => void;
   load(): Promise<LocalResult<LocalView>>;
   update(action: LocalAction): Promise<LocalResult<LocalView>>;
+  openWorkspace?(): Promise<LocalResult<LocalView | null>>;
   pickWorkspace(projectId: string): Promise<LocalResult<LocalView | null>>;
   workspaceStatus(projectId: string): Promise<LocalResult<WorkspaceStatus>>;
   runFile(input: FileInvocation): Promise<LocalResult<FileResponse>>;
@@ -65,6 +66,9 @@ export interface DesktopLocalBridge {
   mcpConfirmations(scope: TurnScope): Promise<LocalResult<LocalMCPConfirmation[]>>;
   confirmMCP(input: TurnScope & { callId: string; decision: 'allow' | 'allow_conversation' | 'skip' }): Promise<LocalResult<void>>;
   artifact(input: ArtifactRequest): Promise<LocalResult<ArtifactPreview | null>>;
+  workspaceBrowse?(input: { projectId: string; path?: string }): Promise<LocalResult<WorkspaceDirectoryListing>>;
+  workspacePreview?(input: { projectId: string; path: string }): Promise<LocalResult<ArtifactPreview>>;
+  workspaceReveal?(input: { projectId: string; path?: string }): Promise<LocalResult<void>>;
   onExecutionChange(listener: (sessionId: string) => void): () => void;
   executions(sessionId: string): Promise<LocalResult<LocalExecution[]>>;
 }
@@ -199,6 +203,18 @@ export type FileDecision = TurnScope & { id: string; decision: 'allow' | 'deny' 
 export type FileResponse = { execution: LocalExecution; output?: FileOutput; repeated?: boolean };
 export type ArtifactRequest = TurnScope & { id: string; index: number; action: 'preview' | 'open' | 'reveal' };
 export type ArtifactPreview = { name: string; mime: string; bytes: Uint8Array };
+export type WorkspaceBrowseEntry = {
+  name: string;
+  path: string;
+  kind: 'directory' | 'file' | 'link' | 'other';
+  size?: number;
+  mtimeMs?: number;
+};
+export type WorkspaceDirectoryListing = {
+  path: string;
+  entries: WorkspaceBrowseEntry[];
+  truncated: boolean;
+};
 
 export type ProjectCommandTool = 'npm_test' | 'npm_build' | 'npm_script' | 'node_script' | 'mcp_list' | 'mcp_call';
 export type CommandTool = 'read' | 'count' | 'uppercase' | 'match' | 'wait' | 'git_status' | 'git_diff' | 'rg' | 'probe' | 'date' | ProjectCommandTool;

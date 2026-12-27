@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   collectSessionArtifacts,
+  deriveSessionTitle,
   formatCompactTokens,
   formatEffortLabel,
+  formatFileSize,
   formatRelativeTime,
+  shortSessionId,
   summarizeExecutionsUsage,
   workspaceShortLabel,
 } from './localUiHelpers.ts';
@@ -22,7 +25,7 @@ test('formatRelativeTime formats Chinese relative durations cleanly', () => {
   assert.equal(formatRelativeTime('2026-10-20T12:00:00.000Z', now), '2个月');
 });
 
-test('formatCompactTokens and formatEffortLabel format values concisely', () => {
+test('formatCompactTokens, formatEffortLabel, formatFileSize, shortSessionId, and deriveSessionTitle', () => {
   assert.equal(formatCompactTokens(420), '420');
   assert.equal(formatCompactTokens(8420), '8.4K');
   assert.equal(formatCompactTokens(1_620_000), '1.6M');
@@ -30,6 +33,13 @@ test('formatCompactTokens and formatEffortLabel format values concisely', () => 
   assert.equal(formatEffortLabel('medium'), '中');
   assert.equal(formatEffortLabel('high'), '高');
   assert.equal(formatEffortLabel('custom'), 'custom');
+  assert.equal(formatFileSize(512), '512 B');
+  assert.equal(formatFileSize(2048), '2.0 KB');
+  assert.equal(formatFileSize(24 * 1024), '24 KB');
+  assert.equal(formatFileSize(2.5 * 1024 * 1024), '2.5 MB');
+  assert.equal(shortSessionId('ae8ffd58-947a-41b4-b65c-32661a532b01'), 'ae8ffd58…2b01');
+  assert.equal(deriveSessionTitle('  这里面\n都有什么文件  '), '这里面 都有什么文件');
+  assert.equal(deriveSessionTitle('这是一条非常非常长的第一轮对话提问用来测试截断效果是否正常'), '这是一条非常非常长的第一轮对话提问用来测试截断效…');
 });
 
 test('workspaceShortLabel extracts basename and falls back safely', () => {

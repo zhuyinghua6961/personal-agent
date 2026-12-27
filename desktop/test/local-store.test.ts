@@ -132,3 +132,55 @@ test('an interrupted message write rolls back the turn and the same request can 
   db.exec('DROP TRIGGER fail_message');
   assert.equal(store.update(action).turns[0].messages[0].content, action.content);
 });
+
+test('openWorkspace creates, deduplicates, and auto-restores archived workspaces in one step', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'personal-agent-open-ws-'));
+  const file = join(root, 'workspace.sqlite');
+  const dirA = join(root, 'resume-folder');
+  const dirB = join(root, 'code-repo');
+  mkdirSync(dirA);
+  mkdirSync(dirB);
+  const store = new LocalStore(file);
+  t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+
+  const resolvedA = await resolveWorkspace(dirA);
+  const resolvedB = await resolveWorkspace(dirB);
+
+  const v1 = store.openWorkspace(resolvedA);
+  assert.equal(v1.projects.length, 1);
+  assert.equal(v1.projects[0].name, 'resume-folder');
+  assert.equal(v1.projects[0].workspacePath, resolvedA);
+  assert.ok(v1.sessionId);
+  const sessionA = v1.sessionId!;
+  store.update({ type: 'append-turn', id: randomUUID(), sessionId: sessionA, content: '保留这段历史' });
+
+  // Opening another folder switches cleanly and creates its own workspace + initial session.
+  const v2 = store.openWorkspace(resolvedB);
+  assert.equal(v2.projects.length, 2);
+  assert.equal(v2.projects.find((p) => p.id === v2.projectId)?.name, 'code-repo');
+  assert.notEqual(v2.projectId, v1.projectId);
+
+  // Re-opening folder A selects existing active workspace without creating a duplicate.
+  const v3 = store.openWorkspace(resolvedA);
+  assert.equal(v3.projects.length, 2);
+  assert.equal(v3.projectId, v1.projectId);
+  assert.equal(v3.sessionId, sessionA);
+  assert.equal(v3.turns.length, 1);
+
+  // Archiving workspace A and re-opening folder A restores and selects it automatically.
+  store.update({ type: 'archive-project', id: v1.projectId! });
+  assert.equal(store.view().projects.find((p) => p.id === v1.projectId)?.archived, true);
+  const v4 = store.openWorkspace(resolvedA);
+  assert.equal(v4.projects.length, 2);
+  assert.equal(v4.projectId, v1.projectId);
+  assert.equal(v4.projects.find((p) => p.id === v1.projectId)?.archived, false);
+  assert.equal(v4.sessionId, sessionA);
+  assert.equal(v4.turns[0].messages[0].content, '保留这段历史');
+
+  // If all sessions in an archived workspace were archived too, re-opening creates a fresh active session.
+  store.update({ type: 'archive-session', id: sessionA });
+  store.update({ type: 'archive-project', id: v1.projectId! });
+  const v5 = store.openWorkspace(resolvedA);
+  assert.equal(v5.projectId, v1.projectId);
+  assert.ok(v5.sessionId && v5.sessionId !== sessionA);
+});
