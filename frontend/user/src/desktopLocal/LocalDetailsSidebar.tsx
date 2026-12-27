@@ -1,23 +1,26 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import {
-  AlertTriangle, AtSign, Check, ChevronRight, Copy, ExternalLink, Files, Folder, FolderOpen, List, MessageSquare,
+  AlertTriangle, AtSign, Check, ChevronRight, Copy, ExternalLink, Files, Folder, FolderOpen, Globe, List, MessageSquare,
   PanelRightClose, RefreshCw, Settings2,
 } from 'lucide-react';
 import { FileTypeIcon, filePresentation } from '../FileTypeIcon';
 import { keepDrawerFocus } from '../drawerFocus';
+import { safeExternalLink } from '../links';
+import { formatWebSourceTarget, webSourceCaptureLabel } from '../webSourceFormat';
 import { LocalArtifactPreview } from './LocalArtifactPreview';
 import { ArtifactCard } from './LocalTurnFiles';
 import { listTraceAttempts } from './localTraceModel';
 import {
   formatClockTime, formatCompactTokens, formatFileSize, shortSessionId, workspaceShortLabel,
-  type SessionArtifactItem, type TokenUsageSummary,
+  type SessionArtifactItem, type SessionWebSourceItem, type TokenUsageSummary,
 } from './localUiHelpers';
 import type {
-  ArtifactPreview, DesktopLocalBridge, LocalExecution, LocalProject, LocalSession, LocalTurn,
+  ArtifactPreview, DesktopLocalBridge, LocalExecution, LocalProject, LocalSession, LocalTurn, LocalWebSource,
   WorkspaceBrowseEntry, WorkspaceDirectoryListing, WorkspaceStatus,
 } from './contract';
 
-type RightTab = 'files' | 'outline';
+type RightTab = 'files' | 'web' | 'outline';
+const tabOrder: RightTab[] = ['files', 'web', 'outline'];
 
 const statusLabels: Record<WorkspaceStatus | 'checking', string> = {
   unbound: '未绑定工作区',
@@ -32,8 +35,8 @@ const statusLabels: Record<WorkspaceStatus | 'checking', string> = {
 type DirCache = Record<string, { listing?: WorkspaceDirectoryListing; loading?: boolean; error?: string }>;
 
 export function LocalDetailsSidebar({
-  bridge, project, session, turns, byTurn, artifacts, workspaceStatus, sessionUsage, sessionStepCount,
-  hidden, drawer, busy, close, closeRef, pickWorkspace, editProject, locateTurn, insertReference,
+  bridge, project, session, turns, byTurn, artifacts, webSources, workspaceStatus, sessionUsage, sessionStepCount,
+  hidden, drawer, busy, close, closeRef, pickWorkspace, editProject, locateTurn, insertReference, openWebSource,
 }: {
   bridge?: DesktopLocalBridge;
   project?: LocalProject;
@@ -41,6 +44,7 @@ export function LocalDetailsSidebar({
   turns: LocalTurn[];
   byTurn: Map<string, LocalExecution[]>;
   artifacts: SessionArtifactItem[];
+  webSources: SessionWebSourceItem[];
   workspaceStatus: WorkspaceStatus | 'checking';
   sessionUsage?: TokenUsageSummary;
   sessionStepCount: number;
@@ -53,6 +57,7 @@ export function LocalDetailsSidebar({
   editProject: (trigger: HTMLButtonElement) => void;
   locateTurn: (turnId: string) => void;
   insertReference: (relativePath: string) => void;
+  openWebSource: (turnId: string, source: LocalWebSource, trigger: HTMLButtonElement) => void;
 }) {
   const [tab, setTab] = useState<RightTab>('files');
   const [dirs, setDirs] = useState<DirCache>({});
@@ -61,6 +66,7 @@ export function LocalDetailsSidebar({
   const [copiedKey, setCopiedKey] = useState('');
   const copyTimer = useRef<number>(0);
   const filesTabRef = useRef<HTMLButtonElement>(null);
+  const webTabRef = useRef<HTMLButtonElement>(null);
   const outlineTabRef = useRef<HTMLButtonElement>(null);
   const previewTriggerRef = useRef<HTMLElement | null>(null);
   const projectKey = `${project?.id ?? ''}:${project?.workspacePath ?? ''}`;
@@ -150,11 +156,14 @@ export function LocalDetailsSidebar({
   function onTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
-    const next: RightTab = event.key === 'Home' ? 'files'
-      : event.key === 'End' ? 'outline'
-        : tab === 'files' ? 'outline' : 'files';
+    const index = tabOrder.indexOf(tab);
+    const next: RightTab = event.key === 'Home' ? tabOrder[0]
+      : event.key === 'End' ? tabOrder[tabOrder.length - 1]
+        : event.key === 'ArrowRight' ? tabOrder[(index + 1) % tabOrder.length]
+          : tabOrder[(index - 1 + tabOrder.length) % tabOrder.length];
     setTab(next);
-    (next === 'files' ? filesTabRef : outlineTabRef).current?.focus();
+    const targetRef = next === 'files' ? filesTabRef : next === 'web' ? webTabRef : outlineTabRef;
+    targetRef.current?.focus();
   }
 
   function renderEntries(relPath: string, depth: number) {
@@ -279,6 +288,19 @@ export function LocalDetailsSidebar({
           {artifacts.length > 0 && <span className="local-side-badge">{artifacts.length}</span>}
         </button>
         <button
+          ref={webTabRef}
+          id="local-side-tab-web"
+          type="button"
+          role="tab"
+          aria-selected={tab === 'web'}
+          tabIndex={tab === 'web' ? 0 : -1}
+          onClick={() => setTab('web')}
+        >
+          <Globe size={14} aria-hidden="true" />
+          <span>网页</span>
+          {webSources.length > 0 && <span className="local-side-badge">{webSources.length}</span>}
+        </button>
+        <button
           ref={outlineTabRef}
           id="local-side-tab-outline"
           type="button"
@@ -389,6 +411,102 @@ export function LocalDetailsSidebar({
           )}
         </div>
       </>}
+    </div>
+
+    <div className="sidebar-content local-side-content" role="tabpanel" aria-labelledby="local-side-tab-web" hidden={tab !== 'web'}>
+      {!session ? (
+        <p className="sidebar-empty muted"><Globe size={15} aria-hidden="true" /> 开始会话后可查看本会话引用的网页资料。</p>
+      ) : webSources.length === 0 ? (
+        <div className="local-side-empty-card">
+          <p className="local-side-web-empty-title"><Globe size={14} aria-hidden="true" /> 本会话还没有网页资料</p>
+          <p className="muted">当助手通过内置浏览器或联网工具读取公开网页时，保存的快照和引用来源会汇总在这里。</p>
+        </div>
+      ) : (
+        <div className="local-side-section">
+          <div className="local-side-web-summary">
+            <span className="local-side-section-heading">本会话网页资料</span>
+            <span className="local-side-count">{webSources.length} 份</span>
+          </div>
+          <ul className="local-side-web-list" role="list">
+            {webSources.map((item) => {
+              const { source, turnId, turnIndex } = item;
+              const displayUrl = formatWebSourceTarget(source.url) || source.url;
+              const href = source.url.includes('[已脱敏]') ? '' : safeExternalLink(source.url);
+              const clock = formatClockTime(source.fetchedAt);
+              const method = source.captureMethod ?? source.kind ?? 'page_body';
+              return (
+                <li key={item.key} className="local-side-web-card">
+                  <div className="local-side-web-meta">
+                    <span className="local-side-web-badge" data-method={method}>
+                      {webSourceCaptureLabel(source)}
+                    </span>
+                    {source.clipped && <span className="local-side-web-flag">已截断</span>}
+                    <span className="local-side-web-turn">#{turnIndex}</span>
+                    {clock && <time className="local-side-web-time" dateTime={source.fetchedAt}>{clock}</time>}
+                  </div>
+                  {source.snapshotId ? (
+                    <button
+                      type="button"
+                      className="local-side-web-main"
+                      aria-haspopup="dialog"
+                      title={source.url}
+                      onClick={(event) => openWebSource(turnId, source, event.currentTarget)}
+                    >
+                      <span className="local-side-web-title">{source.title || displayUrl}</span>
+                      {displayUrl && <span className="local-side-web-url">{displayUrl}</span>}
+                    </button>
+                  ) : href ? (
+                    <a
+                      className="local-side-web-main"
+                      href={href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={source.url}
+                    >
+                      <span className="local-side-web-title">{source.title || displayUrl}</span>
+                      {displayUrl && <span className="local-side-web-url">{displayUrl}</span>}
+                    </a>
+                  ) : (
+                    <div className="local-side-web-main">
+                      <span className="local-side-web-title">{source.title || displayUrl}</span>
+                      {displayUrl && <span className="local-side-web-url">{displayUrl}</span>}
+                    </div>
+                  )}
+                  <div className="local-side-web-actions">
+                    {source.snapshotId && (
+                      <button
+                        type="button"
+                        className="local-side-web-action"
+                        aria-haspopup="dialog"
+                        onClick={(event) => openWebSource(turnId, source, event.currentTarget)}
+                      >
+                        查看快照
+                      </button>
+                    )}
+                    {href && (
+                      <a
+                        className="local-side-web-action"
+                        href={href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        原网页 <ExternalLink size={11} aria-hidden="true" />
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      className="local-side-web-action is-locate"
+                      onClick={() => locateTurn(turnId)}
+                    >
+                      定位 #{turnIndex}
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
     </div>
 
     <div className="sidebar-content local-side-content" role="tabpanel" aria-labelledby="local-side-tab-outline" hidden={tab !== 'outline'}>

@@ -1,4 +1,7 @@
 import type { CommandEnd, ExecutionKind, ExecutionState, LocalExecution, LocalModelStatus, LocalTurn } from './contract';
+import {
+  browserFailureInfo, formatWebSourceHost, formatWebSourceTarget, isRedundantWebResultCount,
+} from '../webSourceFormat.ts';
 
 export type TraceAttempt = {
   id: string;
@@ -354,11 +357,19 @@ export function describeTraceStep(step: LocalExecution, workspacePath: string | 
       : stage === 'web_fetch' ? '读取网页'
       : stage === 'web_browser' ? '浏览器读取'
       : stage === 'web_evidence' ? '采用网页资料' : '联网';
-    const summary = firstLine(step.call?.summary)
-      || step.call?.sources?.[0]?.title
-      || firstLine(step.call?.result)
+    const firstSource = step.call?.sources?.[0];
+    const rawSummary = firstLine(step.call?.summary);
+    const formattedSummary = rawSummary ? (formatWebSourceTarget(rawSummary) || rawSummary) : '';
+    const cleanResult = isRedundantWebResultCount(stage, step.call?.result) ? '' : firstLine(step.call?.result);
+    const failureText = step.state === 'failed' ? (browserFailureInfo(step.call?.code)?.message ?? '') : '';
+    const sourceTitle = firstSource?.title || formatWebSourceTarget(firstSource?.url);
+    const summary = sourceTitle
+      || formattedSummary
+      || failureText
+      || cleanResult
       || (step.call?.name && !['web_search', 'web_fetch', 'web_browser', 'web_evidence'].includes(step.call.name) ? step.call.name : '');
-    return { visualKind: 'network', action, summary, monoSummary: false };
+    const monoSummary = !sourceTitle && Boolean(rawSummary && formatWebSourceTarget(rawSummary));
+    return { visualKind: 'network', action, summary, monoSummary };
   }
   if (step.kind === 'skills') {
     const summary = [step.call?.name, firstLine(step.call?.summary)].filter(Boolean).join(' · ');
@@ -421,7 +432,10 @@ export function traceHeaderText(state: ExecutionState, elapsedText: string | und
   if (state === 'pending') return elapsedText ? `等待审批，已用时 ${elapsedText}` : '等待审批';
   if (isTraceActiveState(state)) {
     const activeAction = runningStep ? describeTraceStep(runningStep, workspacePath).action : '思考';
-    const prefix = activeAction === '思考' ? '思考中' : `正在${activeAction}`;
+    const browserHost = runningStep?.kind === 'network' && (runningStep.call?.stage ?? runningStep.call?.name) === 'web_browser'
+      ? formatWebSourceHost(runningStep.call?.summary) : '';
+    const prefix = activeAction === '思考' ? '思考中'
+      : browserHost ? `正在${activeAction} ${browserHost}` : `正在${activeAction}`;
     return elapsedText ? `${prefix}，已用时 ${elapsedText}` : `${prefix}…`;
   }
   const verb = state === 'succeeded' ? '已完成'
@@ -433,13 +447,14 @@ export function traceHeaderText(state: ExecutionState, elapsedText: string | und
 }
 
 export function stepHasDetails(step: LocalExecution): boolean {
+  const hasVisibleResult = Boolean(step.call?.result && !isRedundantWebResultCount(step.call.stage, step.call.result));
   return Boolean(
     step.command?.process
     || step.targets.length > 0
     || step.results.length > 0
     || step.change
     || step.artifacts.length > 0
-    || step.call?.result
+    || hasVisibleResult
     || step.call?.summary
     || step.call?.code
     || step.call?.sources?.length

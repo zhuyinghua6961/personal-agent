@@ -1,9 +1,10 @@
 import { mcpError } from './MCP';
 import { cacheUsageLabel } from './ContextUsage';
 import { useEffect, useState, type MouseEventHandler, type ReactNode } from 'react';
-import { AlignLeft, BookOpen, Brain, ChevronDown, Clock3, FileScan, ListTree, Search } from 'lucide-react';
+import { AlignLeft, BookOpen, Brain, ChevronDown, Clock3, FileScan, Globe, ListTree, Search } from 'lucide-react';
 import type { Message, TurnStep, WebSource } from './conversations';
 import { safeExternalLink } from './links';
+import { browserFailureInfo, webSourceCaptureLabel } from './webSourceFormat';
 
 const styles = {
   retry: ['重试', '正在重试…', Clock3],
@@ -19,6 +20,7 @@ const styles = {
   document: ['读取附件', '正在读取附件…', FileScan],
   web_search: ['搜索网页', '正在搜索网页…', Search],
   web_fetch: ['读取网页', '正在读取网页…', BookOpen],
+  web_browser: ['浏览器读取', '正在浏览器读取…', Globe],
   web_evidence: ['采用网页资料', '正在整理网页资料…', BookOpen],
   compression: ['压缩对话历史', '正在压缩对话历史…', AlignLeft],
   reasoning: ['思考', '思考中…', Brain],
@@ -63,9 +65,11 @@ function Step({ step, now, openSource, openMCP, retryMCP }: { step: TurnStep; no
   const state = mcp?.confirmation ? { pending: '已发起', allowed: '已允许', skipped: '已跳过' }[mcp.confirmation] : errorCode === 'TURN_CANCELLED' ? '已取消' : status === 'running' ? '进行中' : status === 'completed' ? '已完成' : '失败';
   const elapsed = step.durationMs ?? (status === 'running' ? Math.max(0, now - Date.parse(step.startedAt)) : undefined);
   const count = step.kind === 'web_search' && activity?.returnedCount != null ? '返回 ' + number.format(activity.returnedCount) + ' 条'
-    : step.kind === 'web_fetch' && activity?.result === 'ok' ? '已读取正文'
+    : (step.kind === 'web_fetch' || step.kind === 'web_browser') && activity?.result === 'ok' ? '已读取正文'
     : activity?.usedCount != null ? number.format(activity.usedCount) + ' 条提交给回答模型' : '';
-  const failure = errorCode?.startsWith('MCP_') ? mcpError(errorCode) : errorCode?.startsWith('BUILTIN_') || errorCode === 'OCR_OUTPUT_TRUNCATED' ? builtinFailure(errorCode)
+  const failure = errorCode?.startsWith('MCP_') ? mcpError(errorCode)
+    : errorCode?.startsWith('BROWSER_') ? (browserFailureInfo(errorCode)?.message ?? '内置浏览器未能读取该网页')
+    : errorCode?.startsWith('BUILTIN_') || errorCode === 'OCR_OUTPUT_TRUNCATED' ? builtinFailure(errorCode)
     : errorCode === 'CONTEXT_SUMMARY_FALLBACK' ? '压缩未完成，继续使用可用的摘要和近期轮次'
     : errorCode === 'TABLE_VERIFY_FAILED' ? '表格数据核验或公式校验未通过，已阻断输出'
     : errorCode === 'TABLE_WORKER_UNAVAILABLE' ? '表格转换沙箱服务暂时不可用'
@@ -98,7 +102,7 @@ function Step({ step, now, openSource, openMCP, retryMCP }: { step: TurnStep; no
             {source.snapshotId ? <button className="web-source-trigger" type="button" aria-haspopup="dialog"
               onClick={(event) => openSource(source, event.currentTarget)}>{source.title || source.url}</button>
               : href ? <a href={href} target="_blank" rel="noopener noreferrer">{source.title || source.url}</a> : <span>{source.title}</span>}
-            {source.kind && <small>{source.kind === 'page_body' ? '页面正文' : '搜索摘要'}{source.clipped && '，抓取时已截断'}{source.excerpted && '，采用选段'}{source.fetchedAt && step.kind === 'web_evidence' && <>，<time dateTime={source.fetchedAt}>{new Date(source.fetchedAt).toLocaleString('zh-CN')}</time></>}</small>}
+            {(source.kind || source.captureMethod) && <small>{webSourceCaptureLabel(source)}{source.clipped && '，抓取时已截断'}{source.excerpted && '，采用选段'}{source.fetchedAt && step.kind === 'web_evidence' && <>，<time dateTime={source.fetchedAt}>{new Date(source.fetchedAt).toLocaleString('zh-CN')}</time></>}</small>}
           </li>;
         })}
       </ul>}

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   collectSessionArtifacts,
+  collectSessionWebSources,
+  collectTurnWebSources,
   deriveSessionTitle,
   formatCompactTokens,
   formatEffortLabel,
@@ -77,4 +79,69 @@ test('summarizeExecutionsUsage and collectSessionArtifacts aggregate session dat
   assert.equal(artifacts[0].name, 'NOTES.md');
   assert.equal(artifacts[0].kindLabel, '修改文本');
   assert.equal(artifacts[0].execution.id, 'e3');
+});
+
+test('collectTurnWebSources and collectSessionWebSources dedupe snapshots, ignore raw search snippets, and sort newest-first', () => {
+  const browserSource = {
+    url: 'https://docs.example.com/guide',
+    title: '使用指南',
+    kind: 'page_body' as const,
+    captureMethod: 'desktop_browser' as const,
+    snapshotId: 'snap-browser-1',
+    fetchedAt: '2026-12-27T10:00:00.000Z',
+  };
+  const fetchSource = {
+    url: 'https://example.org/changelog',
+    title: '变更日志',
+    kind: 'page_body' as const,
+    snapshotId: 'snap-fetch-2',
+    fetchedAt: '2026-12-27T10:05:00.000Z',
+  };
+  const rawSearchResult = {
+    url: 'https://unopened.example.com/result',
+    title: '未打开的搜索结果',
+    kind: 'search_summary' as const,
+    snapshotId: 'snap-search-9',
+  };
+
+  const t1: LocalTurn = {
+    id: 't1', workspacePath: '/ws', instructions: '', createdAt: '2026-12-27T10:00:00.000Z', cancelled: false,
+    modelRun: { id: 'm1', modelId: 'deepseek/chat', status: 'succeeded', webSources: [browserSource] },
+    messages: [],
+  };
+  const t2: LocalTurn = {
+    id: 't2', workspacePath: '/ws', instructions: '', createdAt: '2026-12-27T10:05:00.000Z', cancelled: false,
+    modelRun: { id: 'm2', modelId: 'deepseek/chat', status: 'failed' },
+    messages: [],
+  };
+  const byTurn = new Map<string, LocalExecution[]>([
+    ['t1', [
+      {
+        id: 'e-search', sessionId: 's1', turnId: 't1', kind: 'network', state: 'succeeded',
+        targets: [], events: [], results: [], artifacts: [],
+        call: { name: 'web_search', stage: 'web_search', sources: [rawSearchResult] },
+      },
+      {
+        id: 'e-browser', sessionId: 's1', turnId: 't1', kind: 'network', state: 'succeeded',
+        targets: [], events: [], results: [], artifacts: [],
+        call: { name: 'web_browser', stage: 'web_browser', sources: [{ ...browserSource, clipped: true }] },
+      },
+    ]],
+    ['t2', [
+      {
+        id: 'e-fetch', sessionId: 's1', turnId: 't2', kind: 'network', state: 'succeeded',
+        targets: [], events: [], results: [], artifacts: [],
+        call: { name: 'web_fetch', stage: 'web_fetch', sources: [fetchSource] },
+      },
+    ]],
+  ]);
+
+  const t1Sources = collectTurnWebSources(t1, byTurn.get('t1') ?? []);
+  assert.equal(t1Sources.length, 1);
+  assert.equal(t1Sources[0].snapshotId, 'snap-browser-1');
+  assert.equal(t1Sources[0].clipped, true);
+
+  const sessionSources = collectSessionWebSources([t1, t2], byTurn);
+  assert.deepEqual(sessionSources.map((item) => item.source.snapshotId), ['snap-fetch-2', 'snap-browser-1']);
+  assert.deepEqual(sessionSources.map((item) => item.turnIndex), [2, 1]);
 });

@@ -1,10 +1,14 @@
 import { useEffect, useState } from 'react';
 import {
-  Atom, ChevronDown, FilePenLine, FileText, FolderOpen, Globe, Plug, Search, Sparkles, Terminal, Trash2, Wrench,
+  Atom, ChevronDown, ExternalLink, FilePenLine, FileText, FolderOpen, Globe, Plug, Search, Sparkles, Terminal, Trash2, Wrench,
 } from 'lucide-react';
 import { AnswerMarkdown } from '../AnswerMarkdown';
 import type { WebSource } from '../conversations';
 import { safeExternalLink } from '../links';
+import { builtinFailure } from '../TurnProcess';
+import {
+  browserFailureInfo, formatWebSourceHost, isRedundantWebResultCount, webSourceCaptureLabel,
+} from '../webSourceFormat';
 import { ArtifactCard } from './LocalTurnFiles';
 import {
   attemptFinish, attemptStart, commandEndLabel, describeTraceStep, executionKindLabel, executionStateLabel,
@@ -296,8 +300,35 @@ function focusStep(id: string) {
 
 function CallDetail({ call, openWebSource }: { call: NonNullable<LocalExecution['call']>; openWebSource?: OpenWebSource }) {
   const originalStep = call.reused && call.executionId;
+  const browserFailure = browserFailureInfo(call.code);
+  const builtinMessage = !browserFailure && call.code && (call.code.startsWith('BUILTIN_') || call.code === 'OCR_OUTPUT_TRUNCATED')
+    ? builtinFailure(call.code) : undefined;
+  const failureMessage = browserFailure?.message ?? builtinMessage;
+  const failureHint = browserFailure?.hint;
+  const targetUrl = call.stage === 'web_browser' && !call.sources?.length && call.summary && /^https?:/iu.test(call.summary)
+    ? call.summary : undefined;
+  const targetHref = targetUrl && call.code !== 'BROWSER_URL_BLOCKED' && call.code !== 'BROWSER_NOT_ALLOWED'
+    ? safeExternalLink(targetUrl) : '';
+  const showResult = Boolean(call.result && !isRedundantWebResultCount(call.stage, call.result));
+
   return <>
-    {call.code && <p><code>{call.code}</code></p>}
+    {failureMessage ? (
+      <div className="local-trace-failure">
+        <p className="local-trace-failure-msg">{failureMessage}</p>
+        {failureHint && <p className="local-trace-failure-hint">{failureHint}</p>}
+        {call.code && <p className="local-trace-failure-code"><code>{call.code}</code></p>}
+      </div>
+    ) : call.code ? <p><code>{call.code}</code></p> : null}
+    {targetUrl && (
+      <div className="local-trace-target-url">
+        <span className="local-path">{targetUrl}</span>
+        {targetHref && (
+          <a className="local-trace-external" href={targetHref} target="_blank" rel="noopener noreferrer">
+            在系统浏览器中打开 <ExternalLink size={12} aria-hidden="true" />
+          </a>
+        )}
+      </div>
+    )}
     {call.usage && (call.usage.inputTokens !== undefined || call.usage.outputTokens !== undefined) &&
       <p>Token 用量{call.usage.inputTokens !== undefined && ` · 输入 ${number.format(call.usage.inputTokens)}`}
         {call.usage.outputTokens !== undefined && ` · 输出 ${number.format(call.usage.outputTokens)}`}</p>}
@@ -309,16 +340,30 @@ function CallDetail({ call, openWebSource }: { call: NonNullable<LocalExecution[
       </li>)}</ul></>}
     {!!call.sources?.length && <><p>网页来源</p><ul className="turn-sources">
       {call.sources.map((source, index) => {
-        const { title, url, snapshotId } = source;
+        const { title, url, snapshotId, kind, clipped, excerpted, fetchedAt, captureMethod } = source;
+        const host = formatWebSourceHost(url);
+        const meta = (kind || captureMethod || host || clipped || excerpted || fetchedAt) ? (
+          <small className="local-source-meta">
+            <span>{webSourceCaptureLabel(source)}</span>
+            {host && <span>· {host}</span>}
+            {clipped && <span>· 抓取时已截断</span>}
+            {excerpted && <span>· 采用选段</span>}
+            {fetchedAt && <> · <time dateTime={fetchedAt}>{new Date(fetchedAt).toLocaleString('zh-CN')}</time></>}
+          </small>
+        ) : null;
         if (snapshotId && openWebSource) return <li key={snapshotId}>
           <button type="button" className="web-source-trigger" aria-haspopup="dialog"
             onClick={(event) => openWebSource(source, event.currentTarget)}>{title || url}</button>
+          {meta}
         </li>;
         const href = url.includes('[已脱敏]') ? undefined : safeExternalLink(url);
-        return <li key={index}>{href ? <a href={href} target="_blank" rel="noopener noreferrer">{title || url}</a> : title || url}</li>;
+        return <li key={snapshotId ?? `${url}-${index}`}>
+          {href ? <a href={href} target="_blank" rel="noopener noreferrer">{title || url}</a> : <span>{title || url}</span>}
+          {meta}
+        </li>;
       })}
     </ul></>}
-    {call.result && <><p>结果</p><pre tabIndex={0} aria-label="工具结果">{call.result}</pre>
+    {showResult && call.result && <><p>结果</p><pre tabIndex={0} aria-label="工具结果">{call.result}</pre>
       {call.resultTruncated && <p>结果已截断。</p>}
       <CopyDetails text={call.result + (call.resultTruncated ? '\n结果已截断。' : '')} /></>}
   </>;

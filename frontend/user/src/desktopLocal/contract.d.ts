@@ -1,5 +1,5 @@
 export type LocalWebSource = { url: string; title: string; kind?: 'page_body' | 'search_summary';
-  fetchedAt?: string; clipped?: boolean; snapshotId?: string; captureMethod?: 'desktop_browser' };
+  fetchedAt?: string; clipped?: boolean; excerpted?: boolean; snapshotId?: string; captureMethod?: 'desktop_browser' };
 export type LocalBrowserSnapshot = LocalWebSource & { text: string; submittedInFull?: boolean; submittedExcerpts?: string[] };
 export type LocalBrowserSnapshotRequest = TurnScope & { snapshotId: string };
 

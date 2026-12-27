@@ -33,6 +33,7 @@ export type ModelRun = TurnScope & LocalModelStatus & {
     cancelPending?: boolean;
     receipts: LocalToolReceipt[];
     startedBrowserCalls?: string[];
+    browserTargets?: Record<string, string>;
     mutations?: Record<string, string>;
     workspace?: { instructions: string; files: boolean; commands: boolean; projectCommands?: boolean; dateCommand?: boolean; bound?: boolean; browserRead?: boolean };
     skillId?: string;
