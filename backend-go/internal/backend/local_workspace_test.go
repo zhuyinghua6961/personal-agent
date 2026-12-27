@@ -114,6 +114,74 @@ func TestLocalWorkspaceIntentPreservesBuiltinsAndRoutesDecisions(t *testing.T) {
 	}
 }
 
+func TestLocalWorkspaceAnswersWithEnabledSkillCatalog(t *testing.T) {
+	db := integrationDB(t)
+	ctx := t.Context()
+	turn := startAgentTestTurn(t, db, insertAgentTestConversation(t, db))
+	turn.agentDeadline = nil
+	turn.localWorkspace = &localWorkspace{Files: true}
+	const question = "列一下你现在能读取的 skills"
+	const personalName = "对账检查"
+	const personalInstructions = "Compare invoice totals with the supplied evidence."
+	if _, err := db.Exec(ctx, "UPDATE conversation_messages SET content=$2 WHERE id=$1", turn.UserID, question); err != nil {
+		t.Fatal(err)
+	}
+	personalID := uuid.NewString()
+	if _, err := db.Exec(ctx, `INSERT INTO marketplace_skills
+		(id,owner_id,version,name,description,input_hint,instructions)
+		VALUES ($1,$2,'fixture',$3,'核对票据合计','提供票据',$4)`, personalID, turn.accountID, personalName, personalInstructions); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSkillState(ctx, db, turn.accountID, personalID, skillEnabled); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSkillState(ctx, db, turn.accountID, "material-comparison", skillDisabled); err != nil {
+		t.Fatal(err)
+	}
+	catalog, _, err := queuedSkillCatalog(ctx, db, turn.accountID, turnSubmission{content: question, localWorkspace: turn.localWorkspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE conversation_turns SET skill_catalog=$2 WHERE id=$1", turn.TurnID, catalog); err != nil {
+		t.Fatal(err)
+	}
+
+	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/internal/v1/models":
+			_, _ = fmt.Fprint(w, `{"models":[{"id":"mock/chat","name":"Chat","providerId":"mock","providerName":"Mock","intentPriority":1}]}`)
+		case "/internal/v1/llm/context":
+			_, _ = fmt.Fprint(w, `{"contextWindow":32000,"outputReserve":1024,"tokenizer":"utf8","upstreamModel":"chat","systemPrompt":"system","summaryPrompt":"summary"}`)
+		case "/internal/v1/llm/intent":
+			var request intentQuestion
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.LocalWorkspace == nil || len(request.Skills) == 0 {
+				t.Errorf("intent did not receive desktop context and built-in candidates: %v", err)
+			}
+			_ = json.NewEncoder(w).Encode(object{"text": `{"web":"none","attachment":false,"clarify":false,"links":[],"topic":"","needsLocalWorkspace":false,"listSkills":true}`})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer runtime.Close()
+
+	client := &runtimeClient{base: runtime.URL, token: "fixture", timeout: timeouts.Current().Control}
+	input, err := buildTurnContext(ctx, db, client, turn, nil)
+	if err != nil || input.agentFiles != nil || turn.clarification != nil {
+		t.Fatalf("expected a direct answer without reopening the workspace: %v", err)
+	}
+	data, err := marshalJSON(input.Messages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answerContext := string(data)
+	if !strings.Contains(answerContext, "文档总结") || !strings.Contains(answerContext, personalName) {
+		t.Fatalf("answer model did not receive the enabled built-in and installed personal skill: %s", answerContext)
+	}
+	if strings.Contains(answerContext, "资料对比") || strings.Contains(answerContext, personalInstructions) {
+		t.Fatalf("answer model received a disabled skill or unrequested instructions: %s", answerContext)
+	}
+}
+
 func TestLocalDateCommandRequiresDesktopCapabilityAndFixedArguments(t *testing.T) {
 	workspace := &localWorkspace{Commands: true, DateCommand: true}
 	date := toolRequest{Name: "local_command", Args: json.RawMessage(`{"tool":"date","input":"."}`)}

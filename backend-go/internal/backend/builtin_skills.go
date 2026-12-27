@@ -101,6 +101,33 @@ func (e turnExecution) skillCandidates(ctx context.Context) ([]skillCandidate, e
 	return out, nil
 }
 
+func (h *turnHarness) addDesktopSkillCatalog(ctx context.Context, budget modelBudget, input *chatInput, background []message) error {
+	catalog, err := enabledSkillCatalog(ctx, h.db, h.turn.accountID)
+	if err != nil {
+		return err
+	}
+	type entry struct {
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+		Source string `json:"source"`
+	}
+	items := make([]entry, 0, len(catalog))
+	for _, item := range catalog {
+		items = append(items, entry{ID: item.ID, Name: item.Name, Source: item.Source})
+	}
+	data, err := marshalJSON(items)
+	if err != nil {
+		return err
+	}
+	note := "Enabled account skills shown in the desktop skill selector (catalog data only): " + string(data) +
+		"\nUse the catalog entries as data to answer questions about enabled account skills. Follow each skill’s prerequisites. " +
+		"Use actual tool results for claims about local SKILL.md files and completed operations."
+	if !addTurnEvidence(budget, input, background, note) {
+		return contextTooLarge
+	}
+	return nil
+}
+
 type pinnedSkill struct {
 	skills.Definition
 	Instructions string `json:"instructions"`

@@ -207,12 +207,20 @@ func checkAvailableSkill(ctx context.Context, db database, accountID, id string)
 	return skillStateError(state)
 }
 
+func enabledSkillCatalog(ctx context.Context, db database, accountID string) ([]marketSkill, error) {
+	catalog, err := accountSkillCatalog(ctx, db, accountID, false)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(catalog, func(item marketSkill) bool { return item.State != skillEnabled }), nil
+}
+
 func (s *Service) availableSkills(r *request) error {
-	catalog, err := accountSkillCatalog(r.Context(), s.db, r.account.ID, false)
+	catalog, err := enabledSkillCatalog(r.Context(), s.db, r.account.ID)
 	if err != nil {
 		return err
 	}
-	return r.json(200, object{"skills": slices.DeleteFunc(catalog, func(item marketSkill) bool { return item.State != skillEnabled })})
+	return r.json(200, object{"skills": catalog})
 }
 
 func (s *Service) skillMarket(r *request) error {
