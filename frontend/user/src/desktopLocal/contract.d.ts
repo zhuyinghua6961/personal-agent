@@ -1,3 +1,8 @@
+export type LocalWebSource = { url: string; title: string; kind?: 'page_body' | 'search_summary';
+  fetchedAt?: string; clipped?: boolean; snapshotId?: string; captureMethod?: 'desktop_browser' };
+export type LocalBrowserSnapshot = LocalWebSource & { text: string; submittedInFull?: boolean; submittedExcerpts?: string[] };
+export type LocalBrowserSnapshotRequest = TurnScope & { snapshotId: string };
+
 export type LocalProject = {
   id: string;
   name: string;
@@ -65,6 +70,7 @@ export interface DesktopLocalBridge {
   cancelTurn(scope: TurnScope): Promise<LocalResult<void>>;
   mcpConfirmations(scope: TurnScope): Promise<LocalResult<LocalMCPConfirmation[]>>;
   confirmMCP(input: TurnScope & { callId: string; decision: 'allow' | 'allow_conversation' | 'skip' }): Promise<LocalResult<void>>;
+  browserSnapshot(input: LocalBrowserSnapshotRequest): Promise<LocalResult<LocalBrowserSnapshot>>;
   artifact(input: ArtifactRequest): Promise<LocalResult<ArtifactPreview | null>>;
   workspaceBrowse?(input: { projectId: string; path?: string }): Promise<LocalResult<WorkspaceDirectoryListing>>;
   workspacePreview?(input: { projectId: string; path: string }): Promise<LocalResult<ArtifactPreview>>;
@@ -115,6 +121,7 @@ export type LocalModelStatus = {
   startedAt?: string;
   finishedAt?: string;
   remoteTurnId?: string;
+  webSources?: LocalWebSource[];
   clarification?: LocalClarification;
   clarificationReplyTo?: string;
 };
@@ -187,7 +194,7 @@ export type LocalExecution = TurnScope & {
     resultTruncated?: boolean;
     reused?: boolean;
     references?: ModelReference[];
-    sources?: { url: string; title: string }[];
+    sources?: LocalWebSource[];
     usage?: Record<string, number>;
     shortenedToolResults?: string[];
   };

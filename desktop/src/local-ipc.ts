@@ -1,12 +1,13 @@
 import { join } from 'node:path';
 import { app, dialog, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
-import type { ArtifactRequest, CommandInvocation, CommandRetry, FileDecision, FileInvocation, LocalModelCatalog, LocalModelInvocation, LocalModelProgress, FileResponse, LocalResult, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
+import type { ArtifactRequest, CommandInvocation, CommandRetry, FileDecision, FileInvocation, LocalModelCatalog, LocalModelInvocation, LocalModelProgress, LocalBrowserSnapshotRequest, FileResponse, LocalResult, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
 import { LocalCommands } from './local-commands';
 import { CommandRunner } from './local-command-process';
 import { isAppUrl } from './config';
 import { LocalExecutionError, LocalExecutions, localFailure } from './local-execution';
 import { checkArtifact, listWorkspaceDirectory, parseFileAction, prepareFile, previewArtifact, previewWorkspaceFile, requestedTargets, resolveInsideWorkspace } from './local-files';
 import { visibleExecution, visibleFileOutput } from './local-history';
+import { LocalBrowser } from './local-browser';
 import { LocalHarness } from './local-harness';
 import { LocalStore } from './local-store';
 import { inspectWorkspace, LocalInputError, resolveWorkspace } from './local-workspace';
@@ -38,7 +39,7 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
   function models(data: LocalStore) {
     return modelService ??= new LocalHarness(data, executions(data), commands(data), proxy,
       (progress: LocalModelProgress) => send('desktop:local-model-progress', progress),
-      (scope) => { notify(scope); send('desktop:local-model-changed', scope); }, serverOrigin);
+      (scope) => { notify(scope); send('desktop:local-model-changed', scope); }, serverOrigin, new LocalBrowser());
   }
 
   function executions(data: LocalStore) {
@@ -140,6 +141,7 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
     const input = request<TurnScope & { callId: string; decision: 'allow' | 'allow_conversation' | 'skip' }>(raw);
     return models(data).confirmMCP(input, input.callId, input.decision);
   });
+  handle('browser-snapshot', (data, raw) => models(data).browserSnapshot(request<LocalBrowserSnapshotRequest>(raw)));
   handle('artifact', async (data, raw, win, event) => {
     const input = request<ArtifactRequest>(raw);
     const execution = data.execution(input.id);
