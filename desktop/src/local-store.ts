@@ -187,20 +187,25 @@ export class LocalStore {
         json_extract(r.record, '$.finishedAt') AS finishedAt,
         json_extract(r.record, '$.harness.remoteTurnId') AS remoteTurnId,
         json_extract(r.record, '$.clarification') AS clarificationJson,
+        json_extract(r.record, '$.webSources') AS webSourcesJson,
         json_extract(r.record, '$.harness.clarificationReply.turnId') AS clarificationReplyTo
       FROM local_model_runs r JOIN turns t ON t.id = r.turn_id
       WHERE t.session_id = ? AND t.seq <= ? ORDER BY r.seq
     `).all(session.id, through) as unknown as (NonNullable<LocalTurn['modelRun']> & {
       turnId: string;
       clarificationJson?: string | null;
+      webSourcesJson?: string | null;
     })[];
-    for (const { turnId: key, clarificationJson, ...modelRun } of modelRuns) {
+    for (const { turnId: key, clarificationJson, webSourcesJson, ...modelRun } of modelRuns) {
       if (typeof clarificationJson === 'string' && clarificationJson) {
         try {
           modelRun.clarification = JSON.parse(clarificationJson);
         } catch {
           // Ignore malformed legacy clarification records.
         }
+      }
+      if (webSourcesJson) {
+        modelRun.webSources = JSON.parse(webSourcesJson);
       }
       const current = byTurn.get(key)!;
       (current.modelAttempts ??= []).push(modelRun);

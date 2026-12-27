@@ -3,6 +3,8 @@ import {
   AlertTriangle, ArrowDown, ArrowUp, Check, ChevronDown, Copy, ExternalLink, FolderOpen, FolderPlus, PanelLeft, PanelRight,
   Plus, Shield, ShieldAlert, Square, SquarePen, X,
 } from 'lucide-react';
+import { WebSnapshotDialog } from '../WebSnapshotPreview';
+import type { WebSource } from '../conversations';
 import { AnswerMarkdown } from '../AnswerMarkdown';
 import { ClarificationPanel } from '../ClarificationPanel';
 import { readSkillCommand } from '../skillCommand';
@@ -161,6 +163,18 @@ export default function DesktopLocalWorkspace() {
   const [catalogRevision, refreshCatalog] = useState(0);
   const [stoppingTurnId, setStoppingTurnId] = useState('');
   const [clarificationTarget, setClarificationTarget] = useState<string>();
+  const [webPreview, setWebPreview] = useState<{ sessionId: string; turnId: string; source: WebSource; trigger: HTMLButtonElement }>();
+  const loadWebPreview = useCallback(async (signal: AbortSignal) => {
+    if (!bridge || !webPreview?.source.snapshotId) throw new Error('网页快照不可用');
+    const result = await bridge.browserSnapshot({ sessionId: webPreview.sessionId, turnId: webPreview.turnId,
+      snapshotId: webPreview.source.snapshotId });
+    signal.throwIfAborted();
+    if (!result.ok) throw new Error(result.message);
+    return result.value;
+  }, [bridge, webPreview]);
+  useEffect(() => {
+    setWebPreview(undefined);
+  }, [session?.id]);
   const debugTools = localDebugToolsEnabled();
   const activeTurn = view?.turns.find((turn) =>
     turn.modelRun?.status === 'running' ||
@@ -900,6 +914,8 @@ export default function DesktopLocalWorkspace() {
                   const turnTime = formatClockTime(turnTimestamp);
                   const showReplyMeta = assistantMessages.length > 0 && turn.modelRun?.status !== 'running';
 
+                  const openWebSource = (source: WebSource, trigger: HTMLButtonElement) =>
+                    setWebPreview({ sessionId: session.id, turnId: turn.id, source, trigger });
                   return <section
                     key={turn.id}
                     id={'local-turn-' + turn.id}
@@ -912,11 +928,11 @@ export default function DesktopLocalWorkspace() {
                     {userMessages.map((message) => <article key={message.id} className="user" aria-label="你的消息">
                       <p>{message.content}</p>
                     </article>)}
-                    <LocalTurnProcess bridge={bridge} turn={turn} records={turnExecutions} />
+                    <LocalTurnProcess bridge={bridge} turn={turn} records={turnExecutions} openWebSource={openWebSource} />
                     <LocalTurnApprovals executions={turnExecutions} bridge={bridge} refresh={refreshExecutions} />
                     {turn.modelRun?.status === 'running' && <LocalMCPConfirmations bridge={bridge} sessionId={session.id} turnId={turn.id} />}
                     {assistantMessages.map((message) => <article key={message.id} className="assistant" aria-label="助手回复">
-                      <AnswerMarkdown content={message.content} externalOnly />
+                      <AnswerMarkdown content={message.content} externalOnly webSources={turn.modelRun?.webSources} openSource={openWebSource} />
                     </article>)}
                     {showReplyMeta && (
                       <div className="local-reply-meta">
@@ -1296,6 +1312,8 @@ export default function DesktopLocalWorkspace() {
           </form>
         </>}
     </main>
+    {webPreview && webPreview.sessionId === session?.id && <WebSnapshotDialog load={loadWebPreview}
+      source={webPreview.source} trigger={webPreview.trigger} onClose={() => setWebPreview(undefined)} />}
     {editor && <LocalEditorDialog editor={editor} busy={busy} error={confirm ? '' : dialogError} cancel={closeEditor}
       askArchive={askArchive} save={(action) => void update(action, true).then((ok) => { if (ok) closeEditor(); })} />}
     <ConfirmDialog open={!!confirm} title={confirm?.title ?? ''} message={confirm?.message ?? ''} confirmLabel={confirm?.label ?? ''}

@@ -232,3 +232,91 @@ test('LocalHarness sends bound status, syncs offline turns, and completes clarif
   const savedTurn2 = store.view().turns.find((item) => item.id === turn2Id);
   assert.equal(savedTurn2?.modelRun?.clarificationReplyTo, remoteTurn1Id);
 });
+
+test('LocalHarness enables browser reads without a workspace and opens the saved citation', async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'desktop-browser-')));
+  const store = new LocalStore(join(root, 'workspace.sqlite'));
+  const files = new LocalExecutions(store, () => {});
+  const commands = new LocalCommands(store, files, {
+    unavailable: async () => 'unsupported',
+    run: async () => assert.fail('Command should not run'),
+  }, () => {});
+  const projectId = randomUUID(), sessionId = randomUUID(), turnId = randomUUID();
+  const remoteSessionId = randomUUID(), remoteTurnId = randomUUID(), callId = randomUUID();
+  const scope = { sessionId, turnId };
+  const url = 'https://example.org/releases';
+  const source = { url, title: 'Release information', snapshotId: randomUUID(), captureMethod: 'desktop_browser' };
+  const snapshot = { ...source, text: 'Actual browser evidence.', clipped: false };
+  const detailPath = '/v1/conversations/' + remoteSessionId;
+  const turnPath = detailPath + '/turns/' + remoteTurnId;
+  const expiresAt = new Date(Date.now() + 20_000).toISOString();
+  let claimed = 0, reads = 0, receipts = 0;
+  store.update({ type: 'create-project', id: projectId, name: 'Browser', instructions: '' });
+  store.update({ type: 'create-session', id: sessionId, projectId, title: 'Browser' });
+  const harness = new LocalHarness(store, files, commands, async (request) => {
+    const path = new URL(request.url);
+    assert.equal(request.headers.get('X-Personal-Agent-Local-Device'), store.harnessDevice());
+    if (path.pathname === '/v1/profile') {
+      return Response.json({ accountId: 'acc-1', localWorkspaceBound: true, localBrowserRead: true });
+    }
+    if (path.pathname === '/v1/conversations') {
+      const body = await request.json() as { localWorkspace: { bound: boolean; browserRead: boolean } };
+      assert.equal(body.localWorkspace.bound, false);
+      assert.equal(body.localWorkspace.browserRead, true);
+      return Response.json({ id: remoteSessionId, turnId: remoteTurnId });
+    }
+    if (path.pathname === detailPath) {
+      if (!receipts) return Response.json({
+        lastEventId: '1', messages: [], localToolCalls: [{ callId, turnId: remoteTurnId, name: 'local_browser_read', arguments: { url }, expiresAt }],
+      });
+      return Response.json({
+        lastEventId: '2', messages: [{ turnId: remoteTurnId, role: 'assistant', status: 'completed',
+          content: `[Release information](${url}#snapshot-${source.snapshotId})`, web: { sources: [source] },
+          steps: [{ id: 'browser-step', kind: 'web_browser', status: 'completed', activity: { sources: [source] } }],
+        }],
+      });
+    }
+    if (path.pathname === turnPath + '/local-browser/' + callId + '/claim') {
+      assert.equal(request.method, 'POST');
+      claimed++;
+      return Response.json({ callId, url, expiresAt });
+    }
+    if (path.pathname === turnPath + '/instructions') {
+      assert.equal(request.headers.get('X-Personal-Agent-Local-Result'), '1');
+      assert.deepEqual(await request.json(), { callId, status: 'succeeded', result: { finalUrl: url, title: snapshot.title, text: snapshot.text, clipped: false } });
+      receipts++;
+      return Response.json({ callId });
+    }
+    if (path.pathname === detailPath + '/web-snapshots/' + source.snapshotId) {
+      assert.equal(path.searchParams.get('turn'), remoteTurnId);
+      return Response.json(snapshot);
+    }
+    if (path.pathname === '/v1/events') {
+      return new Response(new ReadableStream({ start(controller) {
+        request.signal.addEventListener('abort', () => controller.close(), { once: true });
+      } }));
+    }
+    assert.fail('Unexpected browser harness request');
+  }, () => {}, () => {}, () => 'https://example.test', {
+    read: async (target, signal) => {
+      assert.equal(target, url);
+      assert.equal(claimed, 1);
+      signal.throwIfAborted();
+      reads++;
+      return { finalUrl: url, title: snapshot.title, text: snapshot.text, clipped: false };
+    },
+  });
+  t.after(async () => {
+    await harness.shutdown();
+    files.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const attemptId = randomUUID();
+  harness.start({ ...scope, id: attemptId, modelId: 'mock/chat', content: '读取发布说明' }, 'https://example.test');
+  await until(() => store.modelRun(attemptId)?.status === 'succeeded' ? true : undefined);
+  assert.deepEqual([claimed, reads, receipts], [1, 1, 1]);
+  assert.deepEqual(store.view().turns[0]?.modelRun?.webSources, [source]);
+  assert.deepEqual(await harness.browserSnapshot({ ...scope, snapshotId: source.snapshotId }), snapshot);
+  await assert.rejects(harness.browserSnapshot({ ...scope, snapshotId: randomUUID() }), { code: 'WEB_SNAPSHOT_NOT_FOUND' });
+});

@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { ArtifactRequest, CommandInvocation, CommandRetry, DesktopLocalBridge, FileDecision, FileInvocation, LocalAction, LocalModelInvocation, LocalModelProgress, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
+import type { ArtifactRequest, CommandInvocation, CommandRetry, DesktopLocalBridge, FileDecision, FileInvocation, LocalAction, LocalBrowserSnapshotRequest, LocalModelInvocation, LocalModelProgress, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
 
 export interface SetupState {
   serverOrigin: string;
@@ -82,6 +82,7 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === 'pe
     mcpConfirmations: (input: TurnScope) => ipcRenderer.invoke('desktop:local-mcp-confirmations', input),
     confirmMCP: (input: Parameters<DesktopLocalBridge['confirmMCP']>[0]) => ipcRenderer.invoke('desktop:local-mcp-confirm', input),
     cancelTurn: (input: TurnScope) => ipcRenderer.invoke('desktop:local-cancel-turn', input),
+    browserSnapshot: (input: LocalBrowserSnapshotRequest) => ipcRenderer.invoke('desktop:local-browser-snapshot', input),
     artifact: (input: ArtifactRequest) => ipcRenderer.invoke('desktop:local-artifact', input),
     workspaceBrowse: (input: { projectId: string; path?: string }) => ipcRenderer.invoke('desktop:local-workspace-browse', input),
     workspacePreview: (input: { projectId: string; path: string }) => ipcRenderer.invoke('desktop:local-workspace-preview', input),

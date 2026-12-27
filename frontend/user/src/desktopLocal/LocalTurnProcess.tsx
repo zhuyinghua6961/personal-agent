@@ -3,6 +3,7 @@ import {
   Atom, ChevronDown, FilePenLine, FileText, FolderOpen, Globe, Plug, Search, Sparkles, Terminal, Trash2, Wrench,
 } from 'lucide-react';
 import { AnswerMarkdown } from '../AnswerMarkdown';
+import type { WebSource } from '../conversations';
 import { safeExternalLink } from '../links';
 import { ArtifactCard } from './LocalTurnFiles';
 import {
@@ -11,6 +12,8 @@ import {
   traceAttemptState, traceHeaderText, type StepVisualKind, type TraceAttempt, type TraceSegment,
 } from './localTraceModel';
 import type { DesktopLocalBridge, LocalExecution, LocalTurn } from './contract';
+
+type OpenWebSource = (source: WebSource, trigger: HTMLButtonElement) => void;
 
 const effectLabels = {
   unchanged: '目标未改变', read: '已读取', written: '已写入', deleted: '已删除',
@@ -42,8 +45,8 @@ function StepIcon({ kind }: { kind: StepVisualKind }) {
   }
 }
 
-export function LocalTurnProcess({ turn, records, bridge }: {
-  turn: LocalTurn; records: LocalExecution[]; bridge: DesktopLocalBridge;
+export function LocalTurnProcess({ turn, records, bridge, openWebSource }: {
+  turn: LocalTurn; records: LocalExecution[]; bridge: DesktopLocalBridge; openWebSource?: OpenWebSource;
 }) {
   const attempts = listTraceAttempts(turn, records);
   const activeAttempt = [...attempts].reverse().find((attempt) => isTraceActiveState(traceAttemptState(attempt)));
@@ -89,10 +92,10 @@ export function LocalTurnProcess({ turn, records, bridge }: {
     </summary>
     <div className="local-trace-body">
       {attempts.length === 1
-        ? <SegmentList segments={attempts[0].segments} workspacePath={turn.workspacePath} now={now} bridge={bridge} />
+        ? <SegmentList segments={attempts[0].segments} workspacePath={turn.workspacePath} now={now} bridge={bridge} openWebSource={openWebSource} />
         : attempts.map((attempt, index) => (
           <AttemptGroup key={attempt.id} attempt={attempt} index={index} defaultOpen={attempt.id === current.id}
-            workspacePath={turn.workspacePath} now={now} bridge={bridge} />
+            workspacePath={turn.workspacePath} now={now} bridge={bridge} openWebSource={openWebSource} />
         ))}
       {totalUsage && <p className="local-trace-usage">
         Token 用量
@@ -117,8 +120,8 @@ function combineUsage(attempts: TraceAttempt[]) {
   return { ...(hasInput && { inputTokens: input }), ...(hasOutput && { outputTokens: output }) };
 }
 
-function AttemptGroup({ attempt, index, defaultOpen, workspacePath, now, bridge }: {
-  attempt: TraceAttempt; index: number; defaultOpen: boolean; workspacePath: string | null; now: number; bridge: DesktopLocalBridge;
+function AttemptGroup({ attempt, index, defaultOpen, workspacePath, now, bridge, openWebSource }: {
+  attempt: TraceAttempt; index: number; defaultOpen: boolean; workspacePath: string | null; now: number; bridge: DesktopLocalBridge; openWebSource?: OpenWebSource;
 }) {
   const state = traceAttemptState(attempt);
   const active = isTraceActiveState(state);
@@ -133,13 +136,13 @@ function AttemptGroup({ attempt, index, defaultOpen, workspacePath, now, bridge 
     </summary>
     <div className="local-trace-group-body">
       {attempt.model?.message && <p className="local-trace-attempt-note">{attempt.model.message}</p>}
-      <SegmentList segments={attempt.segments} workspacePath={workspacePath} now={now} bridge={bridge} nested />
+      <SegmentList segments={attempt.segments} workspacePath={workspacePath} now={now} bridge={bridge} openWebSource={openWebSource} nested />
     </div>
   </details>;
 }
 
-function SegmentList({ segments, workspacePath, now, bridge, nested = false }: {
-  segments: TraceSegment[]; workspacePath: string | null; now: number; bridge: DesktopLocalBridge; nested?: boolean;
+function SegmentList({ segments, workspacePath, now, bridge, openWebSource, nested = false }: {
+  segments: TraceSegment[]; workspacePath: string | null; now: number; bridge: DesktopLocalBridge; openWebSource?: OpenWebSource; nested?: boolean;
 }) {
   return <>
     {segments.map((segment, index) => {
@@ -150,7 +153,7 @@ function SegmentList({ segments, workspacePath, now, bridge, nested = false }: {
       }
       const list = <ol className="local-trace-list" role="list">
         {segment.steps.map((step) => (
-          <TraceStepRow key={step.id} step={step} workspacePath={workspacePath} now={now} bridge={bridge} />
+          <TraceStepRow key={step.id} step={step} workspacePath={workspacePath} now={now} bridge={bridge} openWebSource={openWebSource} />
         ))}
       </ol>;
       if (!segment.collapsible || nested) return <div key={`seg-${index}`} className="local-trace-flat-block">{list}</div>;
@@ -165,8 +168,8 @@ function SegmentList({ segments, workspacePath, now, bridge, nested = false }: {
   </>;
 }
 
-function TraceStepRow({ step, workspacePath, now, bridge }: {
-  step: LocalExecution; workspacePath: string | null; now: number; bridge: DesktopLocalBridge;
+function TraceStepRow({ step, workspacePath, now, bridge, openWebSource }: {
+  step: LocalExecution; workspacePath: string | null; now: number; bridge: DesktopLocalBridge; openWebSource?: OpenWebSource;
 }) {
   const { visualKind, action, summary, monoSummary } = describeTraceStep(step, workspacePath);
   const badge = stepBadge(step);
@@ -230,7 +233,7 @@ function TraceStepRow({ step, workspacePath, now, bridge }: {
           <p>修改后</p><pre tabIndex={0}>{step.change.after}</pre>
           {step.change.truncated && <p>文本片段已截断</p>}
         </div>}
-        {!reasoning && step.call && <CallDetail call={step.call} />}
+        {!reasoning && step.call && <CallDetail call={step.call} openWebSource={openWebSource} />}
         {step.artifacts.map(({ name }, index) =>
           <ArtifactCard key={index} execution={step} index={index} name={name} bridge={bridge} />)}
         {step.events.some(({ approval: evApproval, message }) => Boolean(evApproval || message)) && <ol className="local-execution-events">
@@ -291,7 +294,7 @@ function focusStep(id: string) {
   summary.focus();
 }
 
-function CallDetail({ call }: { call: NonNullable<LocalExecution['call']> }) {
+function CallDetail({ call, openWebSource }: { call: NonNullable<LocalExecution['call']>; openWebSource?: OpenWebSource }) {
   const originalStep = call.reused && call.executionId;
   return <>
     {call.code && <p><code>{call.code}</code></p>}
@@ -305,7 +308,12 @@ function CallDetail({ call }: { call: NonNullable<LocalExecution['call']> }) {
         {executionId ? <button type="button" className="local-reference" onClick={() => focusStep(executionId)}>{name}</button> : name}{clipped && ' · 片段已截取'}
       </li>)}</ul></>}
     {!!call.sources?.length && <><p>网页来源</p><ul className="turn-sources">
-      {call.sources.map(({ title, url }, index) => {
+      {call.sources.map((source, index) => {
+        const { title, url, snapshotId } = source;
+        if (snapshotId && openWebSource) return <li key={snapshotId}>
+          <button type="button" className="web-source-trigger" aria-haspopup="dialog"
+            onClick={(event) => openWebSource(source, event.currentTarget)}>{title || url}</button>
+        </li>;
         const href = url.includes('[已脱敏]') ? undefined : safeExternalLink(url);
         return <li key={index}>{href ? <a href={href} target="_blank" rel="noopener noreferrer">{title || url}</a> : title || url}</li>;
       })}

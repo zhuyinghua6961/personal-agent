@@ -33,7 +33,7 @@ export type SearchPage = { items: SearchHit[]; nextCursor: string | null };
 type Status = 'queued' | 'generating' | 'completed' | 'failed';
 type TurnError = { code: string; message: string };
 export type WebSource = { url: string; title: string; hasText?: boolean; kind?: 'page_body' | 'search_summary'; clipped?: boolean;
-  stepKey?: string; snapshotId?: string; fetchedAt?: string; excerpted?: boolean; citations?: { start: number; end: number }[] };
+  stepKey?: string; snapshotId?: string; captureMethod?: 'desktop_browser'; fetchedAt?: string; excerpted?: boolean; citations?: { start: number; end: number }[] };
 export type ContextBudget = { contextWindow: number; inputLimit: number; outputReserve: number; tokenizer: string;
   cacheHitTokens?: number; cacheMissTokens?: number; cacheWriteTokens?: number;
   inputTokensEstimate: number; inputTokensActual?: number; outputTokensActual?: number; submitted?: boolean;

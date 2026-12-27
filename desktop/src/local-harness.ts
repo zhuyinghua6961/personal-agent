@@ -1,6 +1,7 @@
 import type {
-  FileResponse, LocalClarification, LocalClarificationReply, LocalExecution, LocalModelInvocation, LocalModelProgress, TurnScope,
+  FileResponse, LocalClarification, LocalClarificationReply, LocalBrowserSnapshot, LocalBrowserSnapshotRequest, LocalWebSource, LocalExecution, LocalModelInvocation, LocalModelProgress, TurnScope,
 } from '../../frontend/user/src/desktopLocal/contract';
+import type { LocalBrowser } from './local-browser';
 import { LocalCommands, parseCommandSpec } from './local-commands';
 import { LocalExecutionError, LocalExecutions, localFailure } from './local-execution';
 import { parseFileAction, prepareFile, requestedTargets } from './local-files';
@@ -35,15 +36,17 @@ type CloudStep = {
   localResultPreview?: { content?: string; truncated?: boolean };
   activity?: { tool?: string; name?: string; localCallId?: string; resultSummary?: string;
     mcp?: { name?: string; tool?: string }; skillStage?: string; usage?: Record<string, number>;
-    sources?: { title: string; url: string }[]; returnedCount?: number };
+    sources?: LocalWebSource[]; returnedCount?: number };
 };
 type Confirmation = { id: string; source: string; tool: string; target: string; arguments?: unknown };
 type CloudMessage = {
   id: string; turnId: string; role: string; content: string; status: string; error?: { code: string; message: string };
   clarification?: LocalClarification;
+  web?: { sources?: LocalWebSource[] };
   executionSteps?: CloudStep[]; steps?: CloudStep[];
 };
 type CloudDetail = { messages: CloudMessage[]; lastEventId: string; localToolCalls?: LocalCall[] };
+const browserTool = 'local_browser_read';
 type Exchange = (request: Request, origin: string) => Promise<Response>;
 
 class CloudFailure extends Error {
@@ -58,7 +61,7 @@ export class LocalHarness {
 
   constructor(private readonly store: LocalStore, private readonly files: LocalExecutions, private readonly commands: LocalCommands,
     private readonly exchange: Exchange, private readonly progress: (event: LocalModelProgress) => void,
-    private readonly changed: (scope: TurnScope) => void, private readonly currentOrigin: () => string | undefined) {}
+    private readonly changed: (scope: TurnScope) => void, private readonly currentOrigin: () => string | undefined, private readonly browser?: Pick<LocalBrowser, 'read'>) {}
 
   restore() {
     for (const run of this.store.unfinishedModelRuns()) {
@@ -144,6 +147,7 @@ export class LocalHarness {
         const signal = AbortSignal.timeout(DEFAULT_CONTROL_TIMEOUT_MS);
         await this.request(run, this.path(run) + '/cancel', signal, {});
         for (const receipt of run.harness.receipts) {
+          if (run.harness.startedBrowserCalls?.includes(receipt.callId)) continue;
           await this.request(run, this.path(run) + '/instructions', signal, receipt, { 'X-Personal-Agent-Local-Result': '1' });
         }
       }
@@ -207,12 +211,14 @@ export class LocalHarness {
     let projectCommands = false;
     let dateCommand = false;
     let workspaceBoundSupported = false;
+    let browserSupported = false;
     if (!run.accountId || !binding.workspace) {
-      const profile = await this.json<{ accountId?: string; localProjectCommands?: boolean; localDateCommand?: boolean; localWorkspaceBound?: boolean }>(run, '/v1/profile', signal);
+      const profile = await this.json<{ accountId?: string; localProjectCommands?: boolean; localDateCommand?: boolean; localWorkspaceBound?: boolean; localBrowserRead?: boolean }>(run, '/v1/profile', signal);
       if (!profile.accountId) throw new LocalInputError('当前服务器版本不支持桌面本地会话。');
       projectCommands = profile.localProjectCommands === true;
       dateCommand = profile.localDateCommand === true;
       workspaceBoundSupported = profile.localWorkspaceBound === true;
+      browserSupported = this.browser !== undefined && profile.localBrowserRead === true;
       run.accountId = profile.accountId;
       this.store.saveModelRun(run);
     }
@@ -230,6 +236,7 @@ export class LocalHarness {
           ...(projectCommands && bound && capability.available && !capability.projectUnavailable && { projectCommands: true }),
           ...(dateCommand && bound && capability.available && { dateCommand: true }),
           ...(workspaceBoundSupported && { bound }),
+          ...(browserSupported && { browserRead: true }),
         };
         this.store.saveModelRun(run);
       }
@@ -269,6 +276,7 @@ export class LocalHarness {
         }
         if (message) this.recordCloudSteps(run, message.executionSteps ?? message.steps ?? []);
         if (message?.status === 'completed') {
+          run.webSources = redactValue(message.web?.sources);
           if (message.clarification?.questions?.length) {
             run.clarification = redactValue(message.clarification);
           }
@@ -281,25 +289,28 @@ export class LocalHarness {
           this.finish(run, cancelled ? 'cancelled' : 'failed', message.error?.message ?? '云端本轮执行失败。');
           return;
         }
+        if (!watching) {
+          watching = true;
+          void this.watch(run, detail.lastEventId, AbortSignal.any([events.signal, signal]), wakeup);
+        }
+        let sentReceipt = false;
         for (const call of detail.localToolCalls ?? []) {
           if (call.turnId !== binding.remoteTurnId || !uuid.test(call.callId) || !Number.isFinite(Date.parse(call.expiresAt))) continue;
           let receipt = binding.receipts.find(item => item.callId === call.callId);
           if (!receipt) {
-            receipt = await this.executeCall(run, call, signal);
+            receipt = await this.executeCall(run, call, signal, wakeup);
             binding.receipts.push(receipt);
             this.store.saveModelRun(run);
           }
           signal.throwIfAborted();
           try {
             await this.request(run, this.path(run) + '/instructions', signal, receipt, { 'X-Personal-Agent-Local-Result': '1' });
+            sentReceipt = true;
           } catch (error) {
             if (!(error instanceof CloudFailure) || error.code !== 'LOCAL_TOOL_CLOSED') throw error;
           }
         }
-        if (!watching) {
-          watching = true;
-          void this.watch(run, detail.lastEventId, AbortSignal.any([events.signal, signal]), wakeup);
-        }
+        if (sentReceipt) continue;
         // Take a new snapshot after notifications. A slow fallback also covers missed events and reconnects.
         await once(wakeup, 'turn', { signal: AbortSignal.any([signal, AbortSignal.timeout(2000)]) })
           .catch(() => signal.throwIfAborted());
@@ -342,10 +353,11 @@ export class LocalHarness {
     }
   }
 
-  private async executeCall(run: ModelRun, call: LocalCall, parent: AbortSignal): Promise<LocalToolReceipt> {
+  private async executeCall(run: ModelRun, call: LocalCall, parent: AbortSignal, wakeup: EventEmitter): Promise<LocalToolReceipt> {
     const remaining = Date.parse(call.expiresAt) - Date.now();
     if (remaining <= 0) return { callId: call.callId, status: 'expired', code: 'LOCAL_TOOL_TIMEOUT' };
     const signal = AbortSignal.any([parent, AbortSignal.timeout(remaining)]);
+    if (call.name === browserTool) return this.executeBrowser(run, call, parent, signal, wakeup);
     const specFingerprint = fingerprint(call.name, call.arguments);
     const priorCalls = [run.harness];
     for (let id = run.previousId; id;) {
@@ -417,6 +429,75 @@ export class LocalHarness {
       const failure = localFailure(error);
       return { callId: id, status: signal.aborted ? 'cancelled' : 'failed', code: failure.code,
         result: { message: redact(failure.message) } };
+    }
+  }
+
+  async browserSnapshot({ sessionId, turnId, snapshotId }: LocalBrowserSnapshotRequest) {
+    const run = this.store.latestModelRun({ sessionId, turnId });
+    const permitted = run?.webSources?.some(source => source.snapshotId === snapshotId) ||
+      this.store.executions(sessionId).some(record => record.turnId === turnId &&
+        record.call?.sources?.some(source => source.snapshotId === snapshotId));
+    if (!run?.harness?.remoteSessionId || !run.harness.remoteTurnId || !permitted || !uuid.test(snapshotId)) {
+      throw new LocalExecutionError('WEB_SNAPSHOT_NOT_FOUND', '找不到本轮的网页快照。');
+    }
+    const path = '/v1/conversations/' + run.harness.remoteSessionId + '/web-snapshots/' + snapshotId + '?turn=' + run.harness.remoteTurnId;
+    try {
+      return await this.json<LocalBrowserSnapshot>(run, path, AbortSignal.timeout(DEFAULT_CONTROL_TIMEOUT_MS));
+    } catch (error) {
+      if (error instanceof CloudFailure) throw new LocalExecutionError(error.code, error.message);
+      throw error;
+    }
+  }
+
+  private async executeBrowser(run: ModelRun, call: LocalCall, parent: AbortSignal, deadline: AbortSignal, wakeup: EventEmitter): Promise<LocalToolReceipt> {
+    const callId = call.callId;
+    if (!this.browser || !run.harness?.workspace?.browserRead) return { callId, status: 'failed', code: 'LOCAL_TOOL_UNAVAILABLE' };
+    const started = run.harness.startedBrowserCalls ??= [];
+    if (started.includes(callId)) return { callId, status: 'interrupted', code: 'LOCAL_TOOL_OUTCOME_UNKNOWN' };
+    started.push(callId);
+    this.store.saveModelRun(run);
+    const finished = new AbortController();
+    const revoked = new AbortController();
+    const signal = AbortSignal.any([deadline, revoked.signal]);
+    let monitoring: Promise<void> | undefined;
+    try {
+      const claimed = await this.json<{ url: string; expiresAt: string; callId: string }>(
+        run, this.path(run) + '/local-browser/' + callId + '/claim', signal, {});
+      if (claimed.callId !== callId || claimed.url !== call.arguments.url ||
+        !Number.isFinite(Date.parse(claimed.expiresAt)) || Date.parse(claimed.expiresAt) <= Date.now()) {
+        return { callId, status: 'expired', code: 'BROWSER_TIMEOUT' };
+      }
+      monitoring = this.monitorBrowser(run, callId, AbortSignal.any([signal, finished.signal]), wakeup, revoked);
+      const result = await this.browser.read(claimed.url, signal);
+      signal.throwIfAborted();
+      return { callId, status: 'succeeded', result };
+    } catch (error) {
+      if (parent.aborted) return { callId, status: 'cancelled' };
+      if (revoked.signal.aborted) return { callId, status: 'denied', code: 'BROWSER_NOT_ALLOWED' };
+      if (deadline.aborted) return { callId, status: 'expired', code: 'BROWSER_TIMEOUT' };
+      if (error instanceof CloudFailure && ['BROWSER_NOT_ALLOWED', 'LOCAL_TOOL_CLOSED'].includes(error.code)) {
+        return { callId, status: 'interrupted', code: error.code };
+      }
+      return { callId, status: 'failed', code: error instanceof LocalExecutionError ? error.code : 'BROWSER_PAGE_UNAVAILABLE' };
+    } finally {
+      finished.abort();
+      await monitoring;
+    }
+  }
+
+  private async monitorBrowser(run: ModelRun, callId: string, signal: AbortSignal, wakeup: EventEmitter, revoked: AbortController) {
+    while (!signal.aborted) {
+      try {
+        const detail = await this.json<CloudDetail>(run, '/v1/conversations/' + run.harness!.remoteSessionId + '?limit=4', signal);
+        if (detail.localToolCalls?.some(call => call.callId === callId && call.turnId === run.harness!.remoteTurnId) !== true) {
+          revoked.abort();
+          return;
+        }
+      } catch {
+        if (!signal.aborted) revoked.abort();
+        return;
+      }
+      await once(wakeup, 'turn', { signal: AbortSignal.any([signal, AbortSignal.timeout(2000)]) }).catch(() => {});
     }
   }
 

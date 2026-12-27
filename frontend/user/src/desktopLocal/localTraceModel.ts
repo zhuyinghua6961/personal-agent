@@ -352,11 +352,12 @@ export function describeTraceStep(step: LocalExecution, workspacePath: string | 
     const stage = step.call?.stage ?? step.call?.name;
     const action = stage === 'web_search' ? '搜索网页'
       : stage === 'web_fetch' ? '读取网页'
+      : stage === 'web_browser' ? '浏览器读取'
       : stage === 'web_evidence' ? '采用网页资料' : '联网';
     const summary = firstLine(step.call?.summary)
       || step.call?.sources?.[0]?.title
       || firstLine(step.call?.result)
-      || (step.call?.name && !['web_search', 'web_fetch', 'web_evidence'].includes(step.call.name) ? step.call.name : '');
+      || (step.call?.name && !['web_search', 'web_fetch', 'web_browser', 'web_evidence'].includes(step.call.name) ? step.call.name : '');
     return { visualKind: 'network', action, summary, monoSummary: false };
   }
   if (step.kind === 'skills') {
