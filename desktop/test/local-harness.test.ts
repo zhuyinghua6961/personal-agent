@@ -267,19 +267,23 @@ test('LocalHarness enables browser reads without a workspace and opens the saved
     }
     if (path.pathname === detailPath) {
       if (!receipts) return Response.json({
-        lastEventId: '1', messages: [], localToolCalls: [{ callId, turnId: remoteTurnId, name: 'local_browser_read', arguments: { url }, expiresAt }],
+        lastEventId: '1', messages: [{
+          turnId: remoteTurnId, role: 'assistant', status: 'generating', content: '',
+          steps: [{ id: 'browser-step', stepKey: 'agent-web:' + callId, kind: 'web_browser', status: 'running', startedAt: new Date().toISOString() }],
+        }],
+        localToolCalls: [{ callId, turnId: remoteTurnId, name: 'local_browser_read', arguments: { url: url + '?ref=test' }, expiresAt }],
       });
       return Response.json({
         lastEventId: '2', messages: [{ turnId: remoteTurnId, role: 'assistant', status: 'completed',
           content: `[Release information](${url}#snapshot-${source.snapshotId})`, web: { sources: [source] },
-          steps: [{ id: 'browser-step', kind: 'web_browser', status: 'completed', activity: { sources: [source] } }],
+          steps: [{ id: 'browser-step', stepKey: 'agent-web:' + callId, kind: 'web_browser', status: 'completed', startedAt: new Date().toISOString(), activity: { sources: [source], returnedCount: 1 } }],
         }],
       });
     }
     if (path.pathname === turnPath + '/local-browser/' + callId + '/claim') {
       assert.equal(request.method, 'POST');
       claimed++;
-      return Response.json({ callId, url, expiresAt });
+      return Response.json({ callId, url: url + '?ref=test', expiresAt });
     }
     if (path.pathname === turnPath + '/instructions') {
       assert.equal(request.headers.get('X-Personal-Agent-Local-Result'), '1');
@@ -299,8 +303,11 @@ test('LocalHarness enables browser reads without a workspace and opens the saved
     assert.fail('Unexpected browser harness request');
   }, () => {}, () => {}, () => 'https://example.test', {
     read: async (target, signal) => {
-      assert.equal(target, url);
+      assert.equal(target, url + '?ref=test');
       assert.equal(claimed, 1);
+      const runningStep = store.executions(sessionId).find(item => item.call?.stage === 'web_browser');
+      assert.equal(runningStep?.state, 'running');
+      assert.equal(runningStep?.call?.summary, url);
       signal.throwIfAborted();
       reads++;
       return { finalUrl: url, title: snapshot.title, text: snapshot.text, clipped: false };
@@ -317,6 +324,9 @@ test('LocalHarness enables browser reads without a workspace and opens the saved
   await until(() => store.modelRun(attemptId)?.status === 'succeeded' ? true : undefined);
   assert.deepEqual([claimed, reads, receipts], [1, 1, 1]);
   assert.deepEqual(store.view().turns[0]?.modelRun?.webSources, [source]);
+  const completedStep = store.executions(sessionId).find(item => item.call?.stage === 'web_browser');
+  assert.equal(completedStep?.call?.result, undefined);
+  assert.deepEqual(completedStep?.call?.sources, [source]);
   assert.deepEqual(await harness.browserSnapshot({ ...scope, snapshotId: source.snapshotId }), snapshot);
   await assert.rejects(harness.browserSnapshot({ ...scope, snapshotId: randomUUID() }), { code: 'WEB_SNAPSHOT_NOT_FOUND' });
 });

@@ -1,4 +1,4 @@
-import type { LocalExecution, LocalTurn } from './contract';
+import type { LocalExecution, LocalTurn, LocalWebSource } from './contract';
 
 export type TokenUsageSummary = {
   input: number;
@@ -13,6 +13,13 @@ export type SessionArtifactItem = {
   index: number;
   kindLabel: string;
   at?: string;
+};
+
+export type SessionWebSourceItem = {
+  key: string;
+  turnId: string;
+  turnIndex: number;
+  source: LocalWebSource;
 };
 
 const artifactKindLabels: Partial<Record<LocalExecution['kind'], string>> = {
@@ -139,4 +146,67 @@ export function collectSessionArtifacts(
     }
   }
   return Array.from(byPath.values());
+}
+
+function webSourceDedupKey(source: LocalWebSource): string {
+  if (source.snapshotId) return 'snap:' + source.snapshotId;
+  return 'url:' + source.url.split('#')[0];
+}
+
+function mergeWebSource(existing: LocalWebSource, incoming: LocalWebSource): LocalWebSource {
+  return {
+    ...existing,
+    ...incoming,
+    title: existing.title || incoming.title,
+    url: existing.url || incoming.url,
+    captureMethod: existing.captureMethod ?? incoming.captureMethod,
+    kind: existing.kind ?? incoming.kind,
+    fetchedAt: existing.fetchedAt ?? incoming.fetchedAt,
+    clipped: existing.clipped ?? incoming.clipped,
+    excerpted: existing.excerpted ?? incoming.excerpted,
+    snapshotId: existing.snapshotId ?? incoming.snapshotId,
+  };
+}
+
+export function collectTurnWebSources(turn: LocalTurn, records: LocalExecution[]): LocalWebSource[] {
+  const byKey = new Map<string, LocalWebSource>();
+  const add = (source: LocalWebSource) => {
+    if (!source.url && !source.title) return;
+    const key = webSourceDedupKey(source);
+    const current = byKey.get(key);
+    byKey.set(key, current ? mergeWebSource(current, source) : source);
+  };
+
+  for (const source of turn.modelRun?.webSources ?? []) {
+    add(source);
+  }
+  for (const execution of records) {
+    if (execution.kind !== 'network' || execution.call?.stage === 'web_search') continue;
+    for (const source of execution.call?.sources ?? []) {
+      if (source.snapshotId) add(source);
+    }
+  }
+  return Array.from(byKey.values());
+}
+
+export function collectSessionWebSources(
+  turns: LocalTurn[],
+  byTurn: Map<string, LocalExecution[]>,
+): SessionWebSourceItem[] {
+  const byKey = new Map<string, SessionWebSourceItem>();
+  turns.forEach((turn, idx) => {
+    const turnSources = collectTurnWebSources(turn, byTurn.get(turn.id) ?? []);
+    for (const source of turnSources) {
+      const key = webSourceDedupKey(source);
+      const previous = byKey.get(key);
+      if (previous) byKey.delete(key);
+      byKey.set(key, {
+        key,
+        turnId: turn.id,
+        turnIndex: idx + 1,
+        source: previous ? mergeWebSource(source, previous.source) : source,
+      });
+    }
+  });
+  return Array.from(byKey.values()).reverse();
 }

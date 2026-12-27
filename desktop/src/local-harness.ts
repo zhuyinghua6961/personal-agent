@@ -274,6 +274,16 @@ export class LocalHarness {
           lastProgress = message.content;
           this.progress({ sessionId: run.sessionId, turnId: run.turnId, attemptId: run.id, text: redact(message.content) });
         }
+        let targetsChanged = false;
+        for (const call of detail.localToolCalls ?? []) {
+          if (call.turnId !== binding.remoteTurnId || call.name !== browserTool || !uuid.test(call.callId)) continue;
+          const target = safeBrowserTarget(call.arguments?.url);
+          if (target && binding.browserTargets?.[call.callId] !== target) {
+            (binding.browserTargets ??= {})[call.callId] = target;
+            targetsChanged = true;
+          }
+        }
+        if (targetsChanged) this.store.saveModelRun(run);
         if (message) this.recordCloudSteps(run, message.executionSteps ?? message.steps ?? []);
         if (message?.status === 'completed') {
           run.webSources = redactValue(message.web?.sources);
@@ -516,13 +526,19 @@ export class LocalHarness {
       const previous = this.store.execution(id);
       const preview = state === 'succeeded' && (kind === 'mcp' || kind === 'skills') ? step.localResultPreview : undefined;
       const content = typeof preview?.content === 'string' ? Array.from(redact(preview.content)) : undefined;
-      const summary = step.summary ? redact(step.summary) : step.activity?.resultSummary ? redact(step.activity.resultSummary) : undefined;
-      const result = content?.slice(0, 6000).join('') ?? step.activity?.resultSummary ?? step.summary ??
-        (step.activity?.returnedCount === undefined ? undefined : `返回 ${step.activity.returnedCount} 个来源`);
+      const browserCallId = step.kind === 'web_browser' && step.stepKey?.startsWith('agent-web:')
+        ? step.stepKey.slice('agent-web:'.length) : undefined;
+      const browserTarget = browserCallId && !step.activity?.sources?.length
+        ? run.harness?.browserTargets?.[browserCallId] : undefined;
+      const summary = step.summary ? redact(step.summary) : step.activity?.resultSummary ? redact(step.activity.resultSummary) : browserTarget;
+      const countSummary = step.kind === 'web_search' && typeof step.activity?.returnedCount === 'number' && step.activity.returnedCount > 0
+        ? `返回 ${step.activity.returnedCount} 个来源` : undefined;
+      const result = content?.slice(0, 6000).join('') ?? step.activity?.resultSummary ?? step.summary ?? countSummary;
       const resultTruncated = content === undefined ? undefined : !!preview?.truncated || content.length > 6000;
       if (previous?.state === state && previous.call?.result === result &&
         previous.call?.resultTruncated === resultTruncated && previous.call?.stage === step.kind &&
-        previous.call?.summary === summary) continue;
+        previous.call?.summary === summary && previous.call?.code === step.errorCode &&
+        sameSources(previous.call?.sources, step.activity?.sources)) continue;
       this.store.saveExecution({ id, sessionId: run.sessionId, turnId: run.turnId, attemptId: run.id, kind, state,
         targets: [], results: [], artifacts: [], events: [
           { at: step.startedAt, state: 'running' },
@@ -570,6 +586,23 @@ export class LocalHarness {
   private async json<T>(run: ModelRun, path: string, signal: AbortSignal, body?: object, headers?: Record<string, string>) {
     return (await this.request(run, path, signal, body, headers)).json() as Promise<T>;
   }
+}
+
+function safeBrowserTarget(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined;
+    return redact(parsed.origin + parsed.pathname);
+  } catch {
+    return undefined;
+  }
+}
+
+function sameSources(a?: LocalWebSource[], b?: LocalWebSource[]): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 function boundedEvidence(value: unknown) {

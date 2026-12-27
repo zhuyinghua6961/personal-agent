@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import {
-  AlertTriangle, ArrowDown, ArrowUp, Check, ChevronDown, Copy, ExternalLink, FolderOpen, FolderPlus, PanelLeft, PanelRight,
+  AlertTriangle, ArrowDown, ArrowUp, Check, ChevronDown, Copy, ExternalLink, FolderOpen, FolderPlus, Globe, PanelLeft, PanelRight,
   Plus, Shield, ShieldAlert, Square, SquarePen, X,
 } from 'lucide-react';
 import { WebSnapshotDialog } from '../WebSnapshotPreview';
 import type { WebSource } from '../conversations';
 import { AnswerMarkdown } from '../AnswerMarkdown';
 import { ClarificationPanel } from '../ClarificationPanel';
+import { safeExternalLink } from '../links';
 import { readSkillCommand } from '../skillCommand';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { keepDrawerFocus } from '../drawerFocus';
 import { SidebarResize, useSidebarWidths } from '../SidebarResize';
+import { formatWebSourceHost, webSourceCaptureLabel } from '../webSourceFormat';
 import { LocalDetailsSidebar } from './LocalDetailsSidebar';
 import { LocalMCPConfirmations } from './LocalMCPConfirmations';
 import { LocalTurnProcess } from './LocalTurnProcess';
@@ -19,12 +21,12 @@ import { LocalEditorDialog } from './LocalEditorDialog';
 import { LocalProjectSidebar, type LocalEditor, type OpenEditor } from './LocalProjectSidebar';
 import { listTraceAttempts } from './localTraceModel';
 import {
-  collectSessionArtifacts, deriveSessionTitle, formatClockTime, formatCompactTokens, formatEffortLabel,
-  shortSessionId, summarizeExecutionsUsage, workspaceShortLabel,
+  collectSessionArtifacts, collectSessionWebSources, collectTurnWebSources, deriveSessionTitle, formatClockTime,
+  formatCompactTokens, formatEffortLabel, shortSessionId, summarizeExecutionsUsage, workspaceShortLabel,
 } from './localUiHelpers';
 import type {
   DesktopLocalBridge, LocalAction, LocalClarificationAnswer, LocalExecution, LocalModelCatalog, LocalModelProgress,
-  LocalResult, LocalTurn, LocalView, WorkspaceStatus,
+  LocalResult, LocalTurn, LocalView, LocalWebSource, WorkspaceStatus,
 } from './contract';
 import './local.css';
 
@@ -122,6 +124,11 @@ export default function DesktopLocalWorkspace() {
     () => collectSessionArtifacts(view?.turns ?? [], byTurn),
     [view?.turns, byTurn],
   );
+  const sessionWebSources = useMemo(
+    () => collectSessionWebSources(view?.turns ?? [], byTurn),
+    [view?.turns, byTurn],
+  );
+  const rightBadgeCount = sessionArtifacts.length + sessionWebSources.length;
   const sessionUsage = useMemo(() => summarizeExecutionsUsage(executions), [executions]);
   const sessionStepCount = useMemo(() => {
     let total = 0;
@@ -808,16 +815,16 @@ export default function DesktopLocalWorkspace() {
           <button
             ref={detailsToggle}
             type="button"
-            className={sessionArtifacts.length > 0 && !detailsOpen ? 'icon-button local-details-toggle has-badge' : 'icon-button local-details-toggle'}
-            aria-label="工作区文件与大纲"
+            className={rightBadgeCount > 0 && !detailsOpen ? 'icon-button local-details-toggle has-badge' : 'icon-button local-details-toggle'}
+            aria-label="工作区文件、网页与大纲"
             aria-controls="conversation-sidebar"
             aria-expanded={detailsOpen}
-            title="工作区文件与大纲"
+            title="工作区文件、网页与大纲"
             onClick={toggleDetailsSidebar}
           >
             <PanelRight size={18} aria-hidden="true" />
-            {sessionArtifacts.length > 0 && !detailsOpen && (
-              <span className="local-details-badge" aria-label={`${sessionArtifacts.length} 项产物`}>{sessionArtifacts.length}</span>
+            {rightBadgeCount > 0 && !detailsOpen && (
+              <span className="local-details-badge" aria-label={`${rightBadgeCount} 项资料`}>{rightBadgeCount}</span>
             )}
           </button>
         )}
@@ -841,6 +848,7 @@ export default function DesktopLocalWorkspace() {
       turns={view?.turns ?? []}
       byTurn={byTurn}
       artifacts={sessionArtifacts}
+      webSources={sessionWebSources}
       workspaceStatus={workspaceStatus}
       sessionUsage={sessionUsage}
       sessionStepCount={sessionStepCount}
@@ -855,6 +863,9 @@ export default function DesktopLocalWorkspace() {
       }}
       locateTurn={locateTurn}
       insertReference={insertReference}
+      openWebSource={(turnId, source, trigger) => {
+        if (session) setWebPreview({ sessionId: session.id, turnId, source, trigger });
+      }}
     />
     {!narrow && detailsOpen && <SidebarResize side="right" width={widths.right} maximum={widths.limit('right')}
       change={(width) => widths.set('right', width)} />}
@@ -910,6 +921,7 @@ export default function DesktopLocalWorkspace() {
                   const assistantMessages = turn.messages.filter(({ role }) => role === 'assistant');
                   const combinedReply = assistantMessages.map(({ content }) => content).join('\n\n');
                   const turnUsage = summarizeExecutionsUsage(turnExecutions);
+                  const turnWebSources = collectTurnWebSources(turn, turnExecutions);
                   const turnTimestamp = turn.modelRun?.finishedAt ?? turn.createdAt;
                   const turnTime = formatClockTime(turnTimestamp);
                   const showReplyMeta = assistantMessages.length > 0 && turn.modelRun?.status !== 'running';
@@ -934,6 +946,9 @@ export default function DesktopLocalWorkspace() {
                     {assistantMessages.map((message) => <article key={message.id} className="assistant" aria-label="助手回复">
                       <AnswerMarkdown content={message.content} externalOnly webSources={turn.modelRun?.webSources} openSource={openWebSource} />
                     </article>)}
+                    {turnWebSources.length > 0 && turn.modelRun?.status !== 'running' && (
+                      <TurnWebSourcesStrip sources={turnWebSources} openWebSource={openWebSource} />
+                    )}
                     {showReplyMeta && (
                       <div className="local-reply-meta">
                         <button
@@ -1312,13 +1327,97 @@ export default function DesktopLocalWorkspace() {
           </form>
         </>}
     </main>
-    {webPreview && webPreview.sessionId === session?.id && <WebSnapshotDialog load={loadWebPreview}
+    {webPreview && webPreview.sessionId === session?.id && <WebSnapshotDialog
+      key={webPreview.source.snapshotId ?? webPreview.source.url}
+      load={loadWebPreview}
       source={webPreview.source} trigger={webPreview.trigger} onClose={() => setWebPreview(undefined)} />}
     {editor && <LocalEditorDialog editor={editor} busy={busy} error={confirm ? '' : dialogError} cancel={closeEditor}
       askArchive={askArchive} save={(action) => void update(action, true).then((ok) => { if (ok) closeEditor(); })} />}
     <ConfirmDialog open={!!confirm} title={confirm?.title ?? ''} message={confirm?.message ?? ''} confirmLabel={confirm?.label ?? ''}
       busy={busy} danger error={dialogError} onConfirm={() => void acceptConfirmation()} onCancel={cancelConfirmation} />
   </div>;
+}
+
+function TurnWebSourcesStrip({ sources, openWebSource }: {
+  sources: LocalWebSource[];
+  openWebSource: (source: WebSource, trigger: HTMLButtonElement) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const collapseLimit = 4;
+  const visible = expanded || sources.length <= collapseLimit ? sources : sources.slice(0, 3);
+  const hiddenCount = sources.length - visible.length;
+
+  return (
+    <div className="local-reply-sources" role="region" aria-label={`本轮参考网页（${sources.length} 个）`}>
+      {visible.map((source, index) => {
+        const host = formatWebSourceHost(source.url);
+        const title = source.title || host || source.url;
+        const capture = webSourceCaptureLabel(source);
+        const isBrowser = source.captureMethod === 'desktop_browser';
+        const tooltip = [title, host, capture].filter(Boolean).join(' · ');
+        const inner = <>
+          <Globe size={12} className="local-source-chip-icon" aria-hidden="true" />
+          <span className="local-source-chip-title">{title}</span>
+          {host && host !== title && <span className="local-source-chip-host">{host}</span>}
+          {isBrowser && <span className="local-source-chip-tag">浏览器</span>}
+        </>;
+        if (source.snapshotId) {
+          return (
+            <button
+              key={source.snapshotId}
+              type="button"
+              className="local-source-chip"
+              aria-haspopup="dialog"
+              title={tooltip}
+              onClick={(event) => openWebSource(source, event.currentTarget)}
+            >
+              {inner}
+            </button>
+          );
+        }
+        const href = source.url.includes('[已脱敏]') ? '' : safeExternalLink(source.url);
+        if (href) {
+          return (
+            <a
+              key={`${source.url}-${index}`}
+              className="local-source-chip"
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={tooltip}
+            >
+              {inner}
+            </a>
+          );
+        }
+        return (
+          <span key={`${source.url}-${index}`} className="local-source-chip is-static" title={tooltip}>
+            {inner}
+          </span>
+        );
+      })}
+      {hiddenCount > 0 && (
+        <button
+          type="button"
+          className="local-source-chip local-source-more"
+          aria-expanded={false}
+          onClick={() => setExpanded(true)}
+        >
+          +{hiddenCount} 个来源
+        </button>
+      )}
+      {expanded && sources.length > collapseLimit && (
+        <button
+          type="button"
+          className="local-source-chip local-source-more"
+          aria-expanded={true}
+          onClick={() => setExpanded(false)}
+        >
+          收起
+        </button>
+      )}
+    </div>
+  );
 }
 
 function useWorkspaceStatus(bridge: DesktopLocalBridge | undefined, projectId: string | undefined, path: string | null | undefined, revision: number): WorkspaceStatus | 'checking' {

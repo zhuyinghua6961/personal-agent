@@ -204,8 +204,12 @@ export class LocalStore {
           // Ignore malformed legacy clarification records.
         }
       }
-      if (webSourcesJson) {
-        modelRun.webSources = JSON.parse(webSourcesJson);
+      if (typeof webSourcesJson === 'string' && webSourcesJson) {
+        try {
+          modelRun.webSources = JSON.parse(webSourcesJson);
+        } catch {
+          // Ignore malformed legacy web source records.
+        }
       }
       const current = byTurn.get(key)!;
       (current.modelAttempts ??= []).push(modelRun);

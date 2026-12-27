@@ -147,3 +147,43 @@ test('failed model step is not hidden as internal plumbing and header text forma
   assert.equal(traceHeaderText('succeeded', '1 分 50 秒'), '已完成，用时 1 分 50 秒');
   assert.equal(traceHeaderText('pending', '8 秒'), '等待审批，已用时 8 秒');
 });
+
+test('web_browser steps show target host while running, title on completion, and Chinese failure without bogus count', () => {
+  const running = makeExecution({
+    id: 'wb-run',
+    kind: 'network',
+    state: 'running',
+    call: { name: 'web_browser', stage: 'web_browser', summary: 'https://docs.example.com/releases/v3' },
+  });
+  const runningDesc = describeTraceStep(running, null);
+  assert.equal(runningDesc.action, '浏览器读取');
+  assert.equal(runningDesc.summary, 'docs.example.com/releases/v3');
+  assert.equal(runningDesc.monoSummary, true);
+  assert.equal(traceHeaderText('running', '3.2 秒', running, null), '正在浏览器读取 docs.example.com，已用时 3.2 秒');
+
+  const failed = makeExecution({
+    id: 'wb-fail',
+    kind: 'network',
+    state: 'failed',
+    call: { name: 'web_browser', stage: 'web_browser', code: 'BROWSER_LOGIN_REQUIRED', result: '返回 0 个来源' },
+  });
+  const failedDesc = describeTraceStep(failed, null);
+  assert.equal(failedDesc.action, '浏览器读取');
+  assert.match(failedDesc.summary, /需要登录/);
+
+  const done = makeExecution({
+    id: 'wb-ok',
+    kind: 'network',
+    state: 'succeeded',
+    call: {
+      name: 'web_browser',
+      stage: 'web_browser',
+      summary: 'https://docs.example.com/releases/v3',
+      result: '返回 1 个来源',
+      sources: [{ url: 'https://docs.example.com/releases/v3', title: 'v3 发布说明', snapshotId: 'snap-1', captureMethod: 'desktop_browser' }],
+    },
+  });
+  const doneDesc = describeTraceStep(done, null);
+  assert.equal(doneDesc.summary, 'v3 发布说明');
+  assert.equal(doneDesc.monoSummary, false);
+});
