@@ -99,6 +99,10 @@ func (s agentTaskStore) submitInstruction(ctx context.Context, accountID, conver
 			return item, err
 		}
 		if prohibitsWeb(content) {
+			if _, err := tx.Exec(ctx, `UPDATE agent_local_tool_calls SET expires_at=clock_timestamp()
+				WHERE turn_id=$1 AND tool=$2 AND expires_at>clock_timestamp()`, turnID, localBrowserTool); err != nil {
+				return item, err
+			}
 			t := &turn{turnIDs: turnIDs{TurnID: turnID, AssistantID: assistantID}, conversationID: conversationID, accountID: accountID}
 			tag, err := tx.Exec(ctx, `UPDATE agent_mcp_confirmations c SET decision='invalidated'
 				FROM agent_decisions d WHERE d.turn_id=$1 AND d.model_call_id=c.call_id AND c.decision IS NULL`, turnID)

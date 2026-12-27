@@ -123,6 +123,9 @@ func (e agentDecisionRun) allowedAgentAction(action agentAction) bool {
 	} else if action.Kind == "report" {
 		return false
 	}
+	if action.Kind == "tool" && action.Tool != nil && action.Tool.Name == localBrowserTool {
+		return e.canUseLocalBrowser()
+	}
 	if action.Kind == "tool" && action.Tool != nil && isLocalTool(action.Tool.Name) {
 		return e.attempt == nil && e.turn.localWorkspace.allowsCall(*action.Tool)
 	}
@@ -484,6 +487,13 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 			result.State = &observation
 		}
 	case "tool":
+		if action.Tool.Name == localBrowserTool {
+			web, result.Error, err = e.executeLocalBrowser(ctx, decision.CallID, *action.Tool, until)
+			if err != nil {
+				return result, err
+			}
+			break
+		}
 		if isLocalTool(action.Tool.Name) {
 			var tool toolResult
 			tool, err = e.executeLocalTool(ctx, decision.CallID, *action.Tool, until)
@@ -672,6 +682,22 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 			}
 		}
 		if web != nil {
+			if web.step.kind == browserStepKind {
+				var current *agentDecisionResult
+				if err := tx.QueryRow(ctx, `SELECT action_result FROM agent_decisions WHERE model_call_id=$1`, decision.CallID).Scan(&current); err != nil {
+					return result, err
+				}
+				if current != nil {
+					return *current, nil
+				}
+				allowed, err := agentNetworkAllowed(ctx, tx, e.turn.TurnID)
+				if err != nil {
+					return result, err
+				}
+				if !allowed {
+					web.sources, web.returned, result.Error = nil, 0, "BROWSER_NOT_ALLOWED"
+				}
+			}
 			result.Web, err = e.commitAgentWeb(ctx, tx, web, result.Error)
 			if err != nil {
 				return result, err

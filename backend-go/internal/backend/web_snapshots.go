@@ -13,7 +13,7 @@ import (
 
 var webSnapshotMissing = problem(404, "WEB_SNAPSHOT_NOT_FOUND", "网页资料不存在。")
 
-const snapshotMetadata = "s.id,s.url,s.title,s.kind,s.clipped,s.fetched_at,s.step_key"
+const snapshotMetadata = "s.id,s.url,s.title,s.kind,s.clipped,s.fetched_at,s.step_key,COALESCE(s.capture_method,'')"
 
 type snapshotPassage struct {
 	Start int `json:"start"`
@@ -27,6 +27,9 @@ type webSubmission struct {
 
 func (s webEvidence) reference() object {
 	reference := object{"url": s.URL, "title": s.Title, "stepKey": s.StepKey, "kind": s.Kind, "clipped": s.Clipped}
+	if s.CaptureMethod != "" {
+		reference["captureMethod"] = s.CaptureMethod
+	}
 	if s.SnapshotID != "" {
 		reference["snapshotId"] = s.SnapshotID
 		reference["fetchedAt"] = s.FetchedAt
@@ -36,7 +39,7 @@ func (s webEvidence) reference() object {
 
 func readWebSnapshot(row rowScanner) (webEvidence, error) {
 	var source webEvidence
-	err := row.Scan(&source.SnapshotID, &source.URL, &source.Title, &source.Kind, &source.Clipped, &source.FetchedAt, &source.StepKey, &source.Text)
+	err := row.Scan(&source.SnapshotID, &source.URL, &source.Title, &source.Kind, &source.Clipped, &source.FetchedAt, &source.StepKey, &source.CaptureMethod, &source.Text)
 	return source, err
 }
 
@@ -77,8 +80,11 @@ func (h *turnHarness) saveWebStep(ctx context.Context, step executionStep, call 
 func saveWebSources(ctx context.Context, tx pgx.Tx, t *turn, step executionStep, completed bool, sources []builtinSource) ([]webEvidence, []object, error) {
 	var saved []webEvidence
 	items := make([]object, 0, len(sources))
-	kind := "search_summary"
-	if step.kind == string(webFetch) {
+	kind, captureMethod := "search_summary", ""
+	if step.kind == browserStepKind {
+		captureMethod = "desktop_browser"
+	}
+	if oneOf(step.kind, string(webFetch), browserStepKind) {
 		kind = "page_body"
 	}
 	fetchedAt := time.Now().UTC().Truncate(time.Microsecond)
@@ -87,13 +93,13 @@ func saveWebSources(ctx context.Context, tx pgx.Tx, t *turn, step executionStep,
 		if trim(source.Text) != "" && (kind == "search_summary" || completed) {
 			source.Text = strings.ReplaceAll(source.Text, "\x00", "\uFFFD")
 			source.Title = strings.ReplaceAll(source.Title, "\x00", "\uFFFD")
-			snapshot := webEvidence{builtinSource: source, Kind: kind, Clipped: source.Clipped,
+			snapshot := webEvidence{builtinSource: source, Kind: kind, CaptureMethod: captureMethod, Clipped: source.Clipped,
 				StepKey: step.key, SnapshotID: uuid.NewString(), FetchedAt: &fetchedAt}
 			_, err := tx.Exec(ctx, `INSERT INTO conversation_web_snapshots
-				(id,conversation_id,turn_id,step_key,url,title,kind,content,clipped,fetched_at)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+				(id,conversation_id,turn_id,step_key,url,title,kind,content,clipped,fetched_at,capture_method)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF($11,''))`,
 				snapshot.SnapshotID, t.conversationID, t.TurnID, step.key,
-				source.URL, source.Title, kind, source.Text, source.Clipped, fetchedAt)
+				source.URL, source.Title, kind, source.Text, source.Clipped, fetchedAt, captureMethod)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -116,8 +122,9 @@ func (s *Service) getWebSnapshot(r *request) error {
 	err := s.db.QueryRow(r.Context(), `SELECT `+snapshotMetadata+`,s.content,w.passages
 		FROM conversation_web_snapshots s JOIN conversations c ON c.id=s.conversation_id
 		LEFT JOIN conversation_web_submissions w ON w.conversation_id=c.id AND w.snapshot_id=s.id AND w.turn_id=$4
-		WHERE c.id=$1 AND s.id=$2 AND c.account_id=$3`, conversation, id, r.account.ID, turn).
-		Scan(&source.SnapshotID, &source.URL, &source.Title, &source.Kind, &source.Clipped, &source.FetchedAt, &source.StepKey, &source.Text, &submitted)
+		WHERE c.id=$1 AND s.id=$2 AND c.account_id=$3
+		AND c.local_device_id IS NOT DISTINCT FROM NULLIF($5,'')::uuid`, conversation, id, r.account.ID, turn, localDevice(r.Context())).
+		Scan(&source.SnapshotID, &source.URL, &source.Title, &source.Kind, &source.Clipped, &source.FetchedAt, &source.StepKey, &source.CaptureMethod, &source.Text, &submitted)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return webSnapshotMissing
 	}

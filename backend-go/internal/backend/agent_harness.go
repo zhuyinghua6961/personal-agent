@@ -487,6 +487,7 @@ func (e agentDecisionRun) decisionOutputContract(scope string) *modelOutputContr
 		contract.LocalCommands = e.turn.localWorkspace.Commands
 		contract.ProjectCommands = e.turn.localWorkspace.ProjectCommands
 		contract.DateCommand = e.turn.localWorkspace.DateCommand
+		contract.LocalBrowserRead = e.canUseLocalBrowser()
 	}
 	return contract
 }

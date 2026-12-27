@@ -169,11 +169,12 @@ func (s *Service) conversationRoutes(handle func(string, string, endpoint)) {
 	handle("GET", "/v1/conversations/{id}", onLocalDevice(s.conversationDetail))
 	handle("GET", "/v1/conversations/{id}/agents", onLocalDevice(s.listAgentSessions))
 	handle("GET", "/v1/conversations/{id}/agents/{agentID}", onLocalDevice(s.getAgentSession))
-	handle("GET", "/v1/conversations/{id}/web-snapshots/{snapshotID}", s.getWebSnapshot)
+	handle("GET", "/v1/conversations/{id}/web-snapshots/{snapshotID}", onLocalDevice(s.getWebSnapshot))
 	handle("PATCH", "/v1/conversations/{id}", s.updateConversation)
 	handle("POST", "/v1/conversations/{id}/turns", onLocalDevice(s.enqueueTurn))
 	handle("POST", "/v1/conversations/{id}/turns/{turnID}/cancel", onLocalDevice(s.cancelTurn))
 	handle("POST", "/v1/conversations/{id}/turns/{turnID}/instructions", onLocalDevice(s.submitAgentInstruction))
+	handle("POST", "/v1/conversations/{id}/turns/{turnID}/local-browser/{callID}/claim", onLocalDevice(s.claimLocalBrowser))
 	handle("GET", "/v1/conversations/{id}/turns/{turnID}/agent-confirmations", onLocalDevice(s.listAgentMCPConfirmations))
 	handle("POST", "/v1/conversations/{id}/turns/{turnID}/agent-confirmations/{callID}", onLocalDevice(s.submitAgentMCPConfirmation))
 	handle("POST", "/v1/conversations/{id}/results/{messageID}/read", s.readConversationResult)
@@ -788,7 +789,10 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 		dateCommand, validDate := date.(bool)
 		rawBound, hasBound := value["bound"]
 		boundValue, validBound := rawBound.(bool)
-		if localDevice(r.Context()) == "" || !ok || !allowedFields(value, "instructions", "files", "commands", "projectCommands", "dateCommand", "bound") ||
+		rawBrowser, hasBrowser := value["browserRead"]
+		browserRead, validBrowser := rawBrowser.(bool)
+		if localDevice(r.Context()) == "" || !ok || !allowedFields(value, "instructions", "files", "commands", "projectCommands", "dateCommand", "bound", "browserRead") ||
+			hasBrowser && (!validBrowser || !browserRead) ||
 			hasProject && (!validProject || projectCommands && !commands) ||
 			hasDate && (!validDate || dateCommand && !commands) ||
 			hasBound && (!validBound || commands && !boundValue) ||
@@ -800,7 +804,7 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 			bound = &boundValue
 		}
 		submission.localWorkspace = &localWorkspace{
-			Instructions: instructions, Files: files, Commands: commands, ProjectCommands: projectCommands, DateCommand: dateCommand, Bound: bound,
+			Instructions: instructions, Files: files, Commands: commands, ProjectCommands: projectCommands, DateCommand: dateCommand, BrowserRead: browserRead, Bound: bound,
 		}
 	}
 	if (localDevice(r.Context()) != "") != (submission.localWorkspace != nil) ||

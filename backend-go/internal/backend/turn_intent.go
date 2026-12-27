@@ -77,9 +77,10 @@ type intentQuestion struct {
 }
 
 type localIntentCapabilities struct {
-	Bound    bool `json:"bound"`
-	Files    bool `json:"files"`
-	Commands bool `json:"commands"`
+	Bound       bool `json:"bound"`
+	Files       bool `json:"files"`
+	Commands    bool `json:"commands"`
+	BrowserRead bool `json:"browserRead,omitempty"`
 }
 
 type turnIntent struct {
@@ -444,9 +445,10 @@ func (e turnExecution) classifyTurn(ctx context.Context, question string, eviden
 	var local *localIntentCapabilities
 	if workspace := e.turn.localWorkspace; workspace != nil {
 		local = &localIntentCapabilities{
-			Bound:    workspace.isBound(),
-			Files:    workspace.Files,
-			Commands: workspace.Commands,
+			Bound:       workspace.isBound(),
+			Files:       workspace.Files,
+			Commands:    workspace.Commands,
+			BrowserRead: workspace.BrowserRead,
 		}
 	}
 	intent, err := e.recognizeIntent(intentCtx, intentQuestion{

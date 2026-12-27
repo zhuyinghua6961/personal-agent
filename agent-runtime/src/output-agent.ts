@@ -174,15 +174,17 @@ function mcpAction(names: string[]) {
 // exposed only by the authorized catalog names; its arguments remain validated
 // against the Go MCP schema and secret checks.
 function decisionOutput(scope: 'main' | 'child', mcpTools: string[], localFiles = false, localCommands = false,
-  projectCommands = false, dateCommand = false): z.ZodType {
+  projectCommands = false, dateCommand = false, localBrowserRead = false): z.ZodType {
   const mcp = mcpTools.length > 0 ? mcpAction(mcpTools) : undefined;
   if (scope === 'child') {
     return mcp
       ? z.discriminatedUnion('kind', [toolAction, mcp, skillAction, reportAction])
       : z.discriminatedUnion('kind', [toolAction, skillAction, reportAction]);
   }
-  const tools = [builtinTool, ...(localFiles ? [localFileTool] : []), ...(localCommands ? [localCommandTool(projectCommands, dateCommand)] : [])] as const;
-  const mainTool = localFiles || localCommands ? z.strictObject({ kind: z.literal('tool'), tool: z.union(tools) }) : toolAction;
+  const browser = z.strictObject({ name: z.literal('local_browser_read'), args: webFetchArgs });
+  const tools = [builtinTool, ...(localFiles ? [localFileTool] : []),
+    ...(localCommands ? [localCommandTool(projectCommands, dateCommand)] : []), ...(localBrowserRead ? [browser] : [])] as const;
+  const mainTool = localFiles || localCommands || localBrowserRead ? z.strictObject({ kind: z.literal('tool'), tool: z.union(tools) }) : toolAction;
   return mcp
     ? z.discriminatedUnion('kind', [createAction, wakeAction, updateAction, hintAction, retryAction, interruptAction,
         statusAction, waitAnyAction, waitAllAction, finalizeAction, mainTool, mcp, skillAction])
@@ -198,6 +200,7 @@ export const agentOutputRequest = z.discriminatedUnion('id', [
     localCommands: z.boolean().optional(),
     projectCommands: z.boolean().optional(),
     dateCommand: z.boolean().optional(),
+    localBrowserRead: z.boolean().optional(),
     mcpTools: z.array(validText(64)).max(12).refine((names) => new Set(names).size === names.length).optional(),
   }),
   z.strictObject({
@@ -265,7 +268,7 @@ export function agentOutputSchema(request: z.infer<typeof agentOutputRequest>): 
   const parsed = agentOutputRequest.parse(request);
   switch (parsed.id) {
     case 'agent_decision':
-      return decisionOutput(parsed.scope ?? 'main', parsed.mcpTools ?? [], parsed.localFiles, parsed.localCommands, parsed.projectCommands, parsed.dateCommand);
+      return decisionOutput(parsed.scope ?? 'main', parsed.mcpTools ?? [], parsed.localFiles, parsed.localCommands, parsed.projectCommands, parsed.dateCommand, parsed.localBrowserRead);
     case 'answer_recovery':
       return z.strictObject({ kind: z.enum(['keep', 'regenerate']) });
     case 'agent_report':

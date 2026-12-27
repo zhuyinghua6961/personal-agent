@@ -16,13 +16,14 @@ const webPassageSeparator = "\n\n[…]\n\n"
 
 type webEvidence struct {
 	builtinSource
-	Kind        string     `json:"kind"`
-	Clipped     bool       `json:"clipped"`
-	StepKey     string     `json:"-"`
-	SnapshotID  string     `json:"-"`
-	FetchedAt   *time.Time `json:"fetchedAt,omitempty"`
-	CitationURL string     `json:"citationUrl,omitempty"`
-	Excerpted   bool       `json:"excerpted,omitempty"`
+	Kind          string     `json:"kind"`
+	CaptureMethod string     `json:"captureMethod,omitempty"`
+	Clipped       bool       `json:"clipped"`
+	StepKey       string     `json:"-"`
+	SnapshotID    string     `json:"-"`
+	FetchedAt     *time.Time `json:"fetchedAt,omitempty"`
+	CitationURL   string     `json:"citationUrl,omitempty"`
+	Excerpted     bool       `json:"excerpted,omitempty"`
 }
 
 func searchEvidenceURL(raw string) string {
