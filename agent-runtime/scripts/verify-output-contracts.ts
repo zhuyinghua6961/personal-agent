@@ -85,6 +85,8 @@ const cases = [
   { id: 'desktop_intent', path: 'intent', input: { ...intent, localWorkspace: { files: true, commands: true } },
     reply: { web: 'none', attachment: false, clarify: false, links: [], topic: '', needsLocalWorkspace: false,
       tools: [{ name: 'current_time', args: {} }] } },
+  { id: 'desktop_intent', path: 'intent', input: { ...intent, question: 'Which skills are enabled in local mode?', localWorkspace: { files: true, commands: true } },
+    reply: { web: 'none', attachment: false, clarify: false, links: [], topic: '', needsLocalWorkspace: false, listSkills: true } },
   { id: 'schedule_draft', path: 'intent', input: { ...intent, scheduleDraft: true }, reply: { name: 'Check', instruction: 'Check the inbox', schedule: { type: 'calendar', timeZone: 'UTC', frequency: 'daily', times: [{ time: '09:00' }] } } },
   { id: 'export_workbook', path: 'stream', input: { outputContract: { id: 'export_workbook' } }, reply: workbook },
   { id: 'export_range_review', path: 'stream', input: { outputContract: { id: 'export_range_review' } }, reply: workbook },
@@ -125,6 +127,10 @@ for (const modelId of [responsesId, builtinId]) {
     assert.notDeepEqual(jsonSchema?.schema, {});
     if (id === 'agent_report') assert.match(JSON.stringify(jsonSchema?.schema), /"count":\{"type":"number"\}/);
     if (id === 'table_mapping') assert.match(JSON.stringify(jsonSchema?.schema), /"preserve_formula_columns"/);
+    if ('listSkills' in reply) {
+      assert.match(JSON.stringify(jsonSchema?.schema), /"listSkills"/);
+      assert.equal(JSON.parse(JSON.parse(payload).text).listSkills, true);
+    }
     if (path === 'stream') {
       assert.match(payload, /event: done/);
       assert(payload.includes(JSON.stringify({ text })), id);

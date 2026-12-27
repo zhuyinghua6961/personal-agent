@@ -400,6 +400,11 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 	}
 	browserAgent := false
 	if terminal == "answer" {
+		if localWorkspace != nil && intent.ListSkills {
+			if err := h.addDesktopSkillCatalog(ctx, budget, input, background); err != nil {
+				return err
+			}
+		}
 		// Tool results are obtained in the execution loop for delegated turns.
 		// Existing skill/export and web preparation retain their own entry paths.
 		delegated := agentCapabilityChain || intent.Delegate && input.SkillInstructions == "" &&
