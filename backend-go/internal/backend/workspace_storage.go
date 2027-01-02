@@ -52,15 +52,17 @@ func (s *Service) limitUploads(next endpoint) endpoint {
 }
 
 type profile struct {
-	Nickname             string `json:"nickname"`
-	AvatarURL            string `json:"avatarUrl"`
-	AccountID            string `json:"accountId,omitempty"`
-	LocalProjectCommands bool   `json:"localProjectCommands,omitempty"`
-	LocalDateCommand     bool   `json:"localDateCommand,omitempty"`
-	LocalWorkspaceBound  bool   `json:"localWorkspaceBound,omitempty"`
-	LocalBrowserRead     bool   `json:"localBrowserRead,omitempty"`
-	LocalBashReadonly    bool   `json:"localBashReadonly,omitempty"`
-	LocalParallelRead    bool   `json:"localParallelRead,omitempty"`
+	Nickname              string `json:"nickname"`
+	AvatarURL             string `json:"avatarUrl"`
+	AccountID             string `json:"accountId,omitempty"`
+	LocalProjectCommands  bool   `json:"localProjectCommands,omitempty"`
+	LocalDateCommand      bool   `json:"localDateCommand,omitempty"`
+	LocalWorkspaceBound   bool   `json:"localWorkspaceBound,omitempty"`
+	LocalBrowserRead      bool   `json:"localBrowserRead,omitempty"`
+	LocalBrowserContext   bool   `json:"localBrowserContext,omitempty"`
+	LocalImageAttachments bool   `json:"localImageAttachments,omitempty"`
+	LocalBashReadonly     bool   `json:"localBashReadonly,omitempty"`
+	LocalParallelRead     bool   `json:"localParallelRead,omitempty"`
 }
 
 func (s *Service) getProfile(r *request) error {
@@ -71,6 +73,8 @@ func (s *Service) getProfile(r *request) error {
 		result.LocalDateCommand = true
 		result.LocalWorkspaceBound = true
 		result.LocalBrowserRead = true
+		result.LocalBrowserContext = true
+		result.LocalImageAttachments = true
 		result.LocalBashReadonly = true
 		result.LocalParallelRead = true
 	}

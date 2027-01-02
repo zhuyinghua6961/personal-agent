@@ -52,7 +52,7 @@ func (c *runtimeClient) budget(ctx context.Context, id string, input chatInput) 
 
 func (b modelBudget) count(text string) int {
 	if b.codec != nil {
-		if len(text) > webTokenizationChunkBytes && isWebContextMessage(text) {
+		if len(text) > webTokenizationChunkBytes && (isWebContextMessage(text) || strings.HasPrefix(text, localBrowserContextPrefix)) {
 			return b.countLongWebEvidence(text)
 		}
 		if count, err := b.codec.Count(text); err == nil {

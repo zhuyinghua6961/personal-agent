@@ -74,7 +74,7 @@ func (s *Service) discardAttachment(r *request) error {
 	return nil
 }
 
-func linkDraftAttachments(ctx context.Context, tx pgx.Tx, accountID, conversationID, messageID string, ids []string) error {
+func linkDraftAttachments(ctx context.Context, tx pgx.Tx, accountID, conversationID, messageID string, ids []string, imagesOnly bool) error {
 	if err := admitConversationUploads(ctx, tx, accountID, conversationID, len(ids)); err != nil {
 		return err
 	}
@@ -91,6 +91,9 @@ func linkDraftAttachments(ctx context.Context, tx pgx.Tx, accountID, conversatio
 		}
 		if err != nil {
 			return err
+		}
+		if imagesOnly && !rasterImage(strings.TrimSpace(mime)) {
+			return problem(422, "LOCAL_ATTACHMENT_UNSUPPORTED", "本地模式当前仅支持附带图片截图。")
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO conversation_files(object_id,conversation_id,message_id) VALUES($1,$2,$3)`,
 			id, conversationID, messageID); err != nil {

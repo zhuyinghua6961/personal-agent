@@ -93,6 +93,27 @@ test('/internal/v1/llm/intent accepts localWorkspace and injects local directory
   assert.equal(response.status, 200);
   assert.match(capturedSystem, /localWorkspace\.bound=true/);
   assert.match(capturedUser, /"localWorkspace":\{"bound":true,"files":true,"commands":false\}/);
+
+  const pageResponse = await app.request('http://localhost/internal/v1/llm/intent', {
+    method: 'POST',
+    headers: {
+      authorization: 'Bearer test-token',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      modelId: 'mock/chat',
+      promptVersion: promptHash,
+      question: '帮我修一下这个页面报错',
+      hasAttachments: true,
+      webAllowed: true,
+      linkCandidates: [],
+      date: '2027-01-02',
+      localWorkspace: { bound: true, files: true, commands: true, browserRead: true, browserPage: true },
+    }),
+  });
+  assert.equal(pageResponse.status, 200);
+  assert.match(capturedSystem, /explicitly attached the current desktop sidebar browser page/);
+  assert.match(capturedUser, /"browserPage":true/);
 });
 
 test('agent_decision supports local_bash and mixed readonly local_batch only for main local mode without $ref leakage', () => {

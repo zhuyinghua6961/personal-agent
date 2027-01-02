@@ -592,3 +592,96 @@ func TestLocalParallelBatchExecutionReplayAndReceipts(t *testing.T) {
 		t.Fatalf("expected 2 rows for decision_call_id, got %d (%v)", count, err)
 	}
 }
+
+func TestLocalBrowserPageParsingBudgetAndSubmission(t *testing.T) {
+	validPayload := map[string]any{
+		"url":        "http://localhost:5173/dashboard",
+		"title":      "Dashboard",
+		"zone":       "loopback",
+		"text":       "Total users: 42",
+		"clipped":    false,
+		"capturedAt": "2027-01-02T15:00:00Z",
+		"consoleErrors": []any{
+			map[string]any{"level": "error", "message": "TypeError: map is not a function", "source": "http://localhost:5173/App.tsx", "line": float64(42)},
+		},
+	}
+	parsed, ok := parseLocalBrowserPage(validPayload)
+	if !ok || parsed == nil || parsed.URL != "http://localhost:5173/dashboard" || parsed.Zone != "loopback" || len(parsed.ConsoleErrors) != 1 || parsed.ConsoleErrors[0].Line != 42 {
+		t.Fatalf("expected valid localBrowserPage, got ok=%v page=%+v", ok, parsed)
+	}
+
+	// Blank white-screen page (empty text + empty consoleErrors) is valid when URL and zone are valid.
+	if blank, ok := parseLocalBrowserPage(map[string]any{"url": "http://192.168.1.5:8080", "zone": "private"}); !ok || blank == nil {
+		t.Fatalf("expected blank page with valid URL to parse, got ok=%v", ok)
+	}
+
+	// Reject invalid URLs, credentials, unknown fields, invalid zones, oversized text, and too many console entries.
+	tooManyErrors := make([]any, localBrowserConsoleMaxEntries+1)
+	for i := range tooManyErrors {
+		tooManyErrors[i] = map[string]any{"level": "error", "message": "err"}
+	}
+	for name, bad := range map[string]map[string]any{
+		"file scheme":     {"url": "file:///etc/passwd", "zone": "loopback"},
+		"url credentials": {"url": "https://user:pass@example.com", "zone": "public"},
+		"bad zone":        {"url": "https://example.com", "zone": "other"},
+		"unknown field":   {"url": "https://example.com", "zone": "public", "extra": true},
+		"oversized text":  {"url": "https://example.com", "zone": "public", "text": strings.Repeat("a", localBrowserPageTextLimit+1)},
+		"too many logs":   {"url": "https://example.com", "zone": "public", "consoleErrors": tooManyErrors},
+		"bad timestamp":   {"url": "https://example.com", "zone": "public", "capturedAt": "not-a-time"},
+	} {
+		if _, ok := parseLocalBrowserPage(bad); ok {
+			t.Fatalf("accepted invalid browserPage (%s)", name)
+		}
+	}
+
+	// Idempotency comparison must detect browserPage differences.
+	wsA := &localWorkspace{Files: true, Commands: true, BrowserPage: parsed}
+	parsedCopy := *parsed
+	parsedCopy.ConsoleErrors = append([]localBrowserConsoleEntry(nil), parsed.ConsoleErrors...)
+	wsB := &localWorkspace{Files: true, Commands: true, BrowserPage: &parsedCopy}
+	if !sameLocalWorkspace(wsA, wsB) {
+		t.Fatal("sameLocalWorkspace failed for equal browserPage values")
+	}
+	parsedDiff := parsedCopy
+	parsedDiff.Title = "Other"
+	if sameLocalWorkspace(wsA, &localWorkspace{Files: true, Commands: true, BrowserPage: &parsedDiff}) {
+		t.Fatal("sameLocalWorkspace matched distinct browserPage titles")
+	}
+
+	// Tight budget trims long page text while preserving URL, title, and console errors as untrusted user evidence.
+	longPage := &localBrowserPage{
+		URL:           "http://localhost:5173/app",
+		Title:         "Local App",
+		Zone:          "loopback",
+		Text:          strings.Repeat("Visible page paragraph. ", 400),
+		ConsoleErrors: []localBrowserConsoleEntry{{Level: "error", Message: "Uncaught ReferenceError: foo is not defined", Line: 12}},
+	}
+	input := chatInput{Messages: []message{{Role: "user", Content: "帮我修这个报错"}}}
+	budget := modelBudget{ContextWindow: 1800, OutputReserve: 128}
+	if !addLocalBrowserPageEvidence(budget, &input, nil, longPage) {
+		t.Fatal("expected trimmed browserPage evidence to fit budget")
+	}
+	if len(input.Messages) != 2 || !strings.HasPrefix(input.Messages[0].Content, localBrowserContextPrefix) ||
+		!strings.Contains(input.Messages[0].Content, "Uncaught ReferenceError") || !strings.Contains(input.Messages[0].Content, `"clipped":true`) {
+		t.Fatalf("unexpected injected browserPage message: %+v", input.Messages)
+	}
+
+	// readTurnSubmission accepts browserPage + up to 2 image attachmentIds on local device, rejects >2 attachments.
+	deviceCtx := context.WithValue(context.Background(), localDeviceKey{}, uuid.NewString())
+	makeSubmissionReq := func(body string) error {
+		req := httptest.NewRequestWithContext(deviceCtx, "POST", "/v1/conversations", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", uuid.NewString())
+		_, err := readTurnSubmission(&request{Request: req, ResponseWriter: httptest.NewRecorder()})
+		return err
+	}
+	img1, img2, img3 := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	okBody := `{"modelId":"deepseek/chat","content":"看下截图和报错","attachmentIds":["` + img1 + `","` + img2 + `"],"localWorkspace":{"instructions":"","files":true,"commands":true,"bound":true,"browserRead":true,"browserPage":{"url":"http://localhost:5173","title":"Vite","zone":"loopback","text":"hello","consoleErrors":[{"level":"error","message":"boom","line":3}]}}}`
+	if err := makeSubmissionReq(okBody); err != nil {
+		t.Fatalf("expected local submission with browserPage and 2 attachments to succeed: %v", err)
+	}
+	tooManyImgBody := `{"modelId":"deepseek/chat","content":"看下截图","attachmentIds":["` + img1 + `","` + img2 + `","` + img3 + `"],"localWorkspace":{"instructions":"","files":true,"commands":true,"bound":true}}`
+	if err := makeSubmissionReq(tooManyImgBody); err == nil {
+		t.Fatal("expected >2 attachments on local turn to be rejected")
+	}
+}
