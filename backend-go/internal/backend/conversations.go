@@ -791,10 +791,16 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 		boundValue, validBound := rawBound.(bool)
 		rawBrowser, hasBrowser := value["browserRead"]
 		browserRead, validBrowser := rawBrowser.(bool)
-		if localDevice(r.Context()) == "" || !ok || !allowedFields(value, "instructions", "files", "commands", "projectCommands", "dateCommand", "bound", "browserRead") ||
+		rawBash, hasBash := value["bashReadonly"]
+		bashReadonly, validBash := rawBash.(bool)
+		rawParallel, hasParallel := value["parallelRead"]
+		parallelRead, validParallel := rawParallel.(bool)
+		if localDevice(r.Context()) == "" || !ok || !allowedFields(value, "instructions", "files", "commands", "projectCommands", "dateCommand", "bound", "browserRead", "bashReadonly", "parallelRead") ||
 			hasBrowser && (!validBrowser || !browserRead) ||
 			hasProject && (!validProject || projectCommands && !commands) ||
 			hasDate && (!validDate || dateCommand && !commands) ||
+			hasBash && (!validBash || bashReadonly && !commands) ||
+			hasParallel && (!validParallel || parallelRead && !files && !commands) ||
 			hasBound && (!validBound || commands && !boundValue) ||
 			!valid || !hasFiles || !hasCommands || !validTextOrEmptyLocal(instructions) {
 			return submission, conversationInvalid
@@ -804,7 +810,8 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 			bound = &boundValue
 		}
 		submission.localWorkspace = &localWorkspace{
-			Instructions: instructions, Files: files, Commands: commands, ProjectCommands: projectCommands, DateCommand: dateCommand, BrowserRead: browserRead, Bound: bound,
+			Instructions: instructions, Files: files, Commands: commands, ProjectCommands: projectCommands, DateCommand: dateCommand,
+			BrowserRead: browserRead, BashReadonly: bashReadonly, ParallelRead: parallelRead, Bound: bound,
 		}
 	}
 	if (localDevice(r.Context()) != "") != (submission.localWorkspace != nil) ||

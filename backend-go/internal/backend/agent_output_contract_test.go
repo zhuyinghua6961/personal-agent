@@ -75,6 +75,11 @@ func TestAgentOutputContractValidation(t *testing.T) {
 		{ID: "agent_report", ReportKind: "json", ReportFields: append(fields[:32:32], fields[0])},
 		{ID: "agent_report", ReportKind: "json", ReportFields: fields},
 		{ID: "agent_report", ReportKind: "text", ReportFields: []string{"x"}},
+		{ID: "agent_decision", Scope: "child", LocalBashReadonly: true, LocalCommands: true},
+		{ID: "agent_decision", Scope: "child", LocalParallelRead: true, LocalFiles: true},
+		{ID: "agent_decision", Scope: "main", LocalBashReadonly: true, LocalCommands: false},
+		{ID: "agent_decision", Scope: "main", LocalParallelRead: true, LocalFiles: false, LocalBashReadonly: false},
+		{ID: "agent_report", ReportKind: "text", LocalBashReadonly: true},
 		{ID: "agent_report", ReportKind: "markdown", ReportFieldTypes: map[string]string{"x": "string"}},
 	} {
 		if contract.valid() {
@@ -89,6 +94,8 @@ func TestAgentOutputContractValidation(t *testing.T) {
 		{ID: "agent_report", ReportKind: "text"},
 		{ID: "agent_report", ReportKind: "markdown", RequireSources: true},
 		{ID: "agent_report", ReportKind: "json", ReportFields: []string{"a", "b"}},
+		{ID: "agent_decision", Scope: "main", LocalFiles: true, LocalCommands: true, LocalBashReadonly: true, LocalParallelRead: true},
+		{ID: "agent_decision", Scope: "main", LocalFiles: true, LocalParallelRead: true},
 		{ID: "agent_report", ReportKind: "json", ReportFields: []string{"a"}, ReportFieldTypes: map[string]string{"a": "object"}},
 	}
 	for _, contract := range valid {

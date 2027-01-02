@@ -22,18 +22,20 @@ const (
 // one model step. Dynamic report fields are bounded to the same rules as a
 // persisted agentTaskSpec so the provider schema and local parser agree.
 type modelOutputContract struct {
-	ID               string            `json:"id"`
-	Scope            string            `json:"scope,omitempty"`
-	LocalFiles       bool              `json:"localFiles,omitempty"`
-	LocalCommands    bool              `json:"localCommands,omitempty"`
-	ProjectCommands  bool              `json:"projectCommands,omitempty"`
-	DateCommand      bool              `json:"dateCommand,omitempty"`
-	LocalBrowserRead bool              `json:"localBrowserRead,omitempty"`
-	MCPTools         []string          `json:"mcpTools,omitempty"`
-	ReportKind       string            `json:"reportKind,omitempty"`
-	ReportFields     []string          `json:"reportFields,omitempty"`
-	ReportFieldTypes map[string]string `json:"reportFieldTypes,omitempty"`
-	RequireSources   bool              `json:"requireSources,omitempty"`
+	ID                string            `json:"id"`
+	Scope             string            `json:"scope,omitempty"`
+	LocalFiles        bool              `json:"localFiles,omitempty"`
+	LocalCommands     bool              `json:"localCommands,omitempty"`
+	ProjectCommands   bool              `json:"projectCommands,omitempty"`
+	DateCommand       bool              `json:"dateCommand,omitempty"`
+	LocalBrowserRead  bool              `json:"localBrowserRead,omitempty"`
+	LocalBashReadonly bool              `json:"localBashReadonly,omitempty"`
+	LocalParallelRead bool              `json:"localParallelRead,omitempty"`
+	MCPTools          []string          `json:"mcpTools,omitempty"`
+	ReportKind        string            `json:"reportKind,omitempty"`
+	ReportFields      []string          `json:"reportFields,omitempty"`
+	ReportFieldTypes  map[string]string `json:"reportFieldTypes,omitempty"`
+	RequireSources    bool              `json:"requireSources,omitempty"`
 }
 
 func (c modelOutputContract) valid() bool {
@@ -42,12 +44,14 @@ func (c modelOutputContract) valid() bool {
 	}
 	if c.ID == agentDecisionOutputID {
 		return oneOf(c.Scope, "", agentDecisionScopeMain, agentDecisionScopeChild) &&
-			(!c.LocalFiles && !c.LocalCommands || c.Scope == agentDecisionScopeMain) &&
-			(!c.ProjectCommands && !c.DateCommand || c.LocalCommands) &&
+			(!c.LocalFiles && !c.LocalCommands && !c.LocalBrowserRead && !c.LocalBashReadonly && !c.LocalParallelRead || c.Scope == agentDecisionScopeMain) &&
+			(!c.ProjectCommands && !c.DateCommand && !c.LocalBashReadonly || c.LocalCommands) &&
+			(!c.LocalParallelRead || c.LocalFiles || c.LocalBashReadonly) &&
 			validAgentMCPToolNames(c.MCPTools) && c.ReportKind == "" &&
 			len(c.ReportFields) == 0 && len(c.ReportFieldTypes) == 0 && !c.RequireSources
 	}
-	if c.Scope != "" || len(c.MCPTools) != 0 || c.LocalFiles || c.LocalCommands || c.ProjectCommands || c.DateCommand {
+	if c.Scope != "" || len(c.MCPTools) != 0 || c.LocalFiles || c.LocalCommands || c.ProjectCommands || c.DateCommand ||
+		c.LocalBrowserRead || c.LocalBashReadonly || c.LocalParallelRead {
 		return false
 	}
 	if c.ID == agentReportOutputID {

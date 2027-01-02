@@ -162,6 +162,40 @@ function localCommandTool(projectCommands: boolean, dateCommand: boolean) {
   const commands = [native, ...(projectCommands ? [project, localMCP] : []), ...(dateCommand ? [date] : [])];
   return z.strictObject({ name: z.literal('local_command'), args: commands.length === 1 ? native : z.union(commands) });
 }
+function localRelativeCwd() {
+  return validText(4096).refine((value) => {
+    if (value === '.') return true;
+    if (value.startsWith('/') || value.startsWith('\\') || /^[A-Za-z]:/.test(value)) return false;
+    return !value.split(/[\\/]/).some((part) => part === '..');
+  });
+}
+function createLocalBashTool() {
+  return z.strictObject({
+    name: z.literal('local_bash'),
+    args: z.strictObject({
+      command: validText(4096),
+      cwd: localRelativeCwd().optional(),
+      label: validText(120).optional(),
+    }),
+  });
+}
+function createLocalBatchAction(localFiles: boolean, localBashReadonly: boolean) {
+  const branches = [
+    ...(localFiles ? [
+      z.strictObject({ name: z.literal('local_list'), args: z.strictObject({ path: validText(4096) }) }),
+      z.strictObject({ name: z.literal('local_read'), args: z.strictObject({ path: validText(4096) }) }),
+      z.strictObject({ name: z.literal('local_search'), args: z.strictObject({ path: validText(4096), query: validText(256) }) }),
+    ] : []),
+    ...(localBashReadonly ? [createLocalBashTool()] : []),
+  ];
+  const item = branches.length === 1
+    ? branches[0]
+    : z.discriminatedUnion('name', branches as [typeof branches[0], typeof branches[0], ...typeof branches]);
+  return z.strictObject({
+    kind: z.literal('local_batch'),
+    tools: z.array(item).min(1).max(6),
+  });
+}
 const skillAction = z.strictObject({ kind: z.literal('skill'), skill: skillRequest });
 const reportAction = z.strictObject({ kind: z.literal('report') });
 
@@ -174,22 +208,26 @@ function mcpAction(names: string[]) {
 // exposed only by the authorized catalog names; its arguments remain validated
 // against the Go MCP schema and secret checks.
 function decisionOutput(scope: 'main' | 'child', mcpTools: string[], localFiles = false, localCommands = false,
-  projectCommands = false, dateCommand = false, localBrowserRead = false): z.ZodType {
+  projectCommands = false, dateCommand = false, localBrowserRead = false,
+  localBashReadonly = false, localParallelRead = false): z.ZodType {
   const mcp = mcpTools.length > 0 ? mcpAction(mcpTools) : undefined;
   if (scope === 'child') {
     return mcp
       ? z.discriminatedUnion('kind', [toolAction, mcp, skillAction, reportAction])
       : z.discriminatedUnion('kind', [toolAction, skillAction, reportAction]);
   }
+  const bashReadonly = localCommands && localBashReadonly;
+  const parallelRead = localParallelRead && (localFiles || bashReadonly);
   const browser = z.strictObject({ name: z.literal('local_browser_read'), args: webFetchArgs });
   const tools = [builtinTool, ...(localFiles ? [localFileTool] : []),
-    ...(localCommands ? [localCommandTool(projectCommands, dateCommand)] : []), ...(localBrowserRead ? [browser] : [])] as const;
+    ...(localCommands ? [localCommandTool(projectCommands, dateCommand)] : []),
+    ...(bashReadonly ? [createLocalBashTool()] : []),
+    ...(localBrowserRead ? [browser] : [])] as const;
   const mainTool = localFiles || localCommands || localBrowserRead ? z.strictObject({ kind: z.literal('tool'), tool: z.union(tools) }) : toolAction;
-  return mcp
-    ? z.discriminatedUnion('kind', [createAction, wakeAction, updateAction, hintAction, retryAction, interruptAction,
-        statusAction, waitAnyAction, waitAllAction, finalizeAction, mainTool, mcp, skillAction])
-    : z.discriminatedUnion('kind', [createAction, wakeAction, updateAction, hintAction, retryAction, interruptAction,
-        statusAction, waitAnyAction, waitAllAction, finalizeAction, mainTool, skillAction]);
+  const batch = parallelRead ? [createLocalBatchAction(localFiles, bashReadonly)] : [];
+  const actions = [createAction, wakeAction, updateAction, hintAction, retryAction, interruptAction,
+    statusAction, waitAnyAction, waitAllAction, finalizeAction, mainTool, ...batch, ...(mcp ? [mcp] : []), skillAction] as const;
+  return z.discriminatedUnion('kind', actions);
 }
 
 export const agentOutputRequest = z.discriminatedUnion('id', [
@@ -201,6 +239,8 @@ export const agentOutputRequest = z.discriminatedUnion('id', [
     projectCommands: z.boolean().optional(),
     dateCommand: z.boolean().optional(),
     localBrowserRead: z.boolean().optional(),
+    localBashReadonly: z.boolean().optional(),
+    localParallelRead: z.boolean().optional(),
     mcpTools: z.array(validText(64)).max(12).refine((names) => new Set(names).size === names.length).optional(),
   }),
   z.strictObject({
@@ -212,6 +252,19 @@ export const agentOutputRequest = z.discriminatedUnion('id', [
   }),
   z.strictObject({ id: z.literal('answer_recovery') }),
 ]).superRefine((request, ctx) => {
+  if (request.id === 'agent_decision') {
+    const scope = request.scope ?? 'main';
+    if (scope === 'child' && (request.localFiles || request.localCommands || request.localBrowserRead || request.localBashReadonly || request.localParallelRead)) {
+      ctx.addIssue({ code: 'custom', message: 'local workspace tools are main-scope only' });
+    }
+    if (request.localBashReadonly && !request.localCommands) {
+      ctx.addIssue({ code: 'custom', message: 'localBashReadonly requires localCommands' });
+    }
+    if (request.localParallelRead && !request.localFiles && !request.localBashReadonly) {
+      ctx.addIssue({ code: 'custom', message: 'localParallelRead requires localFiles or localBashReadonly' });
+    }
+    return;
+  }
   if (request.id !== 'agent_report') return;
   if (request.reportKind === 'json') {
     if (!request.reportFields || request.reportFields.length === 0) {
@@ -268,7 +321,7 @@ export function agentOutputSchema(request: z.infer<typeof agentOutputRequest>): 
   const parsed = agentOutputRequest.parse(request);
   switch (parsed.id) {
     case 'agent_decision':
-      return decisionOutput(parsed.scope ?? 'main', parsed.mcpTools ?? [], parsed.localFiles, parsed.localCommands, parsed.projectCommands, parsed.dateCommand, parsed.localBrowserRead);
+      return decisionOutput(parsed.scope ?? 'main', parsed.mcpTools ?? [], parsed.localFiles, parsed.localCommands, parsed.projectCommands, parsed.dateCommand, parsed.localBrowserRead, parsed.localBashReadonly, parsed.localParallelRead);
     case 'answer_recovery':
       return z.strictObject({ kind: z.enum(['keep', 'regenerate']) });
     case 'agent_report':

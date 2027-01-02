@@ -115,8 +115,8 @@ func (e agentDecisionRun) executeLocalBrowser(ctx context.Context, callID string
 		if err != nil || !allowed {
 			return "BROWSER_NOT_ALLOWED", err
 		}
-		tag, err := tx.Exec(ctx, `INSERT INTO agent_local_tool_calls(call_id,turn_id,tool,arguments,expires_at)
-			VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, callID, e.turn.TurnID, localBrowserTool, object{"url": address}, until)
+		tag, err := tx.Exec(ctx, `INSERT INTO agent_local_tool_calls(call_id,decision_call_id,item_index,turn_id,tool,arguments,expires_at)
+			VALUES ($1,$1,0,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, callID, e.turn.TurnID, localBrowserTool, object{"url": address}, until)
 		if err != nil || tag.RowsAffected() == 0 {
 			return "", err
 		}
