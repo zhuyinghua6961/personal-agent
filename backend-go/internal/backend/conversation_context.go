@@ -567,7 +567,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	current := input.Messages
 	for _, m := range current[:len(current)-1] {
 		switch {
-		case strings.HasPrefix(m.Content, webContextPrefix):
+		case isWebContextMessage(m.Content):
 			webTokens += budget.messageTokens(m)
 		case strings.HasPrefix(m.Content, attachmentContextPrefix), strings.HasPrefix(m.Content, attachmentCoveragePrefix), strings.HasPrefix(m.Content, visionContextPrefix), strings.HasPrefix(m.Content, toolContextPrefix):
 			attachmentTokens += budget.messageTokens(m)
@@ -706,7 +706,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	// A mixed evidence message can be shortened without being dropped entirely.
 	webTokens = 0
 	for _, m := range input.turnMessages[:len(input.turnMessages)-1] {
-		if strings.HasPrefix(m.Content, webContextPrefix) {
+		if isWebContextMessage(m.Content) {
 			webTokens += budget.messageTokens(m)
 		}
 	}
@@ -743,7 +743,7 @@ func localTurnMessages(history, current []message) []message {
 	for i, m := range current {
 		if i < len(current)-1 {
 			switch {
-			case strings.HasPrefix(m.Content, webContextPrefix):
+			case isWebContextMessage(m.Content):
 				m = omitReplayedWebSources(history, m)
 				if m.Content == "" {
 					continue
@@ -761,12 +761,13 @@ func localTurnMessages(history, current []message) []message {
 
 func omitReplayedWebSources(history []message, current message) message {
 	var requested []webEvidence
-	if json.Unmarshal([]byte(strings.TrimPrefix(current.Content, webContextPrefix)), &requested) != nil || len(requested) == 0 {
+	rawCurrent, ok := cutWebContextPayload(current.Content)
+	if !ok || json.Unmarshal([]byte(rawCurrent), &requested) != nil || len(requested) == 0 {
 		return current
 	}
 	var submitted []webEvidence
 	for _, previous := range history {
-		if data, ok := strings.CutPrefix(previous.Content, webContextPrefix); ok {
+		if data, ok := cutWebContextPayload(previous.Content); ok {
 			var sources []webEvidence
 			if json.Unmarshal([]byte(data), &sources) == nil {
 				submitted = append(submitted, sources...)

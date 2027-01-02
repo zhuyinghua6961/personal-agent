@@ -52,7 +52,7 @@ func (c *runtimeClient) budget(ctx context.Context, id string, input chatInput) 
 
 func (b modelBudget) count(text string) int {
 	if b.codec != nil {
-		if len(text) > webTokenizationChunkBytes && strings.HasPrefix(text, webContextPrefix) {
+		if len(text) > webTokenizationChunkBytes && isWebContextMessage(text) {
 			return b.countLongWebEvidence(text)
 		}
 		if count, err := b.codec.Count(text); err == nil {
@@ -114,7 +114,7 @@ func (b modelBudget) applyWebEvidenceThinking(input *chatInput) {
 	const minimumWebEvidenceTokens = 1024
 	tokens := 0
 	for _, m := range input.Messages[:len(input.Messages)-1] {
-		if m.Role == "user" && strings.HasPrefix(m.Content, webContextPrefix) {
+		if m.Role == "user" && isWebContextMessage(m.Content) {
 			tokens += b.messageTokens(m)
 			if tokens >= minimumWebEvidenceTokens {
 				input.ThinkingEffort = b.WebEvidenceThinkingEffort
