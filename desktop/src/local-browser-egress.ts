@@ -21,7 +21,7 @@ export function publicBrowserAddress(address: string): boolean {
   return family === 6 && globalV6.check(address, 'ipv6') && !privateAddresses.check(address, 'ipv6');
 }
 
-function publicHostname(host: string): boolean {
+export function publicHostname(host: string): boolean {
   const labels = host.replace(/\.$/, '').split('.');
   return labels.length > 1 && host.length < 254 && isIP(host.replace(/\.$/, '')) === 0 &&
     labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) &&

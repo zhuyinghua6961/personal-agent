@@ -5,7 +5,10 @@ import {
   formatBrowserSnapshotParagraphs,
   formatWebSourceHost,
   formatWebSourceTarget,
+  isPlainPrimaryClick,
   isRedundantWebResultCount,
+  normalizeComparableWebUrl,
+  stripSnapshotFragment,
   webSourceCaptureLabel,
 } from './webSourceFormat.ts';
 
@@ -57,4 +60,43 @@ test('isRedundantWebResultCount flags only web_browser/web_fetch count strings',
   assert.equal(isRedundantWebResultCount('web_fetch', '返回 1 个来源'), true);
   assert.equal(isRedundantWebResultCount('web_search', '返回 5 个来源'), false);
   assert.equal(isRedundantWebResultCount('web_browser', '其他详情'), false);
+});
+
+test('stripSnapshotFragment removes #snapshot-* fragments while preserving normal hashes', () => {
+  assert.equal(
+    stripSnapshotFragment('https://www.electronjs.org/docs/latest/api/web-contents-view#snapshot-9fa48ced-7494-41d3-81b8-ca0c1b860d6a'),
+    'https://www.electronjs.org/docs/latest/api/web-contents-view',
+  );
+  assert.equal(
+    stripSnapshotFragment('https://www.electronjs.org/docs/latest/api/web-contents-view#methods'),
+    'https://www.electronjs.org/docs/latest/api/web-contents-view#methods',
+  );
+  assert.equal(stripSnapshotFragment('http://localhost:5173/'), 'http://localhost:5173/');
+  assert.equal(stripSnapshotFragment(''), '');
+});
+
+test('normalizeComparableWebUrl ignores fragment and trailing slash for snapshot matching', () => {
+  assert.equal(
+    normalizeComparableWebUrl('https://www.ElectronJS.org/docs/latest/api/web-contents-view/#snapshot-123'),
+    normalizeComparableWebUrl('https://www.electronjs.org/docs/latest/api/web-contents-view'),
+  );
+  assert.equal(
+    normalizeComparableWebUrl('https://example.com/?q=1'),
+    'https://example.com/?q=1',
+  );
+  assert.notEqual(
+    normalizeComparableWebUrl('https://example.com/search?q=1'),
+    normalizeComparableWebUrl('https://example.com/search?q=2'),
+  );
+  assert.equal(normalizeComparableWebUrl('https://example.com/[已脱敏]'), '');
+  assert.equal(normalizeComparableWebUrl('javascript:alert(1)'), '');
+});
+
+test('isPlainPrimaryClick accepts only unmodified left clicks', () => {
+  assert.equal(isPlainPrimaryClick({ button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false }), true);
+  assert.equal(isPlainPrimaryClick({ button: 0, metaKey: true, ctrlKey: false, shiftKey: false, altKey: false }), false);
+  assert.equal(isPlainPrimaryClick({ button: 0, metaKey: false, ctrlKey: true, shiftKey: false, altKey: false }), false);
+  assert.equal(isPlainPrimaryClick({ button: 0, metaKey: false, ctrlKey: false, shiftKey: true, altKey: false }), false);
+  assert.equal(isPlainPrimaryClick({ button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: true }), false);
+  assert.equal(isPlainPrimaryClick({ button: 1, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false }), false);
 });
