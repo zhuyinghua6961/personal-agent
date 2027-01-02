@@ -12,7 +12,10 @@ import { readSkillCommand } from '../skillCommand';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { keepDrawerFocus } from '../drawerFocus';
 import { SidebarResize, useSidebarWidths } from '../SidebarResize';
-import { formatWebSourceHost, webSourceCaptureLabel } from '../webSourceFormat';
+import {
+  formatWebSourceHost, isPlainPrimaryClick, primaryExternalModifierLabel, stripSnapshotFragment,
+  webSourceCaptureLabel,
+} from '../webSourceFormat';
 import { LocalDetailsSidebar } from './LocalDetailsSidebar';
 import { LocalMCPConfirmations } from './LocalMCPConfirmations';
 import { LocalTurnProcess } from './LocalTurnProcess';
@@ -211,9 +214,23 @@ export default function DesktopLocalWorkspace() {
   const hasToolOptions = Boolean(chosenModel && ((catalog?.skills.length ?? 0) > 0 || enabledMCP.length > 0));
   const activeSkillName = catalog?.skills.find((item) => item.id === skillId)?.name;
 
+  const [browserWideMode, setBrowserWideMode] = useState(false);
+  const [sidebarResizing, setSidebarResizing] = useState(false);
+  const [browserOpenRequest, setBrowserOpenRequest] = useState<{ url: string; nonce: number }>();
+  const domOverlayOpen = useDomOverlayOcclusion();
+  const interactiveBrowserSupported = Boolean(bridge?.browserNavigate && bridge?.browserSyncLayout);
+  const openUrlInSidebarBrowser = useCallback((rawUrl: string) => {
+    if (!interactiveBrowserSupported) return;
+    const cleanUrl = stripSnapshotFragment(safeExternalLink(rawUrl));
+    if (!cleanUrl) return;
+    if (narrow) setSidebarOpen(false);
+    setDetailsOpen(true);
+    setBrowserOpenRequest((prev) => ({ url: cleanUrl, nonce: (prev?.nonce ?? 0) + 1 }));
+  }, [interactiveBrowserSupported, narrow]);
+  const openInAppBrowser = interactiveBrowserSupported ? openUrlInSidebarBrowser : undefined;
   const refreshPending = useRef(false);
   const turnRequest = useRef(0);
-  const widths = useSidebarWidths();
+  const widths = useSidebarWidths({ wideRight: browserWideMode });
   const workspaceStatus = useWorkspaceStatus(bridge, project?.id, project?.workspacePath, pathRevision);
   const workspaceHasIssue = Boolean(project?.workspacePath && workspaceStatus !== 'ready' && workspaceStatus !== 'checking');
   const failedQuote = view?.turns.filter(({ modelRun }) => modelRun?.code === 'BILLING_PRICE_CHANGED' ||
@@ -839,7 +856,7 @@ export default function DesktopLocalWorkspace() {
         if (leftDrawer) keepDrawerFocus(event);
       }} />
     {!narrow && sidebarOpen && <SidebarResize side="left" width={widths.left} maximum={widths.limit('left')}
-      change={(width) => widths.set('left', width)} />}
+      change={(width) => widths.set('left', width)} onDraggingChange={setSidebarResizing} />}
 
     <LocalDetailsSidebar
       bridge={bridge}
@@ -855,6 +872,8 @@ export default function DesktopLocalWorkspace() {
       hidden={!detailsOpen}
       drawer={rightDrawer}
       busy={busy}
+      browserOccluded={Boolean(webPreview || editor || confirm || leftDrawer || sidebarResizing || domOverlayOpen)}
+      browserOpenRequest={browserOpenRequest}
       close={closeDetails}
       closeRef={detailsClose}
       pickWorkspace={(trigger) => void pickWorkspace(trigger)}
@@ -866,9 +885,11 @@ export default function DesktopLocalWorkspace() {
       openWebSource={(turnId, source, trigger) => {
         if (session) setWebPreview({ sessionId: session.id, turnId, source, trigger });
       }}
+      onBrowserWideModeChange={setBrowserWideMode}
+      onWidenSidebar={() => widths.set('right', Math.max(480, widths.right))}
     />
     {!narrow && detailsOpen && <SidebarResize side="right" width={widths.right} maximum={widths.limit('right')}
-      change={(width) => widths.set('right', width)} />}
+      change={(width) => widths.set('right', width)} onDraggingChange={setSidebarResizing} />}
 
     {anyDrawer && <button className="drawer-backdrop" type="button" tabIndex={-1} aria-hidden="true"
       onClick={() => { if (leftDrawer) closeSidebar(); else closeDetails(); }} />}
@@ -940,14 +961,14 @@ export default function DesktopLocalWorkspace() {
                     {userMessages.map((message) => <article key={message.id} className="user" aria-label="你的消息">
                       <p>{message.content}</p>
                     </article>)}
-                    <LocalTurnProcess bridge={bridge} turn={turn} records={turnExecutions} openWebSource={openWebSource} />
+                    <LocalTurnProcess bridge={bridge} turn={turn} records={turnExecutions} openWebSource={openWebSource} openUrlInBrowser={openInAppBrowser} />
                     <LocalTurnApprovals executions={turnExecutions} bridge={bridge} refresh={refreshExecutions} />
                     {turn.modelRun?.status === 'running' && <LocalMCPConfirmations bridge={bridge} sessionId={session.id} turnId={turn.id} />}
                     {assistantMessages.map((message) => <article key={message.id} className="assistant" aria-label="助手回复">
-                      <AnswerMarkdown content={message.content} externalOnly webSources={turn.modelRun?.webSources} openSource={openWebSource} />
+                      <AnswerMarkdown content={message.content} externalOnly webSources={turn.modelRun?.webSources} openSource={openWebSource} openInAppBrowser={openInAppBrowser} />
                     </article>)}
                     {turnWebSources.length > 0 && turn.modelRun?.status !== 'running' && (
-                      <TurnWebSourcesStrip sources={turnWebSources} openWebSource={openWebSource} />
+                      <TurnWebSourcesStrip sources={turnWebSources} openWebSource={openWebSource} openUrlInBrowser={openInAppBrowser} />
                     )}
                     {showReplyMeta && (
                       <div className="local-reply-meta">
@@ -993,7 +1014,7 @@ export default function DesktopLocalWorkspace() {
                     </> : null}
                     {turn.modelRun?.status === 'running' && currentProgress?.attemptId === turn.modelRun.id && currentProgress.text &&
                       <article className="assistant" aria-label="助手正在回复">
-                        <AnswerMarkdown content={currentProgress.text} externalOnly highlightCode={false} />
+                        <AnswerMarkdown content={currentProgress.text} externalOnly highlightCode={false} openInAppBrowser={openInAppBrowser} />
                       </article>}
                     {turn.modelRun?.message && <div className="local-model-result">
                       <p className="muted" role="status">{turn.modelRun.message}</p>
@@ -1338,14 +1359,16 @@ export default function DesktopLocalWorkspace() {
   </div>;
 }
 
-function TurnWebSourcesStrip({ sources, openWebSource }: {
+function TurnWebSourcesStrip({ sources, openWebSource, openUrlInBrowser }: {
   sources: LocalWebSource[];
   openWebSource: (source: WebSource, trigger: HTMLButtonElement) => void;
+  openUrlInBrowser?: (url: string, source?: WebSource) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const collapseLimit = 4;
   const visible = expanded || sources.length <= collapseLimit ? sources : sources.slice(0, 3);
   const hiddenCount = sources.length - visible.length;
+  const mod = primaryExternalModifierLabel();
 
   return (
     <div className="local-reply-sources" role="region" aria-label={`本轮参考网页（${sources.length} 个）`}>
@@ -1355,12 +1378,32 @@ function TurnWebSourcesStrip({ sources, openWebSource }: {
         const capture = webSourceCaptureLabel(source);
         const isBrowser = source.captureMethod === 'desktop_browser';
         const tooltip = [title, host, capture].filter(Boolean).join(' · ');
+        const href = source.url.includes('[已脱敏]') ? '' : stripSnapshotFragment(safeExternalLink(source.url));
         const inner = <>
           <Globe size={12} className="local-source-chip-icon" aria-hidden="true" />
           <span className="local-source-chip-title">{title}</span>
           {host && host !== title && <span className="local-source-chip-host">{host}</span>}
           {isBrowser && <span className="local-source-chip-tag">浏览器</span>}
         </>;
+        if (openUrlInBrowser && href) {
+          return (
+            <a
+              key={source.snapshotId ?? `${source.url}-${index}`}
+              className="local-source-chip"
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={`${tooltip}（点击在侧栏打开，${mod}+点击在系统浏览器打开）`}
+              onClick={(event) => {
+                if (!isPlainPrimaryClick(event)) return;
+                event.preventDefault();
+                openUrlInBrowser(href, source);
+              }}
+            >
+              {inner}
+            </a>
+          );
+        }
         if (source.snapshotId) {
           return (
             <button
@@ -1375,7 +1418,6 @@ function TurnWebSourcesStrip({ sources, openWebSource }: {
             </button>
           );
         }
-        const href = source.url.includes('[已脱敏]') ? '' : safeExternalLink(source.url);
         if (href) {
           return (
             <a
@@ -1418,6 +1460,36 @@ function TurnWebSourcesStrip({ sources, openWebSource }: {
       )}
     </div>
   );
+}
+
+function useDomOverlayOcclusion(): boolean {
+  const [occluded, setOccluded] = useState(false);
+  useEffect(() => {
+    const check = () => {
+      const hasDialog = Boolean(document.querySelector('dialog[open]'));
+      let hasPopover = false;
+      try {
+        hasPopover = Boolean(document.querySelector('[popover]:popover-open'));
+      } catch {
+        hasPopover = Boolean(document.querySelector('[popover].\\:popover-open'));
+      }
+      setOccluded(hasDialog || hasPopover);
+    };
+    check();
+    const observer = new MutationObserver(check);
+    observer.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['open', 'class'],
+    });
+    document.addEventListener('toggle', check, true);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('toggle', check, true);
+    };
+  }, []);
+  return occluded;
 }
 
 function useWorkspaceStatus(bridge: DesktopLocalBridge | undefined, projectId: string | undefined, path: string | null | undefined, revision: number): WorkspaceStatus | 'checking' {

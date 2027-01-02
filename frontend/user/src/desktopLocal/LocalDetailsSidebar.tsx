@@ -6,8 +6,12 @@ import {
 import { FileTypeIcon, filePresentation } from '../FileTypeIcon';
 import { keepDrawerFocus } from '../drawerFocus';
 import { safeExternalLink } from '../links';
-import { formatWebSourceTarget, webSourceCaptureLabel } from '../webSourceFormat';
+import {
+  formatWebSourceTarget, isPlainPrimaryClick, primaryExternalModifierLabel, stripSnapshotFragment,
+  webSourceCaptureLabel,
+} from '../webSourceFormat';
 import { LocalArtifactPreview } from './LocalArtifactPreview';
+import { LocalBrowserPane } from './LocalBrowserPane';
 import { ArtifactCard } from './LocalTurnFiles';
 import { listTraceAttempts } from './localTraceModel';
 import {
@@ -20,6 +24,7 @@ import type {
 } from './contract';
 
 type RightTab = 'files' | 'web' | 'outline';
+type WebViewMode = 'live' | 'snapshots';
 const tabOrder: RightTab[] = ['files', 'web', 'outline'];
 
 const statusLabels: Record<WorkspaceStatus | 'checking', string> = {
@@ -36,7 +41,8 @@ type DirCache = Record<string, { listing?: WorkspaceDirectoryListing; loading?: 
 
 export function LocalDetailsSidebar({
   bridge, project, session, turns, byTurn, artifacts, webSources, workspaceStatus, sessionUsage, sessionStepCount,
-  hidden, drawer, busy, close, closeRef, pickWorkspace, editProject, locateTurn, insertReference, openWebSource,
+  hidden, drawer, busy, browserOccluded = false, browserOpenRequest, close, closeRef, pickWorkspace, editProject, locateTurn,
+  insertReference, openWebSource, onBrowserWideModeChange, onWidenSidebar,
 }: {
   bridge?: DesktopLocalBridge;
   project?: LocalProject;
@@ -51,6 +57,8 @@ export function LocalDetailsSidebar({
   hidden: boolean;
   drawer: boolean;
   busy: boolean;
+  browserOccluded?: boolean;
+  browserOpenRequest?: { url: string; nonce: number };
   close: () => void;
   closeRef: RefObject<HTMLButtonElement | null>;
   pickWorkspace: (trigger: HTMLElement | null) => void;
@@ -58,8 +66,15 @@ export function LocalDetailsSidebar({
   locateTurn: (turnId: string) => void;
   insertReference: (relativePath: string) => void;
   openWebSource: (turnId: string, source: LocalWebSource, trigger: HTMLButtonElement) => void;
+  onBrowserWideModeChange?: (wide: boolean) => void;
+  onWidenSidebar?: () => void;
 }) {
+  const interactiveBrowserSupported = Boolean(bridge?.browserNavigate && bridge?.browserSyncLayout);
   const [tab, setTab] = useState<RightTab>('files');
+  const [webMode, setWebMode] = useState<WebViewMode>(() => (interactiveBrowserSupported ? 'live' : 'snapshots'));
+  const [pendingBrowserUrl, setPendingBrowserUrl] = useState<{ url: string; nonce: number }>();
+  const pendingNonceRef = useRef(0);
+  const lastExternalRequestNonce = useRef(0);
   const [dirs, setDirs] = useState<DirCache>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [previewState, setPreviewState] = useState<{ name: string; file?: ArtifactPreview; loading: boolean; error: string }>();
@@ -76,6 +91,22 @@ export function LocalDetailsSidebar({
     if (copyTimer.current) window.clearTimeout(copyTimer.current);
   }, []);
 
+  const openUrlInLiveBrowser = useCallback((rawUrl: string) => {
+    const cleanUrl = stripSnapshotFragment(rawUrl);
+    if (!cleanUrl) return;
+    setTab('web');
+    if (interactiveBrowserSupported) {
+      setWebMode('live');
+      setPendingBrowserUrl({ url: cleanUrl, nonce: ++pendingNonceRef.current });
+    }
+  }, [interactiveBrowserSupported]);
+
+  useEffect(() => {
+    if (!browserOpenRequest || browserOpenRequest.nonce === lastExternalRequestNonce.current) return;
+    lastExternalRequestNonce.current = browserOpenRequest.nonce;
+    openUrlInLiveBrowser(browserOpenRequest.url);
+  }, [browserOpenRequest, openUrlInLiveBrowser]);
+
   const loadDirectory = useCallback(async (relPath: string) => {
     if (!bridge?.workspaceBrowse || !project?.id || !project.workspacePath) return;
     setDirs((current) => ({ ...current, [relPath]: { ...current[relPath], loading: true, error: undefined } }));
@@ -90,6 +121,14 @@ export function LocalDetailsSidebar({
       setDirs((current) => ({ ...current, [relPath]: { ...current[relPath], loading: false, error: '无法读取目录内容。' } }));
     }
   }, [bridge, project?.id, project?.workspacePath]);
+
+  useEffect(() => {
+    onBrowserWideModeChange?.(Boolean(!hidden && !drawer && tab === 'web' && webMode === 'live' && interactiveBrowserSupported));
+  }, [hidden, drawer, tab, webMode, interactiveBrowserSupported, onBrowserWideModeChange]);
+
+  useEffect(() => () => {
+    onBrowserWideModeChange?.(false);
+  }, [onBrowserWideModeChange]);
 
   useEffect(() => {
     if (lastProjectKey.current !== projectKey) {
@@ -413,7 +452,51 @@ export function LocalDetailsSidebar({
       </>}
     </div>
 
-    <div className="sidebar-content local-side-content" role="tabpanel" aria-labelledby="local-side-tab-web" hidden={tab !== 'web'}>
+    <div
+      className={tab === 'web' && webMode === 'live' && interactiveBrowserSupported
+        ? 'sidebar-content local-side-content local-side-web-panel is-live'
+        : 'sidebar-content local-side-content local-side-web-panel'}
+      role="tabpanel"
+      aria-labelledby="local-side-tab-web"
+      hidden={tab !== 'web'}
+    >
+      {interactiveBrowserSupported && (
+        <div className="local-web-mode-bar" role="group" aria-label="网页视图模式">
+          <button
+            type="button"
+            className="local-web-mode-btn"
+            aria-pressed={webMode === 'live'}
+            onClick={() => setWebMode('live')}
+          >
+            实时浏览
+          </button>
+          <button
+            type="button"
+            className="local-web-mode-btn"
+            aria-pressed={webMode === 'snapshots'}
+            onClick={() => setWebMode('snapshots')}
+          >
+            <span>已存快照</span>
+            {webSources.length > 0 && <span className="local-side-badge">{webSources.length}</span>}
+          </button>
+        </div>
+      )}
+
+      {interactiveBrowserSupported && (
+        <div className="local-web-live-shell" hidden={webMode !== 'live'}>
+          <LocalBrowserPane
+            bridge={bridge}
+            active={!hidden && tab === 'web' && webMode === 'live'}
+            occluded={Boolean(browserOccluded || previewState)}
+            pendingUrl={pendingBrowserUrl}
+            webSources={webSources}
+            openWebSource={openWebSource}
+            onWidenSidebar={onWidenSidebar}
+          />
+        </div>
+      )}
+
+      <div className="local-web-snapshots-shell" hidden={interactiveBrowserSupported && webMode !== 'snapshots'}>
       {!session ? (
         <p className="sidebar-empty muted"><Globe size={15} aria-hidden="true" /> 开始会话后可查看本会话引用的网页资料。</p>
       ) : webSources.length === 0 ? (
@@ -431,9 +514,10 @@ export function LocalDetailsSidebar({
             {webSources.map((item) => {
               const { source, turnId, turnIndex } = item;
               const displayUrl = formatWebSourceTarget(source.url) || source.url;
-              const href = source.url.includes('[已脱敏]') ? '' : safeExternalLink(source.url);
+              const href = source.url.includes('[已脱敏]') ? '' : stripSnapshotFragment(safeExternalLink(source.url));
               const clock = formatClockTime(source.fetchedAt);
               const method = source.captureMethod ?? source.kind ?? 'page_body';
+              const mod = primaryExternalModifierLabel();
               return (
                 <li key={item.key} className="local-side-web-card">
                   <div className="local-side-web-meta">
@@ -444,7 +528,23 @@ export function LocalDetailsSidebar({
                     <span className="local-side-web-turn">#{turnIndex}</span>
                     {clock && <time className="local-side-web-time" dateTime={source.fetchedAt}>{clock}</time>}
                   </div>
-                  {source.snapshotId ? (
+                  {interactiveBrowserSupported && href ? (
+                    <a
+                      className="local-side-web-main"
+                      href={href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={`${href}（点击在侧栏打开，${mod}+点击在系统浏览器打开）`}
+                      onClick={(event) => {
+                        if (!isPlainPrimaryClick(event)) return;
+                        event.preventDefault();
+                        openUrlInLiveBrowser(href);
+                      }}
+                    >
+                      <span className="local-side-web-title">{source.title || displayUrl}</span>
+                      {displayUrl && <span className="local-side-web-url">{displayUrl}</span>}
+                    </a>
+                  ) : source.snapshotId ? (
                     <button
                       type="button"
                       className="local-side-web-main"
@@ -507,6 +607,7 @@ export function LocalDetailsSidebar({
           </ul>
         </div>
       )}
+      </div>
     </div>
 
     <div className="sidebar-content local-side-content" role="tabpanel" aria-labelledby="local-side-tab-outline" hidden={tab !== 'outline'}>

@@ -18,6 +18,7 @@ import diff from 'highlight.js/lib/languages/diff';
 import { parseDocumentLocation } from './DocumentPreview';
 import { isMessagePermalink, safeExternalLink, webEvidenceLink } from './links';
 import type { WebSource } from './conversations';
+import { isPlainPrimaryClick, primaryExternalModifierLabel, stripSnapshotFragment } from './webSourceFormat';
 import { showToast } from '../../toast';
 
 hljs.registerLanguage('javascript', javascript);
@@ -42,7 +43,13 @@ hljs.registerAliases(['md'], { languageName: 'markdown' });
 hljs.registerLanguage('diff', diff);
 
 type OpenSource = (source: WebSource, trigger: HTMLButtonElement) => void;
-const webCitations = createContext<{ sources?: readonly WebSource[]; open?: OpenSource; highlightCode: boolean }>({ highlightCode: true });
+type OpenInAppBrowser = (url: string, source?: WebSource) => void;
+const webCitations = createContext<{
+  sources?: readonly WebSource[];
+  open?: OpenSource;
+  openInAppBrowser?: OpenInAppBrowser;
+  highlightCode: boolean;
+}>({ highlightCode: true });
 
 function snapshotForLink(href: string, sources: readonly WebSource[]) {
   const safe = safeExternalLink(href);
@@ -110,8 +117,30 @@ function CodeBlock({ children }: { children?: ReactNode }) {
 
 const components: Components = {
   a: function Citation({ href, children }) {
-    const { sources, open } = useContext(webCitations);
-    const source = href && sources && snapshotForLink(href, sources);
+    const { sources, open, openInAppBrowser } = useContext(webCitations);
+    const source = href && sources ? snapshotForLink(href, sources) : undefined;
+    const redacted = Boolean(
+      source?.url.includes('[已脱敏]') || href?.includes('[已脱敏]') || href?.includes('%5B%E5%B7%B2%E8%84%B1%E6%95%8F%5D'),
+    );
+    if (openInAppBrowser && href && !redacted && /^https?:/iu.test(href)) {
+      const cleanHref = stripSnapshotFragment(href);
+      const mod = primaryExternalModifierLabel();
+      return (
+        <a
+          href={cleanHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={`点击在侧栏打开，${mod}+点击在系统浏览器打开`}
+          onClick={(event) => {
+            if (!isPlainPrimaryClick(event)) return;
+            event.preventDefault();
+            openInAppBrowser(cleanHref, source || undefined);
+          }}
+        >
+          {children}
+        </a>
+      );
+    }
     if (source && open) return <button className="web-source-trigger" type="button"
       aria-haspopup="dialog" onClick={(event) => open(source, event.currentTarget)}>{children}</button>;
     return href ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <span>{children}</span>;
@@ -120,16 +149,19 @@ const components: Components = {
   pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
 };
 
-export function AnswerMarkdown({ content, webSources, openSource, externalOnly = false, citationUrls, highlightCode = true }: {
+export function AnswerMarkdown({
+  content, webSources, openSource, openInAppBrowser, externalOnly = false, citationUrls, highlightCode = true,
+}: {
   content: string;
   webSources?: readonly WebSource[];
   openSource?: OpenSource;
+  openInAppBrowser?: OpenInAppBrowser;
   externalOnly?: boolean;
   citationUrls?: readonly string[];
   highlightCode?: boolean;
 }) {
   return <div className="answer-markdown">
-    <webCitations.Provider value={{ sources: webSources, open: openSource, highlightCode }}>
+    <webCitations.Provider value={{ sources: webSources, open: openSource, openInAppBrowser, highlightCode }}>
       <Markdown skipHtml remarkPlugins={[remarkGfm]}
         disallowedElements={['img']}
         urlTransform={(value) => {

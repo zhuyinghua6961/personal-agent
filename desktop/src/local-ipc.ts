@@ -1,6 +1,10 @@
 import { join } from 'node:path';
 import { app, dialog, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
-import type { ArtifactRequest, CommandInvocation, CommandRetry, FileDecision, FileInvocation, LocalModelCatalog, LocalModelInvocation, LocalModelProgress, LocalBrowserSnapshotRequest, FileResponse, LocalResult, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
+import type {
+  ArtifactRequest, CommandInvocation, CommandRetry, FileDecision, FileInvocation, FileResponse,
+  LocalBrowserSnapshotRequest, LocalInteractiveBrowserAction, LocalInteractiveBrowserBounds,
+  LocalInteractiveBrowserState, LocalModelCatalog, LocalModelInvocation, LocalModelProgress, LocalResult, TurnScope,
+} from '../../frontend/user/src/desktopLocal/contract';
 import { LocalCommands } from './local-commands';
 import { CommandRunner } from './local-command-process';
 import { isAppUrl } from './config';
@@ -8,6 +12,7 @@ import { LocalExecutionError, LocalExecutions, localFailure } from './local-exec
 import { checkArtifact, listWorkspaceDirectory, parseFileAction, prepareFile, previewArtifact, previewWorkspaceFile, requestedTargets, resolveInsideWorkspace } from './local-files';
 import { visibleExecution, visibleFileOutput } from './local-history';
 import { LocalBrowser } from './local-browser';
+import { LocalBrowserController } from './local-browser-controller';
 import { LocalHarness } from './local-harness';
 import { LocalStore } from './local-store';
 import { inspectWorkspace, LocalInputError, resolveWorkspace } from './local-workspace';
@@ -21,6 +26,7 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
   let executionService: LocalExecutions | undefined;
   let commandService: LocalCommands | undefined;
   let modelService: LocalHarness | undefined;
+  let interactiveBrowser: LocalBrowserController | undefined;
 
   function send(channel: string, value: unknown) {
     const win = mainWindow();
@@ -34,6 +40,13 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
 
   function notify({ sessionId }: TurnScope) {
     send('desktop:local-execution-changed', sessionId);
+  }
+
+  function browserController() {
+    return interactiveBrowser ??= new LocalBrowserController(
+      mainWindow,
+      (state: LocalInteractiveBrowserState) => send('desktop:local-browser-state', state),
+    );
   }
 
   function models(data: LocalStore) {
@@ -142,6 +155,37 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
     return models(data).confirmMCP(input, input.callId, input.decision);
   });
   handle('browser-snapshot', (data, raw) => models(data).browserSnapshot(request<LocalBrowserSnapshotRequest>(raw)));
+  handle('browser-state', () => browserController().getState());
+  handle('browser-navigate', (_data, raw) => {
+    if (!raw || typeof raw !== 'object' || typeof (raw as { url?: unknown }).url !== 'string') {
+      throw new LocalInputError('网址参数无效。');
+    }
+    return browserController().navigate((raw as { url: string }).url);
+  });
+  handle('browser-control', (_data, raw) => {
+    if (!raw || typeof raw !== 'object' || typeof (raw as { action?: unknown }).action !== 'string') {
+      throw new LocalInputError('浏览器操作参数无效。');
+    }
+    return browserController().control((raw as { action: LocalInteractiveBrowserAction }).action);
+  });
+  handle('browser-approve-private', (_data, raw) => {
+    if (!raw || typeof raw !== 'object' ||
+      typeof (raw as { origin?: unknown }).origin !== 'string' ||
+      typeof (raw as { allow?: unknown }).allow !== 'boolean') {
+      throw new LocalInputError('内网访问确认参数无效。');
+    }
+    const { origin, allow } = raw as { origin: string; allow: boolean };
+    return browserController().approvePrivate(origin, allow);
+  });
+  handle('browser-sync-layout', (_data, raw) => {
+    if (!raw || typeof raw !== 'object') throw new LocalInputError('浏览器布局参数无效。');
+    const { visible, occluded, bounds } = raw as {
+      visible?: unknown;
+      occluded?: unknown;
+      bounds?: LocalInteractiveBrowserBounds;
+    };
+    browserController().syncLayout({ visible: Boolean(visible), occluded: Boolean(occluded), bounds });
+  });
   handle('artifact', async (data, raw, win, event) => {
     const input = request<ArtifactRequest>(raw);
     const execution = data.execution(input.id);
@@ -258,12 +302,18 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
     }
   });
   return {
+    detachInteractiveBrowser() {
+      interactiveBrowser?.detachFromMainWindow();
+    },
     shutdown() {
+      interactiveBrowser?.detachFromMainWindow();
       const model = modelService?.shutdown();
       const command = commandService?.shutdown();
       return model || command ? Promise.allSettled([model, command]) : undefined;
     },
     close() {
+      interactiveBrowser?.dispose();
+      interactiveBrowser = undefined;
       executionService?.close();
       executionService = undefined;
       commandService = undefined;

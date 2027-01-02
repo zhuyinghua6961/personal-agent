@@ -91,3 +91,46 @@ export function isRedundantWebResultCount(stage?: string, result?: string): bool
   if (!result) return false;
   return /^返回\s*\d+\s*个来源$/u.test(result.trim());
 }
+
+export function stripSnapshotFragment(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && /^#snapshot-/iu.test(parsed.hash)) {
+      parsed.hash = '';
+      return parsed.href;
+    }
+    return trimmed;
+  } catch {
+    return trimmed.replace(/#snapshot-[^#\s]+$/iu, '');
+  }
+}
+
+export function normalizeComparableWebUrl(raw?: string): string {
+  if (!raw || raw.includes('[已脱敏]')) return '';
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    const pathname = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/u, '') : parsed.pathname;
+    return `${parsed.protocol}//${parsed.host}${pathname}${parsed.search}`;
+  } catch {
+    return '';
+  }
+}
+
+export function isPlainPrimaryClick(event: {
+  metaKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  button: number;
+}): boolean {
+  return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+}
+
+export function primaryExternalModifierLabel(): '⌘' | 'Ctrl' {
+  if (typeof navigator === 'undefined') return 'Ctrl';
+  const platform = `${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`;
+  return /mac|iphone|ipad|ipod/iu.test(platform) ? '⌘' : 'Ctrl';
+}

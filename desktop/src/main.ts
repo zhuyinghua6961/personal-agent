@@ -483,6 +483,7 @@ function createMainWindow(): void {
     }
   });
   mainWindow.on('closed', () => {
+    localIpc?.detachInteractiveBrowser();
     mainWindow = null;
   });
 
@@ -532,6 +533,9 @@ function createMainWindow(): void {
     const url = new URL(targetUrl);
     if (!isAppUrl(url) || (url.pathname !== LOCAL_PATH && url.pathname !== '/')) return;
     const localMode = url.pathname === LOCAL_PATH;
+    if (!localMode) {
+      localIpc?.detachInteractiveBrowser();
+    }
     if (config.localMode === localMode) return;
     config.localMode = localMode;
     persistConfig();

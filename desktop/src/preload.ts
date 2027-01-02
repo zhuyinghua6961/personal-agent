@@ -1,5 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { ArtifactRequest, CommandInvocation, CommandRetry, DesktopLocalBridge, FileDecision, FileInvocation, LocalAction, LocalBrowserSnapshotRequest, LocalModelInvocation, LocalModelProgress, TurnScope } from '../../frontend/user/src/desktopLocal/contract';
+import type {
+  ArtifactRequest, CommandInvocation, CommandRetry, DesktopLocalBridge, FileDecision, FileInvocation,
+  LocalAction, LocalBrowserSnapshotRequest, LocalInteractiveBrowserAction, LocalInteractiveBrowserBounds,
+  LocalInteractiveBrowserState, LocalModelInvocation, LocalModelProgress, TurnScope,
+} from '../../frontend/user/src/desktopLocal/contract';
 
 export interface SetupState {
   serverOrigin: string;
@@ -83,6 +87,17 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === 'pe
     confirmMCP: (input: Parameters<DesktopLocalBridge['confirmMCP']>[0]) => ipcRenderer.invoke('desktop:local-mcp-confirm', input),
     cancelTurn: (input: TurnScope) => ipcRenderer.invoke('desktop:local-cancel-turn', input),
     browserSnapshot: (input: LocalBrowserSnapshotRequest) => ipcRenderer.invoke('desktop:local-browser-snapshot', input),
+    browserState: () => ipcRenderer.invoke('desktop:local-browser-state'),
+    browserNavigate: (input: { url: string }) => ipcRenderer.invoke('desktop:local-browser-navigate', input),
+    browserControl: (input: { action: LocalInteractiveBrowserAction }) => ipcRenderer.invoke('desktop:local-browser-control', input),
+    browserApprovePrivate: (input: { origin: string; allow: boolean }) => ipcRenderer.invoke('desktop:local-browser-approve-private', input),
+    browserSyncLayout: (input: { visible: boolean; occluded: boolean; bounds?: LocalInteractiveBrowserBounds }) =>
+      ipcRenderer.invoke('desktop:local-browser-sync-layout', input),
+    onBrowserState: (listener: (state: LocalInteractiveBrowserState) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, state: LocalInteractiveBrowserState) => listener(state);
+      ipcRenderer.on('desktop:local-browser-state', wrapped);
+      return () => ipcRenderer.removeListener('desktop:local-browser-state', wrapped);
+    },
     artifact: (input: ArtifactRequest) => ipcRenderer.invoke('desktop:local-artifact', input),
     workspaceBrowse: (input: { projectId: string; path?: string }) => ipcRenderer.invoke('desktop:local-workspace-browse', input),
     workspacePreview: (input: { projectId: string; path: string }) => ipcRenderer.invoke('desktop:local-workspace-preview', input),

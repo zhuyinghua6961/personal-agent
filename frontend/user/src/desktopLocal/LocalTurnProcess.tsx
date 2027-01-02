@@ -7,7 +7,8 @@ import type { WebSource } from '../conversations';
 import { safeExternalLink } from '../links';
 import { builtinFailure } from '../TurnProcess';
 import {
-  browserFailureInfo, formatWebSourceHost, isRedundantWebResultCount, webSourceCaptureLabel,
+  browserFailureInfo, formatWebSourceHost, isPlainPrimaryClick, isRedundantWebResultCount,
+  primaryExternalModifierLabel, stripSnapshotFragment, webSourceCaptureLabel,
 } from '../webSourceFormat';
 import { ArtifactCard } from './LocalTurnFiles';
 import {
@@ -18,6 +19,7 @@ import {
 import type { DesktopLocalBridge, LocalExecution, LocalTurn } from './contract';
 
 type OpenWebSource = (source: WebSource, trigger: HTMLButtonElement) => void;
+type OpenUrlInBrowser = (url: string, source?: WebSource) => void;
 
 const effectLabels = {
   unchanged: '目标未改变', read: '已读取', written: '已写入', deleted: '已删除',
@@ -49,8 +51,12 @@ function StepIcon({ kind }: { kind: StepVisualKind }) {
   }
 }
 
-export function LocalTurnProcess({ turn, records, bridge, openWebSource }: {
-  turn: LocalTurn; records: LocalExecution[]; bridge: DesktopLocalBridge; openWebSource?: OpenWebSource;
+export function LocalTurnProcess({ turn, records, bridge, openWebSource, openUrlInBrowser }: {
+  turn: LocalTurn;
+  records: LocalExecution[];
+  bridge: DesktopLocalBridge;
+  openWebSource?: OpenWebSource;
+  openUrlInBrowser?: OpenUrlInBrowser;
 }) {
   const attempts = listTraceAttempts(turn, records);
   const activeAttempt = [...attempts].reverse().find((attempt) => isTraceActiveState(traceAttemptState(attempt)));
@@ -96,10 +102,10 @@ export function LocalTurnProcess({ turn, records, bridge, openWebSource }: {
     </summary>
     <div className="local-trace-body">
       {attempts.length === 1
-        ? <SegmentList segments={attempts[0].segments} workspacePath={turn.workspacePath} now={now} bridge={bridge} openWebSource={openWebSource} />
+        ? <SegmentList segments={attempts[0].segments} workspacePath={turn.workspacePath} now={now} bridge={bridge} openWebSource={openWebSource} openUrlInBrowser={openUrlInBrowser} />
         : attempts.map((attempt, index) => (
           <AttemptGroup key={attempt.id} attempt={attempt} index={index} defaultOpen={attempt.id === current.id}
-            workspacePath={turn.workspacePath} now={now} bridge={bridge} openWebSource={openWebSource} />
+            workspacePath={turn.workspacePath} now={now} bridge={bridge} openWebSource={openWebSource} openUrlInBrowser={openUrlInBrowser} />
         ))}
       {totalUsage && <p className="local-trace-usage">
         Token 用量
@@ -124,8 +130,8 @@ function combineUsage(attempts: TraceAttempt[]) {
   return { ...(hasInput && { inputTokens: input }), ...(hasOutput && { outputTokens: output }) };
 }
 
-function AttemptGroup({ attempt, index, defaultOpen, workspacePath, now, bridge, openWebSource }: {
-  attempt: TraceAttempt; index: number; defaultOpen: boolean; workspacePath: string | null; now: number; bridge: DesktopLocalBridge; openWebSource?: OpenWebSource;
+function AttemptGroup({ attempt, index, defaultOpen, workspacePath, now, bridge, openWebSource, openUrlInBrowser }: {
+  attempt: TraceAttempt; index: number; defaultOpen: boolean; workspacePath: string | null; now: number; bridge: DesktopLocalBridge; openWebSource?: OpenWebSource; openUrlInBrowser?: OpenUrlInBrowser;
 }) {
   const state = traceAttemptState(attempt);
   const active = isTraceActiveState(state);
@@ -140,24 +146,24 @@ function AttemptGroup({ attempt, index, defaultOpen, workspacePath, now, bridge,
     </summary>
     <div className="local-trace-group-body">
       {attempt.model?.message && <p className="local-trace-attempt-note">{attempt.model.message}</p>}
-      <SegmentList segments={attempt.segments} workspacePath={workspacePath} now={now} bridge={bridge} openWebSource={openWebSource} nested />
+      <SegmentList segments={attempt.segments} workspacePath={workspacePath} now={now} bridge={bridge} openWebSource={openWebSource} openUrlInBrowser={openUrlInBrowser} nested />
     </div>
   </details>;
 }
 
-function SegmentList({ segments, workspacePath, now, bridge, openWebSource, nested = false }: {
-  segments: TraceSegment[]; workspacePath: string | null; now: number; bridge: DesktopLocalBridge; openWebSource?: OpenWebSource; nested?: boolean;
+function SegmentList({ segments, workspacePath, now, bridge, openWebSource, openUrlInBrowser, nested = false }: {
+  segments: TraceSegment[]; workspacePath: string | null; now: number; bridge: DesktopLocalBridge; openWebSource?: OpenWebSource; openUrlInBrowser?: OpenUrlInBrowser; nested?: boolean;
 }) {
   return <>
     {segments.map((segment, index) => {
       if (segment.kind === 'commentary') {
         return <div key={segment.step.id} className="local-trace-commentary">
-          <AnswerMarkdown content={segment.text} externalOnly />
+          <AnswerMarkdown content={segment.text} externalOnly openInAppBrowser={openUrlInBrowser} />
         </div>;
       }
       const list = <ol className="local-trace-list" role="list">
         {segment.steps.map((step) => (
-          <TraceStepRow key={step.id} step={step} workspacePath={workspacePath} now={now} bridge={bridge} openWebSource={openWebSource} />
+          <TraceStepRow key={step.id} step={step} workspacePath={workspacePath} now={now} bridge={bridge} openWebSource={openWebSource} openUrlInBrowser={openUrlInBrowser} />
         ))}
       </ol>;
       if (!segment.collapsible || nested) return <div key={`seg-${index}`} className="local-trace-flat-block">{list}</div>;
@@ -172,8 +178,8 @@ function SegmentList({ segments, workspacePath, now, bridge, openWebSource, nest
   </>;
 }
 
-function TraceStepRow({ step, workspacePath, now, bridge, openWebSource }: {
-  step: LocalExecution; workspacePath: string | null; now: number; bridge: DesktopLocalBridge; openWebSource?: OpenWebSource;
+function TraceStepRow({ step, workspacePath, now, bridge, openWebSource, openUrlInBrowser }: {
+  step: LocalExecution; workspacePath: string | null; now: number; bridge: DesktopLocalBridge; openWebSource?: OpenWebSource; openUrlInBrowser?: OpenUrlInBrowser;
 }) {
   const { visualKind, action, summary, monoSummary } = describeTraceStep(step, workspacePath);
   const badge = stepBadge(step);
@@ -237,7 +243,7 @@ function TraceStepRow({ step, workspacePath, now, bridge, openWebSource }: {
           <p>修改后</p><pre tabIndex={0}>{step.change.after}</pre>
           {step.change.truncated && <p>文本片段已截断</p>}
         </div>}
-        {!reasoning && step.call && <CallDetail call={step.call} openWebSource={openWebSource} />}
+        {!reasoning && step.call && <CallDetail call={step.call} openWebSource={openWebSource} openUrlInBrowser={openUrlInBrowser} />}
         {step.artifacts.map(({ name }, index) =>
           <ArtifactCard key={index} execution={step} index={index} name={name} bridge={bridge} />)}
         {step.events.some(({ approval: evApproval, message }) => Boolean(evApproval || message)) && <ol className="local-execution-events">
@@ -298,7 +304,11 @@ function focusStep(id: string) {
   summary.focus();
 }
 
-function CallDetail({ call, openWebSource }: { call: NonNullable<LocalExecution['call']>; openWebSource?: OpenWebSource }) {
+function CallDetail({ call, openWebSource, openUrlInBrowser }: {
+  call: NonNullable<LocalExecution['call']>;
+  openWebSource?: OpenWebSource;
+  openUrlInBrowser?: OpenUrlInBrowser;
+}) {
   const originalStep = call.reused && call.executionId;
   const browserFailure = browserFailureInfo(call.code);
   const builtinMessage = !browserFailure && call.code && (call.code.startsWith('BUILTIN_') || call.code === 'OCR_OUTPUT_TRUNCATED')
@@ -308,8 +318,9 @@ function CallDetail({ call, openWebSource }: { call: NonNullable<LocalExecution[
   const targetUrl = call.stage === 'web_browser' && !call.sources?.length && call.summary && /^https?:/iu.test(call.summary)
     ? call.summary : undefined;
   const targetHref = targetUrl && call.code !== 'BROWSER_URL_BLOCKED' && call.code !== 'BROWSER_NOT_ALLOWED'
-    ? safeExternalLink(targetUrl) : '';
+    ? stripSnapshotFragment(safeExternalLink(targetUrl)) : '';
   const showResult = Boolean(call.result && !isRedundantWebResultCount(call.stage, call.result));
+  const mod = primaryExternalModifierLabel();
 
   return <>
     {failureMessage ? (
@@ -323,9 +334,27 @@ function CallDetail({ call, openWebSource }: { call: NonNullable<LocalExecution[
       <div className="local-trace-target-url">
         <span className="local-path">{targetUrl}</span>
         {targetHref && (
-          <a className="local-trace-external" href={targetHref} target="_blank" rel="noopener noreferrer">
-            在系统浏览器中打开 <ExternalLink size={12} aria-hidden="true" />
-          </a>
+          <span className="local-trace-target-actions">
+            {openUrlInBrowser && (
+              <a
+                className="local-trace-external"
+                href={targetHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={`点击在侧栏打开，${mod}+点击在系统浏览器打开`}
+                onClick={(event) => {
+                  if (!isPlainPrimaryClick(event)) return;
+                  event.preventDefault();
+                  openUrlInBrowser(targetHref);
+                }}
+              >
+                在侧栏浏览器中打开
+              </a>
+            )}
+            <a className="local-trace-external" href={targetHref} target="_blank" rel="noopener noreferrer">
+              {openUrlInBrowser ? '系统浏览器' : '在系统浏览器中打开'} <ExternalLink size={12} aria-hidden="true" />
+            </a>
+          </span>
         )}
       </div>
     )}
@@ -342,21 +371,48 @@ function CallDetail({ call, openWebSource }: { call: NonNullable<LocalExecution[
       {call.sources.map((source, index) => {
         const { title, url, snapshotId, kind, clipped, excerpted, fetchedAt, captureMethod } = source;
         const host = formatWebSourceHost(url);
-        const meta = (kind || captureMethod || host || clipped || excerpted || fetchedAt) ? (
+        const href = url.includes('[已脱敏]') ? '' : stripSnapshotFragment(safeExternalLink(url));
+        const showInlineSnapshot = Boolean(openUrlInBrowser && href && snapshotId && openWebSource);
+        const meta = (kind || captureMethod || host || clipped || excerpted || fetchedAt || showInlineSnapshot) ? (
           <small className="local-source-meta">
             <span>{webSourceCaptureLabel(source)}</span>
             {host && <span>· {host}</span>}
             {clipped && <span>· 抓取时已截断</span>}
             {excerpted && <span>· 采用选段</span>}
             {fetchedAt && <> · <time dateTime={fetchedAt}>{new Date(fetchedAt).toLocaleString('zh-CN')}</time></>}
+            {showInlineSnapshot && openWebSource && (
+              <button
+                type="button"
+                className="local-trace-snapshot-btn"
+                aria-haspopup="dialog"
+                onClick={(event) => openWebSource(source, event.currentTarget)}
+              >
+                快照
+              </button>
+            )}
           </small>
         ) : null;
+        if (openUrlInBrowser && href) return <li key={snapshotId ?? `${url}-${index}`}>
+          <a
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={`点击在侧栏打开，${mod}+点击在系统浏览器打开`}
+            onClick={(event) => {
+              if (!isPlainPrimaryClick(event)) return;
+              event.preventDefault();
+              openUrlInBrowser(href, source);
+            }}
+          >
+            {title || url}
+          </a>
+          {meta}
+        </li>;
         if (snapshotId && openWebSource) return <li key={snapshotId}>
           <button type="button" className="web-source-trigger" aria-haspopup="dialog"
             onClick={(event) => openWebSource(source, event.currentTarget)}>{title || url}</button>
           {meta}
         </li>;
-        const href = url.includes('[已脱敏]') ? undefined : safeExternalLink(url);
         return <li key={snapshotId ?? `${url}-${index}`}>
           {href ? <a href={href} target="_blank" rel="noopener noreferrer">{title || url}</a> : <span>{title || url}</span>}
           {meta}

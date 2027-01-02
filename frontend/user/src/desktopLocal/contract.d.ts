@@ -3,6 +3,52 @@ export type LocalWebSource = { url: string; title: string; kind?: 'page_body' | 
 export type LocalBrowserSnapshot = LocalWebSource & { text: string; submittedInFull?: boolean; submittedExcerpts?: string[] };
 export type LocalBrowserSnapshotRequest = TurnScope & { snapshotId: string };
 
+export type BrowserAddressZone = 'public' | 'loopback' | 'private';
+export type BrowserConsoleEntry = {
+  id: number;
+  level: 'warning' | 'error';
+  message: string;
+  source?: string;
+  line?: number;
+  at: string;
+};
+export type BrowserPendingPrivateApproval = {
+  origin: string;
+  url: string;
+};
+export type LocalInteractiveBrowserBounds = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+export type LocalInteractiveBrowserAction =
+  | 'back'
+  | 'forward'
+  | 'reload'
+  | 'stop'
+  | 'popout'
+  | 'dock'
+  | 'clear-site'
+  | 'clear-all'
+  | 'clear-console'
+  | 'open-external';
+export type LocalInteractiveBrowserState = {
+  status: 'idle' | 'loading' | 'ready' | 'error';
+  mode: 'sidebar' | 'popout';
+  url: string;
+  title: string;
+  zone?: BrowserAddressZone;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  loading: boolean;
+  error?: string;
+  stillFrame?: string;
+  allowedPrivateOrigins: string[];
+  pendingPrivateApproval?: BrowserPendingPrivateApproval;
+  consoleErrors: BrowserConsoleEntry[];
+};
+
 export type LocalProject = {
   id: string;
   name: string;
@@ -71,6 +117,12 @@ export interface DesktopLocalBridge {
   mcpConfirmations(scope: TurnScope): Promise<LocalResult<LocalMCPConfirmation[]>>;
   confirmMCP(input: TurnScope & { callId: string; decision: 'allow' | 'allow_conversation' | 'skip' }): Promise<LocalResult<void>>;
   browserSnapshot(input: LocalBrowserSnapshotRequest): Promise<LocalResult<LocalBrowserSnapshot>>;
+  browserState?(): Promise<LocalResult<LocalInteractiveBrowserState>>;
+  browserNavigate?(input: { url: string }): Promise<LocalResult<LocalInteractiveBrowserState>>;
+  browserControl?(input: { action: LocalInteractiveBrowserAction }): Promise<LocalResult<LocalInteractiveBrowserState>>;
+  browserApprovePrivate?(input: { origin: string; allow: boolean }): Promise<LocalResult<LocalInteractiveBrowserState>>;
+  browserSyncLayout?(input: { visible: boolean; occluded: boolean; bounds?: LocalInteractiveBrowserBounds }): Promise<LocalResult<void>>;
+  onBrowserState?(listener: (state: LocalInteractiveBrowserState) => void): () => void;
   artifact(input: ArtifactRequest): Promise<LocalResult<ArtifactPreview | null>>;
   workspaceBrowse?(input: { projectId: string; path?: string }): Promise<LocalResult<WorkspaceDirectoryListing>>;
   workspacePreview?(input: { projectId: string; path: string }): Promise<LocalResult<ArtifactPreview>>;
