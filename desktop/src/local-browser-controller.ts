@@ -2,16 +2,27 @@ import { BrowserWindow, WebContentsView, session, shell } from 'electron';
 import type {
   BrowserAddressZone,
   BrowserConsoleEntry,
+  BrowserPendingTakeover,
+  LocalBrowserCapturedContext,
   LocalInteractiveBrowserAction,
   LocalInteractiveBrowserBounds,
   LocalInteractiveBrowserState,
 } from '../../frontend/user/src/desktopLocal/contract';
 import { sanitizeExternalUrl } from './config';
 import {
+  boundBrowserResult,
+  captureViewportJpeg,
+  extractPageContent,
+  hasVisiblePasswordInput,
+  type LocalBrowserReadOutcome,
+} from './local-browser';
+import { browserURL } from './local-browser-egress';
+import {
   classifyInteractiveUrl,
   normalizeInteractiveAddress,
   shouldBlockInteractiveRequest,
 } from './local-browser-policy';
+import { LocalExecutionError } from './local-execution';
 import { redact } from './local-history';
 import { LocalInputError } from './local-workspace';
 
@@ -20,6 +31,7 @@ const MIN_STAGE_WIDTH = 200;
 const MIN_STAGE_HEIGHT = 140;
 const MAX_CONSOLE_ENTRIES = 30;
 const MAX_CONSOLE_MESSAGE_LENGTH = 400;
+const MAX_CONTEXT_TEXT_BYTES = 32 * 1024;
 
 type LayoutState = {
   visible: boolean;
@@ -27,7 +39,33 @@ type LayoutState = {
   bounds?: LocalInteractiveBrowserBounds;
 };
 
-export class LocalBrowserController {
+type ActiveTakeover = {
+  req: BrowserPendingTakeover;
+  resolve: (outcome: LocalBrowserReadOutcome) => void;
+  reject: (error: unknown) => void;
+  signal: AbortSignal;
+  onAbort: () => void;
+  submitting: boolean;
+};
+
+export interface BrowserTakeoverHandler {
+  requestTakeover(
+    req: BrowserPendingTakeover,
+    signal: AbortSignal,
+    isDeadlineExpired: () => boolean,
+  ): Promise<LocalBrowserReadOutcome>;
+}
+
+function clipUtf8String(text: string, maxBytes: number): { text: string; clipped: boolean } {
+  const bytes = Buffer.from(text, 'utf8');
+  if (bytes.byteLength <= maxBytes) return { text, clipped: false };
+  return {
+    text: new TextDecoder().decode(bytes.subarray(0, maxBytes), { stream: true }),
+    clipped: true,
+  };
+}
+
+export class LocalBrowserController implements BrowserTakeoverHandler {
   private view: WebContentsView | null = null;
   private popoutWindow: BrowserWindow | null = null;
   private readonly authPopups = new Set<BrowserWindow>();
@@ -38,6 +76,7 @@ export class LocalBrowserController {
   private consoleSeq = 0;
   private stillFrameTimer: ReturnType<typeof setTimeout> | undefined;
   private captureInFlight = false;
+  private activeTakeover: ActiveTakeover | null = null;
   private disposed = false;
 
   private state: LocalInteractiveBrowserState = {
@@ -217,10 +256,201 @@ export class LocalBrowserController {
     this.detachViewFromMain();
   }
 
+  requestTakeover(
+    req: BrowserPendingTakeover,
+    signal: AbortSignal,
+    isDeadlineExpired: () => boolean,
+  ): Promise<LocalBrowserReadOutcome> {
+    if (this.disposed) {
+      return Promise.reject(new LocalExecutionError('BROWSER_PAGE_UNAVAILABLE', '内置浏览器已关闭。'));
+    }
+    if (signal.aborted) {
+      return Promise.reject(new LocalExecutionError('BROWSER_TIMEOUT', '等待接管已取消或超时。'));
+    }
+    if (this.activeTakeover) {
+      return Promise.reject(new LocalExecutionError('BROWSER_BUSY', '侧栏浏览器正在等待另一个页面登录接管。'));
+    }
+
+    return new Promise<LocalBrowserReadOutcome>((resolve, reject) => {
+      const onAbort = () => {
+        if (!this.activeTakeover || this.activeTakeover.req.callId !== req.callId) return;
+        const current = this.activeTakeover;
+        this.activeTakeover = null;
+        const expired = isDeadlineExpired();
+        this.state = {
+          ...this.state,
+          pendingTakeover: undefined,
+          ...(expired && {
+            expiredTakeover: {
+              sessionId: req.sessionId,
+              turnId: req.turnId,
+              url: this.state.url || req.url,
+              expiredAt: new Date().toISOString(),
+            },
+          }),
+        };
+        this.broadcast();
+        current.reject(new LocalExecutionError(
+          expired ? 'BROWSER_TIMEOUT' : 'BROWSER_LOGIN_REQUIRED',
+          expired ? '本轮登录接管已超时。' : '已停止登录接管。',
+        ));
+      };
+
+      this.activeTakeover = { req, resolve, reject, signal, onAbort, submitting: false };
+      signal.addEventListener('abort', onAbort, { once: true });
+
+      this.state = {
+        ...this.state,
+        pendingTakeover: { ...req },
+        expiredTakeover: undefined,
+      };
+      this.broadcast();
+
+      void this.navigate(req.url).catch(() => {
+        // Keep takeover open so the user can inspect or skip even if initial load errors.
+      });
+    });
+  }
+
+  async resolveTakeover(callId: string, action: 'submit' | 'skip'): Promise<LocalInteractiveBrowserState> {
+    const active = this.activeTakeover;
+    if (!active || active.req.callId !== callId) {
+      throw new LocalInputError('该登录接管请求已结束或失效。');
+    }
+    if (active.submitting) {
+      throw new LocalInputError('正在提取当前页面内容，请稍候。');
+    }
+    if (action === 'skip') {
+      this.activeTakeover = null;
+      active.signal.removeEventListener('abort', active.onAbort);
+      this.state = { ...this.state, pendingTakeover: undefined };
+      this.broadcast();
+      active.reject(new LocalExecutionError('BROWSER_LOGIN_REQUIRED', '已跳过该网页的登录接管。'));
+      return this.snapshot();
+    }
+
+    if (!this.view || this.view.webContents.isDestroyed()) {
+      throw new LocalInputError('当前没有可读取的浏览器页面。');
+    }
+    const contents = this.view.webContents;
+    active.submitting = true;
+    try {
+      if (await hasVisiblePasswordInput(contents)) {
+        throw new LocalInputError('当前页面仍包含密码输入框，请完成登录并进入目标内容页后再交给助手。');
+      }
+      const currentUrl = contents.getURL() || this.state.url;
+      const final = browserURL(currentUrl);
+      if (!final) {
+        throw new LocalInputError('当前页面不是可回传的公开 HTTPS 网页，请返回目标网页后再提交。');
+      }
+      const page = await extractPageContent(contents);
+      if (page.login) {
+        throw new LocalInputError('检测到页面仍在登录界面，请完成登录后再交给助手。');
+      }
+      if (!page.text.trim()) {
+        throw new LocalInputError('页面正文尚未加载完成，请稍候片刻后再试。');
+      }
+      const result = boundBrowserResult(
+        final.origin + final.pathname,
+        page.title || contents.getTitle() || final.hostname,
+        page.text,
+        page.clipped,
+      );
+      const screenshot = await captureViewportJpeg(contents, { maxWidth: 1280, quality: 76 });
+      if (this.activeTakeover !== active) {
+        throw new LocalInputError('该登录接管请求已超时或取消。');
+      }
+      this.activeTakeover = null;
+      active.signal.removeEventListener('abort', active.onAbort);
+      this.state = { ...this.state, pendingTakeover: undefined, expiredTakeover: undefined };
+      this.broadcast();
+      active.resolve({ result, screenshot });
+      return this.snapshot();
+    } finally {
+      active.submitting = false;
+    }
+  }
+
+  dismissExpiredTakeover(): LocalInteractiveBrowserState {
+    if (this.state.expiredTakeover) {
+      this.state = { ...this.state, expiredTakeover: undefined };
+      this.broadcast();
+    }
+    return this.snapshot();
+  }
+
+  async captureContext(includeScreenshot: boolean): Promise<LocalBrowserCapturedContext> {
+    if (this.disposed || !this.view || this.view.webContents.isDestroyed() || this.state.status === 'idle' || !this.state.url) {
+      throw new LocalInputError('侧栏浏览器尚未打开任何网页。');
+    }
+    const contents = this.view.webContents;
+    if (await hasVisiblePasswordInput(contents)) {
+      throw new LocalInputError('当前页面包含密码输入框，为保护隐私已禁止提取内容或截图。');
+    }
+    const currentUrl = contents.getURL() || this.state.url;
+    const classified = classifyInteractiveUrl(currentUrl);
+    if (!classified.ok) {
+      throw new LocalInputError(classified.reason);
+    }
+
+    let rawText = '';
+    let rawTitle = contents.getTitle().trim() || this.state.title;
+    let rawClipped = false;
+    try {
+      const extracted = await extractPageContent(contents);
+      if (extracted.login) {
+        throw new LocalInputError('当前页面处于登录界面，为保护隐私已禁止提取内容或截图。');
+      }
+      rawText = extracted.text;
+      if (extracted.title) rawTitle = extracted.title;
+      rawClipped = extracted.clipped;
+    } catch (error) {
+      if (error instanceof LocalInputError) throw error;
+      // Error / blank pages may fail script extraction; still allow URL + console errors + screenshot.
+    }
+
+    const cleanTitle = Array.from(redact(rawTitle).replaceAll('\0', '').trim()).slice(0, 512).join('') || classified.url.hostname;
+    const cleanText = clipUtf8String(redact(rawText).replaceAll('\0', '').trim(), MAX_CONTEXT_TEXT_BYTES);
+    const consoleErrors = this.state.consoleErrors.slice(-MAX_CONSOLE_ENTRIES).map((entry) => ({
+      level: entry.level,
+      message: Array.from(redact(entry.message)).slice(0, 500).join(''),
+      ...(entry.source && { source: Array.from(redact(entry.source)).slice(0, 200).join('') }),
+      ...(entry.line && entry.line > 0 && { line: entry.line }),
+    }));
+
+    let screenshot: LocalBrowserCapturedContext['screenshot'];
+    if (includeScreenshot) {
+      const jpeg = await captureViewportJpeg(contents, { maxWidth: 1440, quality: 80, maxBytes: 1_500_000 });
+      if (!jpeg) {
+        throw new LocalInputError('无法捕获当前页面截图，请确认页面已显示且不包含密码输入框。');
+      }
+      const thumb = await captureViewportJpeg(contents, { maxWidth: 200, quality: 65, maxBytes: 64_000 });
+      screenshot = {
+        mime: 'image/jpeg',
+        bytes: new Uint8Array(jpeg.buffer, jpeg.byteOffset, jpeg.byteLength),
+        thumbnailDataUrl: 'data:image/jpeg;base64,' + (thumb ?? jpeg).toString('base64'),
+      };
+    }
+
+    return {
+      page: {
+        url: classified.url.href,
+        title: cleanTitle,
+        zone: classified.zone,
+        text: cleanText.text,
+        clipped: rawClipped || cleanText.clipped,
+        capturedAt: new Date().toISOString(),
+        consoleErrors,
+      },
+      ...(screenshot && { screenshot }),
+    };
+  }
+
   dispose(): void {
     this.disposed = true;
     clearTimeout(this.stillFrameTimer);
     this.stillFrameTimer = undefined;
+    this.cancelActiveTakeover('内置浏览器已关闭。');
 
     for (const popup of [...this.authPopups]) {
       if (!popup.isDestroyed()) popup.destroy();
@@ -250,7 +480,21 @@ export class LocalBrowserController {
       ...(this.state.pendingPrivateApproval && {
         pendingPrivateApproval: { ...this.state.pendingPrivateApproval },
       }),
+      ...(this.state.pendingTakeover && {
+        pendingTakeover: { ...this.state.pendingTakeover },
+      }),
+      ...(this.state.expiredTakeover && {
+        expiredTakeover: { ...this.state.expiredTakeover },
+      }),
     };
+  }
+
+  private cancelActiveTakeover(message: string): void {
+    const active = this.activeTakeover;
+    if (!active) return;
+    this.activeTakeover = null;
+    active.signal.removeEventListener('abort', active.onAbort);
+    active.reject(new LocalExecutionError('BROWSER_LOGIN_REQUIRED', message));
   }
 
   private broadcast(): void {
@@ -662,12 +906,10 @@ export class LocalBrowserController {
   }
 
   private async captureStillFrame(): Promise<void> {
-    if (this.disposed || this.captureInFlight || this.attachedTo !== 'main' || !this.view || this.view.webContents.isDestroyed()) return;
+    if (this.captureInFlight || this.disposed || this.attachedTo !== 'main' || !this.view || this.view.webContents.isDestroyed()) return;
     this.captureInFlight = true;
     try {
-      const hasPasswordInput = await this.view.webContents
-        .executeJavaScriptInIsolatedWorld(1002, [{ code: 'Boolean(document.querySelector("input[type=password]"))' }])
-        .catch(() => true);
+      const hasPasswordInput = await hasVisiblePasswordInput(this.view.webContents);
       if (hasPasswordInput || this.disposed || this.attachedTo !== 'main' || !this.view || this.view.webContents.isDestroyed()) {
         if (hasPasswordInput && this.state.stillFrame) {
           this.state = { ...this.state, stillFrame: undefined };
@@ -705,6 +947,7 @@ export class LocalBrowserController {
   }
 
   private async clearAllData(): Promise<void> {
+    this.cancelActiveTakeover('浏览数据已清空，登录接管已取消。');
     for (const popup of [...this.authPopups]) {
       if (!popup.isDestroyed()) popup.destroy();
     }

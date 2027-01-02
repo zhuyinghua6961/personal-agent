@@ -16,6 +16,54 @@ export type BrowserPendingPrivateApproval = {
   origin: string;
   url: string;
 };
+export type BrowserPendingTakeover = {
+  sessionId: string;
+  turnId: string;
+  callId: string;
+  url: string;
+  reason: 'login_required' | 'no_text';
+  expiresAt: string;
+};
+export type BrowserExpiredTakeover = {
+  sessionId: string;
+  turnId: string;
+  url: string;
+  expiredAt: string;
+};
+export type LocalBrowserPageConsoleEntry = {
+  level: 'warning' | 'error';
+  message: string;
+  source?: string;
+  line?: number;
+};
+export type LocalBrowserPageContext = {
+  url: string;
+  title: string;
+  zone: BrowserAddressZone;
+  text: string;
+  clipped: boolean;
+  capturedAt: string;
+  consoleErrors: LocalBrowserPageConsoleEntry[];
+};
+export type LocalBrowserCapturedContext = {
+  page: LocalBrowserPageContext;
+  screenshot?: {
+    mime: 'image/jpeg';
+    bytes: Uint8Array;
+    thumbnailDataUrl: string;
+  };
+};
+export type LocalAttachedBrowserPageSummary = {
+  url: string;
+  title: string;
+  zone: BrowserAddressZone;
+  consoleErrorCount: number;
+  hasScreenshot: boolean;
+};
+export type LocalBrowserSnapshotImage = {
+  mime: string;
+  bytes: Uint8Array;
+};
 export type LocalInteractiveBrowserBounds = {
   x: number;
   y: number;
@@ -46,6 +94,8 @@ export type LocalInteractiveBrowserState = {
   stillFrame?: string;
   allowedPrivateOrigins: string[];
   pendingPrivateApproval?: BrowserPendingPrivateApproval;
+  pendingTakeover?: BrowserPendingTakeover;
+  expiredTakeover?: BrowserExpiredTakeover;
   consoleErrors: BrowserConsoleEntry[];
 };
 
@@ -117,11 +167,15 @@ export interface DesktopLocalBridge {
   mcpConfirmations(scope: TurnScope): Promise<LocalResult<LocalMCPConfirmation[]>>;
   confirmMCP(input: TurnScope & { callId: string; decision: 'allow' | 'allow_conversation' | 'skip' }): Promise<LocalResult<void>>;
   browserSnapshot(input: LocalBrowserSnapshotRequest): Promise<LocalResult<LocalBrowserSnapshot>>;
+  browserSnapshotImage?(input: LocalBrowserSnapshotRequest): Promise<LocalResult<LocalBrowserSnapshotImage | null>>;
   browserState?(): Promise<LocalResult<LocalInteractiveBrowserState>>;
   browserNavigate?(input: { url: string }): Promise<LocalResult<LocalInteractiveBrowserState>>;
   browserControl?(input: { action: LocalInteractiveBrowserAction }): Promise<LocalResult<LocalInteractiveBrowserState>>;
   browserApprovePrivate?(input: { origin: string; allow: boolean }): Promise<LocalResult<LocalInteractiveBrowserState>>;
   browserSyncLayout?(input: { visible: boolean; occluded: boolean; bounds?: LocalInteractiveBrowserBounds }): Promise<LocalResult<void>>;
+  browserCaptureContext?(input: { includeScreenshot: boolean }): Promise<LocalResult<LocalBrowserCapturedContext>>;
+  browserResolveTakeover?(input: { callId: string; action: 'submit' | 'skip' }): Promise<LocalResult<LocalInteractiveBrowserState>>;
+  browserDismissExpiredTakeover?(): Promise<LocalResult<LocalInteractiveBrowserState>>;
   onBrowserState?(listener: (state: LocalInteractiveBrowserState) => void): () => void;
   artifact(input: ArtifactRequest): Promise<LocalResult<ArtifactPreview | null>>;
   workspaceBrowse?(input: { projectId: string; path?: string }): Promise<LocalResult<WorkspaceDirectoryListing>>;
@@ -133,10 +187,13 @@ export interface DesktopLocalBridge {
 
 export type LocalMCPConfirmation = { id: string; source: string; tool: string; target: string; arguments?: unknown };
 export type LocalModelCatalog = {
-  models: { id: string; name: string; providerName: string; thinking?: { modes?: string[]; efforts: string[] };
+  models: { id: string; name: string; providerName: string; vision?: boolean; thinking?: { modes?: string[]; efforts: string[] };
     billingQuote?: { version: string; currency: string; input: string; output: string } }[];
   skills: { id: string; version: string; name: string; description: string; inputHint: string }[];
   mcp: { id: string; name: string; enabled: boolean }[];
+  visionAvailable?: boolean;
+  localBrowserContext?: boolean;
+  localImageAttachments?: boolean;
 };
 export type LocalClarificationQuestion = {
   id: string;
@@ -174,6 +231,7 @@ export type LocalModelStatus = {
   finishedAt?: string;
   remoteTurnId?: string;
   webSources?: LocalWebSource[];
+  attachedBrowserPage?: LocalAttachedBrowserPageSummary;
   clarification?: LocalClarification;
   clarificationReplyTo?: string;
 };
@@ -190,6 +248,12 @@ export type LocalModelInvocation = TurnScope & {
   thinkingEffort?: string;
   previousId?: string;
   clarificationReply?: LocalClarificationReply;
+  browserPage?: LocalBrowserPageContext;
+  browserScreenshot?: {
+    mime: 'image/jpeg' | 'image/png' | 'image/webp';
+    bytes: Uint8Array;
+    name?: string;
+  };
 };
 export type LocalModelProgress = TurnScope & { attemptId: string; text: string };
 export type TurnScope = { sessionId: string; turnId: string };

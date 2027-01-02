@@ -19,8 +19,8 @@ import {
   type SessionArtifactItem, type SessionWebSourceItem, type TokenUsageSummary,
 } from './localUiHelpers';
 import type {
-  ArtifactPreview, DesktopLocalBridge, LocalExecution, LocalProject, LocalSession, LocalTurn, LocalWebSource,
-  WorkspaceBrowseEntry, WorkspaceDirectoryListing, WorkspaceStatus,
+  ArtifactPreview, BrowserPendingTakeover, DesktopLocalBridge, LocalBrowserCapturedContext, LocalExecution,
+  LocalProject, LocalSession, LocalTurn, LocalWebSource, WorkspaceBrowseEntry, WorkspaceDirectoryListing, WorkspaceStatus,
 } from './contract';
 
 type RightTab = 'files' | 'web' | 'outline';
@@ -41,8 +41,10 @@ type DirCache = Record<string, { listing?: WorkspaceDirectoryListing; loading?: 
 
 export function LocalDetailsSidebar({
   bridge, project, session, turns, byTurn, artifacts, webSources, workspaceStatus, sessionUsage, sessionStepCount,
-  hidden, drawer, busy, browserOccluded = false, browserOpenRequest, close, closeRef, pickWorkspace, editProject, locateTurn,
-  insertReference, openWebSource, onBrowserWideModeChange, onWidenSidebar,
+  hidden, drawer, busy, browserOccluded = false, browserOpenRequest, browserRevealNonce = 0,
+  canAttachPage = false, canAttachScreenshot = false, screenshotDisabledReason, busyTurn = false,
+  close, closeRef, pickWorkspace, editProject, locateTurn, insertReference, openWebSource,
+  onAttachCapturedPage, onTakeoverChange, onBrowserWideModeChange, onWidenSidebar,
 }: {
   bridge?: DesktopLocalBridge;
   project?: LocalProject;
@@ -59,6 +61,11 @@ export function LocalDetailsSidebar({
   busy: boolean;
   browserOccluded?: boolean;
   browserOpenRequest?: { url: string; nonce: number };
+  browserRevealNonce?: number;
+  canAttachPage?: boolean;
+  canAttachScreenshot?: boolean;
+  screenshotDisabledReason?: string;
+  busyTurn?: boolean;
   close: () => void;
   closeRef: RefObject<HTMLButtonElement | null>;
   pickWorkspace: (trigger: HTMLElement | null) => void;
@@ -66,6 +73,8 @@ export function LocalDetailsSidebar({
   locateTurn: (turnId: string) => void;
   insertReference: (relativePath: string) => void;
   openWebSource: (turnId: string, source: LocalWebSource, trigger: HTMLButtonElement) => void;
+  onAttachCapturedPage?: (captured: LocalBrowserCapturedContext, includeScreenshot: boolean) => void;
+  onTakeoverChange?: (takeover: BrowserPendingTakeover | undefined) => void;
   onBrowserWideModeChange?: (wide: boolean) => void;
   onWidenSidebar?: () => void;
 }) {
@@ -75,6 +84,7 @@ export function LocalDetailsSidebar({
   const [pendingBrowserUrl, setPendingBrowserUrl] = useState<{ url: string; nonce: number }>();
   const pendingNonceRef = useRef(0);
   const lastExternalRequestNonce = useRef(0);
+  const lastRevealNonce = useRef(0);
   const [dirs, setDirs] = useState<DirCache>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [previewState, setPreviewState] = useState<{ name: string; file?: ArtifactPreview; loading: boolean; error: string }>();
@@ -106,6 +116,13 @@ export function LocalDetailsSidebar({
     lastExternalRequestNonce.current = browserOpenRequest.nonce;
     openUrlInLiveBrowser(browserOpenRequest.url);
   }, [browserOpenRequest, openUrlInLiveBrowser]);
+
+  useEffect(() => {
+    if (!browserRevealNonce || browserRevealNonce === lastRevealNonce.current) return;
+    lastRevealNonce.current = browserRevealNonce;
+    setTab('web');
+    if (interactiveBrowserSupported) setWebMode('live');
+  }, [browserRevealNonce, interactiveBrowserSupported]);
 
   const loadDirectory = useCallback(async (relPath: string) => {
     if (!bridge?.workspaceBrowse || !project?.id || !project.workspacePath) return;
@@ -486,11 +503,18 @@ export function LocalDetailsSidebar({
         <div className="local-web-live-shell" hidden={webMode !== 'live'}>
           <LocalBrowserPane
             bridge={bridge}
+            sessionId={session?.id}
             active={!hidden && tab === 'web' && webMode === 'live'}
             occluded={Boolean(browserOccluded || previewState)}
             pendingUrl={pendingBrowserUrl}
             webSources={webSources}
+            canAttachPage={canAttachPage}
+            canAttachScreenshot={canAttachScreenshot}
+            screenshotDisabledReason={screenshotDisabledReason}
+            busyTurn={busyTurn}
             openWebSource={openWebSource}
+            onAttachCapturedPage={onAttachCapturedPage}
+            onTakeoverChange={onTakeoverChange}
             onWidenSidebar={onWidenSidebar}
           />
         </div>

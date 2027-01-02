@@ -7,6 +7,8 @@ import { safeExternalLink } from './links';
 import { formatBrowserSnapshotParagraphs, webSourceCaptureLabel } from './webSourceFormat';
 
 type Snapshot = WebSource & { text: string; submittedInFull?: boolean; submittedExcerpts?: string[] };
+type SnapshotImage = { mime: string; bytes: Uint8Array };
+type SnapshotViewMode = 'full' | 'excerpts' | 'screenshot';
 
 export function WebSnapshotPreview({ api, conversation, turn, source, trigger, onClose }: {
   api: Api; conversation: string; turn: string; source: WebSource; trigger: HTMLButtonElement; onClose: () => void;
@@ -26,8 +28,12 @@ function SnapshotBody({ text, plain }: { text: string; plain: boolean }) {
   </div>;
 }
 
-export function WebSnapshotDialog({ load, source, trigger, onClose }: {
-  load: (signal: AbortSignal) => Promise<Snapshot>; source: WebSource; trigger: HTMLButtonElement; onClose: () => void;
+export function WebSnapshotDialog({ load, loadScreenshot, source, trigger, onClose }: {
+  load: (signal: AbortSignal) => Promise<Snapshot>;
+  loadScreenshot?: (signal: AbortSignal) => Promise<SnapshotImage | null>;
+  source: WebSource;
+  trigger: HTMLButtonElement;
+  onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -42,7 +48,8 @@ export function WebSnapshotDialog({ load, source, trigger, onClose }: {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
-  const [excerpts, setExcerpts] = useState(false);
+  const [viewMode, setViewMode] = useState<SnapshotViewMode>('full');
+  const [screenshotUrl, setScreenshotUrl] = useState<string>();
   const { url, fetchedAt, kind, clipped, captureMethod } = snapshot ?? source;
   const href = safeExternalLink(url);
   const isBrowserPlainText = captureMethod === 'desktop_browser';
@@ -70,7 +77,7 @@ export function WebSnapshotDialog({ load, source, trigger, onClose }: {
     const { signal } = controller;
     setError('');
     setSnapshot(undefined);
-    setExcerpts(false);
+    setViewMode('full');
     void load(signal)
       .then((data) => { if (!signal.aborted) setSnapshot(data); })
       .catch((failure: unknown) => {
@@ -81,10 +88,38 @@ export function WebSnapshotDialog({ load, source, trigger, onClose }: {
     return () => controller.abort();
   }, [load, attempt]);
 
-  function changeView(value: boolean) {
-    setExcerpts(value);
+  useEffect(() => {
+    if (!loadScreenshot) {
+      setScreenshotUrl(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    let objectUrl: string | undefined;
+    void loadScreenshot(controller.signal)
+      .then((image) => {
+        if (controller.signal.aborted || !image || !image.bytes.byteLength) return;
+        const copy = new Uint8Array(image.bytes.byteLength);
+        copy.set(image.bytes);
+        objectUrl = URL.createObjectURL(new Blob([copy], { type: image.mime || 'image/jpeg' }));
+        setScreenshotUrl(objectUrl);
+      })
+      .catch(() => {
+        // Optional local screenshot preview fails silently.
+      });
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      setScreenshotUrl(undefined);
+    };
+  }, [loadScreenshot]);
+
+  function changeView(next: SnapshotViewMode) {
+    setViewMode(next);
     reader.current?.scrollTo({ top: 0 });
   }
+
+  const showViewSwitcher = Boolean(snapshot?.submittedExcerpts || screenshotUrl);
+  const readerLabel = viewMode === 'screenshot' ? '页面截图' : viewMode === 'excerpts' ? '回答采用的段落' : '已保存资料';
 
   return <dialog className="web-snapshot" ref={dialog} aria-labelledby={title} onCancel={(event) => {
     event.preventDefault();
@@ -110,17 +145,27 @@ export function WebSnapshotDialog({ load, source, trigger, onClose }: {
           <X size={20} aria-hidden="true" />
         </button>
       </header>
-      {snapshot?.submittedExcerpts && <div className="web-snapshot-views" role="group" aria-label="阅读范围">
-        <button type="button" aria-pressed={!excerpts} onClick={() => changeView(false)}>已保存资料</button>
-        <button type="button" aria-pressed={excerpts} onClick={() => changeView(true)}>回答采用的段落</button>
+      {showViewSwitcher && <div className="web-snapshot-views" role="group" aria-label="阅读范围">
+        <button type="button" aria-pressed={viewMode === 'full'} onClick={() => changeView('full')}>已保存资料</button>
+        {snapshot?.submittedExcerpts && (
+          <button type="button" aria-pressed={viewMode === 'excerpts'} onClick={() => changeView('excerpts')}>回答采用的段落</button>
+        )}
+        {screenshotUrl && (
+          <button type="button" aria-pressed={viewMode === 'screenshot'} onClick={() => changeView('screenshot')}>页面截图</button>
+        )}
       </div>}
-      {snapshot?.submittedInFull && <p className="web-snapshot-submission">本轮回答采用了整份快照</p>}
-      <div ref={reader} className="web-snapshot-reader" tabIndex={0} role="region" aria-label={excerpts ? '回答采用的段落' : '已保存资料'}>
-        {error ? <div className="web-snapshot-error">
+      {snapshot?.submittedInFull && viewMode !== 'screenshot' && <p className="web-snapshot-submission">本轮回答采用了整份快照</p>}
+      <div ref={reader} className="web-snapshot-reader" tabIndex={0} role="region" aria-label={readerLabel}>
+        {viewMode === 'screenshot' && screenshotUrl ? (
+          <figure className="web-snapshot-screenshot">
+            <img src={screenshotUrl} alt={snapshot?.title || source.title || '网页页面截图'} />
+            <figcaption className="muted">本机留存的页面视口截图（未上传至云端）</figcaption>
+          </figure>
+        ) : error ? <div className="web-snapshot-error">
           <p role="alert">{error === '无法加载这份网页资料。' ? error : `无法加载这份网页资料：${error}`}</p>
           <button type="button" onClick={() => setAttempt((value) => value + 1)}>重新加载</button>
         </div> : !snapshot ? <p role="status">正在加载网页资料…</p>
-          : excerpts ? snapshot.submittedExcerpts?.map((text, index) =>
+          : viewMode === 'excerpts' ? snapshot.submittedExcerpts?.map((text, index) =>
             <section className="web-snapshot-passage" key={index}><SnapshotBody text={text} plain={isBrowserPlainText} /></section>)
             : <SnapshotBody text={snapshot.text} plain={isBrowserPlainText} />}
       </div>

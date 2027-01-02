@@ -87,12 +87,17 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === 'pe
     confirmMCP: (input: Parameters<DesktopLocalBridge['confirmMCP']>[0]) => ipcRenderer.invoke('desktop:local-mcp-confirm', input),
     cancelTurn: (input: TurnScope) => ipcRenderer.invoke('desktop:local-cancel-turn', input),
     browserSnapshot: (input: LocalBrowserSnapshotRequest) => ipcRenderer.invoke('desktop:local-browser-snapshot', input),
+    browserSnapshotImage: (input: LocalBrowserSnapshotRequest) => ipcRenderer.invoke('desktop:local-browser-snapshot-image', input),
     browserState: () => ipcRenderer.invoke('desktop:local-browser-state'),
     browserNavigate: (input: { url: string }) => ipcRenderer.invoke('desktop:local-browser-navigate', input),
     browserControl: (input: { action: LocalInteractiveBrowserAction }) => ipcRenderer.invoke('desktop:local-browser-control', input),
     browserApprovePrivate: (input: { origin: string; allow: boolean }) => ipcRenderer.invoke('desktop:local-browser-approve-private', input),
     browserSyncLayout: (input: { visible: boolean; occluded: boolean; bounds?: LocalInteractiveBrowserBounds }) =>
       ipcRenderer.invoke('desktop:local-browser-sync-layout', input),
+    browserCaptureContext: (input: { includeScreenshot: boolean }) => ipcRenderer.invoke('desktop:local-browser-capture-context', input),
+    browserResolveTakeover: (input: { callId: string; action: 'submit' | 'skip' }) =>
+      ipcRenderer.invoke('desktop:local-browser-resolve-takeover', input),
+    browserDismissExpiredTakeover: () => ipcRenderer.invoke('desktop:local-browser-dismiss-expired-takeover'),
     onBrowserState: (listener: (state: LocalInteractiveBrowserState) => void) => {
       const wrapped = (_event: Electron.IpcRendererEvent, state: LocalInteractiveBrowserState) => listener(state);
       ipcRenderer.on('desktop:local-browser-state', wrapped);
