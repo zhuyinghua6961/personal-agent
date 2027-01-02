@@ -314,3 +314,50 @@ func TestWebOverviewSpansSectionsWithinBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestWebContextPrefixCompatibilityAndGuidance(t *testing.T) {
+	for _, want := range []string{
+		`captureMethod "desktop_browser"`,
+		`[title](citationUrl)`,
+		`Do not expose raw JSON field names`,
+	} {
+		if !strings.Contains(webContextPrefix, want) {
+			t.Fatalf("webContextPrefix missing %q", want)
+		}
+	}
+
+	source := webEvidence{
+		builtinSource: builtinSource{URL: "https://example.com/docs", Title: "Docs", Text: strings.Repeat("Real evidence. ", 100)},
+		Kind:          "page_body",
+		CaptureMethod: "desktop_browser",
+		SnapshotID:    "snap-legacy-compat",
+	}
+	currentMsg := submittedWebMessage([]webSubmission{{source, []snapshotPassage{{0, len(source.Text)}}}})
+	payload, ok := cutWebContextPayload(currentMsg.Content)
+	if !ok {
+		t.Fatal("expected current web context message to be recognized")
+	}
+	legacyMsg := message{Role: "user", Content: legacyWebContextPrefix + payload}
+	if !isWebContextMessage(legacyMsg.Content) {
+		t.Fatal("expected legacy web context message to remain recognized")
+	}
+	if isWebContextMessage("ordinary user message") {
+		t.Fatal("unexpectedly matched ordinary user message")
+	}
+
+	// Previously persisted turns with legacyWebContextPrefix must still deduplicate replayed evidence.
+	history := []message{legacyMsg, {Role: "user", Content: "Summarize."}, {Role: "assistant", Content: "Done."}}
+	question := message{Role: "user", Content: "Any caveats?"}
+	local := localTurnMessages(history, []message{currentMsg, question})
+	if len(local) != 1 || local[0] != question {
+		t.Fatalf("expected replayed source covered by legacy prefix to be omitted, got %v", local)
+	}
+
+	// Web evidence thinking effort must also recognize legacy persisted evidence messages.
+	budget := modelBudget{WebEvidenceThinkingEffort: "low", Thinking: &reasoningCapabilities{Efforts: []string{"low", "max"}}}
+	input := chatInput{Messages: []message{legacyMsg, question}}
+	budget.applyWebEvidenceThinking(&input)
+	if input.ThinkingEffort != "low" {
+		t.Fatalf("legacy web evidence thinking effort = %q, want %q", input.ThinkingEffort, "low")
+	}
+}
