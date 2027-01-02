@@ -389,9 +389,10 @@ func (e turnExecution) runHarness(ctx context.Context, storage *objectStorage, b
 			evidence.files[index] = file
 		}
 	}
+	explicitLocalImages := e.turn.localWorkspace != nil && len(files) > 0
 	visionRequests := intent.Vision
 	if len(visionRequests) == 0 {
-		visionRequests = remapVisionRequests(h.resolveVisionRequests(ctx, documentFiles, nil, request.identify || reopened), documentFiles, evidence.files)
+		visionRequests = remapVisionRequests(h.resolveVisionRequests(ctx, documentFiles, nil, request.identify || reopened || explicitLocalImages), documentFiles, evidence.files)
 	}
 	if intent.Attachment || ((terminal == "answer" || reason == "intent_invalid") && (len(visionRequests) > 0 || slices.ContainsFunc(intent.Tools, func(call toolRequest) bool { return strings.HasPrefix(call.Name, "table_") }))) {
 		if err := h.attachments(ctx, storage, budget, input, question, documentFiles, remapVisionRequests(visionRequests, evidence.files, documentFiles)); err != nil {

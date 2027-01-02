@@ -545,6 +545,9 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	if !budget.fits(input) {
 		return input, contextTooLarge
 	}
+	if t.localWorkspace != nil && t.localWorkspace.BrowserPage != nil {
+		addLocalBrowserPageEvidence(budget, &input, summaryBackground(summary), t.localWorkspace.BrowserPage)
+	}
 	execution := turnExecution{db: db, client: client, turn: t}
 	ctx = context.WithValue(ctx, skillRevisionKey{}, summary.Revision)
 	if err := execution.runHarness(ctx, storage, budget, &input, question, position, summaryBackground(summary)); err != nil {
@@ -567,7 +570,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	current := input.Messages
 	for _, m := range current[:len(current)-1] {
 		switch {
-		case isWebContextMessage(m.Content):
+		case isWebContextMessage(m.Content), strings.HasPrefix(m.Content, localBrowserContextPrefix):
 			webTokens += budget.messageTokens(m)
 		case strings.HasPrefix(m.Content, attachmentContextPrefix), strings.HasPrefix(m.Content, attachmentCoveragePrefix), strings.HasPrefix(m.Content, visionContextPrefix), strings.HasPrefix(m.Content, toolContextPrefix):
 			attachmentTokens += budget.messageTokens(m)
@@ -706,7 +709,7 @@ func buildTurnContext(ctx context.Context, db *pgxpool.Pool, client *runtimeClie
 	// A mixed evidence message can be shortened without being dropped entirely.
 	webTokens = 0
 	for _, m := range input.turnMessages[:len(input.turnMessages)-1] {
-		if isWebContextMessage(m.Content) {
+		if isWebContextMessage(m.Content) || strings.HasPrefix(m.Content, localBrowserContextPrefix) {
 			webTokens += budget.messageTokens(m)
 		}
 	}

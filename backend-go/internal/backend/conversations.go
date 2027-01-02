@@ -791,12 +791,19 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 		boundValue, validBound := rawBound.(bool)
 		rawBrowser, hasBrowser := value["browserRead"]
 		browserRead, validBrowser := rawBrowser.(bool)
+		rawBrowserPage, hasBrowserPage := value["browserPage"]
+		var browserPage *localBrowserPage
+		validBrowserPage := true
+		if hasBrowserPage {
+			browserPage, validBrowserPage = parseLocalBrowserPage(rawBrowserPage)
+		}
 		rawBash, hasBash := value["bashReadonly"]
 		bashReadonly, validBash := rawBash.(bool)
 		rawParallel, hasParallel := value["parallelRead"]
 		parallelRead, validParallel := rawParallel.(bool)
-		if localDevice(r.Context()) == "" || !ok || !allowedFields(value, "instructions", "files", "commands", "projectCommands", "dateCommand", "bound", "browserRead", "bashReadonly", "parallelRead") ||
+		if localDevice(r.Context()) == "" || !ok || !allowedFields(value, "instructions", "files", "commands", "projectCommands", "dateCommand", "bound", "browserRead", "browserPage", "bashReadonly", "parallelRead") ||
 			hasBrowser && (!validBrowser || !browserRead) ||
+			hasBrowserPage && !validBrowserPage ||
 			hasProject && (!validProject || projectCommands && !commands) ||
 			hasDate && (!validDate || dateCommand && !commands) ||
 			hasBash && (!validBash || bashReadonly && !commands) ||
@@ -811,11 +818,11 @@ func readTurnSubmission(r *request) (turnSubmission, error) {
 		}
 		submission.localWorkspace = &localWorkspace{
 			Instructions: instructions, Files: files, Commands: commands, ProjectCommands: projectCommands, DateCommand: dateCommand,
-			BrowserRead: browserRead, BashReadonly: bashReadonly, ParallelRead: parallelRead, Bound: bound,
+			BrowserRead: browserRead, BrowserPage: browserPage, BashReadonly: bashReadonly, ParallelRead: parallelRead, Bound: bound,
 		}
 	}
 	if (localDevice(r.Context()) != "") != (submission.localWorkspace != nil) ||
-		submission.localWorkspace != nil && (submission.projectID != "" || submission.export != nil || len(submission.attachments) != 0) {
+		submission.localWorkspace != nil && (submission.projectID != "" || submission.export != nil || len(submission.attachments) > localMaxImageAttachments) {
 		return submission, conversationInvalid
 	}
 	return submission, nil
@@ -1176,7 +1183,7 @@ func queueTurn(ctx context.Context, tx pgx.Tx, accountID, id, requestID string, 
 		return turnIDs{}, err
 	}
 	if submission.retryOf == "" && (submission.mcpSelection == nil || submission.mcpSelection.Reply == nil) {
-		if err := linkDraftAttachments(ctx, tx, accountID, id, ids.UserID, submission.attachments); err != nil {
+		if err := linkDraftAttachments(ctx, tx, accountID, id, ids.UserID, submission.attachments, submission.localWorkspace != nil); err != nil {
 			return turnIDs{}, err
 		}
 	}

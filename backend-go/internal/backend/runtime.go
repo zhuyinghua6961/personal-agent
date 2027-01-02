@@ -423,7 +423,11 @@ func (s *Service) llmRoutes(handle func(string, string, endpoint)) {
 			}
 		}
 		visible := make([]modelSummary, 0, len(models))
+		visionAvailable := false
 		for _, model := range models {
+			if model.VisionPriority > 0 {
+				visionAvailable = true
+			}
 			if quote, ok := quotes[model.ID]; ok {
 				model.BillingQuote = &quote
 			}
@@ -436,7 +440,7 @@ func (s *Service) llmRoutes(handle func(string, string, endpoint)) {
 		if err != nil {
 			return err
 		}
-		return r.json(200, object{"models": visible, "webAvailable": configured && s.models != nil})
+		return r.json(200, object{"models": visible, "webAvailable": configured && s.models != nil, "visionAvailable": visionAvailable})
 	})
 	handle("POST", "/v1/chat/stream", s.streamChat)
 }

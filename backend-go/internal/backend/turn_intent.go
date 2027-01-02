@@ -81,6 +81,7 @@ type localIntentCapabilities struct {
 	Files       bool `json:"files"`
 	Commands    bool `json:"commands"`
 	BrowserRead bool `json:"browserRead,omitempty"`
+	BrowserPage bool `json:"browserPage,omitempty"`
 }
 
 type turnIntent struct {
@@ -453,6 +454,7 @@ func (e turnExecution) classifyTurn(ctx context.Context, question string, eviden
 			Files:       workspace.Files,
 			Commands:    workspace.Commands,
 			BrowserRead: workspace.BrowserRead,
+			BrowserPage: workspace.BrowserPage != nil,
 		}
 	}
 	intent, err := e.recognizeIntent(intentCtx, intentQuestion{

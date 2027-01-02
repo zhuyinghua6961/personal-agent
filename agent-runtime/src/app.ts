@@ -357,6 +357,7 @@ export function createRuntimeApp(options: RuntimeOptions) {
       files: z.boolean(),
       commands: z.boolean(),
       browserRead: z.boolean().optional(),
+      browserPage: z.boolean().optional(),
     }).optional(),
     mcpTools: z.array(z.strictObject({ id: z.string().max(16), source: z.string().max(128), name: z.string().max(256), description: z.string().max(560).optional(), schema: z.record(z.string(), z.unknown()) })).max(12).optional(),
     skills: z.array(z.strictObject({ id: z.string().max(64), description: z.string().max(512) })).max(10).optional(),
@@ -488,6 +489,9 @@ export function createRuntimeApp(options: RuntimeOptions) {
           const bound = payload.localWorkspace.bound ?? (payload.localWorkspace.files || payload.localWorkspace.commands);
           if (payload.localWorkspace.browserRead && payload.webAllowed) {
             system += '\nThis desktop turn can use an in-app browser for public websites without a bound folder. Use the usual web intent for public research. If the user asks to open a supplied public web link in the browser, choose web=read and select the link. If they only want to revisit an earlier version, select the saved snapshot. The main agent chooses the actual web tool.';
+          }
+          if (payload.localWorkspace.browserPage) {
+            system += '\nThe user explicitly attached the current desktop sidebar browser page (including page text and any console errors) to this turn. For questions about the current page, UI issues, or console errors, leave clarify=false, web="none", and questions=[] so the assistant can inspect the attached page directly (and local workspace files if needed). Do not ask the user to paste the page or attempt to fetch localhost/private URLs.';
           }
           system += bound
             ? '\nThe user has bound a local desktop workspace folder (localWorkspace.bound=true). The agent step can directly list, search, read (including UTF-8 text, PDF, DOCX, PPTX, and XLSX), and edit files inside that directory. When the user asks what files are here, asks to inspect or modify files in the folder/workspace, or refers to documents inside it, leave clarify=false, attachment=false, and questions=[] so the agent can inspect the local workspace directly. Never ask the user to upload attachments or supply the already-bound folder path.'
