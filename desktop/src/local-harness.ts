@@ -2,6 +2,7 @@ import type {
   FileResponse, LocalClarification, LocalClarificationReply, LocalBrowserSnapshot, LocalBrowserSnapshotRequest, LocalWebSource, LocalExecution, LocalModelInvocation, LocalModelProgress, TurnScope,
 } from '../../frontend/user/src/desktopLocal/contract';
 import type { LocalBrowser } from './local-browser';
+import { COMMAND_BUDGET_MS } from './local-command-process';
 import { LocalCommands, parseCommandSpec } from './local-commands';
 import { LocalExecutionError, LocalExecutions, localFailure } from './local-execution';
 import { parseFileAction, prepareFile, requestedTargets } from './local-files';
@@ -29,7 +30,15 @@ export type LocalToolReceipt = {
   trace?: LocalExecution[];
 };
 
-type LocalCall = { callId: string; turnId: string; name: string; arguments: Record<string, unknown>; expiresAt: string };
+type LocalCall = {
+  callId: string;
+  decisionCallId?: string;
+  itemIndex?: number;
+  turnId: string;
+  name: string;
+  arguments: Record<string, unknown>;
+  expiresAt: string;
+};
 type CloudStep = {
   id: string; stepKey: string; kind: string; status: string; modelId?: string; startedAt: string;
   finishedAt?: string; durationMs?: number; errorCode?: string; summary?: string;
@@ -212,13 +221,25 @@ export class LocalHarness {
     let dateCommand = false;
     let workspaceBoundSupported = false;
     let browserSupported = false;
+    let bashReadonlySupported = false;
+    let parallelReadSupported = false;
     if (!run.accountId || !binding.workspace) {
-      const profile = await this.json<{ accountId?: string; localProjectCommands?: boolean; localDateCommand?: boolean; localWorkspaceBound?: boolean; localBrowserRead?: boolean }>(run, '/v1/profile', signal);
+      const profile = await this.json<{
+        accountId?: string;
+        localProjectCommands?: boolean;
+        localDateCommand?: boolean;
+        localWorkspaceBound?: boolean;
+        localBrowserRead?: boolean;
+        localBashReadonly?: boolean;
+        localParallelRead?: boolean;
+      }>(run, '/v1/profile', signal);
       if (!profile.accountId) throw new LocalInputError('当前服务器版本不支持桌面本地会话。');
       projectCommands = profile.localProjectCommands === true;
       dateCommand = profile.localDateCommand === true;
       workspaceBoundSupported = profile.localWorkspaceBound === true;
       browserSupported = this.browser !== undefined && profile.localBrowserRead === true;
+      bashReadonlySupported = profile.localBashReadonly === true;
+      parallelReadSupported = profile.localParallelRead === true;
       run.accountId = profile.accountId;
       this.store.saveModelRun(run);
     }
@@ -235,6 +256,8 @@ export class LocalHarness {
           instructions, files: true, commands: bound && capability.available,
           ...(projectCommands && bound && capability.available && !capability.projectUnavailable && { projectCommands: true }),
           ...(dateCommand && bound && capability.available && { dateCommand: true }),
+          ...(bashReadonlySupported && bound && capability.available && capability.bashReadonly && { bashReadonly: true }),
+          ...(parallelReadSupported && { parallelRead: true }),
           ...(workspaceBoundSupported && { bound }),
           ...(browserSupported && { browserRead: true }),
         };
@@ -261,12 +284,17 @@ export class LocalHarness {
     binding.resume = undefined;
 
     const events = new AbortController();
+    const turnStop = new AbortController();
+    const callSignal = AbortSignal.any([signal, turnStop.signal]);
     const wakeup = new EventEmitter();
+    const inFlight = new Map<string, Promise<void>>();
+    let asyncError: unknown;
     let lastProgress: string | undefined;
     let watching = false;
     try {
       for (;;) {
         signal.throwIfAborted();
+        if (asyncError) throw asyncError;
         const detail = await this.json<CloudDetail>(run,
           '/v1/conversations/' + binding.remoteSessionId + '?limit=4', signal);
         const message = detail.messages.find(item => item.turnId === binding.remoteTurnId && item.role === 'assistant');
@@ -303,30 +331,48 @@ export class LocalHarness {
           watching = true;
           void this.watch(run, detail.lastEventId, AbortSignal.any([events.signal, signal]), wakeup);
         }
-        let sentReceipt = false;
+        let launched = false;
         for (const call of detail.localToolCalls ?? []) {
           if (call.turnId !== binding.remoteTurnId || !uuid.test(call.callId) || !Number.isFinite(Date.parse(call.expiresAt))) continue;
-          let receipt = binding.receipts.find(item => item.callId === call.callId);
-          if (!receipt) {
-            receipt = await this.executeCall(run, call, signal, wakeup);
-            binding.receipts.push(receipt);
-            this.store.saveModelRun(run);
-          }
-          signal.throwIfAborted();
-          try {
-            await this.request(run, this.path(run) + '/instructions', signal, receipt, { 'X-Personal-Agent-Local-Result': '1' });
-            sentReceipt = true;
-          } catch (error) {
-            if (!(error instanceof CloudFailure) || error.code !== 'LOCAL_TOOL_CLOSED') throw error;
-          }
+          if (inFlight.has(call.callId)) continue;
+          launched = true;
+          const task = this.dispatchAndReport(run, call, callSignal, wakeup)
+            .catch((error: unknown) => {
+              if (!callSignal.aborted && !asyncError) asyncError = error;
+            })
+            .finally(() => {
+              inFlight.delete(call.callId);
+              wakeup.emit('turn');
+            });
+          inFlight.set(call.callId, task);
         }
-        if (sentReceipt) continue;
+        if (asyncError) throw asyncError;
         // Take a new snapshot after notifications. A slow fallback also covers missed events and reconnects.
-        await once(wakeup, 'turn', { signal: AbortSignal.any([signal, AbortSignal.timeout(2000)]) })
+        await once(wakeup, 'turn', { signal: AbortSignal.any([signal, AbortSignal.timeout(launched ? 2000 : 2000)]) })
           .catch(() => signal.throwIfAborted());
       }
     } finally {
       events.abort();
+      turnStop.abort();
+      if (inFlight.size) await Promise.allSettled([...inFlight.values()]);
+    }
+  }
+
+  private async dispatchAndReport(run: ModelRun, call: LocalCall, signal: AbortSignal, wakeup: EventEmitter) {
+    const binding = run.harness!;
+    let receipt = binding.receipts.find(item => item.callId === call.callId);
+    if (!receipt) {
+      receipt = await this.executeCall(run, call, signal, wakeup);
+      if (!binding.receipts.some(item => item.callId === call.callId)) {
+        binding.receipts.push(receipt);
+        this.store.saveModelRun(run);
+      }
+    }
+    signal.throwIfAborted();
+    try {
+      await this.request(run, this.path(run) + '/instructions', signal, receipt, { 'X-Personal-Agent-Local-Result': '1' });
+    } catch (error) {
+      if (!(error instanceof CloudFailure) || error.code !== 'LOCAL_TOOL_CLOSED') throw error;
     }
   }
 
@@ -395,16 +441,33 @@ export class LocalHarness {
     let response: FileResponse;
     try {
       const previous = this.store.execution(id);
+      const batchMeta = call.decisionCallId !== undefined
+        ? { batchId: call.decisionCallId, ...(call.itemIndex !== undefined && { batchIndex: call.itemIndex }) }
+        : {};
       if (previous) {
         if (previous.turnId !== scope.turnId || previous.sessionId !== scope.sessionId || previous.attemptId !== run.id) {
           throw new LocalInputError('本机调用标识不匹配。');
         }
         response = { execution: previous };
+      } else if (call.name === 'local_bash') {
+        const spec = parseCommandSpec({
+          tool: 'bash_readonly',
+          input: call.arguments.cwd ?? '.',
+          command: call.arguments.command,
+          ...(call.arguments.label !== undefined && { label: call.arguments.label }),
+        });
+        const execution = await this.commands.start({ ...scope, id, spec }, {
+          attemptId: run.id, stepId: id, callId: id, signal, ...batchMeta,
+          deadlineMs: performance.now() + Math.min(COMMAND_BUDGET_MS, remaining),
+        });
+        response = { execution: await this.commands.settled(execution) };
       } else if (call.name === 'local_command') {
         const spec = parseCommandSpec(call.arguments);
         if (spec.tool === 'probe') throw new LocalInputError('该命令仅用于安装检查。');
-        const execution = await this.commands.start({ ...scope, id, spec },
-          { attemptId: run.id, stepId: id, callId: id, signal });
+        const execution = await this.commands.start({ ...scope, id, spec }, {
+          attemptId: run.id, stepId: id, callId: id, signal, ...batchMeta,
+          deadlineMs: performance.now() + Math.min(COMMAND_BUDGET_MS, remaining),
+        });
         response = { execution: await this.commands.settled(execution) };
       } else {
         const kind = fileKinds[call.name as keyof typeof fileKinds];
@@ -413,7 +476,7 @@ export class LocalHarness {
         response = await this.files.submit(scope, id, kind, requestedTargets(action), async (workspace, executionSignal) => {
           const plan = await prepareFile(workspace, action, AbortSignal.any([signal, executionSignal]));
           return { ...plan, execute: (inner, checkpoint) => plan.execute(AbortSignal.any([signal, inner]), checkpoint) };
-        }, { attemptId: run.id, stepId: id, modelCallId: id });
+        }, { attemptId: run.id, stepId: id, modelCallId: id, ...batchMeta });
         response.execution = await this.files.settled(response.execution, signal);
         if (signal.aborted) this.files.interruptPending(id, '本轮本机操作已停止。');
       }
@@ -605,9 +668,13 @@ function sameSources(a?: LocalWebSource[], b?: LocalWebSource[]): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+const LOCAL_EVIDENCE_LIMIT = 1 << 20;
+
 function boundedEvidence(value: unknown) {
   const json = JSON.stringify(redactValue(value));
-  return Buffer.byteLength(json) <= 24 << 10 ? JSON.parse(json) : { excerpt: json.slice(0, 3500), truncated: true };
+  return Buffer.byteLength(json) <= LOCAL_EVIDENCE_LIMIT
+    ? JSON.parse(json)
+    : { excerpt: json.slice(0, 256 << 10), truncated: true };
 }
 
 function boundedTrace(trace: LocalExecution[]): LocalExecution[] {

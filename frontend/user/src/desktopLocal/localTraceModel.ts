@@ -14,7 +14,7 @@ export type TraceAttempt = {
 
 export type TraceSegment =
   | { kind: 'commentary'; step: LocalExecution; text: string }
-  | { kind: 'group'; title: string; collapsible: boolean; steps: LocalExecution[] };
+  | { kind: 'group'; title: string; collapsible: boolean; steps: LocalExecution[]; parallel?: boolean; batchId?: string };
 
 export type StepVisualKind =
   | 'reasoning'
@@ -197,6 +197,15 @@ export function segmentTraceSteps(steps: LocalExecution[]): TraceSegment[] {
   const segments: TraceSegment[] = [];
   let bucket: LocalExecution[] = [];
 
+  const batchMembers = new Map<string, LocalExecution[]>();
+  for (const step of steps) {
+    if (!step.batchId) continue;
+    const list = batchMembers.get(step.batchId);
+    if (list) list.push(step);
+    else batchMembers.set(step.batchId, [step]);
+  }
+  const emittedBatches = new Set<string>();
+
   const flush = () => {
     if (!bucket.length) return;
     const onlyReasoning = bucket.every(isReasoningStep);
@@ -216,10 +225,46 @@ export function segmentTraceSteps(steps: LocalExecution[]): TraceSegment[] {
       if (text) segments.push({ kind: 'commentary', step, text });
       continue;
     }
+    if (step.batchId && (batchMembers.get(step.batchId)?.length ?? 0) >= 2) {
+      if (emittedBatches.has(step.batchId)) continue;
+      emittedBatches.add(step.batchId);
+      flush();
+      const groupSteps = [...batchMembers.get(step.batchId)!].sort(
+        (a, b) => (a.batchIndex ?? 0) - (b.batchIndex ?? 0),
+      );
+      segments.push({
+        kind: 'group',
+        title: describeParallelBatch(groupSteps),
+        collapsible: true,
+        parallel: true,
+        batchId: step.batchId,
+        steps: groupSteps,
+      });
+      continue;
+    }
     bucket.push(step);
   }
   flush();
   return segments;
+}
+
+function describeParallelBatch(steps: LocalExecution[]): string {
+  const commandCount = steps.filter((step) => step.kind === 'command').length;
+  const fileCount = steps.filter((step) => step.kind === 'list' || step.kind === 'search' || step.kind === 'read').length;
+  const activeCount = steps.filter((step) => isTraceActiveState(step.state)).length;
+  const doneCount = steps.length - activeCount;
+
+  const subject = commandCount === steps.length
+    ? `${steps.length} 条命令`
+    : fileCount === steps.length
+      ? `${steps.length} 项文件读取`
+      : commandCount > 0 && fileCount > 0
+        ? `${steps.length} 项只读操作（${commandCount} 条命令 · ${fileCount} 项文件）`
+        : `${steps.length} 项只读操作`;
+
+  return activeCount > 0
+    ? `并行执行 ${subject}（${doneCount} 已完成 · ${activeCount} 进行中）`
+    : `并行执行了 ${subject}`;
 }
 
 function describeGroup(steps: LocalExecution[]): string {
@@ -299,6 +344,14 @@ export function readableCommandSummary(step: LocalExecution, workspacePath: stri
         return ['grep -F', spec.query ? JSON.stringify(spec.query) : '', relInput].filter(Boolean).join(' ');
       case 'wait':
         return `sleep ${spec.input}s`;
+      case 'date':
+        return 'date';
+      case 'bash_readonly': {
+        const line = firstLine(spec.command) || 'bash';
+        const cmd = line.length > 96 ? line.slice(0, 96) + '…' : line;
+        const prefix = relInput && relInput !== '.' ? `[${relInput}] ` : '';
+        return spec.label ? `${spec.label} · ${prefix}${cmd}` : `${prefix}${cmd}`;
+      }
       case 'probe':
         return '检查沙箱写入阻断';
     }
@@ -330,11 +383,15 @@ export function describeTraceStep(step: LocalExecution, workspacePath: string | 
   }
   if (step.kind === 'command') {
     const customSummary = step.call?.summary ? firstLine(step.call.summary) : '';
+    const spec = step.command?.spec;
+    const action = spec?.tool === 'mcp_list' || spec?.tool === 'mcp_call'
+      ? '本机 MCP'
+      : spec?.tool === 'bash_readonly' ? '只读 Bash' : '运行命令';
     return {
       visualKind: 'command',
-      action: step.command?.spec.tool === 'mcp_list' || step.command?.spec.tool === 'mcp_call' ? '本机 MCP' : '运行命令',
+      action,
       summary: customSummary || readableCommandSummary(step, workspacePath),
-      monoSummary: !customSummary,
+      monoSummary: !customSummary && !(spec?.tool === 'bash_readonly' && Boolean(spec.label)),
     };
   }
   if (step.kind === 'list' || step.kind === 'search' || step.kind === 'read'
@@ -427,10 +484,16 @@ export function stepBadge(step: LocalExecution): { label: string; tone: 'active'
   return null;
 }
 
-export function traceHeaderText(state: ExecutionState, elapsedText: string | undefined, runningStep?: LocalExecution, workspacePath: string | null = null): string {
+export function traceHeaderText(state: ExecutionState, elapsedText: string | undefined, runningStep?: LocalExecution,
+  workspacePath: string | null = null, activeSteps?: LocalExecution[]): string {
   if (state === 'stopping') return '正在停止…';
   if (state === 'pending') return elapsedText ? `等待审批，已用时 ${elapsedText}` : '等待审批';
   if (isTraceActiveState(state)) {
+    if (activeSteps && activeSteps.length > 1) {
+      const allCommands = activeSteps.every((step) => step.kind === 'command');
+      const prefix = allCommands ? `正在并行运行 ${activeSteps.length} 条命令` : `正在并行执行 ${activeSteps.length} 项操作`;
+      return elapsedText ? `${prefix}，已用时 ${elapsedText}` : `${prefix}…`;
+    }
     const activeAction = runningStep ? describeTraceStep(runningStep, workspacePath).action : '思考';
     const browserHost = runningStep?.kind === 'network' && (runningStep.call?.stage ?? runningStep.call?.name) === 'web_browser'
       ? formatWebSourceHost(runningStep.call?.summary) : '';

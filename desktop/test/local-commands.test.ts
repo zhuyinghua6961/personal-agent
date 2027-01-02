@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { setImmediate } from 'node:timers/promises';
+import { join, resolve } from 'node:path';
+import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import test, { type TestContext } from 'node:test';
 import type { CommandSpec, LocalExecution } from '../../frontend/user/src/desktopLocal/contract';
-import { describeCommand, type CommandRunner } from '../src/local-command-process';
+import { CommandRunner, describeCommand } from '../src/local-command-process';
 import { LocalCommands, parseCommandSpec } from '../src/local-commands';
 import { LocalExecutions } from '../src/local-execution';
 import { prepareCommandSave } from '../src/local-files';
-import { COMMAND_OUTPUT_LIMIT, visibleExecution } from '../src/local-history';
+import { BASH_OUTPUT_LIMIT, COMMAND_OUTPUT_LIMIT, visibleExecution } from '../src/local-history';
 import { LocalStore } from '../src/local-store';
 
 function fixture(t: TestContext, run?: CommandRunner['run'], notify: (record: LocalExecution) => void = () => {}) {
@@ -21,8 +21,9 @@ function fixture(t: TestContext, run?: CommandRunner['run'], notify: (record: Lo
   let store = new LocalStore(file);
   let files = new LocalExecutions(store, () => {});
   let runs = 0;
-  const fakeRunner: Pick<CommandRunner, 'run' | 'unavailable'> = {
+  const fakeRunner: Pick<CommandRunner, 'run' | 'unavailable' | 'bashUnavailable'> = {
     unavailable: async () => undefined,
+    bashUnavailable: async () => undefined,
     async run(workspace, spec, signal, update, deadline) {
       runs++;
       if (run) return run(workspace, spec, signal, update, deadline);
@@ -45,6 +46,7 @@ function fixture(t: TestContext, run?: CommandRunner['run'], notify: (record: Lo
   return {
     scope, root, get files() { return files; }, get store() { return store; }, get runs() { return runs; },
     start: (spec: CommandSpec, id = randomUUID()) => commands.start({ ...scope, id, spec }),
+    settled: (record: LocalExecution) => commands.settled(record),
     retry: (previousId: string) => commands.start({ ...scope, id: randomUUID(), previousId }),
     reopen() {
       files.close();
@@ -185,4 +187,114 @@ test('live command snapshots and persisted history mask split secrets and retain
   } finally {
     release();
   }
+});
+
+test('readonly bash specs validate cwd/command, run 6 calls through the 4-slot FIFO queue, and throttle noisy updates', async (t) => {
+  assert.deepEqual(parseCommandSpec({ tool: 'bash_readonly', input: './sub/', command: 'ls -la', label: '列出子目录' }), {
+    tool: 'bash_readonly',
+    input: 'sub',
+    command: 'ls -la',
+    label: '列出子目录',
+  });
+  for (const bad of [
+    { tool: 'bash_readonly', input: '.', command: '' },
+    { tool: 'bash_readonly', input: '../outside', command: 'pwd' },
+    { tool: 'bash_readonly', input: '/etc', command: 'pwd' },
+    { tool: 'bash_readonly', input: '.', command: 'echo hi', save: { kind: 'create', path: 'out.txt' } },
+    { tool: 'bash_readonly', input: '.', command: 'echo hi', deletePath: 'a.txt' },
+  ]) {
+    assert.throws(() => parseCommandSpec(bad), { code: 'INVALID' });
+  }
+
+  let current = 0;
+  let peak = 0;
+  let notifications = 0;
+  const f = fixture(t, async (workspace, spec, _signal, update) => {
+    current++;
+    peak = Math.max(peak, current);
+    const base = { ...describeCommand(spec, workspace.path!), startedAt: new Date().toISOString() };
+    update({ ...base, stdout: 'start\n' });
+    // Emit 25 rapid chunks within a few ms; throttling must coalesce persistence/notifications.
+    for (let i = 0; i < 25; i++) {
+      update({ ...base, stdout: 'start\n' + `line-${i}\n` });
+    }
+    await delay(60);
+    current--;
+    return { ...base, stdout: 'done:' + spec.command + '\n', exitCode: 0, end: 'exited', finishedAt: new Date().toISOString(), durationMs: 60 };
+  }, () => { notifications++; });
+
+  const started = await Promise.all(Array.from({ length: 6 }, (_, i) =>
+    f.start({ tool: 'bash_readonly', input: '.', command: `echo item-${i}`, label: `任务 ${i}` }),
+  ));
+  const settled = await Promise.all(started.map((exec) => f.settled(exec)));
+  assert.equal(settled.length, 6);
+  assert.ok(settled.every((item) => item.state === 'succeeded'));
+  assert.equal(peak, 4, `expected concurrency capped at 4, observed peak=${peak}`);
+  assert.ok(notifications < 45, `expected throttled notifications (<45), observed ${notifications}`);
+});
+
+test('real macOS local-command-helper enforces read-only bash sandbox, credential denial, parallel execution, and userData isolation', { skip: process.platform !== 'darwin' }, async (t) => {
+  const helper = resolve(__dirname, '..', '..', 'dist', 'local-command-helper');
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'pa-real-bash-')));
+  const ws = join(root, 'workspace');
+  const sub = join(ws, 'sub');
+  const userData = join(root, 'userdata');
+  mkdirSync(sub, { recursive: true });
+  mkdirSync(userData, { recursive: true });
+  writeFileSync(join(sub, 'data.txt'), 'alpha\nbeta\ngamma\n');
+  writeFileSync(join(ws, '.env'), 'API_SECRET=real-secret-do-not-leak\n');
+  writeFileSync(join(userData, 'workspace.sqlite'), 'internal-desktop-db');
+
+  const store = new LocalStore(join(root, 'test.sqlite'));
+  const files = new LocalExecutions(store, () => {});
+  const runner = new CommandRunner(helper, false, undefined, userData);
+  const commands = new LocalCommands(store, files, runner, () => {});
+  const projectId = randomUUID();
+  const scope = { sessionId: randomUUID(), turnId: randomUUID() };
+  store.update({ type: 'create-project', id: projectId, name: 'RealBash', instructions: '' });
+  store.setWorkspace(projectId, ws);
+  store.update({ type: 'create-session', id: scope.sessionId, title: 'RealBash', projectId });
+  store.update({ type: 'append-turn', id: scope.turnId, sessionId: scope.sessionId, content: '并行 bash 验证' });
+
+  t.after(async () => {
+    await commands.shutdown();
+    files.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const cap = await commands.capability(scope, false);
+  assert.equal(cap.available, true);
+  assert.equal(cap.bashReadonly, true);
+
+  // Run 4 real bash processes in parallel: 2 sleeps + 1 pipeline in subdir + 1 blocked credential read.
+  const t0 = performance.now();
+  const runs = await Promise.all([
+    commands.start({ ...scope, id: randomUUID(), spec: { tool: 'bash_readonly', input: '.', command: '/bin/sleep 0.35 && echo s1' } }),
+    commands.start({ ...scope, id: randomUUID(), spec: { tool: 'bash_readonly', input: '.', command: '/bin/sleep 0.35 && echo s2' } }),
+    commands.start({ ...scope, id: randomUUID(), spec: { tool: 'bash_readonly', input: 'sub', command: 'cat data.txt | /usr/bin/wc -l' } }),
+    commands.start({ ...scope, id: randomUUID(), spec: { tool: 'bash_readonly', input: '.', command: `cat .env; cat "${join(userData, 'workspace.sqlite')}"` } }),
+  ]);
+  const settled = await Promise.all(runs.map((r) => commands.settled(r)));
+  const elapsed = performance.now() - t0;
+
+  assert.equal(settled[0].state, 'succeeded');
+  assert.equal(settled[0].command?.process.stdout.trim(), 's1');
+  assert.equal(settled[1].state, 'succeeded');
+  assert.equal(settled[1].command?.process.stdout.trim(), 's2');
+  assert.ok(elapsed < 1200, `expected parallel execution (<1200ms), took ${Math.round(elapsed)}ms`);
+  assert.equal(settled[2].state, 'succeeded');
+  assert.equal(settled[2].command?.process.stdout.trim(), '3');
+  assert.equal(settled[3].state, 'failed');
+  assert.doesNotMatch(settled[3].command?.process.stdout ?? '', /real-secret-do-not-leak|internal-desktop-db/);
+
+  // Verify bash output supports > 64 KiB up to BASH_OUTPUT_LIMIT (256 KiB).
+  const big = await commands.settled(await commands.start({
+    ...scope,
+    id: randomUUID(),
+    spec: { tool: 'bash_readonly', input: '.', command: "python3 -c \"print('A' * 100000)\"" },
+  }));
+  assert.equal(big.state, 'succeeded');
+  assert.ok(Buffer.byteLength(big.command!.process.stdout) >= 100_000);
+  assert.ok(Buffer.byteLength(big.command!.process.stdout) <= BASH_OUTPUT_LIMIT);
 });

@@ -49,7 +49,8 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
   function commands(data: LocalStore) {
     const helper = app.isPackaged ? join(process.resourcesPath, 'local-command-helper')
       : join(__dirname, 'local-command-helper');
-    return commandService ??= new LocalCommands(data, executions(data), new CommandRunner(helper, app.isPackaged, process.getSystemVersion()), notify);
+    return commandService ??= new LocalCommands(data, executions(data),
+      new CommandRunner(helper, app.isPackaged, process.getSystemVersion(), app.getPath('userData')), notify);
   }
 
   function allowed(event: IpcMainInvokeEvent, win: BrowserWindow | null): win is BrowserWindow {

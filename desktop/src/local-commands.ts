@@ -3,7 +3,7 @@ import type {
   CommandCapability, CommandEnd, CommandInvocation, CommandRecord, CommandRetry, CommandSpec, ExecutionState,
   FileCheckpoint, LocalExecution, TargetResult, TurnScope,
 } from '../../frontend/user/src/desktopLocal/contract';
-import { CommandRunner, describeCommand } from './local-command-process';
+import { COMMAND_BUDGET_MS, CommandRunner, describeCommand } from './local-command-process';
 import { projectCommand } from './project-process';
 import { LocalExecutionError, LocalExecutions, localFailure, type ExecutionPlan } from './local-execution';
 import { cleanRecoveredStage, parseFileAction, prepareCommandSave, prepareFile, reconcileFile } from './local-files';
@@ -14,7 +14,15 @@ import { inspectWorkspace, workspaceStatusMessage } from './local-workspace';
 
 type CommandAttempt = LocalExecution & { command: CommandRecord };
 type Step = keyof CommandRecord['steps'];
-type Active = { execution: CommandAttempt; controller: AbortController; finished: Promise<void> };
+type Active = { execution: CommandAttempt; controller: AbortController; finished: Promise<void>; concurrentReadonly: boolean };
+type ReadonlyWaiter = { turnId: string; wake: () => void };
+
+const MAX_CONCURRENT_READONLY_PER_TURN = 4;
+const MAX_ACTIVE_COMMANDS_GLOBAL = 12;
+const MAX_QUEUED_READONLY_PER_TURN = 16;
+const MAX_QUEUED_READONLY_GLOBAL = 32;
+const MAX_CONCURRENT_PROJECT_GLOBAL = 2;
+const STREAM_FLUSH_MS = 180;
 
 const endMessage: Record<Exclude<CommandEnd, 'exited'>, string> = {
   nonzero: '命令执行失败。可核对退出码和输出。',
@@ -36,14 +44,43 @@ function field(value: unknown, label: string, max: number): string {
   return value;
 }
 
+export function normalizeRelativeCwd(raw: unknown): string {
+  if (raw === undefined || raw === '' || raw === '.') return '.';
+  if (typeof raw !== 'string' || raw.length > 4096 || raw.includes('\0')) {
+    throw new LocalExecutionError('INVALID', '工作区子目录路径无效。');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '.') return '.';
+  if (trimmed.startsWith('/') || trimmed.startsWith('\\') || /^[A-Za-z]:/.test(trimmed) || trimmed.includes('\\')) {
+    throw new LocalExecutionError('INVALID', '工作目录须为工作区内相对路径。');
+  }
+  const parts = trimmed.split('/').filter((part) => part !== '' && part !== '.');
+  if (parts.some((part) => part === '..')) {
+    throw new LocalExecutionError('INVALID', '工作目录不能超出当前工作区。');
+  }
+  return parts.length ? parts.join('/') : '.';
+}
+
 export function parseCommandSpec(raw: unknown): CommandSpec {
   if (!raw || typeof raw !== 'object') throw new LocalExecutionError('INVALID', '命令参数无效。');
-  const { tool, input, query, save, deletePath, mcp } = raw as Partial<CommandSpec>;
+  const { tool, input, command, label, query, save, deletePath, mcp } = raw as Partial<CommandSpec>;
   if (tool === 'date') {
     if (input !== '.' || Object.entries(raw).some(([key, value]) => key !== 'tool' && key !== 'input' && value !== undefined)) {
       throw new LocalExecutionError('INVALID', 'date 的参数固定为工具名和工作区根目录。');
     }
     return { tool, input };
+  }
+  if (tool === 'bash_readonly') {
+    if (query !== undefined || save !== undefined || deletePath !== undefined || mcp !== undefined) {
+      throw new LocalExecutionError('INVALID', '只读 Bash 不支持保存、删除或额外参数。');
+    }
+    const spec: CommandSpec = {
+      tool: 'bash_readonly',
+      input: normalizeRelativeCwd(input),
+      command: field(command, 'Bash 命令', 4096),
+    };
+    if (label !== undefined && label !== '') spec.label = field(label, '命令说明', 120);
+    return spec;
   }
   const project = typeof tool === 'string' && projectCommand(tool, '');
   if (tool !== 'read' && tool !== 'count' && tool !== 'uppercase' && tool !== 'match' && tool !== 'wait' && tool !== 'probe' &&
@@ -84,12 +121,20 @@ export function parseCommandSpec(raw: unknown): CommandSpec {
   return spec;
 }
 
+function isConcurrentReadonlySpec(spec: CommandSpec): boolean {
+  return spec.tool === 'bash_readonly'
+    || (!projectCommand(spec.tool, spec.input) && !spec.save && !spec.deletePath && spec.tool !== 'probe');
+}
+
 export class LocalCommands {
   private readonly active = new Map<string, Active>();
+  private readonly runningReadonlyByTurn = new Map<string, number>();
+  private runningReadonlyTotal = 0;
+  private readonly readonlyQueue: ReadonlyWaiter[] = [];
   private closing = false;
 
   constructor(private readonly store: LocalStore, private readonly files: LocalExecutions,
-    private readonly runner: Pick<CommandRunner, 'run' | 'unavailable'> & Partial<Pick<CommandRunner, 'projectUnavailable'>>,
+    private readonly runner: Pick<CommandRunner, 'run' | 'unavailable'> & Partial<Pick<CommandRunner, 'projectUnavailable' | 'bashUnavailable'>>,
     private readonly notify: (record: LocalExecution) => void) {
     for (const record of store.executions()) {
       if (!record.command) continue;
@@ -111,13 +156,22 @@ export class LocalCommands {
       return { available: false, code: 'WORKSPACE_INVALID', message: endMessage['workspace-invalid'] };
     }
     const reason = await this.runner.unavailable();
-    return reason ? { available: false, code: 'PLATFORM_UNAVAILABLE', message: reason } : {
-      available: true, cwd: workspace.path, ...(includeProject && { projectUnavailable: await this.runner.projectUnavailable?.() }),
+    if (reason) return { available: false, code: 'PLATFORM_UNAVAILABLE', message: reason };
+    const [projectUnavailable, bashUnavailable] = await Promise.all([
+      includeProject ? this.runner.projectUnavailable?.() : Promise.resolve(undefined),
+      this.runner.bashUnavailable?.(),
+    ]);
+    return {
+      available: true,
+      cwd: workspace.path,
+      ...(includeProject && projectUnavailable !== undefined && { projectUnavailable }),
+      bashReadonly: this.runner.bashUnavailable ? !bashUnavailable : false,
+      ...(bashUnavailable && { bashReadonlyUnavailable: bashUnavailable }),
     };
   }
 
   async start(input: CommandInvocation | CommandRetry,
-    link?: { attemptId: string; stepId: string; callId: string; signal: AbortSignal }): Promise<LocalExecution> {
+    link?: { attemptId: string; stepId: string; callId: string; signal: AbortSignal; batchId?: string; batchIndex?: number; deadlineMs?: number }): Promise<LocalExecution> {
     const { sessionId, turnId, id } = input;
     const scope = { sessionId, turnId };
     const existing = this.store.execution(id);
@@ -137,10 +191,6 @@ export class LocalCommands {
       if (repeated.sessionId === sessionId && repeated.turnId === turnId && repeated.command) return repeated;
       throw new LocalExecutionError('INVALID', '执行尝试标识已被占用。');
     }
-    if (this.closing || [...this.active.values()].some(({ execution }) => execution.turnId === turnId)) {
-      throw new LocalExecutionError('BUSY', '本轮还有命令正在执行或等待审批。');
-    }
-    if (this.active.size >= 8) throw new LocalExecutionError('BUSY', '当前运行的命令过多。');
     const workspace = this.store.executionScope(scope);
     let previous: CommandAttempt | undefined;
     if ('previousId' in input) {
@@ -159,39 +209,126 @@ export class LocalCommands {
       previous = { ...candidate, command: candidate.command };
     }
     const spec = previous?.command.spec ?? parseCommandSpec((input as CommandInvocation).spec);
+    if (spec.tool === 'bash_readonly') {
+      const bashReason = this.runner.bashUnavailable ? await this.runner.bashUnavailable() : '当前平台尚未验证只读 Bash 隔离。';
+      link?.signal.throwIfAborted();
+      if (bashReason) throw new LocalExecutionError('BASH_UNAVAILABLE', bashReason);
+      const repeatedAfterBash = this.store.execution(id);
+      if (repeatedAfterBash?.sessionId === sessionId && repeatedAfterBash.turnId === turnId && repeatedAfterBash.command) return repeatedAfterBash;
+      this.store.executionScope(scope);
+    }
     if (projectCommand(spec.tool, spec.input)) {
       const reason = await this.runner.projectUnavailable?.();
       link?.signal.throwIfAborted();
       if (reason) throw new LocalExecutionError('PROJECT_RUNTIME_UNAVAILABLE', reason);
-      const repeated = this.store.execution(id);
-      if (repeated?.sessionId === sessionId && repeated.turnId === turnId && repeated.command) return repeated;
+      const repeatedAfterProject = this.store.execution(id);
+      if (repeatedAfterProject?.sessionId === sessionId && repeatedAfterProject.turnId === turnId && repeatedAfterProject.command) return repeatedAfterProject;
       this.store.executionScope(scope);
-      if (this.closing || this.active.size >= 8 || [...this.active.values()].some(({ execution }) => execution.turnId === turnId)) {
-        throw new LocalExecutionError('BUSY', '本轮还有命令正在执行或等待审批。');
-      }
       if (previous && this.store.executions(sessionId).some(({ command }) => command?.previousId === previous!.id)) {
         throw new LocalExecutionError('RETRY_UNAVAILABLE', '已有新的尝试，请从最近一次尝试继续。');
       }
     }
+    const concurrentReadonly = isConcurrentReadonlySpec(spec);
+    this.assertCapacity(turnId, spec, concurrentReadonly);
+
     const execution: CommandAttempt = { ...scope, id, attemptId: id, stepId: 'command', kind: 'command', targets: [],
       results: [], events: [], artifacts: [], state: 'started',
-      ...(link && { attemptId: link.attemptId, stepId: link.stepId, modelCallId: link.callId }),
+      ...(link && {
+        attemptId: link.attemptId,
+        stepId: link.stepId,
+        modelCallId: link.callId,
+        ...(link.batchId !== undefined && { batchId: link.batchId }),
+        ...(link.batchIndex !== undefined && { batchIndex: link.batchIndex }),
+      }),
       command: { spec, previousId: previous?.id, process: describeCommand(spec, capability.cwd), steps: {} } };
     this.save(execution, 'started');
     const controller = new AbortController();
-    const active = { execution, controller, finished: Promise.resolve() };
+    const active: Active = { execution, controller, finished: Promise.resolve(), concurrentReadonly };
     this.active.set(id, active);
     const signal = link ? AbortSignal.any([controller.signal, link.signal]) : controller.signal;
     const stopWaiting = () => {
-      for (const id of Object.values(execution.command.steps)) this.files.interruptPending(id, '本轮已停止，待审批操作已失效。');
+      for (const stepId of Object.values(execution.command.steps)) this.files.interruptPending(stepId, '本轮已停止，待审批操作已失效。');
     };
     link?.signal.addEventListener('abort', stopWaiting, { once: true });
-    active.finished = this.execute(execution, workspace, signal, previous).finally(() => {
+    active.finished = this.execute(execution, workspace, signal, previous, concurrentReadonly, link?.deadlineMs).finally(() => {
       link?.signal.removeEventListener('abort', stopWaiting);
       this.active.delete(id);
     });
     void active.finished.catch((error) => console.error('Desktop command record failed:', (error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN'));
     return execution;
+  }
+
+  private assertCapacity(turnId: string, spec: CommandSpec, concurrentReadonly: boolean) {
+    if (this.closing) throw new LocalExecutionError('BUSY', '应用正在退出。');
+    const activeValues = [...this.active.values()];
+    const sameTurn = activeValues.filter(({ execution }) => execution.turnId === turnId);
+    if (!concurrentReadonly) {
+      if (sameTurn.length > 0) throw new LocalExecutionError('BUSY', '本轮还有命令正在执行或等待审批。');
+      if (activeValues.length >= MAX_ACTIVE_COMMANDS_GLOBAL) throw new LocalExecutionError('BUSY', '当前运行的命令过多。');
+      if (projectCommand(spec.tool, spec.input)) {
+        const activeProjects = activeValues.filter(({ execution }) => Boolean(projectCommand(execution.command.spec.tool, execution.command.spec.input))).length;
+        if (activeProjects >= MAX_CONCURRENT_PROJECT_GLOBAL) throw new LocalExecutionError('BUSY', '当前运行的隔离项目命令过多。');
+      }
+      return;
+    }
+    if (sameTurn.some((entry) => !entry.concurrentReadonly)) {
+      throw new LocalExecutionError('BUSY', '本轮还有独占命令正在执行或等待审批。');
+    }
+    if (sameTurn.length >= MAX_QUEUED_READONLY_PER_TURN || activeValues.length >= MAX_QUEUED_READONLY_GLOBAL) {
+      throw new LocalExecutionError('BUSY', '当前并行的只读命令过多。');
+    }
+  }
+
+  private async acquireReadonlySlot(turnId: string, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    if (this.canStartReadonly(turnId)) {
+      this.claimReadonlySlot(turnId);
+      return;
+    }
+    await new Promise<void>((resolve, reject) => {
+      const waiter: ReadonlyWaiter = {
+        turnId,
+        wake: () => {
+          signal.removeEventListener('abort', onAbort);
+          resolve();
+        },
+      };
+      const onAbort = () => {
+        const idx = this.readonlyQueue.indexOf(waiter);
+        if (idx >= 0) this.readonlyQueue.splice(idx, 1);
+        const err = new Error('The operation was aborted');
+        err.name = 'AbortError';
+        reject(err);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.readonlyQueue.push(waiter);
+    });
+  }
+
+  private canStartReadonly(turnId: string): boolean {
+    const turnCount = this.runningReadonlyByTurn.get(turnId) ?? 0;
+    return turnCount < MAX_CONCURRENT_READONLY_PER_TURN && this.runningReadonlyTotal < MAX_ACTIVE_COMMANDS_GLOBAL;
+  }
+
+  private claimReadonlySlot(turnId: string) {
+    this.runningReadonlyByTurn.set(turnId, (this.runningReadonlyByTurn.get(turnId) ?? 0) + 1);
+    this.runningReadonlyTotal++;
+  }
+
+  private releaseReadonlySlot(turnId: string) {
+    const next = Math.max(0, (this.runningReadonlyByTurn.get(turnId) ?? 1) - 1);
+    if (next === 0) this.runningReadonlyByTurn.delete(turnId);
+    else this.runningReadonlyByTurn.set(turnId, next);
+    this.runningReadonlyTotal = Math.max(0, this.runningReadonlyTotal - 1);
+    for (let i = 0; i < this.readonlyQueue.length; i++) {
+      const waiter = this.readonlyQueue[i];
+      if (!this.canStartReadonly(waiter.turnId)) continue;
+      this.readonlyQueue.splice(i, 1);
+      this.claimReadonlySlot(waiter.turnId);
+      waiter.wake();
+      if (this.runningReadonlyTotal >= MAX_ACTIVE_COMMANDS_GLOBAL) break;
+      i--;
+    }
   }
 
   async settled(record: LocalExecution): Promise<LocalExecution> {
@@ -224,8 +361,19 @@ export class LocalCommands {
     return Promise.allSettled([...this.active.values()].map(({ finished }) => finished));
   }
 
-  private async execute(execution: CommandAttempt, workspace: WorkspaceSnapshot, signal: AbortSignal, previous?: CommandAttempt) {
+  private async execute(execution: CommandAttempt, workspace: WorkspaceSnapshot, signal: AbortSignal,
+    previous?: CommandAttempt, concurrentReadonly = false, deadlineMs?: number) {
     const { spec } = execution.command;
+    let flushTimer: ReturnType<typeof setTimeout> | undefined;
+    let dirty = false;
+    const clearFlush = () => {
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = undefined;
+      }
+      dirty = false;
+    };
+    let slotHeld = false;
     try {
       // Reconcile every previously attempted write/delete before starting any further step.
       const save = this.resumeStep(execution, previous, 'save');
@@ -238,13 +386,34 @@ export class LocalCommands {
         execution.command.processFromAttemptId = previous!.command.processFromAttemptId ?? previous!.id;
         this.save(execution);
       } else {
+        if (concurrentReadonly) {
+          await this.acquireReadonlySlot(execution.turnId, signal);
+          slotHeld = true;
+        }
+        const effectiveDeadline = deadlineMs !== undefined
+          ? Math.min(deadlineMs, performance.now() + COMMAND_BUDGET_MS)
+          : performance.now() + COMMAND_BUDGET_MS;
         execution.command.process = await this.runner.run(workspace, spec, signal, (process) => {
-          const starting = process.startedAt && !execution.command.process.startedAt;
+          const starting = Boolean(process.startedAt && !execution.command.process.startedAt);
           // Publish complete lines so a credential split across chunks cannot leak a prefix.
           const completeLines = (text: string) => text.slice(0, text.lastIndexOf('\n') + 1);
           execution.command.process = { ...process, stdout: completeLines(process.stdout), stderr: completeLines(process.stderr) };
-          this.save(execution, starting && execution.state === 'started' ? 'running' : undefined);
-        });
+          if (starting && execution.state === 'started') {
+            clearFlush();
+            this.save(execution, 'running');
+          } else {
+            dirty = true;
+            if (!flushTimer) {
+              flushTimer = setTimeout(() => {
+                flushTimer = undefined;
+                if (!dirty) return;
+                dirty = false;
+                this.save(execution);
+              }, STREAM_FLUSH_MS);
+            }
+          }
+        }, effectiveDeadline);
+        clearFlush();
         this.save(execution);
       }
       const process = execution.command.process;
@@ -267,6 +436,7 @@ export class LocalCommands {
       signal.throwIfAborted();
       this.save(execution, 'succeeded');
     } catch (error) {
+      clearFlush();
       if (signal.aborted) {
         const closing = this.closing;
         if (!execution.command.process.end) {
@@ -281,6 +451,9 @@ export class LocalCommands {
         }
         this.save(execution, 'failed', localFailure(error).message);
       }
+    } finally {
+      clearFlush();
+      if (slotHeld) this.releaseReadonlySlot(execution.turnId);
     }
   }
 

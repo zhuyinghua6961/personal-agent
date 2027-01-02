@@ -182,6 +182,8 @@ export type LocalExecution = TurnScope & {
   attemptId?: string;
   stepId?: string;
   modelCallId?: string;
+  batchId?: string;
+  batchIndex?: number;
   call?: {
     name: string;
     stage?: string;
@@ -224,10 +226,12 @@ export type WorkspaceDirectoryListing = {
 };
 
 export type ProjectCommandTool = 'npm_test' | 'npm_build' | 'npm_script' | 'node_script' | 'mcp_list' | 'mcp_call';
-export type CommandTool = 'read' | 'count' | 'uppercase' | 'match' | 'wait' | 'git_status' | 'git_diff' | 'rg' | 'probe' | 'date' | ProjectCommandTool;
+export type CommandTool = 'read' | 'count' | 'uppercase' | 'match' | 'wait' | 'git_status' | 'git_diff' | 'rg' | 'probe' | 'date' | 'bash_readonly' | ProjectCommandTool;
 export type CommandSpec = {
   tool: CommandTool;
   input: string;
+  command?: string;
+  label?: string;
   query?: string;
   mcp?: { name: string; arguments: Record<string, unknown> };
   save?: { kind: 'create' | 'overwrite'; path: string };
@@ -235,7 +239,7 @@ export type CommandSpec = {
 };
 export type CommandInvocation = TurnScope & { id: string; spec: CommandSpec };
 export type CommandRetry = TurnScope & { id: string; previousId: string };
-export type CommandCapability = { available: true; cwd: string; projectUnavailable?: string } |
+export type CommandCapability = { available: true; cwd: string; projectUnavailable?: string; bashReadonly?: boolean; bashReadonlyUnavailable?: string } |
   { available: false; code: string; message: string };
 export type CommandEnd = 'exited' | 'nonzero' | 'signalled' | 'launch-failed' | 'timeout' | 'cancelled' |
   'sandbox-blocked' | 'sandbox-unavailable' | 'workspace-invalid' | 'interrupted' | 'cleanup-unconfirmed';

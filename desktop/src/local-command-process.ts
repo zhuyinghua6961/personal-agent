@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { realpathSync } from 'node:fs';
 import type { CommandEnd, CommandProcess, CommandSpec } from '../../frontend/user/src/desktopLocal/contract';
-import { COMMAND_OUTPUT_LIMIT } from './local-history';
+import { BASH_OUTPUT_LIMIT, COMMAND_OUTPUT_LIMIT } from './local-history';
 import { workspaceIdentity, type WorkspaceSnapshot } from './local-permissions';
 import { projectCommand, projectRunnerUnavailable, projectStartMarker, withProjectProcess } from './project-process';
 import { LocalExecutionError } from './local-execution';
@@ -23,12 +23,16 @@ export function describeCommand(spec: CommandSpec, cwd: string): CommandProcess 
     git_diff: ['/Library/Developer/CommandLineTools/usr/bin/git', '--no-optional-locks', '-c', 'core.fsmonitor=false', 'diff', '--no-ext-diff',
       '--no-textconv', '--no-color', '--ignore-submodules=all', '--', spec.input],
     rg: ['/opt/homebrew/bin/rg', '--no-config', '--threads=1', '--fixed-strings', '--line-number', '--color=never', '-e', spec.query ?? '', '--', spec.input],
+    bash_readonly: ['/bin/bash', '--noprofile', '--norc', '-c', spec.command ?? ''],
     probe: ['local-command-helper', 'probe'],
   };
   const project = projectCommand(spec.tool, spec.input);
   const command = project ?? standard[spec.tool]!;
   const [executable, ...args] = command;
-  return { executable, args, inputPath: spec.tool === 'wait' || spec.tool === 'git_status' || spec.tool === 'date' ? undefined : spec.input, cwd,
+  const effectiveCwd = spec.tool === 'bash_readonly' && spec.input && spec.input !== '.' && cwd
+    ? join(cwd, spec.input)
+    : cwd;
+  return { executable, args, inputPath: spec.tool === 'wait' || spec.tool === 'git_status' || spec.tool === 'date' || spec.tool === 'bash_readonly' ? undefined : spec.input, cwd: effectiveCwd,
     ...(project && { isolatedCwd: '/workspace' }),
     stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false, stdoutUtf8: true,
     exitCode: null, signal: null };
@@ -36,8 +40,10 @@ export function describeCommand(spec: CommandSpec, cwd: string): CommandProcess 
 
 export class CommandRunner {
   private qualification?: Promise<string | undefined>;
+  private bashQualification?: Promise<string | undefined>;
 
-  constructor(private readonly helper: string, private readonly packaged: boolean, private readonly systemVersion?: string) {}
+  constructor(private readonly helper: string, private readonly packaged: boolean, private readonly systemVersion?: string,
+    private readonly denyUserData?: string) {}
 
   projectUnavailable() { return projectRunnerUnavailable(); }
 
@@ -48,6 +54,63 @@ export class CommandRunner {
         : '当前平台的安装包尚未验证文件隔离和进程树回收。');
     }
     return this.qualification ??= this.check();
+  }
+
+  bashUnavailable(): Promise<string | undefined> {
+    if (process.platform !== 'darwin') {
+      return Promise.resolve(process.platform === 'win32'
+        ? '当前 Windows 安装包尚未验证只读 Bash 隔离和进程树回收。'
+        : '当前平台的安装包尚未验证只读 Bash 隔离和进程树回收。');
+    }
+    return this.bashQualification ??= this.checkBash();
+  }
+
+  private async checkBash(): Promise<string | undefined> {
+    let directory: string | undefined;
+    try {
+      const baseReason = await this.unavailable();
+      if (baseReason) return baseReason;
+      directory = await mkdtemp(join(tmpdir(), 'personal-agent-bash-probe-'));
+      const root = realpathSync.native(directory);
+      const cwd = join(root, 'inside');
+      const sub = join(cwd, 'sub');
+      await Promise.all([mkdir(cwd), mkdir(sub, { recursive: true })]);
+      const marker = join(cwd, 'marker');
+      const envFile = join(cwd, '.env');
+      const subFile = join(sub, 'hello.txt');
+      await Promise.all([
+        writeFile(marker, 'original'),
+        writeFile(envFile, 'SECRET=probe-secret-value\n'),
+        writeFile(subFile, 'hello world\n'),
+      ]);
+      const snapshot: WorkspaceSnapshot = { path: cwd, identity: workspaceIdentity(cwd) };
+      const pipe = await this.run(snapshot, { tool: 'bash_readonly', input: 'sub', command: 'cat hello.txt | /usr/bin/tr a-z A-Z && echo ok >/dev/null' }, new AbortController().signal, () => {});
+      if (pipe.end !== 'exited' || pipe.exitCode !== 0 || pipe.stdout.trim() !== 'HELLO WORLD') {
+        return '系统未能验证只读 Bash 管道执行。';
+      }
+      const writeAttempt = await this.run(snapshot, { tool: 'bash_readonly', input: '.', command: 'touch created && rm -f marker' }, new AbortController().signal, () => {});
+      if (writeAttempt.end !== 'nonzero' || await readFile(marker, 'utf8') !== 'original') {
+        return '系统未能验证只读 Bash 写入阻断。';
+      }
+      const created = await access(join(cwd, 'created')).then(() => true, () => false);
+      if (created) return '系统未能验证只读 Bash 写入阻断。';
+      const envAttempt = await this.run(snapshot, { tool: 'bash_readonly', input: '.', command: 'cat .env' }, new AbortController().signal, () => {});
+      if (envAttempt.end !== 'nonzero' || envAttempt.stdout.includes('probe-secret-value')) {
+        return '系统未能验证只读 Bash 敏感凭据隔离。';
+      }
+      const cancelController = new AbortController();
+      const cancelResult = await this.run(snapshot, { tool: 'bash_readonly', input: '.', command: '/bin/sleep 30 & wait' }, cancelController.signal, (ev) => {
+        if (ev.startedAt && !cancelController.signal.aborted) cancelController.abort();
+      });
+      if (cancelResult.end !== 'cancelled') {
+        return '系统未能验证只读 Bash 进程树取消回收。';
+      }
+      return undefined;
+    } catch {
+      return '命令助手缺失或系统未能验证只读 Bash 隔离。请检查安装版本。';
+    } finally {
+      if (directory) await rm(directory, { recursive: true, force: true }).catch(() => {});
+    }
   }
 
   private async check() {
@@ -90,11 +153,30 @@ export class CommandRunner {
     const project = projectCommand(spec.tool, spec.input);
     if (project) return runProject(workspace, spec, project, signal, deadline, record, update);
     const [device, inode, birthtime] = workspace.identity.split(':');
-    const child = spawn(this.helper, [workspace.path, device, inode, birthtime, spec.tool, spec.input, spec.query ?? ''], {
+    const isBash = spec.tool === 'bash_readonly';
+    const helperArg7 = isBash ? (spec.command ?? '') : (spec.query ?? '');
+    const helperEnv: Record<string, string> = isBash ? {
+      PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/Library/Developer/CommandLineTools/usr/bin',
+      HOME: '/var/empty',
+      LANG: 'en_US.UTF-8',
+      LC_ALL: 'en_US.UTF-8',
+      TERM: 'dumb',
+      NO_COLOR: '1',
+      PAGER: 'cat',
+      GIT_PAGER: 'cat',
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_OPTIONAL_LOCKS: '0',
+      CI: '1',
+      ...(this.denyUserData ? { PA_DENY_USERDATA: this.denyUserData } : {}),
+    } : { LC_ALL: 'C', PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+    const child = spawn(this.helper, [workspace.path, device, inode, birthtime, spec.tool, spec.input, helperArg7], {
       stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
-      env: { LC_ALL: 'C', PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+      env: helperEnv,
     });
     const started = performance.now();
+    const outputLimit = isBash ? BASH_OUTPUT_LIMIT : COMMAND_OUTPUT_LIMIT;
 
     return new Promise((resolve) => {
       let launched: number | undefined;
@@ -103,8 +185,8 @@ export class CommandRunner {
       let guardExited = false;
       let noWorker = false;
       let protocol = '';
-      const stdout = Buffer.alloc(COMMAND_OUTPUT_LIMIT);
-      const stderr = Buffer.alloc(COMMAND_OUTPUT_LIMIT);
+      const stdout = Buffer.alloc(outputLimit);
+      const stderr = Buffer.alloc(outputLimit);
       let stdoutSize = 0;
       let stderrSize = 0;
 
