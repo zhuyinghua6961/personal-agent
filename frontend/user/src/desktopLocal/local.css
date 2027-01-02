@@ -2387,6 +2387,10 @@ details[open] > summary > .local-trace-chevron {
 .local-trace-group {
   min-width: 0;
 }
+.local-trace-group.is-parallel > .local-trace-list {
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--divider);
+}
 .local-trace-group-summary {
   display: inline-flex;
   align-items: center;

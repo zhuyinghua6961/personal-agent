@@ -3,6 +3,7 @@ import type { ModelRun } from './local-model-contract';
 
 const hidden = '[已脱敏]';
 export const COMMAND_OUTPUT_LIMIT = 64 * 1024;
+export const BASH_OUTPUT_LIMIT = 256 * 1024;
 const credential = String.raw`(?:[a-z][a-z0-9]*[_-]){0,5}(?:api[_-]?key|(?:access|refresh|session|auth)[_-]?token|token|secret(?:[_-]?key|[_-]?access[_-]?key)?|password|passwd|authorization|cookie|signature)`;
 const assigned = new RegExp(String.raw`(?<![\w-])((?:--)?${credential}["']?\s*[:=]\s*)("(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s"'&,;}]+)`, 'giu');
 const flags = new RegExp(String.raw`(--${credential}[ \t]+)("[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s]+)`, 'giu');
@@ -46,12 +47,12 @@ export function displayResult(value: unknown) {
   return { result: text.slice(0, 6000), resultTruncated: text.length > 6000 };
 }
 
-function terminalText(value = '') {
+function terminalText(value = '', limit = COMMAND_OUTPUT_LIMIT) {
   const text = redact(value);
   const bytes = Buffer.from(text);
-  if (bytes.length <= COMMAND_OUTPUT_LIMIT) return { text, truncated: false };
+  if (bytes.length <= limit) return { text, truncated: false };
   // Stream mode discards an incomplete UTF-8 character at the byte boundary.
-  return { text: new TextDecoder().decode(bytes.subarray(0, COMMAND_OUTPUT_LIMIT), { stream: true }), truncated: true };
+  return { text: new TextDecoder().decode(bytes.subarray(0, limit), { stream: true }), truncated: true };
 }
 
 export function historyExecution(record: LocalExecution): LocalExecution {
@@ -69,9 +70,10 @@ export function historyExecution(record: LocalExecution): LocalExecution {
   const recordCommand = { ...command, spec: filteredSpec,
     specRedacted: command.specRedacted || JSON.stringify(spec) !== JSON.stringify(filteredSpec) };
   if (process) {
+    const limit = spec.tool === 'bash_readonly' ? BASH_OUTPUT_LIMIT : COMMAND_OUTPUT_LIMIT;
     const { stdout, stderr, ...metadata } = process;
-    const out = terminalText(stdout);
-    const err = terminalText(stderr);
+    const out = terminalText(stdout, limit);
+    const err = terminalText(stderr, limit);
     recordCommand.process = { ...redactValue(metadata), stdout: out.text, stderr: err.text,
       stdoutTruncated: process.stdoutTruncated || out.truncated, stderrTruncated: process.stderrTruncated || err.truncated,
       stdoutRedacted: process.stdoutRedacted || out.text !== (stdout ?? '') };

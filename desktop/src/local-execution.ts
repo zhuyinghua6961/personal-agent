@@ -77,7 +77,7 @@ export class LocalExecutions {
 
   async submit(scope: TurnScope, id: string, kind: ExecutionKind, requested: ExecutionTarget[],
     prepare: (workspace: WorkspaceSnapshot, signal: AbortSignal) => Promise<ExecutionPlan>,
-    step?: { attemptId: string; stepId: string; modelCallId?: string }): Promise<FileResponse> {
+    step?: { attemptId: string; stepId: string; modelCallId?: string; batchId?: string; batchIndex?: number }): Promise<FileResponse> {
     const previous = this.lookup(scope, id);
     if (previous) return { execution: previous, output: this.outputs.get(id), repeated: true };
     if (this.active.size >= 32) throw new LocalExecutionError('BUSY', '当前本地操作过多，请先处理待审批或运行中的操作。');

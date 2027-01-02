@@ -187,3 +187,92 @@ test('web_browser steps show target host while running, title on completion, and
   assert.equal(doneDesc.summary, 'v3 发布说明');
   assert.equal(doneDesc.monoSummary, false);
 });
+
+test('parallel readonly batches group mixed bash and file reads in itemIndex order and show parallel header status', () => {
+  const batchId = 'batch-decision-1';
+  const bash1 = makeExecution({
+    id: 'b-1',
+    kind: 'command',
+    state: 'running',
+    batchId,
+    batchIndex: 1,
+    command: {
+      spec: { tool: 'bash_readonly', input: 'src', command: 'rg -n TODO .', label: '搜索待办' },
+      process: {
+        executable: '/bin/bash',
+        args: ['--noprofile', '--norc', '-c', 'rg -n TODO .'],
+        cwd: '/tmp/ws/src',
+        stdout: '',
+        stderr: '',
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        stdoutUtf8: true,
+        exitCode: null,
+        signal: null,
+      },
+      steps: {},
+    },
+  });
+  const bash0 = makeExecution({
+    id: 'b-0',
+    kind: 'command',
+    state: 'succeeded',
+    batchId,
+    batchIndex: 0,
+    command: {
+      spec: { tool: 'bash_readonly', input: '.', command: 'git status --short' },
+      process: {
+        executable: '/bin/bash',
+        args: ['--noprofile', '--norc', '-c', 'git status --short'],
+        cwd: '/tmp/ws',
+        stdout: 'M a.ts\n',
+        stderr: '',
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        stdoutUtf8: true,
+        exitCode: 0,
+        signal: null,
+        end: 'exited',
+      },
+      steps: {},
+    },
+  });
+  const fileRead = makeExecution({
+    id: 'b-2',
+    kind: 'read',
+    state: 'running',
+    batchId,
+    batchIndex: 2,
+    targets: [{ path: '/tmp/ws/package.json', effect: 'read' }],
+  });
+
+  // Pass out-of-order steps to ensure batchIndex sorting works cleanly.
+  const segments = segmentTraceSteps([bash1, fileRead, bash0]);
+  assert.equal(segments.length, 1);
+  assert.equal(segments[0].kind, 'group');
+  if (segments[0].kind === 'group') {
+    assert.equal(segments[0].parallel, true);
+    assert.equal(segments[0].batchId, batchId);
+    assert.deepEqual(segments[0].steps.map((s) => s.id), ['b-0', 'b-1', 'b-2']);
+    assert.equal(segments[0].title, '并行执行 3 项只读操作（2 条命令 · 1 项文件）（1 已完成 · 2 进行中）');
+  }
+
+  const bash1Desc = describeTraceStep(bash1, '/tmp/ws');
+  assert.equal(bash1Desc.action, '只读 Bash');
+  assert.equal(bash1Desc.summary, '搜索待办 · [src] rg -n TODO .');
+  assert.equal(bash1Desc.monoSummary, false);
+
+  const bash0Desc = describeTraceStep(bash0, '/tmp/ws');
+  assert.equal(bash0Desc.action, '只读 Bash');
+  assert.equal(bash0Desc.summary, 'git status --short');
+  assert.equal(bash0Desc.monoSummary, true);
+
+  assert.equal(
+    traceHeaderText('running', '1.5 秒', bash1, '/tmp/ws', [bash1, fileRead]),
+    '正在并行执行 2 项操作，已用时 1.5 秒',
+  );
+  assert.equal(
+    traceHeaderText('running', '2 秒', bash1, '/tmp/ws', [bash0, bash1]),
+    '正在并行运行 2 条命令，已用时 2 秒',
+  );
+});

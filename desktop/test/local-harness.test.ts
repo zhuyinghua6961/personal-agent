@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
+import { describeCommand } from '../src/local-command-process';
 import { LocalCommands } from '../src/local-commands';
 import { LocalExecutions } from '../src/local-execution';
 import { LocalHarness } from '../src/local-harness';
@@ -329,4 +330,117 @@ test('LocalHarness enables browser reads without a workspace and opens the saved
   assert.deepEqual(completedStep?.call?.sources, [source]);
   assert.deepEqual(await harness.browserSnapshot({ ...scope, snapshotId: source.snapshotId }), snapshot);
   await assert.rejects(harness.browserSnapshot({ ...scope, snapshotId: randomUUID() }), { code: 'WEB_SNAPSHOT_NOT_FOUND' });
+});
+
+test('LocalHarness executes mixed local_bash and readonly file batch in parallel and reports receipts as each finishes', async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'desktop-harness-batch-')));
+  const ws = join(root, 'workspace');
+  mkdirSync(ws);
+  writeFileSync(join(ws, 'README.md'), '# Parallel Workspace\n');
+  const store = new LocalStore(join(root, 'workspace.sqlite'));
+  const files = new LocalExecutions(store, () => {});
+  let bashRunning = 0;
+  let bashPeak = 0;
+  const largeStdout = 'X'.repeat(120_000) + '\n';
+  const commands = new LocalCommands(store, files, {
+    unavailable: async () => undefined,
+    bashUnavailable: async () => undefined,
+    async run(workspace, spec, _signal, update) {
+      bashRunning++;
+      bashPeak = Math.max(bashPeak, bashRunning);
+      const base = { ...describeCommand(spec, workspace.path!), startedAt: new Date().toISOString() };
+      update(base);
+      await delay(spec.command?.includes('slow') ? 140 : 40);
+      bashRunning--;
+      return {
+        ...base,
+        stdout: spec.command?.includes('slow') ? largeStdout : 'fast-out\n',
+        exitCode: 0,
+        end: 'exited',
+        finishedAt: new Date().toISOString(),
+        durationMs: 40,
+      };
+    },
+  }, () => {});
+
+  const projectId = randomUUID(), sessionId = randomUUID(), turnId = randomUUID();
+  const remoteSessionId = randomUUID(), remoteTurnId = randomUUID(), decisionCallId = randomUUID();
+  const callSlowBash = randomUUID(), callFastBash = randomUUID(), callRead = randomUUID(), callList = randomUUID();
+  store.update({ type: 'create-project', id: projectId, name: 'Batch', instructions: '' });
+  store.setWorkspace(projectId, ws);
+  store.update({ type: 'create-session', id: sessionId, projectId, title: 'Batch' });
+
+  const expiresAt = new Date(Date.now() + 20_000).toISOString();
+  const receivedOrder: string[] = [];
+  const receiptsById = new Map<string, Record<string, unknown>>();
+  let submittedWorkspace: Record<string, unknown> | undefined;
+
+  const harness = new LocalHarness(store, files, commands, async (request) => {
+    const url = new URL(request.url);
+    if (url.pathname === '/v1/profile') {
+      return Response.json({ accountId: 'acc-1', localWorkspaceBound: true, localBashReadonly: true, localParallelRead: true });
+    }
+    if (url.pathname === '/v1/conversations') {
+      const body = await request.json() as { localWorkspace: Record<string, unknown> };
+      submittedWorkspace = body.localWorkspace;
+      return Response.json({ id: remoteSessionId, turnId: remoteTurnId });
+    }
+    if (url.pathname === `/v1/conversations/${remoteSessionId}/turns/${remoteTurnId}/instructions`) {
+      const receipt = await request.json() as { callId: string };
+      receivedOrder.push(receipt.callId);
+      receiptsById.set(receipt.callId, receipt);
+      return Response.json({ callId: receipt.callId });
+    }
+    if (url.pathname === `/v1/conversations/${remoteSessionId}`) {
+      if (receiptsById.size < 4) {
+        const allCalls = [
+          { callId: callSlowBash, decisionCallId, itemIndex: 0, turnId: remoteTurnId, name: 'local_bash', arguments: { command: 'echo slow', cwd: '.', label: '慢命令' }, expiresAt },
+          { callId: callFastBash, decisionCallId, itemIndex: 1, turnId: remoteTurnId, name: 'local_bash', arguments: { command: 'echo fast', cwd: '.', label: '快命令' }, expiresAt },
+          { callId: callRead, decisionCallId, itemIndex: 2, turnId: remoteTurnId, name: 'local_read', arguments: { path: 'README.md' }, expiresAt },
+          { callId: callList, decisionCallId, itemIndex: 3, turnId: remoteTurnId, name: 'local_list', arguments: { path: '.' }, expiresAt },
+        ];
+        return Response.json({
+          lastEventId: String(receiptsById.size + 1),
+          messages: [{ turnId: remoteTurnId, role: 'assistant', status: 'generating', content: '' }],
+          localToolCalls: allCalls.filter((c) => !receiptsById.has(c.callId)),
+        });
+      }
+      return Response.json({
+        lastEventId: '5',
+        messages: [{ turnId: remoteTurnId, role: 'assistant', status: 'completed', content: '全部并行检查完成。' }],
+      });
+    }
+    if (url.pathname === '/v1/events') {
+      return new Response(new ReadableStream({ start(controller) {
+        request.signal.addEventListener('abort', () => controller.close(), { once: true });
+      } }));
+    }
+    return Response.json({});
+  }, () => {}, () => {}, () => 'https://example.test');
+
+  t.after(async () => {
+    await harness.shutdown();
+    await commands.shutdown();
+    files.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const attemptId = randomUUID();
+  harness.start({ id: attemptId, sessionId, turnId, modelId: 'deepseek/chat', content: '同时查看仓库和 README' }, 'https://example.test');
+  await until(() => store.modelRun(attemptId)?.status === 'succeeded' ? true : undefined);
+
+  assert.equal(submittedWorkspace?.bashReadonly, true);
+  assert.equal(submittedWorkspace?.parallelRead, true);
+  assert.equal(bashPeak, 2, 'Expected both local_bash calls to execute concurrently');
+  assert.equal(receivedOrder.length, 4);
+  // Slow bash (140ms) must finish AFTER fast read/list/fast bash.
+  assert.equal(receivedOrder.at(-1), callSlowBash);
+  // Verify > 64 KiB (120 KiB) evidence was preserved intact under the 1 MiB receipt limit.
+  const slowReceipt = receiptsById.get(callSlowBash) as { result?: { command?: { stdout?: string } } };
+  assert.equal(slowReceipt.result?.command?.stdout, largeStdout);
+
+  const records = store.executions(sessionId).filter((item) => item.batchId === decisionCallId);
+  assert.equal(records.length, 4);
+  assert.deepEqual(records.map((r) => r.batchIndex).sort(), [0, 1, 2, 3]);
 });

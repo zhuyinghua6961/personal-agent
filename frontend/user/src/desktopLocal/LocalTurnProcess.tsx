@@ -75,12 +75,15 @@ export function LocalTurnProcess({ turn, records, bridge, openWebSource, openUrl
   if (!current) return null;
 
   const state = traceAttemptState(current);
+  const activeToolSteps = current.visibleSteps.filter((step) =>
+    !isReasoningStep(step) && (step.state === 'running' || step.state === 'started') && !step.command?.process?.end);
   const runningStep = [...current.visibleSteps].reverse().find((step) => step.state === 'pending' && !step.command)
-    ?? [...current.visibleSteps].reverse().find((step) => step.state === 'running' && !step.command?.process?.end);
+    ?? [...current.visibleSteps].reverse().find((step) => step.state === 'running' && !step.command?.process?.end)
+    ?? activeToolSteps.at(-1);
   const visibleCount = attempts.reduce((sum, attempt) => sum + attempt.visibleSteps.length, 0);
   const totalUsage = combineUsage(attempts);
   const elapsedText = formatTraceDuration(elapsedMs(attemptStart(current), attemptFinish(current), active, now));
-  const headerText = traceHeaderText(state, elapsedText, runningStep, turn.workspacePath);
+  const headerText = traceHeaderText(state, elapsedText, runningStep, turn.workspacePath, activeToolSteps);
 
   if (visibleCount === 0 && !totalUsage) {
     if (!active) return null;
@@ -167,7 +170,7 @@ function SegmentList({ segments, workspacePath, now, bridge, openWebSource, open
         ))}
       </ol>;
       if (!segment.collapsible || nested) return <div key={`seg-${index}`} className="local-trace-flat-block">{list}</div>;
-      return <details key={`seg-${index}`} className="local-trace-group" open>
+      return <details key={segment.batchId ?? `seg-${index}`} className={segment.parallel ? 'local-trace-group is-parallel' : 'local-trace-group'} open>
         <summary className="local-trace-group-summary">
           <ChevronDown className="local-trace-chevron" size={13} aria-hidden="true" />
           <span>{segment.title}</span>
@@ -260,19 +263,24 @@ function TraceStepRow({ step, workspacePath, now, bridge, openWebSource, openUrl
 function CommandDetail({ step }: { step: LocalExecution }) {
   const process = step.command?.process;
   if (!process) return null;
+  const spec = step.command?.spec;
   const exit = process.startedAt && process.exitCode != null ? `退出码 ${process.exitCode}`
     : process.startedAt && process.signal != null ? `信号 ${process.signal}` : '';
   const end = process.end ? commandEndLabel[process.end] : undefined;
   const truncated = Boolean(process.stdoutTruncated || process.stderrTruncated);
-  const commandLine = process.executable
-    ? [process.executable, ...(process.args ?? []).map((arg) => /^[\w./-]+$/u.test(arg) ? arg : JSON.stringify(arg))].join(' ')
-    : '';
-  const text = [commandLine, process.cwd && '工作目录 ' + process.cwd, process.inputPath && '输入 ' + process.inputPath,
+  const outputLimitLabel = spec?.tool === 'bash_readonly' ? '256 KiB' : '64 KiB';
+  const commandLine = spec?.tool === 'bash_readonly' && spec.command
+    ? spec.command
+    : process.executable
+      ? [process.executable, ...(process.args ?? []).map((arg) => /^[\w./-]+$/u.test(arg) ? arg : JSON.stringify(arg))].join(' ')
+      : '';
+  const text = [spec?.label, commandLine, process.cwd && '工作目录 ' + process.cwd, process.inputPath && '输入 ' + process.inputPath,
     process.isolatedCwd && '隔离执行目录 ' + process.isolatedCwd, process.diagnostic,
     [end, exit].filter(Boolean).join(' · '),
     process.stdout && 'stdout\n' + process.stdout, process.stderr && 'stderr\n' + process.stderr,
-    truncated && '输出已截断（每路最多保留 64 KiB）'].filter(Boolean).join('\n');
+    truncated && `输出已截断（每路最多保留 ${outputLimitLabel}）`].filter(Boolean).join('\n');
   return <>
+    {spec?.label && <p>{spec.label}</p>}
     {commandLine && <p className="local-path local-command-title">{commandLine}</p>}
     {process.cwd && <p className="local-path">工作目录 · {process.cwd}</p>}
     {process.isolatedCwd && <p className="local-path">隔离执行目录 · {process.isolatedCwd}</p>}
@@ -285,7 +293,7 @@ function CommandDetail({ step }: { step: LocalExecution }) {
       <p>stdout</p><pre tabIndex={0} aria-label="标准输出">{process.stdout || '暂无输出'}</pre>
       <p>stderr</p><pre tabIndex={0} aria-label="标准错误">{process.stderr || '暂无输出'}</pre>
     </div>
-    {truncated && <p>输出已截断，每路最多保留 64 KiB。</p>}
+    {truncated && <p>输出已截断，每路最多保留 {outputLimitLabel}。</p>}
     <CopyDetails text={text} />
   </>;
 }

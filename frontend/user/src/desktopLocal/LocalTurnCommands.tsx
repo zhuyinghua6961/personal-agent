@@ -3,6 +3,7 @@ import type { CommandCapability, CommandInvocation, CommandRetry, CommandSpec, C
   LocalExecution, LocalTurn } from './contract';
 
 const tools: Record<CommandTool, string> = {
+  bash_readonly: '只读 Bash（macOS 沙箱）',
   date: '查看桌面时间（date）',
   read: '读取文件（cat）', count: '统计字节（wc）', uppercase: '转换 ASCII 大写（tr）',
   match: '搜索固定文本（grep）', git_status: '查看仓库状态（git status）',
@@ -20,6 +21,7 @@ export function LocalTurnCommands({ bridge, sessionId, turn, stopped, executions
   const [capability, setCapability] = useState<CommandCapability>();
   const [tool, setTool] = useState<CommandTool>('read');
   const [input, setInput] = useState('');
+  const [bashCommand, setBashCommand] = useState('');
   const [query, setQuery] = useState('');
   const [mcpName, setMCPName] = useState('');
   const [mcpArgs, setMCPArgs] = useState('{}');
@@ -84,12 +86,18 @@ export function LocalTurnCommands({ bridge, sessionId, turn, stopped, executions
     }
   }
 
-  const canDelete = tool !== 'probe' && tool !== 'date';
+  const isBash = tool === 'bash_readonly';
+  const bashDisabled = Boolean(capability?.available && !capability.bashReadonly);
+  const canDelete = tool !== 'probe' && tool !== 'date' && !isBash;
   const canSave = canDelete && tool !== 'wait';
   const usesRoot = tool === 'date' || tool === 'git_status' || tool === 'npm_test' || tool === 'npm_build';
   const needsQuery = tool === 'match' || tool === 'rg';
   function submit(event: FormEvent) {
     event.preventDefault();
+    if (isBash) {
+      void send({ tool: 'bash_readonly', input: input.trim() || '.', command: bashCommand });
+      return;
+    }
     let mcp: CommandSpec['mcp'];
     if (tool === 'mcp_call') {
       try {
@@ -118,15 +126,23 @@ export function LocalTurnCommands({ bridge, sessionId, turn, stopped, executions
         <p className="muted local-path">本轮工作目录 {capability.cwd}</p>
         <p className="muted">可运行列表中的命令。保存和删除由文件工具执行，区外保存和删除需要审批。当前支持文件保存，移动和重命名入口尚未开放。</p>
         {capability.projectUnavailable && <p role="status">{capability.projectUnavailable}</p>}
+        {isBash && capability.bashReadonlyUnavailable && <p role="status">{capability.bashReadonlyUnavailable}</p>}
+        {isBash && capability.bashReadonly && <p>在只读沙箱中执行 Bash（支持管道与常用探查命令；系统内核拦截一切写入、删除、联网与敏感凭据读取）。</p>}
         {isolatedTools.has(tool) && <p>在 Linux Node 24 的离线工作区副本执行。脚本在副本中的更改会丢弃，可用「保存输出」保存文本结果。</p>}
       </>}
       <form onSubmit={submit} aria-label="本地命令">
         <fieldset className="local-file-fields" disabled={checking || busy || active || !capability?.available}>
           <label>命令<select value={tool} onChange={(event) => setTool(event.target.value as CommandTool)}>
             {Object.entries(tools).map(([value, label]) => <option value={value} key={value}
-              disabled={Boolean(capability?.available && capability.projectUnavailable && isolatedTools.has(value as CommandTool))}>{label}</option>)}
+              disabled={Boolean(capability?.available && ((capability.projectUnavailable && isolatedTools.has(value as CommandTool)) || (!capability.bashReadonly && value === 'bash_readonly')))}>{label}</option>)}
           </select></label>
-          {!usesRoot && <label>{tool === 'wait' ? '等待秒数（1–60）' : tool === 'npm_script' ? 'npm 脚本名'
+          {isBash && <>
+            <label>Bash 命令<textarea required value={bashCommand} maxLength={4096} placeholder="例如：git status --short && rg -n TODO src"
+              onChange={(event) => setBashCommand(event.target.value)} /></label>
+            <label>工作区内子目录（可选，默认 .）<input value={input} maxLength={4096} placeholder="."
+              onChange={(event) => setInput(event.target.value)} /></label>
+          </>}
+          {!usesRoot && !isBash && <label>{tool === 'wait' ? '等待秒数（1–60）' : tool === 'npm_script' ? 'npm 脚本名'
             : isolatedTools.has(tool) ? '工作区内脚本路径' : '输入路径'}
             <input required value={input} maxLength={4096} onChange={(event) => setInput(event.target.value)} />
           </label>}
@@ -146,7 +162,7 @@ export function LocalTurnCommands({ bridge, sessionId, turn, stopped, executions
           {canDelete && <label>最后删除的路径（可选）<input value={deletePath} maxLength={4096}
             onChange={(event) => setDeletePath(event.target.value)} /></label>}
           <button className="primary" type="submit"
-            disabled={Boolean(capability?.available && capability.projectUnavailable && isolatedTools.has(tool))}>{busy ? '正在提交…' : '运行命令'}</button>
+            disabled={Boolean(capability?.available && ((capability.projectUnavailable && isolatedTools.has(tool)) || (isBash && bashDisabled)))}>{busy ? '正在提交…' : '运行命令'}</button>
         </fieldset>
       </form>
       {commands.filter(({ id, state, command }) =>
