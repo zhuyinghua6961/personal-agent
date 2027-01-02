@@ -1,6 +1,6 @@
 import type { LocalToolReceipt } from './local-harness';
 import type {
-  ExecutionKind, LocalClarificationReply, LocalModelStatus, ModelReference, TurnScope,
+  ExecutionKind, LocalBrowserPageContext, LocalClarificationReply, LocalModelStatus, ModelReference, TurnScope,
 } from '../../frontend/user/src/desktopLocal/contract';
 
 export type ModelCall = { id: string; name: string; arguments: string };
@@ -35,7 +35,9 @@ export type ModelRun = TurnScope & LocalModelStatus & {
     startedBrowserCalls?: string[];
     browserTargets?: Record<string, string>;
     mutations?: Record<string, string>;
-    workspace?: { instructions: string; files: boolean; commands: boolean; projectCommands?: boolean; dateCommand?: boolean; bound?: boolean; browserRead?: boolean; bashReadonly?: boolean; parallelRead?: boolean };
+    workspace?: { instructions: string; files: boolean; commands: boolean; projectCommands?: boolean; dateCommand?: boolean; bound?: boolean; browserRead?: boolean; browserPage?: LocalBrowserPageContext; bashReadonly?: boolean; parallelRead?: boolean };
+    browserPage?: LocalBrowserPageContext;
+    attachmentIds?: string[];
     skillId?: string;
     mcpMode?: 'off' | 'manual' | 'auto';
     mcpConnectionIds?: string[];

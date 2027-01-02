@@ -7,7 +7,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { describeCommand } from '../src/local-command-process';
 import { LocalCommands } from '../src/local-commands';
-import { LocalExecutions } from '../src/local-execution';
+import { LocalBrowserScreenshotStore } from '../src/local-browser-screenshots';
+import { LocalExecutionError, LocalExecutions } from '../src/local-execution';
 import { LocalHarness } from '../src/local-harness';
 import { LocalStore } from '../src/local-store';
 
@@ -443,4 +444,260 @@ test('LocalHarness executes mixed local_bash and readonly file batch in parallel
   const records = store.executions(sessionId).filter((item) => item.batchId === decisionCallId);
   assert.equal(records.length, 4);
   assert.deepEqual(records.map((r) => r.batchIndex).sort(), [0, 1, 2, 3]);
+});
+
+test('LocalHarness falls back to interactive takeover on login wall and promotes snapshot screenshot locally', async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'desktop-harness-takeover-')));
+  const store = new LocalStore(join(root, 'workspace.sqlite'));
+  const shots = new LocalBrowserScreenshotStore(join(root, 'shots'));
+  const files = new LocalExecutions(store, () => {});
+  const commands = new LocalCommands(store, files, {
+    unavailable: async () => 'unsupported',
+    run: async () => assert.fail('Command should not run'),
+  }, () => {});
+  const projectId = randomUUID();
+  const sessionId = randomUUID();
+  const turnId = randomUUID();
+  const remoteSessionId = randomUUID();
+  const remoteTurnId = randomUUID();
+  const callId = randomUUID();
+  const snapshotId = randomUUID();
+  const targetUrl = 'https://docs.example.test/private-guide';
+  const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
+
+  store.update({ type: 'create-project', id: projectId, name: 'Browser', instructions: '' });
+  store.update({ type: 'create-session', id: sessionId, projectId, title: 'Takeover' });
+
+  let claimed = false;
+  let submittedReceipt: Record<string, unknown> | undefined;
+  let takeoverReason = '';
+
+  const harness = new LocalHarness(
+    store,
+    files,
+    commands,
+    async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === '/v1/profile') {
+        return Response.json({ accountId: 'acc-1', localBrowserRead: true });
+      }
+      if (url.pathname === '/v1/conversations') {
+        return Response.json({ id: remoteSessionId, turnId: remoteTurnId });
+      }
+      if (url.pathname === `/v1/conversations/${remoteSessionId}/turns/${remoteTurnId}/local-browser/${callId}/claim`) {
+        claimed = true;
+        return Response.json({ callId, url: targetUrl, expiresAt: new Date(Date.now() + 60_000).toISOString() });
+      }
+      if (url.pathname === `/v1/conversations/${remoteSessionId}/turns/${remoteTurnId}/instructions`) {
+        submittedReceipt = await request.json() as Record<string, unknown>;
+        return Response.json({ ok: true });
+      }
+      if (url.pathname === `/v1/conversations/${remoteSessionId}`) {
+        if (!submittedReceipt) {
+          return Response.json({
+            lastEventId: '1',
+            messages: [{ turnId: remoteTurnId, role: 'assistant', status: 'generating', content: '' }],
+            localToolCalls: [{
+              callId,
+              turnId: remoteTurnId,
+              name: 'local_browser_read',
+              arguments: { url: targetUrl },
+              expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            }],
+          });
+        }
+        return Response.json({
+          lastEventId: '2',
+          messages: [{
+            id: randomUUID(),
+            turnId: remoteTurnId,
+            role: 'assistant',
+            status: 'completed',
+            content: '已读取登录后页面。',
+            web: {
+              sources: [{
+                url: targetUrl,
+                title: 'Private Guide',
+                kind: 'page_body',
+                captureMethod: 'desktop_browser',
+                snapshotId,
+              }],
+            },
+            executionSteps: [{
+              id: 'step-browser-1',
+              stepKey: 'agent-web:' + callId,
+              kind: 'web_browser',
+              status: 'completed',
+              startedAt: '2027-01-02T15:00:00.000Z',
+              finishedAt: '2027-01-02T15:00:05.000Z',
+              durationMs: 5000,
+              activity: {
+                sources: [{
+                  url: targetUrl,
+                  title: 'Private Guide',
+                  kind: 'page_body',
+                  captureMethod: 'desktop_browser',
+                  snapshotId,
+                }],
+              },
+            }],
+          }],
+        });
+      }
+      if (url.pathname === '/v1/events') {
+        return new Response(new ReadableStream({ start(controller) {
+          request.signal.addEventListener('abort', () => controller.close(), { once: true });
+        } }));
+      }
+      return Response.json({});
+    },
+    () => {},
+    () => {},
+    () => 'https://example.test',
+    {
+      async read() {
+        throw new LocalExecutionError('BROWSER_LOGIN_REQUIRED', '需要登录');
+      },
+    },
+    {
+      async requestTakeover(req) {
+        takeoverReason = req.reason;
+        return {
+          result: { finalUrl: targetUrl, title: 'Private Guide', text: 'Authenticated documentation content', clipped: false },
+          screenshot: jpegBytes,
+        };
+      },
+    },
+    shots,
+  );
+
+  t.after(async () => {
+    await harness.shutdown();
+    await commands.shutdown();
+    files.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const attemptId = randomUUID();
+  harness.start({ id: attemptId, sessionId, turnId, modelId: 'deepseek/chat', content: '打开这篇文档总结一下' }, 'https://example.test');
+  await until(() => store.modelRun(attemptId)?.status === 'succeeded' ? true : undefined);
+
+  assert.equal(claimed, true);
+  assert.equal(takeoverReason, 'login_required');
+  assert.equal(submittedReceipt?.status, 'succeeded');
+  assert.equal('screenshot' in ((submittedReceipt?.result as Record<string, unknown>) ?? {}), false);
+
+  const savedImage = harness.browserSnapshotImage({ sessionId, turnId, snapshotId });
+  assert.ok(savedImage, 'Expected local snapshot screenshot promoted by snapshotId');
+  assert.equal(savedImage.mime, 'image/jpeg');
+  assert.deepEqual(Buffer.from(savedImage.bytes), jpegBytes);
+});
+
+test('LocalHarness attaches sidebar browserPage and uploads screenshot draft with deterministic idempotency key', async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'desktop-harness-page-ctx-')));
+  const store = new LocalStore(join(root, 'workspace.sqlite'));
+  const files = new LocalExecutions(store, () => {});
+  const commands = new LocalCommands(store, files, {
+    unavailable: async () => 'unsupported',
+    run: async () => assert.fail('Command should not run'),
+  }, () => {});
+  const projectId = randomUUID();
+  const sessionId = randomUUID();
+  const turnId = randomUUID();
+  const remoteSessionId = randomUUID();
+  const remoteTurnId = randomUUID();
+  const uploadedAttachmentId = randomUUID();
+
+  store.update({ type: 'create-project', id: projectId, name: 'LocalDev', instructions: '' });
+  store.update({ type: 'create-session', id: sessionId, projectId, title: 'Debug' });
+
+  let uploadKey = '';
+  let uploadContentType = '';
+  let postedBody: Record<string, unknown> | undefined;
+
+  const harness = new LocalHarness(
+    store,
+    files,
+    commands,
+    async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === '/v1/profile') {
+        return Response.json({
+          accountId: 'acc-1',
+          localWorkspaceBound: true,
+          localBrowserContext: true,
+          localImageAttachments: true,
+        });
+      }
+      if (url.pathname === '/v1/attachments/drafts' && request.method === 'POST') {
+        uploadKey = request.headers.get('Idempotency-Key') ?? '';
+        uploadContentType = request.headers.get('Content-Type') ?? '';
+        return Response.json({ id: uploadedAttachmentId }, { status: 201 });
+      }
+      if (url.pathname === '/v1/conversations' && request.method === 'POST') {
+        postedBody = await request.json() as Record<string, unknown>;
+        return Response.json({ id: remoteSessionId, turnId: remoteTurnId });
+      }
+      if (url.pathname === `/v1/conversations/${remoteSessionId}`) {
+        return Response.json({
+          lastEventId: '1',
+          messages: [{ id: randomUUID(), turnId: remoteTurnId, role: 'assistant', status: 'completed', content: '已定位报错。' }],
+        });
+      }
+      return Response.json({});
+    },
+    () => {},
+    () => {},
+    () => 'https://example.test',
+  );
+
+  t.after(async () => {
+    await harness.shutdown();
+    await commands.shutdown();
+    files.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const attemptId = randomUUID();
+  harness.start({
+    id: attemptId,
+    sessionId,
+    turnId,
+    modelId: 'deepseek/chat',
+    content: '帮我修一下这个报错',
+    browserPage: {
+      url: 'http://localhost:5173/dashboard',
+      title: 'Local Dashboard',
+      zone: 'loopback',
+      text: 'Dashboard body',
+      clipped: false,
+      capturedAt: '2027-01-02T15:10:00.000Z',
+      consoleErrors: [{ level: 'error', message: 'TypeError: boom', source: 'App.tsx', line: 12 }],
+    },
+    browserScreenshot: {
+      mime: 'image/jpeg',
+      bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+      name: 'viewport.jpg',
+    },
+  }, 'https://example.test');
+  await until(() => store.modelRun(attemptId)?.status === 'succeeded' ? true : undefined);
+
+  assert.match(uploadKey, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.match(uploadContentType, /^multipart\/form-data;/i);
+  assert.deepEqual(postedBody?.attachmentIds, [uploadedAttachmentId]);
+  const ws = postedBody?.localWorkspace as { browserPage?: { url?: string; consoleErrors?: unknown[] } };
+  assert.equal(ws?.browserPage?.url, 'http://localhost:5173/dashboard');
+  assert.equal(ws?.browserPage?.consoleErrors?.length, 1);
+
+  const view = store.view();
+  const savedTurn = view.turns.find((item) => item.id === turnId);
+  assert.deepEqual(savedTurn?.modelRun?.attachedBrowserPage, {
+    url: 'http://localhost:5173/dashboard',
+    title: 'Local Dashboard',
+    zone: 'loopback',
+    consoleErrorCount: 1,
+    hasScreenshot: true,
+  });
 });

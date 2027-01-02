@@ -1,13 +1,27 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { performance } from 'node:perf_hooks';
-import { WebContentsView, session } from 'electron';
+import { WebContentsView, session, type WebContents } from 'electron';
 import { browserEgress, browserURL } from './local-browser-egress';
 import { LocalExecutionError } from './local-execution';
 import { redact } from './local-history';
 export type LocalBrowserResult = { finalUrl: string; title: string; text: string; clipped: boolean };
+export type LocalBrowserReadOutcome = { result: LocalBrowserResult; screenshot?: Buffer };
+export type ExtractedPageContent = { text: string; title: string; clipped: boolean; login: boolean };
 
 const resources = new Set(['mainFrame', 'stylesheet', 'script', 'image', 'font', 'xhr', 'other']);
+const passwordInputCheckScript = `(() => {
+  const inputs = document.querySelectorAll('input[type="password"]');
+  for (const el of inputs) {
+    if (!(el instanceof HTMLElement)) continue;
+    if (el.getClientRects().length === 0) continue;
+    const style = getComputedStyle(el);
+    if (style.visibility === 'hidden' || style.display === 'none' || Number(style.opacity) === 0) continue;
+    return true;
+  }
+  return false;
+})()`;
+
 const extractionScript = `(() => {
   const body = document.querySelector('main, [role=main], article') ?? document.body;
   if (!body) return { text: '', title: document.title };
@@ -39,10 +53,64 @@ const extractionScript = `(() => {
   };
 })()`;
 
+export async function hasVisiblePasswordInput(contents: WebContents): Promise<boolean> {
+  if (contents.isDestroyed()) return true;
+  try {
+    return Boolean(await contents.executeJavaScriptInIsolatedWorld(1002, [{ code: passwordInputCheckScript }]));
+  } catch {
+    return true;
+  }
+}
+
+export async function extractPageContent(contents: WebContents): Promise<ExtractedPageContent> {
+  const raw = await contents.executeJavaScriptInIsolatedWorld(1001, [{ code: extractionScript }]) as {
+    text?: string;
+    title?: string;
+    clipped?: boolean;
+    login?: boolean;
+  } | null;
+  return {
+    text: typeof raw?.text === 'string' ? raw.text : '',
+    title: typeof raw?.title === 'string' ? raw.title : '',
+    clipped: Boolean(raw?.clipped),
+    login: Boolean(raw?.login),
+  };
+}
+
+export async function captureViewportJpeg(
+  contents: WebContents,
+  options: { maxWidth?: number; quality?: number; maxBytes?: number } = {},
+): Promise<Buffer | undefined> {
+  if (contents.isDestroyed()) return undefined;
+  if (await hasVisiblePasswordInput(contents)) return undefined;
+  try {
+    const image = await contents.capturePage();
+    if (contents.isDestroyed() || image.isEmpty()) return undefined;
+    const maxWidth = options.maxWidth ?? 1280;
+    const quality = options.quality ?? 76;
+    const maxBytes = options.maxBytes ?? 1_500_000;
+    let sized = image.getSize().width > maxWidth ? image.resize({ width: maxWidth }) : image;
+    let jpeg = sized.toJPEG(quality);
+    if (jpeg.byteLength > maxBytes) {
+      const narrower = Math.min(maxWidth, 1080);
+      sized = image.getSize().width > narrower ? image.resize({ width: narrower }) : image;
+      jpeg = sized.toJPEG(Math.min(quality, 62));
+    }
+    return jpeg.byteLength > 0 ? jpeg : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export class LocalBrowser {
   private active = false;
 
   async read(raw: string, signal: AbortSignal): Promise<LocalBrowserResult> {
+    const { result } = await this.readWithScreenshot(raw, signal);
+    return result;
+  }
+
+  async readWithScreenshot(raw: string, signal: AbortSignal): Promise<LocalBrowserReadOutcome> {
     const address = browserURL(raw);
     if (!address) throw new LocalExecutionError('BROWSER_URL_BLOCKED', '这个地址不能在本机浏览器中读取。');
     if (this.active) throw new LocalExecutionError('BROWSER_BUSY', '本机浏览器正在读取另一个页面。');
@@ -54,7 +122,7 @@ export class LocalBrowser {
     }
   }
 
-  private async render(address: URL, signal: AbortSignal): Promise<LocalBrowserResult> {
+  private async render(address: URL, signal: AbortSignal): Promise<LocalBrowserReadOutcome> {
     const egress = await browserEgress(signal);
     const partition = session.fromPartition('local-browser-' + randomUUID(), { cache: false });
     let view: WebContentsView | undefined;
@@ -142,15 +210,16 @@ export class LocalBrowser {
       const contentWaitStarted = performance.now();
       for (;;) {
         failures();
-        const page: { text?: string; title?: string; clipped?: boolean; login?: boolean } =
-          await contents.executeJavaScriptInIsolatedWorld(1001, [{ code: extractionScript }]);
+        const page = await extractPageContent(contents);
         if (page.login) throw new LocalExecutionError('BROWSER_LOGIN_REQUIRED', '该网页需要登录。');
         if (page.text && page.text === previous) {
           failures();
           if (contents.getURL().split('#')[0] !== final.href.split('#')[0]) {
             throw new LocalExecutionError('BROWSER_PAGE_UNAVAILABLE', '网页在读取时发生了导航。');
           }
-          return boundBrowserResult(final.origin + final.pathname, page.title || final.hostname, page.text, Boolean(page.clipped));
+          const result = boundBrowserResult(final.origin + final.pathname, page.title || final.hostname, page.text, Boolean(page.clipped));
+          const screenshot = await captureViewportJpeg(contents, { maxWidth: 1280, quality: 76 });
+          return { result, screenshot };
         }
         previous = page.text ?? '';
         if (!previous && performance.now() - contentWaitStarted >= 5000) {

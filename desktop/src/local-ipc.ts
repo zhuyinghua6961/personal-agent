@@ -13,6 +13,7 @@ import { checkArtifact, listWorkspaceDirectory, parseFileAction, prepareFile, pr
 import { visibleExecution, visibleFileOutput } from './local-history';
 import { LocalBrowser } from './local-browser';
 import { LocalBrowserController } from './local-browser-controller';
+import { LocalBrowserScreenshotStore } from './local-browser-screenshots';
 import { LocalHarness } from './local-harness';
 import { LocalStore } from './local-store';
 import { inspectWorkspace, LocalInputError, resolveWorkspace } from './local-workspace';
@@ -27,6 +28,7 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
   let commandService: LocalCommands | undefined;
   let modelService: LocalHarness | undefined;
   let interactiveBrowser: LocalBrowserController | undefined;
+  let browserScreenshots: LocalBrowserScreenshotStore | undefined;
 
   function send(channel: string, value: unknown) {
     const win = mainWindow();
@@ -49,10 +51,15 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
     );
   }
 
+  function screenshotStore() {
+    return browserScreenshots ??= new LocalBrowserScreenshotStore(join(app.getPath('userData'), 'local-browser-shots'));
+  }
+
   function models(data: LocalStore) {
     return modelService ??= new LocalHarness(data, executions(data), commands(data), proxy,
       (progress: LocalModelProgress) => send('desktop:local-model-progress', progress),
-      (scope) => { notify(scope); send('desktop:local-model-changed', scope); }, serverOrigin, new LocalBrowser());
+      (scope) => { notify(scope); send('desktop:local-model-changed', scope); }, serverOrigin,
+      new LocalBrowser(), browserController(), screenshotStore());
   }
 
   function executions(data: LocalStore) {
@@ -106,22 +113,32 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
     if (typeof sessionId !== 'string') throw new LocalInputError('会话标识无效。');
     return data.executions(sessionId).map(visibleExecution);
   });
-  handle('model-catalog', async (): Promise<LocalModelCatalog> => {
+  handle('model-catalog', async (data): Promise<LocalModelCatalog> => {
     const origin = serverOrigin();
     if (!origin) throw new LocalExecutionError('SERVER_NOT_CONFIGURED', '请先连接服务器并登录。');
-    const get = async <T>(path: string): Promise<T> => {
-      const response = await proxy(new Request('app://personal-agent' + path), origin);
+    const get = async <T>(path: string, headers?: Record<string, string>): Promise<T> => {
+      const response = await proxy(new Request('app://personal-agent' + path, headers ? { headers } : undefined), origin);
       const payload = await response.json().catch(() => undefined);
       if (!response.ok || !payload) throw new LocalExecutionError(payload?.error?.code ?? 'SERVER_UNAVAILABLE',
         payload?.error?.message ?? '无法读取模型目录。');
       return payload;
     };
-    const [models, skills, mcp] = await Promise.all([
-      get<{ models: LocalModelCatalog['models'] }>('/v1/models'),
+    const [modelsPayload, skills, mcp, profile] = await Promise.all([
+      get<{ models: LocalModelCatalog['models']; visionAvailable?: boolean }>('/v1/models'),
       get<{ skills: LocalModelCatalog['skills'] }>('/v1/skills').catch(() => ({ skills: [] })),
       get<{ items: LocalModelCatalog['mcp'] }>('/v1/mcp/connections').catch(() => ({ items: [] })),
+      get<{ localBrowserContext?: boolean; localImageAttachments?: boolean }>('/v1/profile', {
+        'X-Personal-Agent-Local-Device': data.harnessDevice(),
+      }).catch(() => ({} as { localBrowserContext?: boolean; localImageAttachments?: boolean })),
     ]);
-    return { models: models.models, skills: skills.skills, mcp: mcp.items.map(({ id, name, enabled }) => ({ id, name, enabled })) };
+    return {
+      models: modelsPayload.models,
+      skills: skills.skills,
+      mcp: mcp.items.map(({ id, name, enabled }) => ({ id, name, enabled })),
+      visionAvailable: modelsPayload.visionAvailable === true,
+      localBrowserContext: profile.localBrowserContext === true,
+      localImageAttachments: profile.localImageAttachments === true,
+    };
   });
   handle('start-model', (data, raw) => models(data).start(request<LocalModelInvocation>(raw), serverOrigin()));
   handle('run-file', async (data, raw) => {
@@ -156,6 +173,7 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
     return models(data).confirmMCP(input, input.callId, input.decision);
   });
   handle('browser-snapshot', (data, raw) => models(data).browserSnapshot(request<LocalBrowserSnapshotRequest>(raw)));
+  handle('browser-snapshot-image', (data, raw) => models(data).browserSnapshotImage(request<LocalBrowserSnapshotRequest>(raw)));
   handle('browser-state', () => browserController().getState());
   handle('browser-navigate', (_data, raw) => {
     if (!raw || typeof raw !== 'object' || typeof (raw as { url?: unknown }).url !== 'string') {
@@ -187,6 +205,20 @@ export function registerLocalIpc(fileName: string, mainWindow: () => BrowserWind
     };
     browserController().syncLayout({ visible: Boolean(visible), occluded: Boolean(occluded), bounds });
   });
+  handle('browser-capture-context', (_data, raw) => {
+    const includeScreenshot = Boolean(raw && typeof raw === 'object' && (raw as { includeScreenshot?: unknown }).includeScreenshot === true);
+    return browserController().captureContext(includeScreenshot);
+  });
+  handle('browser-resolve-takeover', (_data, raw) => {
+    if (!raw || typeof raw !== 'object' ||
+      typeof (raw as { callId?: unknown }).callId !== 'string' ||
+      ((raw as { action?: unknown }).action !== 'submit' && (raw as { action?: unknown }).action !== 'skip')) {
+      throw new LocalInputError('登录接管操作参数无效。');
+    }
+    const { callId, action } = raw as { callId: string; action: 'submit' | 'skip' };
+    return browserController().resolveTakeover(callId, action);
+  });
+  handle('browser-dismiss-expired-takeover', () => browserController().dismissExpiredTakeover());
   handle('artifact', async (data, raw, win, event) => {
     const input = request<ArtifactRequest>(raw);
     const execution = data.execution(input.id);

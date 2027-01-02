@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import {
-  AlertTriangle, ArrowDown, ArrowUp, Check, ChevronDown, Copy, ExternalLink, FolderOpen, FolderPlus, Globe, PanelLeft, PanelRight,
-  Plus, Shield, ShieldAlert, Square, SquarePen, X,
+  AlertTriangle, ArrowDown, ArrowUp, Camera, Check, ChevronDown, Clock, Copy, ExternalLink, FolderOpen, FolderPlus,
+  Globe, PanelLeft, PanelRight, Plus, Shield, ShieldAlert, Square, SquarePen, X,
 } from 'lucide-react';
 import { WebSnapshotDialog } from '../WebSnapshotPreview';
 import type { WebSource } from '../conversations';
@@ -28,7 +28,8 @@ import {
   formatCompactTokens, formatEffortLabel, shortSessionId, summarizeExecutionsUsage, workspaceShortLabel,
 } from './localUiHelpers';
 import type {
-  DesktopLocalBridge, LocalAction, LocalClarificationAnswer, LocalExecution, LocalModelCatalog, LocalModelProgress,
+  BrowserAddressZone, BrowserPendingTakeover, DesktopLocalBridge, LocalAction, LocalBrowserCapturedContext,
+  LocalBrowserPageContext, LocalClarificationAnswer, LocalExecution, LocalModelCatalog, LocalModelProgress,
   LocalResult, LocalTurn, LocalView, LocalWebSource, WorkspaceStatus,
 } from './contract';
 import './local.css';
@@ -48,6 +49,18 @@ const pathStatusText: Record<WorkspaceStatus | 'checking', string> = {
   'permission-denied': '系统拒绝访问该目录',
   unavailable: '当前无法访问该目录',
   checking: '正在检查工作区…',
+};
+
+const attachedZoneLabel: Record<BrowserAddressZone, string> = {
+  public: '网页',
+  loopback: '本机',
+  private: '内网',
+};
+
+type AttachedBrowserDraft = {
+  page: LocalBrowserPageContext;
+  screenshot?: LocalBrowserCapturedContext['screenshot'];
+  includeScreenshot: boolean;
 };
 
 type Confirmation = {
@@ -160,6 +173,8 @@ export default function DesktopLocalWorkspace() {
   const [pathRevision, setPathRevision] = useState(0);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const draft = session ? drafts[session.id] ?? '' : '';
+  const [attachedPages, setAttachedPages] = useState<Record<string, AttachedBrowserDraft | undefined>>({});
+  const attachedPage = session ? attachedPages[session.id] : undefined;
   const pendingTurn = useRef<{ sessionId: string; content: string; turnId: string; attemptId: string; modelId: string }>(null);
   const [partial, setPartial] = useState<Record<string, LocalModelProgress>>({});
   const [modelId, setModelId] = useState(() => localStorage.getItem('desktop-local-model') ?? '');
@@ -181,6 +196,16 @@ export default function DesktopLocalWorkspace() {
     signal.throwIfAborted();
     if (!result.ok) throw new Error(result.message);
     return result.value;
+  }, [bridge, webPreview]);
+  const loadWebPreviewScreenshot = useCallback(async (signal: AbortSignal) => {
+    if (!bridge?.browserSnapshotImage || !webPreview?.source.snapshotId) return null;
+    const result = await bridge.browserSnapshotImage({
+      sessionId: webPreview.sessionId,
+      turnId: webPreview.turnId,
+      snapshotId: webPreview.source.snapshotId,
+    });
+    signal.throwIfAborted();
+    return result.ok ? result.value : null;
   }, [bridge, webPreview]);
   useEffect(() => {
     setWebPreview(undefined);
@@ -217,8 +242,19 @@ export default function DesktopLocalWorkspace() {
   const [browserWideMode, setBrowserWideMode] = useState(false);
   const [sidebarResizing, setSidebarResizing] = useState(false);
   const [browserOpenRequest, setBrowserOpenRequest] = useState<{ url: string; nonce: number }>();
+  const [browserRevealNonce, setBrowserRevealNonce] = useState(0);
+  const [activeTakeover, setActiveTakeover] = useState<BrowserPendingTakeover>();
+  const lastAutoOpenedTakeoverRef = useRef('');
   const domOverlayOpen = useDomOverlayOcclusion();
   const interactiveBrowserSupported = Boolean(bridge?.browserNavigate && bridge?.browserSyncLayout);
+  const canAttachBrowserPage = Boolean(catalog?.localBrowserContext);
+  const modelOrServerVision = Boolean(currentModel?.vision || catalog?.visionAvailable);
+  const canAttachBrowserScreenshot = Boolean(canAttachBrowserPage && catalog?.localImageAttachments && modelOrServerVision);
+  const screenshotDisabledReason = !catalog?.localImageAttachments
+    ? '当前服务器版本暂不支持本地模式附带网页截图'
+    : !modelOrServerVision
+      ? '当前模型不支持视觉且服务端未配置视觉模型，可仅发送正文与控制台报错'
+      : undefined;
   const openUrlInSidebarBrowser = useCallback((rawUrl: string) => {
     if (!interactiveBrowserSupported) return;
     const cleanUrl = stripSnapshotFragment(safeExternalLink(rawUrl));
@@ -227,6 +263,31 @@ export default function DesktopLocalWorkspace() {
     setDetailsOpen(true);
     setBrowserOpenRequest((prev) => ({ url: cleanUrl, nonce: (prev?.nonce ?? 0) + 1 }));
   }, [interactiveBrowserSupported, narrow]);
+  const revealLiveBrowser = useCallback(() => {
+    if (!interactiveBrowserSupported) return;
+    if (narrow) setSidebarOpen(false);
+    setDetailsOpen(true);
+    setBrowserRevealNonce((prev) => prev + 1);
+  }, [interactiveBrowserSupported, narrow]);
+  useEffect(() => {
+    if (!activeTakeover || activeTakeover.sessionId !== session?.id) return;
+    if (activeTakeover.callId === lastAutoOpenedTakeoverRef.current) return;
+    lastAutoOpenedTakeoverRef.current = activeTakeover.callId;
+    revealLiveBrowser();
+  }, [activeTakeover, session?.id, revealLiveBrowser]);
+  const handleAttachCapturedPage = useCallback((captured: LocalBrowserCapturedContext, includeScreenshot: boolean) => {
+    if (!session) return;
+    setAttachedPages((current) => ({
+      ...current,
+      [session.id]: {
+        page: captured.page,
+        screenshot: captured.screenshot,
+        includeScreenshot: Boolean(includeScreenshot && captured.screenshot),
+      },
+    }));
+    if (narrow) setDetailsOpen(false);
+    requestAnimationFrame(() => composer.current?.focus());
+  }, [session, narrow]);
   const openInAppBrowser = interactiveBrowserSupported ? openUrlInSidebarBrowser : undefined;
   const refreshPending = useRef(false);
   const turnRequest = useRef(0);
@@ -582,6 +643,10 @@ export default function DesktopLocalWorkspace() {
     const pending = previous?.sessionId === session.id && previous.content === content && previous.modelId === chosenModel
       ? previous : { sessionId: session.id, content, modelId: chosenModel, turnId: crypto.randomUUID(), attemptId: crypto.randomUUID() };
     pendingTurn.current = pending;
+    const sendAttached = !replyTurnId ? attachedPage : undefined;
+    const sendScreenshot = sendAttached?.includeScreenshot && sendAttached.screenshot && canAttachBrowserScreenshot
+      ? { mime: sendAttached.screenshot.mime, bytes: sendAttached.screenshot.bytes, name: 'browser-viewport.jpg' }
+      : undefined;
     const ok = chosenModel
       ? await run(() => bridge.startModel({
         id: pending.attemptId, turnId: pending.turnId, sessionId: session.id, content,
@@ -591,6 +656,8 @@ export default function DesktopLocalWorkspace() {
           : {
               skillId: command?.skill?.id ?? (skillId || undefined), mcpMode,
               mcpConnectionIds: mcpMode === 'manual' ? mcpConnectionIds : undefined,
+              ...(sendAttached && { browserPage: sendAttached.page }),
+              ...(sendScreenshot && { browserScreenshot: sendScreenshot }),
             }),
         billingQuoteVersion: currentModel?.billingQuote?.version,
         thinkingMode: mode !== 'default' ? mode : undefined, thinkingEffort: effort || undefined,
@@ -600,6 +667,9 @@ export default function DesktopLocalWorkspace() {
       pendingTurn.current = null;
       if (replyTurnId) setClarificationTarget(undefined);
       setDrafts((current) => ({ ...current, [targetSessionId]: current[targetSessionId] === draft ? '' : current[targetSessionId] }));
+      if (sendAttached) {
+        setAttachedPages((current) => ({ ...current, [targetSessionId]: undefined }));
+      }
       if (shouldAutoTitle) {
         const autoTitle = deriveSessionTitle(content);
         if (autoTitle && autoTitle !== '新会话') {
@@ -874,6 +944,11 @@ export default function DesktopLocalWorkspace() {
       busy={busy}
       browserOccluded={Boolean(webPreview || editor || confirm || leftDrawer || sidebarResizing || domOverlayOpen)}
       browserOpenRequest={browserOpenRequest}
+      browserRevealNonce={browserRevealNonce}
+      canAttachPage={canAttachBrowserPage}
+      canAttachScreenshot={canAttachBrowserScreenshot}
+      screenshotDisabledReason={screenshotDisabledReason}
+      busyTurn={busy || active}
       close={closeDetails}
       closeRef={detailsClose}
       pickWorkspace={(trigger) => void pickWorkspace(trigger)}
@@ -885,6 +960,8 @@ export default function DesktopLocalWorkspace() {
       openWebSource={(turnId, source, trigger) => {
         if (session) setWebPreview({ sessionId: session.id, turnId, source, trigger });
       }}
+      onAttachCapturedPage={handleAttachCapturedPage}
+      onTakeoverChange={setActiveTakeover}
       onBrowserWideModeChange={setBrowserWideMode}
       onWidenSidebar={() => widths.set('right', Math.max(480, widths.right))}
     />
@@ -958,9 +1035,52 @@ export default function DesktopLocalWorkspace() {
                     {turn.workspacePath !== project.workspacePath && <p className="local-turn-workspace-note">
                       本轮工作区：{turn.workspacePath ?? '未绑定工作区'}
                     </p>}
+                    {turn.modelRun?.attachedBrowserPage && (() => {
+                      const page = turn.modelRun.attachedBrowserPage;
+                      const pageHref = stripSnapshotFragment(safeExternalLink(page.url));
+                      const pageHost = formatWebSourceHost(page.url) || page.url;
+                      const label = page.title || pageHost;
+                      const mod = primaryExternalModifierLabel();
+                      const body = <>
+                        <Globe size={12} aria-hidden="true" />
+                        <span className="local-turn-page-title">{label}</span>
+                        <span className="local-turn-page-tag">{attachedZoneLabel[page.zone]}</span>
+                        {page.consoleErrorCount > 0 && (
+                          <span className="local-turn-page-err">{page.consoleErrorCount} 报错</span>
+                        )}
+                        {page.hasScreenshot && <span className="local-turn-page-tag">含截图</span>}
+                      </>;
+                      return pageHref ? (
+                        <a
+                          className="local-turn-attached-page"
+                          href={pageHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={`本轮附带的侧栏网页：${page.url}（点击在侧栏打开，${mod}+点击在系统浏览器打开）`}
+                          onClick={(event) => {
+                            if (!openInAppBrowser || !isPlainPrimaryClick(event)) return;
+                            event.preventDefault();
+                            openInAppBrowser(pageHref);
+                          }}
+                        >
+                          {body}
+                        </a>
+                      ) : <span className="local-turn-attached-page">{body}</span>;
+                    })()}
                     {userMessages.map((message) => <article key={message.id} className="user" aria-label="你的消息">
                       <p>{message.content}</p>
                     </article>)}
+                    {activeTakeover?.turnId === turn.id && activeTakeover.sessionId === session.id && (
+                      <div className="local-browser-takeover-inline" role="status">
+                        <Clock size={14} aria-hidden="true" />
+                        <span>
+                          {activeTakeover.reason === 'login_required'
+                            ? '等待你在右侧内置浏览器完成登录后继续本轮'
+                            : '等待你在右侧内置浏览器完成页面验证或加载后继续本轮'}
+                        </span>
+                        <button type="button" onClick={revealLiveBrowser}>打开右侧浏览器</button>
+                      </div>
+                    )}
                     <LocalTurnProcess bridge={bridge} turn={turn} records={turnExecutions} openWebSource={openWebSource} openUrlInBrowser={openInAppBrowser} />
                     <LocalTurnApprovals executions={turnExecutions} bridge={bridge} refresh={refreshExecutions} />
                     {turn.modelRun?.status === 'running' && <LocalMCPConfirmations bridge={bridge} sessionId={session.id} turnId={turn.id} />}
@@ -1042,7 +1162,66 @@ export default function DesktopLocalWorkspace() {
 
           <form className="composer-area local-composer-area" onSubmit={(event) => void saveTurn(event)}>
             <div className="composer local-composer">
-              <textarea ref={composer} value={draft} maxLength={100000} aria-label="本地会话消息" placeholder="输入消息，/ 调用技能…"
+              {attachedPage && (
+                <div className="local-composer-page-chip" role="region" aria-label="已附带的侧栏网页">
+                  {attachedPage.screenshot && (
+                    <img
+                      className={attachedPage.includeScreenshot ? 'local-composer-page-thumb' : 'local-composer-page-thumb is-off'}
+                      src={attachedPage.screenshot.thumbnailDataUrl}
+                      alt="网页视口截图缩略图"
+                    />
+                  )}
+                  <div className="local-composer-page-meta">
+                    <div className="local-composer-page-head">
+                      <Globe size={12} aria-hidden="true" />
+                      <strong title={attachedPage.page.title || attachedPage.page.url}>
+                        {attachedPage.page.title || formatWebSourceHost(attachedPage.page.url) || attachedPage.page.url}
+                      </strong>
+                      <span className="local-composer-page-tag">{attachedZoneLabel[attachedPage.page.zone]}</span>
+                      {attachedPage.page.consoleErrors.some((e) => e.level === 'error') && (
+                        <span className="local-composer-page-err">
+                          {attachedPage.page.consoleErrors.filter((e) => e.level === 'error').length} 报错
+                        </span>
+                      )}
+                    </div>
+                    <span className="local-composer-page-url" title={attachedPage.page.url}>{attachedPage.page.url}</span>
+                  </div>
+                  <div className="local-composer-page-actions">
+                    {attachedPage.screenshot && (
+                      <button
+                        type="button"
+                        className="local-composer-page-toggle"
+                        aria-pressed={attachedPage.includeScreenshot && canAttachBrowserScreenshot}
+                        disabled={busy || active || (!attachedPage.includeScreenshot && !canAttachBrowserScreenshot)}
+                        title={!canAttachBrowserScreenshot && !attachedPage.includeScreenshot ? screenshotDisabledReason : '切换是否随本轮发送截图'}
+                        onClick={() => setAttachedPages((current) => {
+                          const prev = current[session.id];
+                          if (!prev) return current;
+                          return { ...current, [session.id]: { ...prev, includeScreenshot: !prev.includeScreenshot } };
+                        })}
+                      >
+                        <Camera size={12} aria-hidden="true" />
+                        <span>{attachedPage.includeScreenshot && canAttachBrowserScreenshot ? '含截图' : '仅文字'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="icon-button local-composer-page-remove"
+                      aria-label="移除附带的网页"
+                      title="移除附带的网页"
+                      disabled={busy || active}
+                      onClick={() => {
+                        setAttachedPages((current) => ({ ...current, [session.id]: undefined }));
+                        requestAnimationFrame(() => composer.current?.focus());
+                      }}
+                    >
+                      <X size={13} aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              )}
+              <textarea ref={composer} value={draft} maxLength={100000} aria-label="本地会话消息"
+                placeholder={attachedPage ? '针对已附带的网页提问或排查报错…' : '输入消息，/ 调用技能…'}
                 onChange={(event) => {
                   const content = event.target.value;
                   setDrafts((current) => ({ ...current, [session.id]: content }));
@@ -1351,6 +1530,7 @@ export default function DesktopLocalWorkspace() {
     {webPreview && webPreview.sessionId === session?.id && <WebSnapshotDialog
       key={webPreview.source.snapshotId ?? webPreview.source.url}
       load={loadWebPreview}
+      loadScreenshot={bridge?.browserSnapshotImage ? loadWebPreviewScreenshot : undefined}
       source={webPreview.source} trigger={webPreview.trigger} onClose={() => setWebPreview(undefined)} />}
     {editor && <LocalEditorDialog editor={editor} busy={busy} error={confirm ? '' : dialogError} cancel={closeEditor}
       askArchive={askArchive} save={(action) => void update(action, true).then((ok) => { if (ok) closeEditor(); })} />}

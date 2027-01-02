@@ -1256,6 +1256,12 @@ button.web-source-trigger:hover:enabled { background: transparent; opacity: 0.72
 .web-snapshot-plaintext { font-size: 0.92rem; line-height: 1.72; color: var(--ink); }
 .web-snapshot-plaintext p { margin: 0 0 0.72em; white-space: pre-wrap; text-wrap: pretty; }
 .web-snapshot-plaintext p:last-child { margin-bottom: 0; }
+.web-snapshot-screenshot { margin: 0; display: grid; gap: 10px; justify-items: center; }
+.web-snapshot-screenshot img {
+  display: block; max-width: 100%; height: auto;
+  border: 1px solid var(--divider); border-radius: 8px; background: var(--paper);
+}
+.web-snapshot-screenshot figcaption { font-size: 12px; }
 .web-snapshot-error { display: grid; justify-items: start; gap: 10px; }
 .web-snapshot-error p { margin: 0; color: var(--danger-ink); }
 .web-snapshot-passage + .web-snapshot-passage { border-top: 1px solid var(--divider); padding-top: 12px; margin-top: 12px; }

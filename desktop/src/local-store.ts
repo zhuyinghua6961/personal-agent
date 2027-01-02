@@ -188,6 +188,7 @@ export class LocalStore {
         json_extract(r.record, '$.harness.remoteTurnId') AS remoteTurnId,
         json_extract(r.record, '$.clarification') AS clarificationJson,
         json_extract(r.record, '$.webSources') AS webSourcesJson,
+        json_extract(r.record, '$.attachedBrowserPage') AS attachedBrowserPageJson,
         json_extract(r.record, '$.harness.clarificationReply.turnId') AS clarificationReplyTo
       FROM local_model_runs r JOIN turns t ON t.id = r.turn_id
       WHERE t.session_id = ? AND t.seq <= ? ORDER BY r.seq
@@ -195,8 +196,9 @@ export class LocalStore {
       turnId: string;
       clarificationJson?: string | null;
       webSourcesJson?: string | null;
+      attachedBrowserPageJson?: string | null;
     })[];
-    for (const { turnId: key, clarificationJson, webSourcesJson, ...modelRun } of modelRuns) {
+    for (const { turnId: key, clarificationJson, webSourcesJson, attachedBrowserPageJson, ...modelRun } of modelRuns) {
       if (typeof clarificationJson === 'string' && clarificationJson) {
         try {
           modelRun.clarification = JSON.parse(clarificationJson);
@@ -209,6 +211,13 @@ export class LocalStore {
           modelRun.webSources = JSON.parse(webSourcesJson);
         } catch {
           // Ignore malformed legacy web source records.
+        }
+      }
+      if (typeof attachedBrowserPageJson === 'string' && attachedBrowserPageJson) {
+        try {
+          modelRun.attachedBrowserPage = JSON.parse(attachedBrowserPageJson);
+        } catch {
+          // Ignore malformed legacy browser page records.
         }
       }
       const current = byTurn.get(key)!;

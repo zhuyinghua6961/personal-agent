@@ -1,7 +1,11 @@
 import type {
-  FileResponse, LocalClarification, LocalClarificationReply, LocalBrowserSnapshot, LocalBrowserSnapshotRequest, LocalWebSource, LocalExecution, LocalModelInvocation, LocalModelProgress, TurnScope,
+  FileResponse, LocalAttachedBrowserPageSummary, LocalBrowserPageContext, LocalClarification, LocalClarificationReply,
+  LocalBrowserSnapshot, LocalBrowserSnapshotImage, LocalBrowserSnapshotRequest, LocalWebSource, LocalExecution,
+  LocalModelInvocation, LocalModelProgress, TurnScope,
 } from '../../frontend/user/src/desktopLocal/contract';
-import type { LocalBrowser } from './local-browser';
+import type { LocalBrowser, LocalBrowserReadOutcome } from './local-browser';
+import type { BrowserTakeoverHandler } from './local-browser-controller';
+import type { LocalBrowserScreenshotStore } from './local-browser-screenshots';
 import { COMMAND_BUDGET_MS } from './local-command-process';
 import { LocalCommands, parseCommandSpec } from './local-commands';
 import { LocalExecutionError, LocalExecutions, localFailure } from './local-execution';
@@ -62,15 +66,26 @@ class CloudFailure extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
 }
 
+type BrowserReader = Pick<LocalBrowser, 'read'> & Partial<Pick<LocalBrowser, 'readWithScreenshot'>>;
+type PendingScreenshot = { mime: 'image/jpeg' | 'image/png' | 'image/webp'; bytes: Uint8Array; name: string };
+const MAX_LOCAL_SCREENSHOT_UPLOAD_BYTES = 6 * 1024 * 1024;
+const ALLOWED_SCREENSHOT_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const TAKEOVER_MIN_REMAINING_MS = 5_000;
+
 export class LocalHarness {
   private readonly running = new Map<string, { run: ModelRun; abort: AbortController; done: Promise<void> }>();
   private readonly cancelling = new Set<string>();
   private readonly restoredCancellations = new Set<string>();
+  private readonly stagedScreenshots = new Map<string, Buffer>();
+  private readonly pendingScreenshots = new Map<string, PendingScreenshot>();
   private closing = false;
 
   constructor(private readonly store: LocalStore, private readonly files: LocalExecutions, private readonly commands: LocalCommands,
     private readonly exchange: Exchange, private readonly progress: (event: LocalModelProgress) => void,
-    private readonly changed: (scope: TurnScope) => void, private readonly currentOrigin: () => string | undefined, private readonly browser?: Pick<LocalBrowser, 'read'>) {}
+    private readonly changed: (scope: TurnScope) => void, private readonly currentOrigin: () => string | undefined,
+    private readonly browser?: BrowserReader,
+    private readonly takeover?: BrowserTakeoverHandler,
+    private readonly screenshots?: LocalBrowserScreenshotStore) {}
 
   restore() {
     for (const run of this.store.unfinishedModelRuns()) {
@@ -116,11 +131,21 @@ export class LocalHarness {
       return this.store.view();
     }
     const clarificationReply = input.clarificationReply;
+    const browserPage = clarificationReply ? undefined : sanitizeBrowserPageInput(input.browserPage ?? prior?.harness?.browserPage);
+    const pendingScreenshot = clarificationReply ? undefined : sanitizeBrowserScreenshotInput(input.browserScreenshot);
+    const attachedBrowserPage: LocalAttachedBrowserPageSummary | undefined = browserPage ? {
+      url: browserPage.url,
+      title: browserPage.title,
+      zone: browserPage.zone,
+      consoleErrorCount: browserPage.consoleErrors.filter((entry) => entry.level === 'error').length,
+      hasScreenshot: Boolean(pendingScreenshot || prior?.harness?.attachmentIds?.length),
+    } : prior?.attachedBrowserPage;
     const displayContent = input.content !== undefined ? input.content
       : clarificationReply ? formatClarificationDisplay(clarificationReply) : undefined;
     const run: ModelRun = {
       id: input.id, accountId: prior?.accountId, sessionId: input.sessionId, turnId: input.turnId, modelId: input.modelId, origin,
       previousId: prior?.id, rounds: [], startedAt: new Date().toISOString(), status: 'running',
+      ...(attachedBrowserPage && { attachedBrowserPage }),
       harness: {
         retryOf: prior?.harness?.remoteTurnId, receipts: [],
         skillId: clarificationReply ? undefined : input.skillId ?? prior?.harness?.skillId,
@@ -129,9 +154,14 @@ export class LocalHarness {
         billingQuoteVersion: input.billingQuoteVersion ?? prior?.harness?.billingQuoteVersion,
         thinkingMode: input.thinkingMode ?? prior?.harness?.thinkingMode,
         thinkingEffort: input.thinkingEffort ?? prior?.harness?.thinkingEffort,
+        ...(browserPage && { browserPage }),
+        ...(prior?.harness?.attachmentIds?.length && !pendingScreenshot && { attachmentIds: [...prior.harness.attachmentIds] }),
         ...(clarificationReply && { clarificationReply }),
       },
     };
+    if (pendingScreenshot) {
+      this.pendingScreenshots.set(run.id, pendingScreenshot);
+    }
     this.store.beginModelRun(run, displayContent);
     this.drive(run);
     return this.store.view();
@@ -221,15 +251,21 @@ export class LocalHarness {
     let dateCommand = false;
     let workspaceBoundSupported = false;
     let browserSupported = false;
+    let browserContextSupported = false;
+    let imageAttachmentsSupported = false;
     let bashReadonlySupported = false;
     let parallelReadSupported = false;
-    if (!run.accountId || !binding.workspace) {
+    const needsProfileCheck = !run.accountId || !binding.workspace ||
+      Boolean(this.pendingScreenshots.has(run.id) && !binding.attachmentIds?.length);
+    if (needsProfileCheck) {
       const profile = await this.json<{
         accountId?: string;
         localProjectCommands?: boolean;
         localDateCommand?: boolean;
         localWorkspaceBound?: boolean;
         localBrowserRead?: boolean;
+        localBrowserContext?: boolean;
+        localImageAttachments?: boolean;
         localBashReadonly?: boolean;
         localParallelRead?: boolean;
       }>(run, '/v1/profile', signal);
@@ -238,6 +274,8 @@ export class LocalHarness {
       dateCommand = profile.localDateCommand === true;
       workspaceBoundSupported = profile.localWorkspaceBound === true;
       browserSupported = this.browser !== undefined && profile.localBrowserRead === true;
+      browserContextSupported = profile.localBrowserContext === true;
+      imageAttachmentsSupported = profile.localImageAttachments === true;
       bashReadonlySupported = profile.localBashReadonly === true;
       parallelReadSupported = profile.localParallelRead === true;
       run.accountId = profile.accountId;
@@ -248,7 +286,20 @@ export class LocalHarness {
       const rawContent = context.turns.at(-1)?.messages.find(message => message.role === 'user')?.content;
       const content = binding.clarificationReply?.answers?.length ? '' : rawContent;
       const session = this.store.harnessSession(run.sessionId, run.origin);
+      const pendingScreenshot = this.pendingScreenshots.get(run.id);
+      if (pendingScreenshot && !binding.attachmentIds?.length) {
+        if (!imageAttachmentsSupported) {
+          throw new LocalInputError('当前服务器版本暂不支持本地模式附带网页截图，请取消截图后重试或升级服务端。');
+        }
+        const uploadedId = await this.uploadBrowserScreenshot(run, pendingScreenshot, signal);
+        binding.attachmentIds = [uploadedId];
+        this.pendingScreenshots.delete(run.id);
+        this.store.saveModelRun(run);
+      }
       if (!binding.workspace) {
+        if (binding.browserPage && !browserContextSupported) {
+          throw new LocalInputError('当前服务器版本暂不支持附带侧栏网页上下文，请移除附带页或升级服务端。');
+        }
         const bound = Boolean(context.workspacePath) && (await inspectWorkspace(context.workspacePath)) === 'ready';
         const capability = bound ? await this.commands.capability(run) : { available: false as const, code: 'NO_WORKSPACE', message: '' };
         const instructions = buildWorkspaceInstructions(context, !session);
@@ -260,6 +311,7 @@ export class LocalHarness {
           ...(parallelReadSupported && { parallelRead: true }),
           ...(workspaceBoundSupported && { bound }),
           ...(browserSupported && { browserRead: true }),
+          ...(binding.browserPage && { browserPage: binding.browserPage }),
         };
         this.store.saveModelRun(run);
       }
@@ -269,6 +321,7 @@ export class LocalHarness {
       const created = await this.json<{ id?: string; turnId: string }>(run,
         session ? '/v1/conversations/' + session + '/turns' : '/v1/conversations', signal, {
           content, modelId: run.modelId, retryOf: binding.retryOf,
+          ...(binding.attachmentIds?.length && { attachmentIds: binding.attachmentIds }),
           ...(binding.clarificationReply
             ? { clarificationReply: binding.clarificationReply }
             : { skillId: binding.skillId, mcpMode: binding.mcpMode, mcpConnectionIds: binding.mcpConnectionIds }),
@@ -506,6 +559,22 @@ export class LocalHarness {
   }
 
   async browserSnapshot({ sessionId, turnId, snapshotId }: LocalBrowserSnapshotRequest) {
+    const run = this.authorizedSnapshotRun({ sessionId, turnId, snapshotId });
+    const path = '/v1/conversations/' + run.harness!.remoteSessionId + '/web-snapshots/' + snapshotId + '?turn=' + run.harness!.remoteTurnId;
+    try {
+      return await this.json<LocalBrowserSnapshot>(run, path, AbortSignal.timeout(DEFAULT_CONTROL_TIMEOUT_MS));
+    } catch (error) {
+      if (error instanceof CloudFailure) throw new LocalExecutionError(error.code, error.message);
+      throw error;
+    }
+  }
+
+  browserSnapshotImage({ sessionId, turnId, snapshotId }: LocalBrowserSnapshotRequest): LocalBrowserSnapshotImage | null {
+    this.authorizedSnapshotRun({ sessionId, turnId, snapshotId });
+    return this.screenshots?.read(sessionId, snapshotId) ?? null;
+  }
+
+  private authorizedSnapshotRun({ sessionId, turnId, snapshotId }: LocalBrowserSnapshotRequest): ModelRun {
     const run = this.store.latestModelRun({ sessionId, turnId });
     const permitted = run?.webSources?.some(source => source.snapshotId === snapshotId) ||
       this.store.executions(sessionId).some(record => record.turnId === turnId &&
@@ -513,13 +582,35 @@ export class LocalHarness {
     if (!run?.harness?.remoteSessionId || !run.harness.remoteTurnId || !permitted || !uuid.test(snapshotId)) {
       throw new LocalExecutionError('WEB_SNAPSHOT_NOT_FOUND', '找不到本轮的网页快照。');
     }
-    const path = '/v1/conversations/' + run.harness.remoteSessionId + '/web-snapshots/' + snapshotId + '?turn=' + run.harness.remoteTurnId;
-    try {
-      return await this.json<LocalBrowserSnapshot>(run, path, AbortSignal.timeout(DEFAULT_CONTROL_TIMEOUT_MS));
-    } catch (error) {
-      if (error instanceof CloudFailure) throw new LocalExecutionError(error.code, error.message);
-      throw error;
+    return run;
+  }
+
+  private async uploadBrowserScreenshot(run: ModelRun, shot: PendingScreenshot, signal: AbortSignal): Promise<string> {
+    if (this.currentOrigin() !== run.origin) throw new LocalInputError('请切回本轮原服务器。');
+    const uploadId = deterministicUuid('local-browser-shot:' + run.id);
+    const form = new FormData();
+    const copy = new Uint8Array(shot.bytes.byteLength);
+    copy.set(shot.bytes);
+    form.append('files', new Blob([copy], { type: shot.mime }), shot.name);
+    const response = await this.exchange(new Request('app://personal-agent/v1/attachments/drafts', {
+      method: 'POST',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(DEFAULT_CONTROL_TIMEOUT_MS)]),
+      headers: {
+        'Idempotency-Key': uploadId,
+        'X-Personal-Agent-Local-Device': this.store.harnessDevice(),
+        ...(run.accountId && { 'X-Personal-Agent-Local-Account': run.accountId }),
+      },
+      body: form,
+    }), run.origin);
+    if (!response.ok) {
+      const data = await response.json().catch(() => undefined);
+      throw new CloudFailure(response.status, data?.error?.code ?? 'SERVER_UNAVAILABLE', data?.error?.message ?? '无法上传网页截图。');
     }
+    const payload = await response.json() as { id?: string };
+    if (!payload?.id || !uuid.test(payload.id)) {
+      throw new LocalExecutionError('SERVER_UNAVAILABLE', '服务器返回了无效的截图附件标识。');
+    }
+    return payload.id;
   }
 
   private async executeBrowser(run: ModelRun, call: LocalCall, parent: AbortSignal, deadline: AbortSignal, wakeup: EventEmitter): Promise<LocalToolReceipt> {
@@ -541,9 +632,40 @@ export class LocalHarness {
         return { callId, status: 'expired', code: 'BROWSER_TIMEOUT' };
       }
       monitoring = this.monitorBrowser(run, callId, AbortSignal.any([signal, finished.signal]), wakeup, revoked);
-      const result = await this.browser.read(claimed.url, signal);
+      let outcome: LocalBrowserReadOutcome;
+      try {
+        outcome = this.browser.readWithScreenshot
+          ? await this.browser.readWithScreenshot(claimed.url, signal)
+          : { result: await this.browser.read(claimed.url, signal) };
+      } catch (error) {
+        const shouldTakeover = Boolean(
+          this.takeover &&
+          error instanceof LocalExecutionError &&
+          (error.code === 'BROWSER_LOGIN_REQUIRED' || error.code === 'BROWSER_NO_TEXT') &&
+          !parent.aborted &&
+          !revoked.signal.aborted &&
+          !deadline.aborted &&
+          Date.parse(claimed.expiresAt) - Date.now() >= TAKEOVER_MIN_REMAINING_MS,
+        );
+        if (!shouldTakeover || !this.takeover) throw error;
+        outcome = await this.takeover.requestTakeover(
+          {
+            sessionId: run.sessionId,
+            turnId: run.turnId,
+            callId,
+            url: claimed.url,
+            reason: (error as LocalExecutionError).code === 'BROWSER_LOGIN_REQUIRED' ? 'login_required' : 'no_text',
+            expiresAt: claimed.expiresAt,
+          },
+          signal,
+          () => deadline.aborted && !parent.aborted && !revoked.signal.aborted,
+        );
+      }
       signal.throwIfAborted();
-      return { callId, status: 'succeeded', result };
+      if (outcome.screenshot?.byteLength) {
+        this.stagedScreenshots.set(`${run.turnId}:${callId}`, outcome.screenshot);
+      }
+      return { callId, status: 'succeeded', result: outcome.result };
     } catch (error) {
       if (parent.aborted) return { callId, status: 'cancelled' };
       if (revoked.signal.aborted) return { callId, status: 'denied', code: 'BROWSER_NOT_ALLOWED' };
@@ -591,6 +713,15 @@ export class LocalHarness {
       const content = typeof preview?.content === 'string' ? Array.from(redact(preview.content)) : undefined;
       const browserCallId = step.kind === 'web_browser' && step.stepKey?.startsWith('agent-web:')
         ? step.stepKey.slice('agent-web:'.length) : undefined;
+      if (browserCallId && state === 'succeeded' && step.activity?.sources?.length) {
+        const stageKey = `${run.turnId}:${browserCallId}`;
+        const staged = this.stagedScreenshots.get(stageKey);
+        const snapshotId = step.activity.sources[0]?.snapshotId;
+        if (staged && snapshotId && this.screenshots) {
+          this.screenshots.save(run.sessionId, snapshotId, staged);
+          this.stagedScreenshots.delete(stageKey);
+        }
+      }
       const browserTarget = browserCallId && !step.activity?.sources?.length
         ? run.harness?.browserTargets?.[browserCallId] : undefined;
       const summary = step.summary ? redact(step.summary) : step.activity?.resultSummary ? redact(step.activity.resultSummary) : browserTarget;
@@ -620,6 +751,10 @@ export class LocalHarness {
   }
 
   private finish(run: ModelRun, status: ModelRun['status'], message?: string, answer?: string) {
+    for (const key of [...this.stagedScreenshots.keys()]) {
+      if (key.startsWith(`${run.turnId}:`)) this.stagedScreenshots.delete(key);
+    }
+    this.pendingScreenshots.delete(run.id);
     run.status = status;
     run.message = message && redact(message);
     run.finishedAt = new Date().toISOString();
@@ -700,6 +835,66 @@ function hasFileEffects(call: LocalCall) {
 function fingerprint(name: string, args: Record<string, unknown>) {
   // PostgreSQL returns canonical keys for the argument object and nested objects.
   return createHash('sha256').update(name).update(JSON.stringify(args)).digest('hex');
+}
+
+function deterministicUuid(seed: string): string {
+  const hash = createHash('sha256').update(seed).digest();
+  hash[6] = (hash[6] & 0x0f) | 0x40;
+  hash[8] = (hash[8] & 0x3f) | 0x80;
+  const hex = hash.subarray(0, 16).toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+function sanitizeBrowserPageInput(raw?: LocalBrowserPageContext): LocalBrowserPageContext | undefined {
+  if (!raw) return undefined;
+  if (typeof raw !== 'object' || typeof raw.url !== 'string' || !/^https?:\/\//i.test(raw.url.trim())) {
+    throw new LocalInputError('附带的网页上下文地址无效。');
+  }
+  const zone = raw.zone === 'public' || raw.zone === 'loopback' || raw.zone === 'private' ? raw.zone : undefined;
+  if (!zone) throw new LocalInputError('附带的网页区域参数无效。');
+  const textBytes = Buffer.from(redact(String(raw.text ?? '')).replaceAll('\0', ''), 'utf8');
+  const clipped = Boolean(raw.clipped) || textBytes.byteLength > 32 * 1024;
+  const boundedText = textBytes.byteLength > 32 * 1024
+    ? new TextDecoder().decode(textBytes.subarray(0, 32 * 1024), { stream: true })
+    : textBytes.toString('utf8');
+  const consoleErrors = Array.isArray(raw.consoleErrors)
+    ? raw.consoleErrors.slice(0, 30).flatMap((entry) => {
+      if (!entry || typeof entry !== 'object') return [];
+      const level: 'error' | 'warning' | null = entry.level === 'error' ? 'error' : entry.level === 'warning' ? 'warning' : null;
+      const message = typeof entry.message === 'string' ? Array.from(redact(entry.message).replaceAll('\0', '').trim()).slice(0, 500).join('') : '';
+      if (!level || !message) return [];
+      const source = typeof entry.source === 'string' && entry.source.trim()
+        ? Array.from(redact(entry.source).replaceAll('\0', '').trim()).slice(0, 200).join('')
+        : undefined;
+      const line = typeof entry.line === 'number' && Number.isInteger(entry.line) && entry.line > 0 ? entry.line : undefined;
+      return [{ level, message, ...(source && { source }), ...(line && { line }) }];
+    })
+    : [];
+  return {
+    url: raw.url.trim().slice(0, 2048),
+    title: Array.from(redact(String(raw.title ?? '')).replaceAll('\0', '').trim()).slice(0, 512).join(''),
+    zone,
+    text: boundedText,
+    clipped,
+    capturedAt: typeof raw.capturedAt === 'string' && raw.capturedAt.trim() ? raw.capturedAt.trim().slice(0, 64) : new Date().toISOString(),
+    consoleErrors,
+  };
+}
+
+function sanitizeBrowserScreenshotInput(raw?: LocalModelInvocation['browserScreenshot']): PendingScreenshot | undefined {
+  if (!raw) return undefined;
+  if (typeof raw !== 'object' || !ALLOWED_SCREENSHOT_MIMES.has(raw.mime)) {
+    throw new LocalInputError('附带的网页截图格式不受支持。');
+  }
+  const bytes = raw.bytes instanceof Uint8Array ? raw.bytes : ArrayBuffer.isView(raw.bytes)
+    ? new Uint8Array((raw.bytes as ArrayBufferView).buffer, (raw.bytes as ArrayBufferView).byteOffset, (raw.bytes as ArrayBufferView).byteLength)
+    : undefined;
+  if (!bytes || bytes.byteLength === 0 || bytes.byteLength > MAX_LOCAL_SCREENSHOT_UPLOAD_BYTES) {
+    throw new LocalInputError('附带的网页截图大小超出限制。');
+  }
+  const ext = raw.mime === 'image/png' ? 'png' : raw.mime === 'image/webp' ? 'webp' : 'jpg';
+  const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 120) : `browser-screenshot.${ext}`;
+  return { mime: raw.mime, bytes, name };
 }
 
 function formatClarificationDisplay(reply: LocalClarificationReply): string {

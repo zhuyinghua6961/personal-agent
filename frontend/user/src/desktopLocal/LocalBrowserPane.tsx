@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
-  AlertTriangle, ArrowLeft, ArrowRight, Compass, ExternalLink, FileText, Globe, Lock, Maximize2, Minimize2,
-  MoreHorizontal, RefreshCw, ShieldAlert, ShieldCheck, Terminal, Trash2, X,
+  AlertTriangle, ArrowLeft, ArrowRight, Camera, Clock, Compass, ExternalLink, FileText, Globe, Lock, Maximize2,
+  Minimize2, MoreHorizontal, Paperclip, RefreshCw, ShieldAlert, ShieldCheck, Terminal, Trash2, X,
 } from 'lucide-react';
 import { normalizeComparableWebUrl } from '../webSourceFormat';
 import type { SessionWebSourceItem } from './localUiHelpers';
 import type {
+  BrowserPendingTakeover,
   DesktopLocalBridge,
+  LocalBrowserCapturedContext,
   LocalInteractiveBrowserAction,
   LocalInteractiveBrowserBounds,
   LocalInteractiveBrowserState,
@@ -36,19 +38,33 @@ const zoneMeta = {
 
 export function LocalBrowserPane({
   bridge,
+  sessionId,
   active,
   occluded,
   pendingUrl,
   webSources,
+  canAttachPage = false,
+  canAttachScreenshot = false,
+  screenshotDisabledReason,
+  busyTurn = false,
   openWebSource,
+  onAttachCapturedPage,
+  onTakeoverChange,
   onWidenSidebar,
 }: {
   bridge?: DesktopLocalBridge;
+  sessionId?: string;
   active: boolean;
   occluded: boolean;
   pendingUrl?: { url: string; nonce: number };
   webSources?: SessionWebSourceItem[];
+  canAttachPage?: boolean;
+  canAttachScreenshot?: boolean;
+  screenshotDisabledReason?: string;
+  busyTurn?: boolean;
   openWebSource?: (turnId: string, source: LocalWebSource, trigger: HTMLButtonElement) => void;
+  onAttachCapturedPage?: (captured: LocalBrowserCapturedContext, includeScreenshot: boolean) => void;
+  onTakeoverChange?: (takeover: BrowserPendingTakeover | undefined) => void;
   onWidenSidebar?: () => void;
 }) {
   const supported = Boolean(
@@ -61,7 +77,10 @@ export function LocalBrowserPane({
   editingAddressRef.current = editingAddress;
   const [inputError, setInputError] = useState('');
   const [busyAction, setBusyAction] = useState(false);
+  const [capturing, setCapturing] = useState(false);
+  const [resolvingTakeover, setResolvingTakeover] = useState(false);
   const [consoleOpen, setConsoleOpen] = useState(false);
+  const [nowMs, setNowMs] = useState(Date.now);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
   const stageRef = useRef<HTMLDivElement>(null);
   const addressRef = useRef<HTMLInputElement>(null);
@@ -71,6 +90,21 @@ export function LocalBrowserPane({
   const lastPendingNonce = useRef(0);
 
   const effectiveOccluded = occluded || consoleOpen;
+  const activeTakeover = state.pendingTakeover && (!sessionId || state.pendingTakeover.sessionId === sessionId)
+    ? state.pendingTakeover : undefined;
+  const expiredTakeover = !activeTakeover && state.expiredTakeover && (!sessionId || state.expiredTakeover.sessionId === sessionId)
+    ? state.expiredTakeover : undefined;
+
+  useEffect(() => {
+    onTakeoverChange?.(state.pendingTakeover);
+  }, [state.pendingTakeover, onTakeoverChange]);
+
+  useEffect(() => {
+    if (!activeTakeover) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [activeTakeover?.callId]);
 
   const matchedSnapshot = useMemo(() => {
     if (!webSources?.length || !state.url) return undefined;
@@ -259,6 +293,57 @@ export function LocalBrowserPane({
     }
   }
 
+  async function handleResolveTakeover(action: 'submit' | 'skip') {
+    if (!bridge?.browserResolveTakeover || !activeTakeover || resolvingTakeover) return;
+    setResolvingTakeover(true);
+    setInputError('');
+    try {
+      const res = await bridge.browserResolveTakeover({ callId: activeTakeover.callId, action });
+      if (res.ok) {
+        setState(res.value);
+      } else {
+        setInputError(res.message);
+      }
+    } catch {
+      setInputError('无法提交登录接管结果，请重试。');
+    } finally {
+      setResolvingTakeover(false);
+    }
+  }
+
+  async function handleDismissExpired() {
+    if (!bridge?.browserDismissExpiredTakeover) return;
+    try {
+      const res = await bridge.browserDismissExpiredTakeover();
+      if (res.ok) setState(res.value);
+    } catch {
+      // Ignore dismiss failure.
+    }
+  }
+
+  async function handleCaptureForAssistant(includeScreenshot: boolean, dismissExpired = false) {
+    if (!bridge?.browserCaptureContext || !onAttachCapturedPage || capturing) return;
+    setCapturing(true);
+    setInputError('');
+    try {
+      const res = await bridge.browserCaptureContext({ includeScreenshot });
+      if (res.ok) {
+        onAttachCapturedPage(res.value, includeScreenshot);
+        if (dismissExpired && bridge.browserDismissExpiredTakeover) {
+          void bridge.browserDismissExpiredTakeover().then((next) => {
+            if (next.ok) setState(next.value);
+          }).catch(() => {});
+        }
+      } else {
+        setInputError(res.message);
+      }
+    } catch {
+      setInputError('无法读取当前侧栏页面内容。');
+    } finally {
+      setCapturing(false);
+    }
+  }
+
   if (!supported) {
     return (
       <div className="local-browser-unavailable">
@@ -274,6 +359,12 @@ export function LocalBrowserPane({
   const errorCount = state.consoleErrors.filter((item) => item.level === 'error').length;
   const warningCount = state.consoleErrors.length - errorCount;
   const currentZone = state.zone ? zoneMeta[state.zone] : undefined;
+  const takeoverRemainingSec = activeTakeover
+    ? Math.max(0, Math.ceil((Date.parse(activeTakeover.expiresAt) - nowMs) / 1000))
+    : 0;
+  const canShowAttachActions = Boolean(
+    bridge?.browserCaptureContext && onAttachCapturedPage && state.status !== 'idle' && state.url,
+  );
 
   return (
     <div className="local-browser-pane">
@@ -394,6 +485,64 @@ export function LocalBrowserPane({
           </button>
         </div>
       </div>
+
+      {activeTakeover && (
+        <div className="local-browser-banner is-takeover" role="region" aria-label="登录接管操作">
+          <div className="local-browser-banner-head">
+            <Clock size={14} aria-hidden="true" />
+            <strong>
+              {activeTakeover.reason === 'login_required' ? '助手需要你先登录此页面' : '页面需你在侧栏完成验证或加载'}
+            </strong>
+            <span className="local-browser-countdown" aria-live="off">剩余 {takeoverRemainingSec}s</span>
+          </div>
+          <p className="local-browser-banner-hint">
+            请在下方页面完成登录或验证，确认看到目标正文后点击提交；密码和登录态仅保存在本机隔离浏览器中。
+          </p>
+          <div className="local-browser-banner-actions">
+            <button
+              type="button"
+              className="primary"
+              disabled={resolvingTakeover}
+              onClick={() => void handleResolveTakeover('submit')}
+            >
+              {resolvingTakeover ? '正在读取…' : '已完成，交给助手读取'}
+            </button>
+            <button
+              type="button"
+              disabled={resolvingTakeover}
+              onClick={() => void handleResolveTakeover('skip')}
+            >
+              跳过
+            </button>
+          </div>
+        </div>
+      )}
+
+      {expiredTakeover && (
+        <div className="local-browser-banner is-info" role="region" aria-label="接管已超时提示">
+          <div className="local-browser-banner-head">
+            <Clock size={14} aria-hidden="true" />
+            <strong>本轮登录等待已超时</strong>
+          </div>
+          <p className="local-browser-banner-hint">
+            侧栏页面已为你保留；完成登录后，点击下方按钮即可把当前页附带到输入框继续提问。
+          </p>
+          <div className="local-browser-banner-actions">
+            <button
+              type="button"
+              className="primary"
+              disabled={capturing || !canAttachPage || busyTurn}
+              title={!canAttachPage ? '当前服务器暂不支持附带侧栏网页上下文' : undefined}
+              onClick={() => void handleCaptureForAssistant(false, true)}
+            >
+              {capturing ? '正在提取…' : '附带当前页继续提问'}
+            </button>
+            <button type="button" onClick={() => void handleDismissExpired()}>
+              关闭
+            </button>
+          </div>
+        </div>
+      )}
 
       {inputError && (
         <p className="local-browser-banner is-error" role="alert">
@@ -564,6 +713,36 @@ export function LocalBrowserPane({
           </span>
         )}
         <div className="local-browser-footer-actions">
+          {canShowAttachActions && (
+            <>
+              <button
+                type="button"
+                className="local-browser-attach-btn"
+                disabled={capturing || busyTurn || !canAttachPage}
+                title={!canAttachPage
+                  ? '当前服务器暂不支持附带侧栏网页上下文'
+                  : '附带当前页正文与控制台报错到输入框（不含截图）'}
+                onClick={() => void handleCaptureForAssistant(false)}
+              >
+                <Paperclip size={12} aria-hidden="true" />
+                <span>{capturing ? '提取中…' : '附带给助手'}</span>
+              </button>
+              <button
+                type="button"
+                className="local-browser-attach-btn"
+                disabled={capturing || busyTurn || !canAttachPage || !canAttachScreenshot}
+                title={!canAttachPage
+                  ? '当前服务器暂不支持附带侧栏网页上下文'
+                  : !canAttachScreenshot
+                    ? (screenshotDisabledReason || '当前模型不支持视觉且服务端未配置视觉模型')
+                    : '附带当前页正文、控制台报错与视口截图到输入框'}
+                onClick={() => void handleCaptureForAssistant(true)}
+              >
+                <Camera size={12} aria-hidden="true" />
+                <span>+ 截图</span>
+              </button>
+            </>
+          )}
           {matchedSnapshot && openWebSource && (
             <button
               type="button"
