@@ -227,8 +227,8 @@ func (s *Service) getTurnTrace(r *request) error {
 		var steps, localCalls json.RawMessage
 		err := tx.QueryRow(ctx, `SELECT u.id,a.id,u.content,a.content,t.status,t.conversation_id,t.queued_at,t.failure_code,t.prompt_version,
             CASE WHEN c.local_device_id IS NULL THEN 'web' ELSE 'desktop' END,
-            (SELECT COALESCE(jsonb_agg(jsonb_build_object('callId',l.call_id,'tool',l.tool,'expiresAt',l.expires_at,
-              'status',l.receipt->'status','code',l.receipt->'code','trace',l.receipt->'trace') ORDER BY l.expires_at,l.call_id),'[]'::jsonb)
+            (SELECT COALESCE(jsonb_agg(jsonb_build_object('callId',l.call_id,'decisionCallId',l.decision_call_id,'itemIndex',l.item_index,'tool',l.tool,'expiresAt',l.expires_at,
+              'status',l.receipt->'status','code',l.receipt->'code','trace',l.receipt->'trace') ORDER BY l.expires_at,l.decision_call_id,l.item_index,l.call_id),'[]'::jsonb)
               FROM agent_local_tool_calls l WHERE l.turn_id=t.id),
             (SELECT count(*) FROM conversation_turns earlier WHERE earlier.conversation_id=t.conversation_id
               AND (earlier.queued_at,earlier.id)<=(t.queued_at,t.id)),`+turnStepsJSON+`

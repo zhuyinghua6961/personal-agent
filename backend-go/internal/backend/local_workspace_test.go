@@ -219,8 +219,8 @@ func TestLocalWorkspaceRoutesReceiptsAndTraceByDevice(t *testing.T) {
 		turn.TurnID, callID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(ctx, `INSERT INTO agent_local_tool_calls(call_id,turn_id,tool,arguments,expires_at)
-		VALUES ($1,$2,'local_delete','{"paths":["fixture.txt"]}',clock_timestamp()+interval '1 minute')`, callID, turn.TurnID); err != nil {
+	if _, err := db.Exec(ctx, `INSERT INTO agent_local_tool_calls(call_id,decision_call_id,item_index,turn_id,tool,arguments,expires_at)
+		VALUES ($1,$1,0,$2,'local_delete','{"paths":["fixture.txt"]}',clock_timestamp()+interval '1 minute')`, callID, turn.TurnID); err != nil {
 		t.Fatal(err)
 	}
 	service := Service{db: db}
@@ -382,5 +382,213 @@ func TestLocalWorkspaceBoundEqualityAndOutputContract(t *testing.T) {
 	}
 	if got.Export != nil {
 		t.Fatalf("local workspace intent unexpectedly kept cloud export plan: %+v", got.Export)
+	}
+}
+
+func TestLocalBashAndParallelBatchValidation(t *testing.T) {
+	yes := true
+	ws := &localWorkspace{Files: true, Commands: true, BashReadonly: true, ParallelRead: true, Bound: &yes}
+	if !ws.allows(localBashTool) {
+		t.Fatal("expected local_bash allowed when commands and bashReadonly are true")
+	}
+	for _, valid := range []toolRequest{
+		{Name: localBashTool, Args: json.RawMessage(`{"command":"git status --short"}`)},
+		{Name: localBashTool, Args: json.RawMessage(`{"command":"rg -n foo src | head -n 20","cwd":"src","label":"查找 foo"}`)},
+		{Name: localBashTool, Args: json.RawMessage(`{"command":"ls","cwd":"."}`)},
+	} {
+		if !ws.allowsCall(valid) || !ws.allowsBatchItem(valid) {
+			t.Fatalf("expected valid local_bash call %s", valid.Args)
+		}
+	}
+	for _, invalid := range []toolRequest{
+		{Name: localBashTool, Args: json.RawMessage(`{"command":""}`)},
+		{Name: localBashTool, Args: json.RawMessage(`{"command":"ls","cwd":"/etc"}`)},
+		{Name: localBashTool, Args: json.RawMessage(`{"command":"ls","cwd":"../outside"}`)},
+		{Name: localBashTool, Args: json.RawMessage(`{"command":"ls","cwd":"a/../../outside"}`)},
+		{Name: localBashTool, Args: json.RawMessage(`{"command":"ls","extra":true}`)},
+		{Name: localBashTool, Args: json.RawMessage(`{"command":"ls","label":"` + strings.Repeat("a", 121) + `"}`)},
+	} {
+		if ws.allowsCall(invalid) || ws.allowsBatchItem(invalid) {
+			t.Fatalf("accepted invalid local_bash call %s", invalid.Args)
+		}
+	}
+	// Batch forbids mutating tools and non-read tools.
+	for _, forbidden := range []toolRequest{
+		{Name: "local_create", Args: json.RawMessage(`{"path":"a.txt","content":"x"}`)},
+		{Name: "local_delete", Args: json.RawMessage(`{"paths":["a.txt"]}`)},
+		{Name: "local_command", Args: json.RawMessage(`{"tool":"read","input":"a.txt"}`)},
+		{Name: localBrowserTool, Args: json.RawMessage(`{"linkId":"0123456789abcdef0123456789abcdef"}`)},
+	} {
+		if ws.allowsBatchItem(forbidden) {
+			t.Fatalf("local_batch unexpectedly allowed %s", forbidden.Name)
+		}
+	}
+	// Allowed mixed readonly batch items.
+	for _, allowed := range []toolRequest{
+		{Name: "local_list", Args: json.RawMessage(`{"path":"."}`)},
+		{Name: "local_search", Args: json.RawMessage(`{"path":".","query":"go"}`)},
+		{Name: "local_read", Args: json.RawMessage(`{"path":"README.md"}`)},
+		{Name: localBashTool, Args: json.RawMessage(`{"command":"git log -n 3 --oneline"}`)},
+	} {
+		if !ws.allowsBatchItem(allowed) {
+			t.Fatalf("local_batch rejected valid readonly tool %s", allowed.Name)
+		}
+	}
+	// Without bashReadonly (e.g. non-macOS or older client), local_bash is blocked while file reads still batch.
+	filesOnly := &localWorkspace{Files: true, Commands: false, BashReadonly: false, ParallelRead: true}
+	if filesOnly.allowsCall(toolRequest{Name: localBashTool, Args: json.RawMessage(`{"command":"ls"}`)}) {
+		t.Fatal("local_bash allowed without bashReadonly")
+	}
+	if !filesOnly.allowsBatchItem(toolRequest{Name: "local_read", Args: json.RawMessage(`{"path":"README.md"}`)}) {
+		t.Fatal("local_read rejected in files-only parallel workspace")
+	}
+
+	// parseAgentAction & allowedAgentAction scope checks.
+	rawBatch := `{"kind":"local_batch","tools":[{"name":"local_bash","args":{"command":"git status --short"}},{"name":"local_read","args":{"path":"README.md"}}]}`
+	action, err := parseAgentAction(rawBatch)
+	if err != nil || action.Kind != "local_batch" || len(action.Tools) != 2 {
+		t.Fatalf("parseAgentAction local_batch failed: %+v %v", action, err)
+	}
+	if _, err := parseAgentAction(`{"kind":"local_batch","tools":[]}`); err == nil {
+		t.Fatal("accepted empty local_batch")
+	}
+	tooMany := make([]string, localBatchMaxTools+1)
+	for i := range tooMany {
+		tooMany[i] = `{"name":"local_read","args":{"path":"a.txt"}}`
+	}
+	if _, err := parseAgentAction(`{"kind":"local_batch","tools":[` + strings.Join(tooMany, ",") + `]}`); err == nil {
+		t.Fatal("accepted >6 items in local_batch")
+	}
+	mainRun := agentDecisionRun{turnExecution: turnExecution{turn: &turn{localWorkspace: ws}}}
+	if !mainRun.allowedAgentAction(action) {
+		t.Fatal("main local run rejected valid local_batch")
+	}
+	cloudRun := agentDecisionRun{turnExecution: turnExecution{turn: &turn{}}}
+	if cloudRun.allowedAgentAction(action) {
+		t.Fatal("cloud run accepted local_batch")
+	}
+	childRun := agentDecisionRun{turnExecution: turnExecution{turn: &turn{localWorkspace: ws}}, attempt: &agentAttempt{}}
+	if childRun.allowedAgentAction(action) {
+		t.Fatal("child run accepted local_batch")
+	}
+
+	// 1 MiB evidence bound keeps large results under 1 MiB and clips above 1 MiB safely.
+	large := strings.Repeat("x", 300<<10)
+	threeUnder1MiB := []toolResult{
+		{Name: localBashTool, Status: "succeeded", Result: object{"stdout": large}},
+		{Name: "local_read", Status: "succeeded", Result: object{"text": large}},
+		{Name: localBashTool, Status: "succeeded", Result: object{"stdout": large}},
+	}
+	kept := boundLocalToolResults(threeUnder1MiB, localBatchEvidenceLimit)
+	if encoded, err := marshalJSON(kept); err != nil || len(encoded) < 900<<10 || len(encoded) > localBatchEvidenceLimit {
+		t.Fatalf("expected ~900 KiB batch evidence preserved under 1 MiB cap, got len=%d err=%v", len(encoded), err)
+	}
+	huge := strings.Repeat("汉", 400<<10) // > 1.2 MiB UTF-8
+	over1MiB := []toolResult{
+		{Name: localBashTool, Status: "succeeded", Result: object{"stdout": huge}},
+		{Name: "local_read", Status: "succeeded", Result: object{"text": "small"}},
+	}
+	clipped := boundLocalToolResults(over1MiB, localBatchEvidenceLimit)
+	if encoded, err := marshalJSON(clipped); err != nil || len(encoded) > localBatchEvidenceLimit {
+		t.Fatalf("clipped batch evidence still exceeded 1 MiB: len=%d err=%v", len(encoded), err)
+	}
+	firstObj, ok := clipped[0].Result.(object)
+	if !ok || firstObj["truncated"] != true {
+		t.Fatalf("expected oversized item clipped with truncated=true, got %#v", clipped[0].Result)
+	}
+}
+
+func TestLocalParallelBatchExecutionReplayAndReceipts(t *testing.T) {
+	db := integrationDB(t)
+	ctx := t.Context()
+	id, device := insertAgentTestConversation(t, db), uuid.NewString()
+	if _, err := db.Exec(ctx, "UPDATE conversations SET local_device_id=$2 WHERE id=$1", id, device); err != nil {
+		t.Fatal(err)
+	}
+	turn := startAgentTestTurn(t, db, id)
+	yes := true
+	turn.localWorkspace = &localWorkspace{Files: true, Commands: true, BashReadonly: true, ParallelRead: true, Bound: &yes}
+	decisionID := uuid.NewString()
+	if _, err := db.Exec(ctx, `INSERT INTO agent_decisions (turn_id,position,model_call_id,instruction_cursor,action)
+		VALUES ($1,1,$2,0,$3)`, turn.TurnID, decisionID,
+		`{"kind":"local_batch","tools":[{"name":"local_bash","args":{"command":"echo first"}},{"name":"local_read","args":{"path":"README.md"}}]}`); err != nil {
+		t.Fatal(err)
+	}
+	run := agentDecisionRun{turnExecution: turnExecution{db: db, turn: turn}}
+	tools := []toolRequest{
+		{Name: localBashTool, Args: json.RawMessage(`{"command":"echo first"}`)},
+		{Name: "local_read", Args: json.RawMessage(`{"path":"README.md"}`)},
+	}
+	service := Service{db: db}
+	local := context.WithValue(ctx, localDeviceKey{}, device)
+
+	done := make(chan []toolResult, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		res, err := run.executeLocalBatch(ctx, decisionID, tools, time.Now().Add(15*time.Second))
+		if err != nil {
+			errCh <- err
+			return
+		}
+		done <- res
+	}()
+
+	var pending []localToolRequest
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var err error
+		pending, err = pendingLocalCalls(local, db, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(pending) == 2 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if len(pending) != 2 {
+		t.Fatalf("expected 2 pending batch calls, got %d", len(pending))
+	}
+	if pending[0].DecisionCallID != decisionID || pending[0].ItemIndex != 0 || pending[1].DecisionCallID != decisionID || pending[1].ItemIndex != 1 {
+		t.Fatalf("unexpected pending batch metadata: %+v", pending)
+	}
+	// Submit receipts out of order (index 1 first, then index 0 with >64 KiB payload to verify 1 MiB receipt acceptance).
+	bigOut := strings.Repeat("a", 80<<10)
+	for _, item := range []struct {
+		callID string
+		result string
+	}{
+		{pending[1].CallID, `{"output":{"text":"readme body"}}`},
+		{pending[0].CallID, `{"command":{"stdout":"` + bigOut + `","exitCode":0,"end":"exited"}}`},
+	} {
+		body := `{"callId":"` + item.callID + `","status":"succeeded","result":` + item.result + `}`
+		req := httptest.NewRequestWithContext(local, "POST", "/", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if err := service.submitLocalToolReceipt(&request{Request: req, ResponseWriter: httptest.NewRecorder(),
+			account: account{ID: agentTestAccount}}, id, turn.TurnID); err != nil {
+			t.Fatalf("submit receipt %s failed: %v", item.callID, err)
+		}
+	}
+
+	select {
+	case err := <-errCh:
+		t.Fatalf("executeLocalBatch failed: %v", err)
+	case results := <-done:
+		if len(results) != 2 || results[0].Name != localBashTool || results[0].Status != "succeeded" ||
+			results[1].Name != "local_read" || results[1].Status != "succeeded" {
+			t.Fatalf("unexpected batch results: %+v", results)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("executeLocalBatch timed out waiting for receipts")
+	}
+
+	// Replaying executeLocalBatch after takeover returns the committed receipts idempotently without duplicating rows.
+	replayed, err := run.executeLocalBatch(ctx, decisionID, tools, time.Now().Add(15*time.Second))
+	if err != nil || len(replayed) != 2 || replayed[0].Status != "succeeded" || replayed[1].Status != "succeeded" {
+		t.Fatalf("replay executeLocalBatch failed: %+v %v", replayed, err)
+	}
+	var count int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM agent_local_tool_calls WHERE decision_call_id=$1`, decisionID).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("expected 2 rows for decision_call_id, got %d (%v)", count, err)
 	}
 }

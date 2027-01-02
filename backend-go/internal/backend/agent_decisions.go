@@ -22,6 +22,7 @@ type agentAction struct {
 	SkillCallID  string             `json:"skillCallId,omitempty"`
 	Skill        *agentSkillRequest `json:"skill,omitempty"`
 	Tool         *toolRequest       `json:"tool,omitempty"`
+	Tools        []toolRequest      `json:"tools,omitempty"`
 	RecoveryCode string             `json:"recoveryCode,omitempty"`
 }
 
@@ -67,7 +68,8 @@ func parseAgentAction(value string) (agentAction, error) {
 	} else if output.SessionID != "" || output.TaskID != "" || output.Version != nil || output.Spec != nil || output.Hint != "" {
 		return agentAction{}, agentModelOutputInvalid
 	}
-	if action.RecoveryCode != "" || action.Kind != "skill" && action.Skill != nil || action.ArtifactID != "" &&
+	if action.RecoveryCode != "" || action.Kind != "skill" && action.Skill != nil ||
+		action.Kind != "local_batch" && len(action.Tools) != 0 || action.ArtifactID != "" &&
 		(action.Kind != "finalize" || !uuidPattern.MatchString(action.ArtifactID)) ||
 		action.SkillCallID != "" && (action.Kind != "finalize" || action.ArtifactID != "" || !uuidPattern.MatchString(action.SkillCallID)) {
 		return agentAction{}, agentModelOutputInvalid
@@ -106,6 +108,16 @@ func parseAgentAction(value string) (agentAction, error) {
 			!validText(action.Tool.Name, 64) || !validAgentToolArgs(action.Tool) {
 			return agentAction{}, agentModelOutputInvalid
 		}
+	case "local_batch":
+		if action.Tool != nil || action.Command != nil || len(action.Tasks) != 0 ||
+			len(action.Tools) == 0 || len(action.Tools) > localBatchMaxTools {
+			return agentAction{}, agentModelOutputInvalid
+		}
+		for i := range action.Tools {
+			if !validText(action.Tools[i].Name, 64) || !validAgentToolArgs(&action.Tools[i]) {
+				return agentAction{}, agentModelOutputInvalid
+			}
+		}
 	default:
 		return agentAction{}, agentModelOutputInvalid
 	}
@@ -122,6 +134,18 @@ func (e agentDecisionRun) allowedAgentAction(action agentAction) bool {
 		}
 	} else if action.Kind == "report" {
 		return false
+	}
+	if action.Kind == "local_batch" {
+		if e.attempt != nil || e.turn.localWorkspace == nil || !e.turn.localWorkspace.ParallelRead ||
+			len(action.Tools) == 0 || len(action.Tools) > localBatchMaxTools {
+			return false
+		}
+		for _, item := range action.Tools {
+			if !e.turn.localWorkspace.allowsBatchItem(item) {
+				return false
+			}
+		}
+		return true
 	}
 	if action.Kind == "tool" && action.Tool != nil && action.Tool.Name == localBrowserTool {
 		return e.canUseLocalBrowser()
@@ -362,6 +386,7 @@ type agentDecisionResult struct {
 	MCP               object            `json:"mcp,omitempty"`
 	Web               *agentWebResult   `json:"web,omitempty"`
 	Tool              *toolResult       `json:"tool,omitempty"`
+	Tools             []toolResult      `json:"tools,omitempty"`
 	UnknownCallID     string            `json:"unknownCallId,omitempty"`
 	AdoptedArtifact   *agentArtifact    `json:"adoptedArtifact,omitempty"`
 	SkillReview       *agentSkillReview `json:"skillReview,omitempty"`
@@ -418,7 +443,7 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 			}
 			return empty, nil
 		}
-		if decision.Action.Kind == "tool" && isLocalTool(decision.Action.Tool.Name) {
+		if decision.Action.Kind == "local_batch" || (decision.Action.Kind == "tool" && isLocalTool(decision.Action.Tool.Name)) {
 			return empty, nil
 		}
 		if started && oneOf(decision.Action.Kind, "tool", "mcp", "skill") {
@@ -485,6 +510,26 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 			result.Error = agentMissing.Code
 		} else {
 			result.State = &observation
+		}
+	case "local_batch":
+		tools, err := e.executeLocalBatch(ctx, decision.CallID, action.Tools, until)
+		if err != nil {
+			return result, err
+		}
+		result.Tools = tools
+		anySucceeded := false
+		for _, item := range tools {
+			if item.Status == "succeeded" {
+				anySucceeded = true
+				break
+			}
+		}
+		if !anySucceeded && len(tools) > 0 {
+			if tools[0].Error != "" {
+				result.Error = tools[0].Error
+			} else {
+				result.Error = "LOCAL_" + strings.ToUpper(tools[0].Status)
+			}
 		}
 	case "tool":
 		if action.Tool.Name == localBrowserTool {
@@ -714,6 +759,32 @@ func (e agentDecisionRun) executeAgentDecision(ctx context.Context, position int
 				stepStatus = "failed"
 			}
 			switch action.Kind {
+			case "local_batch":
+				for i, item := range result.Tools {
+					subCallID := localBatchSubCallID(decision.CallID, i)
+					itemStatus := "completed"
+					if item.Status != "succeeded" {
+						itemStatus = "failed"
+					}
+					summary := item.Error
+					if summary == "" {
+						summary = summarizeToolResult(item.Name, item.Result)
+					}
+					activity := object{
+						"tool":           item.Name,
+						"localCallId":    subCallID,
+						"decisionCallId": decision.CallID,
+						"batchIndex":     i,
+						"localStatus":    item.Status,
+					}
+					if summary != "" {
+						activity["resultSummary"] = summary
+					}
+					if err = writeStep(ctx, tx, e.turn, executionStep{key: "agent-tool:" + subCallID, kind: "tool"},
+						itemStatus, "", item.Error, activity); err != nil {
+						break
+					}
+				}
 			case "tool":
 				if result.Tool != nil && action.Tool.Name != agentVisionTool && !isAgentWebTool(action.Tool.Name) {
 					summary := result.Tool.Error

@@ -54,7 +54,7 @@ function providerSchema(schema: Record<string, unknown>): Record<string, unknown
 export function providerOutputFormat(model: ConfiguredModel, contract?: OutputContract, jsonObject = false): ProviderOutputFormat | undefined {
   if (contract && schemaRoute(model)) {
     return { type: 'json_schema', name: contract.id, strict: true,
-      schema: providerSchema(z.toJSONSchema(contract.schema, { io: 'input', unrepresentable: 'any' })) };
+      schema: providerSchema(z.toJSONSchema(contract.schema, { io: 'input', unrepresentable: 'any', reused: 'inline' })) };
   }
   return jsonObject ? { type: 'json_object' } : undefined;
 }
